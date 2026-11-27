@@ -59,8 +59,14 @@ function checkLabel(l, at, errors) {
   if (l.lines !== undefined && !(Array.isArray(l.lines) && l.lines.length === 2 && l.lines.every(Number.isInteger) && l.lines[0] <= l.lines[1])) errors.push(`${at}.lines: [start, end]`);
   if (l.keywords !== undefined && !(Array.isArray(l.keywords) && l.keywords.every((k) => typeof k === 'string' && k.trim()))) errors.push(`${at}.keywords: list of words`);
   if (l.severity_at_least !== undefined && !SEVERITY_RANK[l.severity_at_least]) errors.push(`${at}.severity_at_least: P1..P4`);
+  if (l.excluded !== undefined && !(typeof l.excluded === 'string' && l.excluded.trim())) errors.push(`${at}.excluded: why the label is wrong for the case's commits`);
   return errors;
 }
+
+// A label a person found wrong for the case's commits keeps its reason in the
+// case file and is left out of scoring: neither a miss nor a hit.
+const scoredLabels = (labels) => (labels || []).filter((l) => l.excluded === undefined);
+const excludedLabels = (labels) => (labels || []).filter((l) => l.excluded !== undefined).map((l) => ({ id: l.id, reason: l.excluded }));
 
 function validateCase(c) {
   const errors = [];
@@ -214,13 +220,16 @@ function precisionBounds(tp, fp, unlabelled) {
   return { precision_range: { lo: ratio(tp, n), hi: ratio(tp + unlabelled, n) }, labelled_share: ratio(tp + fp, n) };
 }
 
-function scoreCase(c, runDir, prices = measure.loadPrices()) {
+function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
+  const excluded = excludedLabels(caseIn.expected);
+  const c = { ...caseIn, expected: scoredLabels(caseIn.expected) };
   const res = runDir && reviewFindings(runDir);
   const notExpected = (c.not_expected || []).length;
   if (!res) {
     return {
       id: c.id,
       status: 'NO_RESULT',
+      excluded,
       expected: (c.expected || []).length,
       scored_expected: 0,
       not_expected: notExpected,
@@ -283,6 +292,7 @@ function scoreCase(c, runDir, prices = measure.loadPrices()) {
     complete: validation.complete,
     recommendation: validation.recommendation,
     recommendation_ok: c.expected_recommendation ? c.expected_recommendation === validation.recommendation : null,
+    excluded,
     expected: expected.length,
     scored_expected: expected.length,
     not_expected: notExpected,
@@ -494,6 +504,8 @@ function renderScorecard(card) {
   if (nears.length) lines.push('', '## Near misses', '', 'A finding at the code of a missed label that its lines or keywords did not admit. Not counted until a person links it.', '', ...nears);
   const approx = card.cases.flatMap((s) => (s.details.expected || []).filter((e) => e.approx && e.found).map((e) => `- ${s.id} · ${e.id} by \`${e.by.join(', ')}\`: ${String(e.prose || '').slice(0, 160)}`));
   if (approx.length) lines.push('', '## Prose labels matched by keywords', '', 'These came from comments without coordinates: check each finding says the same thing.', '', ...approx);
+  const excl = [...new Set(card.cases.flatMap((s) => (s.excluded || []).map((e) => `- ${s.id} · ${e.id}: ${e.reason}`)))];
+  if (excl.length) lines.push('', '## Labels not scored', '', 'A person found these labels wrong for the case\'s commits: neither a miss nor a hit.', '', ...excl);
   const unl = card.cases.flatMap((s) => (s.details.findings || []).filter((f) => f.verdict === 'unlabelled').map((f) => `- ${s.id} · \`${f.id}\` [${f.severity}] ${f.title}${f.path ? ` (${f.path})` : ''}`));
   if (unl.length) lines.push('', '## Unlabelled findings', '', 'Label them (`arw eval label ...`) so the next run measures them:', '', ...unl);
   return `${lines.join('\n')}\n`;

@@ -375,7 +375,7 @@ async function cmdEval(argv) {
   const pct = (x) => (x == null ? '-' : `${Math.round(x * 1000) / 10}%`);
   if (sub === 'cases') {
     const cases = evals.loadCases();
-    for (const c of cases) console.log(`${c.errors.length ? 'INVALID' : 'ok     '} ${c.id.padEnd(30)} ${(c.expected || []).length} expected · ${(c.not_expected || []).length} not expected${c.errors.length ? `\n        ${c.errors.join('\n        ')}` : ''}`);
+    for (const c of cases) console.log(`${c.errors.length ? 'INVALID' : 'ok     '} ${c.id.padEnd(30)} ${(c.expected || []).filter((l) => l.excluded === undefined).length} expected · ${(c.not_expected || []).length} not expected${(c.expected || []).some((l) => l.excluded !== undefined) ? ` · ${(c.expected || []).filter((l) => l.excluded !== undefined).length} excluded` : ''}${c.errors.length ? `\n        ${c.errors.join('\n        ')}` : ''}`);
     console.log(`${cases.length} case(s) in ${path.join(evals.evalDir(), 'cases')}`);
     return cases.some((c) => c.errors.length) ? 1 : 0;
   }
