@@ -24,6 +24,7 @@ const stats = require('./eval-stats');
 const { lastUsageLimit } = require('./quota');
 
 const LINE_SLACK = 3;
+const ARCHETYPES = ['bff-lib', 'polyglot-monorepo', 'event-microservice', 'core-sdk'];
 const FLAGS = ['singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'noRepro'];
 // Named configurations, to compare on the same cases (same model and inputs):
 // what the multi-agent waves add over one reviewer, and what execution adds.
@@ -128,6 +129,9 @@ function collectRepoRefs(rawCases) {
     for (const k of ['base', 'head']) {
       if (typeof c[k] === 'string' && c[k] && !c[k].startsWith('-') && !/[\r\n]/.test(c[k])) set.add(c[k]);
     }
+    if (Array.isArray(c.pushes)) {
+      for (const p of c.pushes) if (typeof p === 'string' && p && !p.startsWith('-') && !/[\r\n]/.test(p)) set.add(p);
+    }
   }
   return byRepo;
 }
@@ -140,15 +144,29 @@ function validateCase(c, { gitCheck = null } = {}) {
   if (!c.repo || !path.isAbsolute(c.repo)) errors.push('repo: absolute path of a local clone');
   else if (checked ? !checked.isRepo : !fs.existsSync(c.repo) || !git.git(c.repo, ['rev-parse', '--git-dir'], { allowFail: true })) errors.push(`repo: ${c.repo} is not a git repository`);
   for (const k of ['base', 'head']) if (!c[k] || typeof c[k] !== 'string' || c[k].startsWith('-') || /[\r\n]/.test(c[k])) errors.push(`${k}: a commit or ref`);
+  if (c.pushes !== undefined) {
+    if (!Array.isArray(c.pushes) || c.pushes.length < 2 || c.pushes.some((p) => typeof p !== 'string' || !p || p.startsWith('-') || /[\r\n]/.test(p))) {
+      errors.push('pushes: array of at least 2 commit refs');
+    }
+  }
   if (!errors.length) {
     for (const k of ['base', 'head']) {
       const ok = checked ? checked.commits.has(c[k]) : Boolean(git.git(c.repo, ['rev-parse', '--verify', '--quiet', `${c[k]}^{commit}`], { allowFail: true }));
       if (!ok) errors.push(`${k}: ${c[k]} is not a commit in ${c.repo}`);
     }
+    for (const [i, ref] of (c.pushes || []).entries()) {
+      const ok = checked ? checked.commits.has(ref) : Boolean(git.git(c.repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { allowFail: true }));
+      if (!ok) errors.push(`pushes[${i}]: ${ref} is not a commit in ${c.repo}`);
+    }
   }
   (c.expected || []).forEach((l, i) => checkLabel(l, `expected[${i}]`, errors));
   (c.not_expected || []).forEach((l, i) => checkLabel(l, `not_expected[${i}]`, errors));
-  if (!(c.expected || []).length && !(c.not_expected || []).length) errors.push('label at least one expected or not_expected defect');
+  if (c.clean !== undefined && typeof c.clean !== 'boolean') errors.push('clean: boolean');
+  if (c.clean && (c.expected || []).length) errors.push('clean: a clean negative-control PR must have no expected defects');
+  if (!c.clean && !(c.expected || []).length && !(c.not_expected || []).length) errors.push('label at least one expected or not_expected defect (or set clean: true)');
+  if (c.archetype !== undefined && !ARCHETYPES.includes(c.archetype)) errors.push(`archetype: one of ${ARCHETYPES.join(', ')}`);
+  if (c.ticket !== undefined && (typeof c.ticket !== 'string' || !c.ticket.trim())) errors.push('ticket: path to a ticket evidence file');
+  if (c.repos_file !== undefined && (typeof c.repos_file !== 'string' || !c.repos_file.trim())) errors.push('repos_file: path to a repos.json file');
   for (const k of Object.keys(c.flags || {})) if (!FLAGS.includes(k)) errors.push(`flags.${k}: one of ${FLAGS.join(', ')}`);
   return errors;
 }
@@ -310,9 +328,13 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
   const c = { ...caseIn, expected: scoredLabels(caseIn.expected) };
   const res = runDir && reviewFindings(runDir);
   const notExpected = (c.not_expected || []).length;
+  const clean = Boolean(c.clean);
+  const archetype = c.archetype || null;
   if (!res) {
     return {
       id: c.id,
+      clean,
+      archetype,
       status: 'NO_RESULT',
       excluded,
       expected: (c.expected || []).length,
@@ -324,6 +346,8 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
       tp: 0,
       fp: 0,
       unlabelled: 0,
+      clean_false_alarms: 0,
+      clean_alarm: false,
       precision: null,
       gap: 'no review result: the case was not scored',
       evidence: null,
@@ -363,6 +387,7 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
   });
   const tp = findings.filter((f) => f.verdict === 'tp').length;
   const fp = findings.filter((f) => f.verdict === 'fp').length;
+  const cleanFalseAlarms = clean ? shown.filter((f) => f.category !== 'test_gap' && f.category !== 'process').length : 0;
   const found = expected.filter((e) => e.found).length;
   const u = validation.usage || {};
   const plan = u.plan || {};
@@ -373,6 +398,8 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
   const priced = measure.costOf(receipts, prices);
   return {
     id: c.id,
+    clean,
+    archetype,
     status: validation.status,
     complete: validation.complete,
     recommendation: validation.recommendation,
@@ -390,6 +417,8 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     tp,
     fp,
     unlabelled: findings.length - tp - fp,
+    clean_false_alarms: cleanFalseAlarms,
+    clean_alarm: clean && cleanFalseAlarms > 0,
     // Precision needs at least one known false positive label to have a
     // denominator that means something. With zero not_expected labels it is
     // not measurable, not 100%.
@@ -436,6 +465,31 @@ function aggregate(scores) {
   const tp = sum('tp');
   const fp = sum('fp');
   const notExpected = sum('not_expected');
+  const cleanScored = scored.filter((s) => s.clean);
+  const cleanAlarmCases = cleanScored.filter((s) => s.clean_alarm).length;
+  const cleanFalseAlarms = cleanScored.reduce((n, s) => n + (s.clean_false_alarms || 0), 0);
+  const recallVal = ratio(found, scoredExpected);
+  const precisionVal = notExpected ? ratio(tp, tp + fp) : null;
+  const byArch = {};
+  for (const arch of [...new Set(scores.map((s) => s.archetype).filter(Boolean))].sort()) {
+    const sub = scores.filter((s) => s.archetype === arch);
+    const subScored = sub.filter((s) => s.status !== 'NO_RESULT');
+    const sExp = subScored.reduce((n, s) => n + (s.scored_expected == null ? (s.expected || 0) : s.scored_expected), 0);
+    const sFound = subScored.reduce((n, s) => n + (s.found || 0), 0);
+    const sTp = sub.reduce((n, s) => n + (s.tp || 0), 0);
+    const sFp = sub.reduce((n, s) => n + (s.fp || 0), 0);
+    const sNotExp = sub.reduce((n, s) => n + (s.not_expected || 0), 0);
+    const sClean = subScored.filter((s) => s.clean);
+    byArch[arch] = {
+      cases: sub.length,
+      recall: ratio(sFound, sExp),
+      recall_ci: stats.wilsonCI(sFound, sExp),
+      precision: sNotExp ? ratio(sTp, sTp + sFp) : null,
+      precision_ci: sNotExp ? stats.wilsonCI(sTp, sTp + sFp) : null,
+      clean_cases: sClean.length,
+      clean_false_alarm_rate: ratio(sClean.filter((s) => s.clean_alarm).length, sClean.length),
+    };
+  }
   // USD only when every case is priced: a missing price is never 0.
   const usd = scores.length && scores.every((s) => s.cost && typeof s.cost.usd === 'number') ? Math.round(scores.reduce((n, s) => n + s.cost.usd, 0) * 10000) / 10000 : null;
   const time = (k) => quantiles(scores.map((s) => s.time && s.time[k]));
@@ -445,7 +499,8 @@ function aggregate(scores) {
     expected,
     scored_expected: scoredExpected,
     found,
-    recall: ratio(found, scoredExpected),
+    recall: recallVal,
+    recall_ci: stats.wilsonCI(found, scoredExpected),
     near_found: nearFound,
     recall_upper: ratio(found + nearFound, scoredExpected),
     core_expected: coreExpected,
@@ -458,8 +513,16 @@ function aggregate(scores) {
     not_expected: notExpected,
     // No not_expected labels means precision has no real denominator. Show
     // it as null (N/A), not as a perfect score.
-    precision: notExpected ? ratio(tp, tp + fp) : null,
+    precision: precisionVal,
+    precision_ci: notExpected ? stats.wilsonCI(tp, tp + fp) : null,
     precision_denominator: tp + fp,
+    f05: stats.fBeta(precisionVal, recallVal, 0.5),
+    f2: stats.fBeta(precisionVal, recallVal, 2),
+    clean_cases: cleanScored.length,
+    clean_alarm_cases: cleanAlarmCases,
+    clean_false_alarms: cleanFalseAlarms,
+    clean_false_alarm_rate: ratio(cleanAlarmCases, cleanScored.length),
+    ...(Object.keys(byArch).length ? { by_archetype: byArch } : {}),
     ...precisionBounds(tp, fp, sum('unlabelled')),
     gaps: scores.filter((s) => s.status === 'NO_RESULT').length,
     calls: cost('calls'),
@@ -551,6 +614,8 @@ function renderScorecard(card) {
     `- ${t.completed}/${t.cases} case(s) complete · ${t.calls} model calls · tokens in ${t.input_tokens} (cached ${t.cached_input_tokens || 0}) / out ${t.output_tokens}`,
     `- reads: ${t.reads && t.reads.calls ? `${t.reads.commands} shell commands in ${t.reads.calls} counted call(s), ${t.reads.per_call} per call` : 'not counted (receipts without command counts)'}`,
     `- cost ${t.usd == null ? `USD unknown${t.unpriced && t.unpriced.length ? ` (no price for ${t.unpriced.join(', ')})` : ''}` : `$${t.usd} · $${t.usd_per_tp == null ? '–' : t.usd_per_tp} per true positive`}${card.prices && card.prices.date ? ` · prices of ${card.prices.date}` : ''}`,
+    ...(t.f05 != null || t.f2 != null || t.recall_ci ? [`- F0.5 ${pct(t.f05)} · F2 ${pct(t.f2)}${t.recall_ci ? ` · recall 95% Wilson CI [${pct(t.recall_ci.lo)}, ${pct(t.recall_ci.hi)}]` : ''}${t.precision_ci ? ` · precision 95% Wilson CI [${pct(t.precision_ci.lo)}, ${pct(t.precision_ci.hi)}]` : ''}`] : []),
+    ...(t.clean_cases ? [`- clean negative-control PRs: ${t.clean_alarm_cases}/${t.clean_cases} triggered false alarms (${pct(t.clean_false_alarm_rate)} false-alarm rate, ${t.clean_false_alarms} finding(s))`] : []),
     `- fabricated quotes: final ${t.evidence ? `${t.evidence.final.fabricated}/${t.evidence.final.quotes} (${t.evidence.final.unchecked || 0} unchecked)` : '–'} · in all model attempts ${t.evidence ? `${t.evidence.attempts.fabricated}/${t.evidence.attempts.quotes} (${t.evidence.attempts.unchecked || 0} unchecked)` : '–'}`,
     `- time per case p50/p95 (s): wall ${secs(t.wall_ms)} · model ${secs(t.model_ms)} · execution ${secs(t.exec_ms)} · rate-limit waiting ${secs(t.wait_ms)}`,
     ...(card.quota_waits && card.quota_waits.length ? [`- usage limit waited out ${card.quota_waits.length} time(s): ${card.quota_waits.map((w) => `${w.case} until ${w.until}`).join(', ')}`] : []),
@@ -571,6 +636,13 @@ function renderScorecard(card) {
     `- gaps: ${(card.gaps || []).length} case(s) with NO_RESULT, excluded from recall`,
   ];
   lines.push('', '## Decision', '', ...decision);
+  if (t.by_archetype && Object.keys(t.by_archetype).length) {
+    lines.push('', '## By archetype', '', '| Archetype | Cases | Recall (95% CI) | Precision | Clean PR FAR |', '|---|---|---|---|---|');
+    for (const [arch, a] of Object.entries(t.by_archetype)) {
+      const rci = a.recall_ci ? ` [${pct(a.recall_ci.lo)}, ${pct(a.recall_ci.hi)}]` : '';
+      lines.push(`| ${arch} | ${a.cases} | ${pct(a.recall)}${rci} | ${pct(a.precision)} | ${a.clean_cases ? pct(a.clean_false_alarm_rate) : '–'} |`);
+    }
+  }
   if (card.case_spread && card.case_spread.length) {
     const spread = (x) => (x.mean == null ? '–' : `${pct(x.mean)} ± ${pct(x.sd)}`);
     const countSpread = (x) => (x.mean == null ? '–' : `${x.mean} ± ${x.sd}`);
@@ -597,38 +669,65 @@ function renderScorecard(card) {
 }
 
 // ---------- running ----------
-function runOne(c, { outDir, arw = path.join(ROOT, 'src', 'cli', 'arw.js'), timeoutMs, log, configFlags = null, dirName = c.id }) {
-  const caseDir = ensureDir(path.join(outDir, 'cases', dirName));
-  const rawPrompt = Boolean(configFlags && configFlags.raw);
-  const args = rawPrompt
-    ? [arw, 'raw-review', '--repo', c.repo, '--base', c.base, '--head', c.head, '--out', path.join(caseDir, 'raw')]
-    : [arw, 'review', '--local', c.repo, '--base', c.base, '--head', c.head];
-  const flags = { noRepro: true, ...(c.flags || {}), ...(configFlags || {}) };
-  if (!rawPrompt) for (const k of FLAGS) if (flags[k]) args.push(`--${k.replace(/[A-Z]/g, (x) => `-${x.toLowerCase()}`)}`);
-  // Worktrees go to a short path: git on Windows refuses long worktree paths.
-  const wtDir = path.join(worktreeRoot(), `ev-${sha256(caseDir).slice(0, 10)}`);
-  const env = { ...process.env, ARW_RUNS_DIR: path.join(caseDir, 'runs'), ARW_WT_DIR: wtDir };
-  const logFile = fs.openSync(path.join(caseDir, 'review.log'), 'w');
-  log(`case ${c.id}: ${c.base.slice(0, 12)}..${c.head.slice(0, 12)} in ${c.repo}`);
-  const started = Date.now();
+function spawnStep(args, { env, timeoutMs, logFile }) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, args, { cwd: ROOT, env, stdio: ['ignore', logFile, logFile], windowsHide: true });
     const timer = setTimeout(() => child.kill(), timeoutMs);
     child.on('close', (code) => {
       clearTimeout(timer);
-      fs.closeSync(logFile);
-      const prs = path.join(caseDir, 'runs', 'prs');
-      const runDir = rawPrompt ? (fs.existsSync(path.join(caseDir, 'raw', 'raw-review.json')) ? path.join(caseDir, 'raw') : null) : fs.existsSync(prs) ? fs.readdirSync(prs).map((d) => path.join(prs, d)).find((d) => fs.existsSync(path.join(d, 'run.json'))) : null;
-      // The review worktree belongs to the case repository; do not leave it registered there.
-      if (fs.existsSync(wtDir)) {
-        for (const d of fs.readdirSync(wtDir)) git.git(c.repo, ['worktree', 'remove', '--force', path.join(wtDir, d)], { allowFail: true });
-        fs.rmSync(wtDir, { recursive: true, force: true });
-      }
-      git.git(c.repo, ['worktree', 'prune'], { allowFail: true });
-      const tail = fs.readFileSync(path.join(caseDir, 'review.log'), 'utf8').trim().split('\n').slice(-3).join(' | ').slice(0, 500);
-      resolve({ exit_code: code, elapsed_ms: Date.now() - started, runDir, caseDir, tail });
+      resolve(code);
     });
   });
+}
+
+async function runOne(c, { outDir, arw = path.join(ROOT, 'src', 'cli', 'arw.js'), timeoutMs, log, configFlags = null, dirName = c.id }) {
+  const caseDir = ensureDir(path.join(outDir, 'cases', dirName));
+  const rawPrompt = Boolean(configFlags && configFlags.raw);
+  const flags = { noRepro: true, ...(c.flags || {}), ...(configFlags || {}) };
+  // Worktrees go to a short path: git on Windows refuses long worktree paths.
+  const wtDir = path.join(worktreeRoot(), `ev-${sha256(caseDir).slice(0, 10)}`);
+  const env = { ...process.env, ARW_RUNS_DIR: path.join(caseDir, 'runs'), ARW_WT_DIR: wtDir };
+  if (c.repos_file) env.ARW_REPOS_FILE = path.isAbsolute(c.repos_file) ? c.repos_file : path.resolve(evalDir(), c.repos_file);
+  const logFile = fs.openSync(path.join(caseDir, 'review.log'), 'w');
+  log(`case ${c.id}: ${c.base.slice(0, 12)}..${c.head.slice(0, 12)} in ${c.repo}`);
+  const started = Date.now();
+  let code = 0;
+  try {
+    let ticketKey = null;
+    if (!rawPrompt && c.ticket) {
+      const ticketFile = path.isAbsolute(c.ticket) ? c.ticket : path.resolve(evalDir(), c.ticket);
+      ticketKey = `EV-${String(c.id).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14) || '1'}`;
+      const tCode = await spawnStep([arw, 'ticket', '--key', ticketKey, '--from-file', ticketFile, '--repo', c.repo], {
+        env: { ...env, ARW_AUTO_APPROVE_SPEC: '1' },
+        timeoutMs,
+        logFile,
+      });
+      if (tCode !== 0) code = tCode;
+    }
+    if (code === 0) {
+      const heads = !rawPrompt && Array.isArray(c.pushes) && c.pushes.length >= 2 ? c.pushes : [c.head];
+      for (const h of heads) {
+        const args = rawPrompt
+          ? [arw, 'raw-review', '--repo', c.repo, '--base', c.base, '--head', h, '--out', path.join(caseDir, 'raw')]
+          : [arw, 'review', '--local', c.repo, '--base', c.base, '--head', h, ...(ticketKey ? ['--ticket', ticketKey] : [])];
+        if (!rawPrompt) for (const k of FLAGS) if (flags[k]) args.push(`--${k.replace(/[A-Z]/g, (x) => `-${x.toLowerCase()}`)}`);
+        code = await spawnStep(args, { env, timeoutMs, logFile });
+        if (code !== 0) break;
+      }
+    }
+  } finally {
+    fs.closeSync(logFile);
+  }
+  const prs = path.join(caseDir, 'runs', 'prs');
+  const runDir = rawPrompt ? (fs.existsSync(path.join(caseDir, 'raw', 'raw-review.json')) ? path.join(caseDir, 'raw') : null) : fs.existsSync(prs) ? fs.readdirSync(prs).map((d) => path.join(prs, d)).find((d) => fs.existsSync(path.join(d, 'run.json'))) : null;
+  // The review worktree belongs to the case repository; do not leave it registered there.
+  if (fs.existsSync(wtDir)) {
+    for (const d of fs.readdirSync(wtDir)) git.git(c.repo, ['worktree', 'remove', '--force', path.join(wtDir, d)], { allowFail: true });
+    fs.rmSync(wtDir, { recursive: true, force: true });
+  }
+  git.git(c.repo, ['worktree', 'prune'], { allowFail: true });
+  const tail = fs.readFileSync(path.join(caseDir, 'review.log'), 'utf8').trim().split('\n').slice(-3).join(' | ').slice(0, 500);
+  return { exit_code: code, elapsed_ms: Date.now() - started, runDir, caseDir, tail };
 }
 
 function evalRunId(label) {
@@ -767,7 +866,8 @@ function loadRun(id) {
 function scoredNow(id) {
   const card = loadRun(id);
   const outDir = path.join(runsDir(), id);
-  const cases = new Map(loadCases().map((c) => [c.id, c]));
+  const only = [...new Set(card.cases.map((s) => s.id))];
+  const cases = new Map(loadCases({ only }).map((c) => [c.id, c]));
   const scored = card.cases.map((s) => (cases.get(s.id) ? { ...s, ...scoreCase(cases.get(s.id), s.run_dir ? path.join(outDir, s.run_dir) : null) } : s));
   return finalize({ ...card, cases: scored });
 }

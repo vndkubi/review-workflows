@@ -5,13 +5,13 @@
 // acceptance can be measured later.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readJson, readJsonIfExists, writeJsonAtomic, nowIso } = require('./util');
+const { readJson, readJsonIfExists, writeJsonAtomic, nowIso, envInt } = require('./util');
 const { loadContext, revisionDir } = require('./freeze');
 const { parsePatch, commentableLines } = require('./patch');
 const { packetRel } = require('./driver');
 const { diffBlock } = require('./report');
 const { SEVERITY_RANK } = require('./cluster');
-const { effectiveAliases } = require('./outcome');
+const { effectiveAliases, EVIDENCE_RANK } = require('./outcome');
 const { verifyArtifacts } = require('./artifacts');
 const memory = require('./memory');
 const { bodyHash } = require('./feedback');
@@ -93,12 +93,24 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     for (const f of readJson(path.join(dir, packetRel(job.unit_id, job.role))).findings) byId.set(f.id, f);
   }
   const all = validation.findings.filter((m) => !aliased.has(m.id) && m.canonical !== false);
+  const bucketOfMeta = (m) => m.bucket || (m.suggestion ? 'suggestion' : 'defect');
   const withdrawn = all.filter((m) => m.state === 'withdrawn');
-  const suggestions = all.filter((m) => m.suggestion && m.state !== 'withdrawn');
-  const metas = all
-    .filter((m) => m.state !== 'withdrawn' && !m.suggestion && SEVERITY_RANK[m.severity] <= SEVERITY_RANK[minSeverity])
-    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || a.id.localeCompare(b.id));
+  const open = all.filter((m) => m.state !== 'withdrawn');
+  const suggestions = open.filter((m) => bucketOfMeta(m) === 'suggestion');
+  const preExisting = open.filter((m) => bucketOfMeta(m) === 'pre_existing');
+  const questions = open.filter((m) => bucketOfMeta(m) === 'question' && SEVERITY_RANK[m.severity] <= SEVERITY_RANK[minSeverity]);
+  const rankMeta = (a, b) =>
+    (EVIDENCE_RANK[a.evidence_level] || 3) - (EVIDENCE_RANK[b.evidence_level] || 3) ||
+    (b.corroborated ? 1 : 0) - (a.corroborated ? 1 : 0) ||
+    SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
+    (b.votes || 1) - (a.votes || 1) ||
+    a.id.localeCompare(b.id);
+  const metas = open
+    .filter((m) => bucketOfMeta(m) === 'defect' && SEVERITY_RANK[m.severity] <= SEVERITY_RANK[minSeverity])
+    .sort(rankMeta);
+  const maxInline = envInt('ARW_MAX_INLINE_COMMENTS', 7);
   const comments = [];
+  const overflow = [];
   const summaryOnly = [];
   const omitted = [];
   const scope = memory.memoryScope(run.identity);
@@ -116,17 +128,22 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     const ev = f.evidence.find((e) => e.kind === 'code' && e.revision !== 'base' && files.has(e.path));
     const lines = ev ? files.get(ev.path) : null;
     const line = lines ? [ev.end_line, ev.start_line].find((l) => lines.has(l)) : null;
-    if (ev && line) comments.push({ path: ev.path, line, side: 'RIGHT', body, finding_id: f.id });
-    else summaryOnly.push({ body, finding_id: f.id });
+    if (ev && line) {
+      if (maxInline > 0 && comments.length >= maxInline) overflow.push({ path: ev.path, line, body, finding_id: f.id, severity: f.severity, title: f.title });
+      else comments.push({ path: ev.path, line, side: 'RIGHT', body, finding_id: f.id });
+    } else {
+      summaryOnly.push({ body, finding_id: f.id });
+    }
   }
   // Every finding outside the inline comments is counted, including defects
-  // below minSeverity and findings with no packet body. The header must not
-  // silently omit a class of finding just because it was never eligible for
-  // an inline comment.
-  const posted = new Set([...comments, ...summaryOnly].map((c) => c.finding_id));
+  // below minSeverity, overflow beyond ARW_MAX_INLINE_COMMENTS, questions,
+  // pre-existing findings, and findings with no packet body.
+  const posted = new Set([...comments, ...summaryOnly, ...overflow].map((c) => c.finding_id));
   const omittedIds = new Set(omitted.map((o) => o.finding_id));
-  const belowMin = all.filter((m) => !posted.has(m.id) && !withdrawn.includes(m) && !suggestions.includes(m) && !omittedIds.has(m.id)).length;
-  const notInline = all.filter((m) => !posted.has(m.id)).length;
+  const accounted = new Set([...posted, ...withdrawn.map((m) => m.id), ...suggestions.map((m) => m.id), ...preExisting.map((m) => m.id), ...questions.map((m) => m.id), ...omittedIds]);
+  const belowMin = all.filter((m) => !accounted.has(m.id)).length;
+  const inlineIds = new Set(comments.map((c) => c.finding_id));
+  const notInline = all.filter((m) => !inlineIds.has(m.id)).length;
   const header = [
     `Automated review draft for \`${run.identity.head_sha.slice(0, 12)}\` — ${comments.length} finding(s) inline; ${notInline} not posted inline; runtime recommendation **${validation.recommendation}**${validation.complete ? '' : ' (review incomplete)'}.`,
     'Findings are SUSPECTED (static evidence, quotes machine-verified) unless marked otherwise. A person reviewed and submitted this draft.',
@@ -134,7 +151,17 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   if (validation.warnings && validation.warnings.length) {
     header.push('', `**Instruction-like text aimed at automated reviewers** was found in this PR (${validation.warnings.length}); it was treated as data:`, ...validation.warnings.map((w) => `- \`${w.where}\` ${w.text}`));
   }
-  header.push('', `Not posted inline: ${summaryOnly.length} in the body because no changed line; ${withdrawn.length} withdrawn / not proven; ${suggestions.length} suggestions (not in the verdict); ${belowMin} below the minimum severity; ${omitted.length} omitted after a person rejected them or similar.`);
+  const notInlineParts = [
+    `${summaryOnly.length} in the body because no changed line`,
+    ...(overflow.length ? [`${overflow.length} capped from inline (limit ${maxInline})`] : []),
+    `${withdrawn.length} withdrawn / not proven`,
+    `${suggestions.length} suggestions (not in the verdict)`,
+    ...(questions.length ? [`${questions.length} questions (not in the verdict)`] : []),
+    ...(preExisting.length ? [`${preExisting.length} pre-existing (not introduced by this PR)`] : []),
+    `${belowMin} below the minimum severity`,
+    `${omitted.length} omitted after a person rejected them or similar`,
+  ];
+  header.push('', `Not posted inline: ${notInlineParts.join('; ')}.`);
   if (withdrawn.length) {
     header.push('', '## Withdrawn / not proven', '');
     for (const meta of withdrawn) {
@@ -144,13 +171,45 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
       header.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — withdrawn by the red team${r && r.reason ? `: ${r.reason}` : '.'} No executed reproduction overruled it.`);
     }
   }
+  if (questions.length) {
+    header.push('', '## Questions / decisions needed (not in the verdict)', '');
+    for (const meta of questions) {
+      const f = byId.get(meta.id);
+      if (!f) continue;
+      header.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — ${f.fix && f.fix.reason ? f.fix.reason : f.asis} ${marker(f.id, context.context_id)}`);
+    }
+  }
+  if (preExisting.length) {
+    header.push('', '## Pre-existing (not introduced by this PR)', '');
+    for (const meta of preExisting) {
+      const f = byId.get(meta.id);
+      if (!f) continue;
+      header.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — ${f.asis} ${marker(f.id, context.context_id)}`);
+    }
+  }
   if (suggestions.length) {
     header.push('', '## Suggestions (not in the verdict)', '');
+    const byDir = new Map();
     for (const meta of suggestions) {
       const f = byId.get(meta.id);
       if (!f) continue;
-      header.push(`- \`${f.id}\` [${meta.severity}] (${f.category}) ${f.title}`);
+      const ev = (f.evidence || []).find((e) => e.kind === 'code');
+      const dirKey = ev && ev.path && ev.path.includes('/') ? ev.path.slice(0, ev.path.lastIndexOf('/')) : '.';
+      if (!byDir.has(dirKey)) byDir.set(dirKey, []);
+      byDir.get(dirKey).push(`- \`${f.id}\` [${meta.severity}] (${f.category}) ${f.title}`);
     }
+    if (byDir.size > 1) {
+      for (const [dirKey, list] of [...byDir.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        header.push(`**\`${dirKey}\`** (${list.length})`, ...list, '');
+      }
+    } else {
+      for (const list of byDir.values()) header.push(...list);
+    }
+  }
+  if (overflow.length) {
+    header.push('', `<details><summary>Additional defects not posted inline (${overflow.length}, inline limit ${maxInline})</summary>`, '');
+    for (const o of overflow) header.push(o.body, '', '---', '');
+    header.push('</details>');
   }
   // Refactor suggestions (ARW_REFACTOR): only what tests verified goes inline,
   // as a suggestion block; unverified ones are listed; broken ones stay home.
@@ -175,7 +234,7 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   if (omitted.length) header.push('', `${omitted.length} finding(s) were left out because a person rejected them or similar ones before.`);
   if (validation.gaps.length) header.push('', '**Not verified:**', ...validation.gaps.map((g) => `- ${g}`));
   if (summaryOnly.length) header.push('', '---', '', ...summaryOnly.map((s) => s.body).join('\n\n---\n\n').split('\n'));
-  return { context, run, comments, summaryOnly, omitted, withdrawn, suggestions, refactorComments, refactorListed, body: header.join('\n') };
+  return { context, run, comments, overflow, summaryOnly, omitted, withdrawn, suggestions, questions, preExisting, refactorComments, refactorListed, body: header.join('\n') };
 }
 
 function publish(runDir, { minSeverity, dryRun, createPendingReview }) {

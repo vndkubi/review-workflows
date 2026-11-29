@@ -17,7 +17,7 @@ const CODE_DIRS = ['src', 'scripts', 'test'];
 // config/projects/<owner>/<name>/ is the reviewed repository's own policy.
 function hashedAs(rel) {
   if (/^src\/(lib|cli)\/.+\.(js|java)$/.test(rel)) return 'tool';
-  if (/^(agents|config\/policies)\/[^/]+\.md$/.test(rel) || /^config\/schemas\/[^/]+\.json$/.test(rel)) return 'policy';
+  if (/^(agents|config\/policies)\/[^/]+\.md$/.test(rel) || /^config\/policies\/semgrep\/[^/]+\.ya?ml$/.test(rel) || /^config\/schemas\/[^/]+\.json$/.test(rel)) return 'policy';
   if (/^config\/projects\//.test(rel)) return 'project-policy';
   return null;
 }

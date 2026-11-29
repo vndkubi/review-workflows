@@ -8,7 +8,12 @@
 //             it cites, and the identifiers of the code it would change.
 // Two findings about the same method that change the same code are the same
 // concern however they are worded.
-const { jaccard } = require('./cluster');
+function jaccard(a, b) {
+  if (!a.size && !b.size) return 0;
+  let inter = 0;
+  for (const w of a) if (b.has(w)) inter += 1;
+  return inter / (a.size + b.size - inter);
+}
 
 // Canonical concept -> words that mean it in review findings.
 const GROUPS = {
@@ -77,4 +82,4 @@ function similarityOf(a, b) {
   return { score: Math.min(1, Math.max(text, structural)), text, structural };
 }
 
-module.exports = { concepts, codeTokens, similarityOf, stem, GROUPS };
+module.exports = { concepts, codeTokens, similarityOf, stem, jaccard, GROUPS };

@@ -245,15 +245,28 @@ function renderReport(runDir, validation, identity) {
   const scope = memory.memoryScope(identity);
   const entries = memory.loadMemory().entries;
   const suggestions = [];
+  const questions = [];
+  const preExisting = [];
   for (const meta of metas) {
     if (aliased.has(meta.id)) continue;
     const f = findings.get(meta.id);
     if (!f) continue;
-    if (meta.suggestion && meta.state !== 'withdrawn') {
-      suggestions.push(`- \`${meta.id}\` [${meta.severity}] (${f.category}) ${f.title}`);
+    if (meta.state === 'withdrawn') continue;
+    const bucket = meta.bucket || (meta.suggestion ? 'suggestion' : 'defect');
+    if (bucket === 'suggestion') {
+      const codeEv = (f.evidence || []).find((e) => e.kind === 'code');
+      const dirKey = codeEv && codeEv.path && codeEv.path.includes('/') ? codeEv.path.slice(0, codeEv.path.lastIndexOf('/')) : '.';
+      suggestions.push({ dir: dirKey, line: `- \`${meta.id}\` [${meta.severity}] (${f.category}) ${f.title}` });
       continue;
     }
-    if (meta.state === 'withdrawn') continue;
+    if (bucket === 'pre_existing') {
+      preExisting.push(`- \`${meta.id}\` [${meta.severity}] ${f.title} — ${f.asis}`);
+      continue;
+    }
+    if (bucket === 'question') {
+      questions.push(`- \`${meta.id}\` [${meta.severity}] ${f.title} — ${f.fix && f.fix.reason ? f.fix.reason : f.asis}`);
+      continue;
+    }
     out.push(renderFinding(f, meta, rebuttal(meta.rebuttal_from || meta.id)), '');
     const reach = reachability(f, staticImpact, ctxSource);
     if (reach && BLOCKING_SEVERITIES.has(f.severity)) out.push(`**Reachability** — ${reach}`, '');
@@ -262,7 +275,23 @@ function renderReport(runDir, validation, identity) {
     const dups = aliases.filter((a) => a.duplicate_of === meta.id).map((a) => a.id);
     if (dups.length) out.push(`_Duplicates: ${dups.join(', ')}_`, '');
   }
-  if (suggestions.length) out.push('## Suggestions (tests and process, not in the verdict)', '', ...suggestions, '');
+  if (questions.length) out.push('## Questions / decisions needed (not in the verdict)', '', ...questions, '');
+  if (preExisting.length) out.push('## Pre-existing (not introduced by this PR)', '', ...preExisting, '');
+  if (suggestions.length) {
+    out.push('## Suggestions (tests and process, not in the verdict)', '');
+    const byDir = new Map();
+    for (const s of suggestions) {
+      if (!byDir.has(s.dir)) byDir.set(s.dir, []);
+      byDir.get(s.dir).push(s.line);
+    }
+    if (byDir.size > 1) {
+      for (const [dirName, list] of [...byDir.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        out.push(`### \`${dirName}\` (${list.length})`, '', ...list, '');
+      }
+    } else {
+      out.push(...suggestions.map((s) => s.line), '');
+    }
+  }
   out.push(...renderRefactor(runDir, validation));
   out.push('## Units', '', '| Unit/role | Status | Errors |', '|---|---|---|');
   for (const j of validation.jobs) out.push(`| ${j.unit_id}/${j.role} | ${j.status} | ${(j.errors[0] || '').replace(/\|/g, '\\|').slice(0, 160)} |`);

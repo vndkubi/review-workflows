@@ -5,7 +5,20 @@
 // defect would match it. The result is the author's claim, so it goes through
 // the usual requirements -> spec -> SPEC gate and a person confirms it.
 const { execFileSync } = require('node:child_process');
-const { envInt } = require('./util');
+const { envInt, sha256Value } = require('./util');
+
+// Stable digest of the PR's stated intent (title, body, linked issue refs),
+// ignoring volatile commit churn and diff comments so an approved SPEC gate
+// is not invalidated on every follow-up push.
+function stableIntentDigest({ repo, pr, info }) {
+  return sha256Value({
+    repo: String(repo || ''),
+    pr: Number(pr) || 0,
+    title: String((info && info.title) || '').trim(),
+    body: String((info && info.body) || '').trim(),
+    linked: linkedRefs(info && info.body, repo, pr),
+  });
+}
 
 // A ticket key for the PR: PR<NAME>-<number>, NAME from the repository name.
 function prTicketKey(repo, pr) {
@@ -142,4 +155,4 @@ function enabled() {
   return mode() !== 'off';
 }
 
-module.exports = { prTicketKey, linkedRefs, authorNotes, prIntentEvidence, commitMessages, ghIssue, ghCommits, mode, enabled };
+module.exports = { prTicketKey, linkedRefs, authorNotes, stableIntentDigest, prIntentEvidence, commitMessages, ghIssue, ghCommits, mode, enabled };

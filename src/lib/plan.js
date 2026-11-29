@@ -288,4 +288,35 @@ function renderPlanMarkdown({ identity, plan, units, items, reviewable, skipped 
   return `${out.join('\n')}\n`;
 }
 
-module.exports = { buildUnits, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, huntUnits, renderPlanMarkdown, VIEWPOINTS, LENSES };
+// Patch a cached plan across pushes when a few files are added or removed so
+// unchanged units keep their IDs and carry their packets over. Newly added
+// files fall into orphan unit(s) via buildUnits; returns null if the change
+// is too wide or drops a business unit's files.
+function patchPlan(cachedPlan, reviewableFiles, items) {
+  if (!cachedPlan || !Array.isArray(cachedPlan.units) || !cachedPlan.units.length) return null;
+  const current = new Set(reviewableFiles);
+  const oldFiles = new Set(cachedPlan.units.flatMap((u) => u.files || []));
+  let removed = 0;
+  for (const f of oldFiles) if (!current.has(f)) removed += 1;
+  let added = 0;
+  for (const f of current) if (!oldFiles.has(f)) added += 1;
+  if (removed + added > Math.max(2, Math.floor(reviewableFiles.length / 2))) return null;
+
+  const units = [];
+  for (const u of cachedPlan.units) {
+    const kept = (u.files || []).filter((f) => current.has(f));
+    if (!kept.length) {
+      if (u.kind === 'business' && (u.items || []).length) return null;
+      continue;
+    }
+    units.push({ ...u, files: kept });
+  }
+  if (!units.length) return null;
+  const itemIds = new Set((items || []).map((i) => i.id));
+  for (const u of units) {
+    if ((u.items || []).some((id) => !itemIds.has(id))) return null;
+  }
+  return { ...cachedPlan, units };
+}
+
+module.exports = { buildUnits, patchPlan, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, huntUnits, renderPlanMarkdown, VIEWPOINTS, LENSES };

@@ -30,7 +30,7 @@ const { makeSources } = require('./validate');
 const { writeReport } = require('./report');
 const { extractTicketKey } = require('./jira');
 const { approvedTicketInputs, advanceTicket } = require('./ticket-pipeline');
-const { prDir, worktreeDir, ticketDir } = require('./runs');
+const { prDir, worktreeDir, ticketDir, isApproved } = require('./runs');
 const github = require('./github');
 const prompts = require('./prompts');
 
@@ -151,6 +151,17 @@ async function ensurePrIntent({ run, tickets, repo, pr, info, checkout = null, b
   // the old one no longer binds).
   if ((tickets.items && tickets.source !== 'pr') || !repo || !pr || !executor || !intent.enabled()) return tickets;
   const key = intent.prTicketKey(repo, pr);
+  // Once a person approved the derived SPEC gate, keep it across pushes as
+  // long as PR title, description, and linked issues did not change (ignore
+  // commit-message or diff-comment churn).
+  const tDir = ticketDir(key);
+  const tRun = readJsonIfExists(path.join(tDir, 'run.json'));
+  const stableDigest = intent.stableIntentDigest({ repo, pr, info });
+  if (tickets.source === 'pr' && tRun && tRun.stages && tRun.stages.intake && tRun.stages.intake.intent_digest === stableDigest && isApproved(tDir, 'SPEC')) {
+    log(`keeping approved PR-derived SPEC (${key}): title, description and linked issues are unchanged`);
+    run.identity.intent_ticket = key;
+    return tickets;
+  }
   const msgs = commits || (checkout && base && head ? intent.commitMessages(checkout, base, head) : []);
   const patch = checkout && base && head ? require('./git').diffPatch(checkout, base, head) : null;
   log(tickets.source === 'pr' ? `refreshing the intent derived from the PR (${key}) from what its author wrote now` : `${tickets.key ? `no ticket run for ${tickets.key}` : 'no ticket'}: deriving the intent from the PR description as ${key}`);
@@ -248,19 +259,35 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const planFile = path.join(runDir, 'plan.json');
   let built;
   const cached = readJsonIfExists(planFile);
-  // After a new push the previous plan is kept when it still covers exactly
-  // the reviewable files and items: stable unit ids let unchanged units
-  // carry their packets over.
+  // After a new push the previous plan is kept when it still covers the
+  // reviewable files and items, or patched incrementally when only a few
+  // files were added/removed so unchanged units keep their IDs and carry over.
+  let plan = null;
   if (cached && (cached.head_sha === head || incremental) && cached.items_sha === JSON.stringify(items)) {
-    built = buildUnits(cached.plan, reviewable, items, { singleRole });
     const sameFiles = JSON.stringify([...(cached.reviewable || [])].sort()) === JSON.stringify([...reviewable].sort());
-    if (built.errors.length || (cached.head_sha !== head && !sameFiles)) built = null;
-    else if (cached.head_sha !== head) {
-      log(`keeping the plan from ${cached.head_sha.slice(0, 12)}: same reviewable files`);
-      writeJsonAtomic(planFile, { ...cached, head_sha: head });
+    if (sameFiles || cached.head_sha === head) {
+      built = buildUnits(cached.plan, reviewable, items, { singleRole });
+      if (built.errors.length) built = null;
+      else {
+        plan = cached.plan;
+        if (cached.head_sha !== head) {
+          log(`keeping the plan from ${cached.head_sha.slice(0, 12)}: same reviewable files`);
+          writeJsonAtomic(planFile, { ...cached, head_sha: head });
+        }
+      }
+    } else {
+      const patched = require('./plan').patchPlan(cached.plan, reviewable, items);
+      if (patched) {
+        const candidate = buildUnits(patched, reviewable, items, { singleRole });
+        if (!candidate.errors.length) {
+          built = candidate;
+          plan = patched;
+          log(`patched the plan from ${cached.head_sha.slice(0, 12)} for added/removed files: unchanged units keep their IDs`);
+          writeJsonAtomic(planFile, { ...cached, head_sha: head, reviewable, plan: patched });
+        }
+      }
     }
   }
-  let plan = built ? cached.plan : null;
   // Baseline for evals: one reviewer over the whole diff, no planner.
   if (singleAgent) {
     const one = singleAgentUnits(reviewable, items);

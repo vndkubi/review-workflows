@@ -48,11 +48,11 @@ function runId(runDir) {
   return path.basename(runDir);
 }
 
-function rejectFinding(runDir, findingId, { reason, source = 'dashboard' } = {}) {
+function rejectFinding(runDir, findingId, { reason, kind, source = 'dashboard' } = {}) {
   const { run, validation, byId, contextId, source: anchorSource } = currentFindings(runDir);
   const f = byId.get(findingId);
   if (!f) throw new Error(`no finding ${findingId} in the current context`);
-  const entry = memory.addRejection(f, { scope: memory.memoryScope(run.identity), reason, source, run: runId(runDir), contextId, anchorSource });
+  const entry = memory.addRejection(f, { scope: memory.memoryScope(run.identity), reason, kind, source, run: runId(runDir), contextId, anchorSource });
   require('./report').writeReport(runDir, validation, run.identity);
   return entry;
 }

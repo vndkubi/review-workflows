@@ -426,13 +426,14 @@ configured. `ARW_IMPACT=off` skips the analysis.
 annotations on changed files for the head commit; linter hits on the changed files, marked when they fall on an
 added line; and test impact (for each changed Java/Python source, the tests found by naming convention or by a
 reference to it, and whether the PR changed them). Reviewers are told these are leads to verify, not findings.
-Built-in linters are tools that read source without executing it — `ruff`, `semgrep` (only with a local
-`.semgrep.yml` or `ARW_SEMGREP_CONFIG`), `pmd` (rulesets from `ARW_PMD_RULESETS`) — and run when they are on
-`PATH`. Anything else, such as `mypy` (whose plugins execute code) or SpotBugs (needs a build), is opt-in per
+Built-in linters are tools that read source without executing it — a zero-dep `+`-line secret scanner, `ruff`, `semgrep` (using ARW's own pinned `config/policies/semgrep/baseline.yml` or `ARW_SEMGREP_CONFIG`; checkout `.semgrep.yml` is ignored unless `ARW_SEMGREP_ALLOW_REPO_CONFIG=1`), and `pmd` (rulesets from `ARW_PMD_RULESETS`) — and run when they are on
+`PATH` (unavailable tools are recorded explicitly as capability gaps rather than silently skipped). Anything else, such as `mypy` (whose plugins execute code) or SpotBugs (needs a build), is opt-in per
 repository via `static_commands` in `config/repos.json` (see the example; output lines `path:line: message`,
 file paths appended where `{files}` appears). Commands run without a shell, with secrets removed from the
 environment, and file names are passed as `./path` so a PR cannot turn one into an option. `ARW_STATIC=off`
 disables linters.
+
+Additional runtime controls: `ARW_PLAIN_CONVERT_EFFORT` (default `low`, for P0 prose-to-JSON conversion), `ARW_CACHE_WARM` (default `on`, staggers the first `W1` job to prime prefix caches), `ARW_REBUTTAL_SEVERITY` (default `P3`, challenges `P1..P3` non-suggestion/non-pre-existing clusters in `W3`), and `ARW_MAX_INLINE_COMMENTS` (default `7`, caps inline GitHub review comments with overflow collapsed in the review body).
 
 **Impacted tests (opt-in).** With `ARW_RUN_IMPACTED_TESTS=on` (or `"run_impacted_tests": true` on a repository)
 the existing tests found by test impact (up to `ARW_IMPACTED_TESTS_MAX`, 10; the others are named as not run) run at the base and at the head in

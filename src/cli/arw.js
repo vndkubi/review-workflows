@@ -244,9 +244,9 @@ function cmdPublish(argv) {
 
 function cmdReject(argv) {
   const args = parseArgs(argv);
-  if (!args.finding || !args.reason) throw new Error('usage: arw reject --repo owner/name --pr <n> --finding <id> --reason "why"');
-  const entry = require('../lib/feedback').rejectFinding(runDirFrom(args), String(args.finding), { reason: args.reason, source: 'cli' });
-  console.log(`remembered ${entry.id} (${entry.scope}${entry.path ? `, ${entry.path}` : ''}): similar findings will be marked, and minor ones left out of published drafts`);
+  if (!args.finding || !args.reason) throw new Error('usage: arw reject --repo owner/name --pr <n> --finding <id> --reason "why" [--kind false_positive|wontfix_style|out_of_scope|duplicate]');
+  const entry = require('../lib/feedback').rejectFinding(runDirFrom(args), String(args.finding), { reason: args.reason, kind: args.kind ? String(args.kind) : undefined, source: 'cli' });
+  console.log(`remembered ${entry.id} (${entry.kind}; ${entry.scope}${entry.path ? `, ${entry.path}` : ''}): similar findings will be marked, and minor ones left out of published drafts`);
   return 0;
 }
 
@@ -397,7 +397,7 @@ function cmdRetro(argv) {
 async function cmdEval(argv) {
   const evals = require('../lib/eval');
   const [sub, ...rest] = argv;
-  const args = parseArgs(rest, ['force', 'allowToolDiff']);
+  const args = parseArgs(rest, ['force', 'allowToolDiff', 'allowSameFamily']);
   const pct = (x) => (x == null ? '-' : `${Math.round(x * 1000) / 10}%`);
   if (sub === 'cases') {
     const cases = evals.loadCases();
@@ -426,6 +426,15 @@ async function cmdEval(argv) {
     const { stageYield, renderYield } = require('../lib/eval-yield');
     const res = stageYield(ids.map((id) => ({ card: evals.scoredNow(id), dir: path.join(evals.evalDir(), 'runs', id) })));
     console.log(args.json ? JSON.stringify(res, null, 2) : renderYield(res, ids));
+    return 0;
+  }
+  if (sub === 'judge') {
+    const id = String(args._[0] || '');
+    const judgeModel = args.model ? String(args.model) : process.env.CODEX_JUDGE_MODEL || '';
+    if (!id || !judgeModel) throw new Error('usage: arw eval judge <run> --model <cross-family-model> [--allow-same-family]');
+    const { judgeRun } = require('../lib/eval-judge');
+    const report = await judgeRun(id, { executor, judgeModel, allowSameFamily: Boolean(args.allowSameFamily), log });
+    console.log(`judged ${report.augmented.judged} unlabelled finding(s): +${report.augmented.added_tp} TP, +${report.augmented.added_fp} FP · augmented precision ${pct(report.augmented.precision)}`);
     return 0;
   }
   if (sub === 'rescore') {

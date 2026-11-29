@@ -72,7 +72,7 @@ skill from the checkout they review or from the user's setup (how: `src/lib/AGEN
 - Every evidence quote is checked against `git show <sha>:<path>` or a frozen input snapshot.
 - The frozen context is verified before and after every model subprocess; drift aborts without adopting results.
 - Frozen hashes cover the tool (`src/lib/**`, `src/cli/**`: `.js` and `.java`) and the policy
-  (`agents/*.md`, `config/policies/*.md`, `config/schemas/*.json`, the reviewed repo's
+  (`agents/*.md`, `config/policies/*.md`, `config/policies/semgrep/*.yml`, `config/schemas/*.json`, the reviewed repo's
   `config/projects/<owner>/<name>/`), plus the execution manifest (executor, models, effort, sandbox).
   Changing them makes older contexts stale, and that is intended: say so in the commit body.
 - Gates are human decisions bound to artifact hashes (`recordGate`): `arw gate` or the dashboard's gate

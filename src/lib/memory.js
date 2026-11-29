@@ -12,6 +12,11 @@ const { words, jaccard } = require('./cluster');
 const { similarityOf, codeTokens } = require('./semantic');
 
 const MATCH_THRESHOLD = 0.5;
+const REJECTION_KINDS = ['false_positive', 'wontfix_style', 'out_of_scope', 'duplicate'];
+
+function normalizeKind(kind) {
+  return REJECTION_KINDS.includes(kind) ? kind : 'false_positive';
+}
 
 function memoryFile() {
   return path.join(RUNS, 'memory', 'rejected.json');
@@ -69,7 +74,7 @@ function anchorOf(f, src) {
   return anchor;
 }
 
-function entryFor(f, { scope, reason, source, run, contextId, anchorSource }) {
+function entryFor(f, { scope, reason, kind, source, run, contextId, anchorSource }) {
   return {
     anchor: anchorOf(f, anchorSource),
     id: `RJ-${sha256(`${scope}\0${run}\0${f.id}`).slice(0, 10)}`,
@@ -80,6 +85,7 @@ function entryFor(f, { scope, reason, source, run, contextId, anchorSource }) {
     severity: f.severity,
     authority: f.authority ? `${f.authority.kind}:${f.authority.id}` : null,
     reason: String(reason || '').trim() || 'rejected',
+    kind: normalizeKind(kind),
     source,
     run,
     finding_id: f.id,
@@ -128,18 +134,20 @@ function matchRejected(f, { scope, run, source = null }, entries = loadMemory().
     if (fAnchor === undefined && !same) fAnchor = source ? anchorOf(f, source) : null;
     const sim = same ? { score: 1, how: 'same finding' } : similarity(f, e, fAnchor);
     if (sim.score < MATCH_THRESHOLD) continue;
-    if (!best || sim.score > best.score) best = { entry_id: e.id, reason: e.reason, at: e.at, source: e.source, same, score: Math.round(sim.score * 100) / 100, how: sim.how };
+    if (!best || sim.score > best.score) best = { entry_id: e.id, reason: e.reason, kind: e.kind || 'false_positive', at: e.at, source: e.source, same, score: Math.round(sim.score * 100) / 100, how: sim.how };
   }
   return best;
 }
 
 // Publish policy for a matched finding: the exact finding a person rejected
-// is never published; a look-alike is left out when minor (P3/P4) and kept
-// with a note when it could be serious (P1/P2).
+// is never published; a look-alike from an out_of_scope/duplicate rejection
+// is still published on other PRs; false_positive/wontfix_style look-alikes
+// are omitted when minor (P3/P4) and kept with a note when serious (P1/P2).
 function publishAction(f, match) {
   if (!match) return 'publish';
   if (match.same) return 'omit';
+  if (match.kind === 'out_of_scope' || match.kind === 'duplicate') return 'publish';
   return ['P1', 'P2'].includes(f.severity) ? 'publish_with_note' : 'omit';
 }
 
-module.exports = { memoryFile, loadMemory, memoryScope, addRejection, forget, matchRejected, publishAction, anchorOf, MATCH_THRESHOLD };
+module.exports = { memoryFile, loadMemory, memoryScope, addRejection, forget, matchRejected, publishAction, anchorOf, MATCH_THRESHOLD, REJECTION_KINDS };

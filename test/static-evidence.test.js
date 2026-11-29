@@ -11,7 +11,7 @@ process.env.ARW_RUNS_DIR = tmpDir('arw-static-runs-');
 
 const git = require('../src/lib/git');
 const { parsePatch } = require('../src/lib/patch');
-const { collectStatic, parseLines, isTest } = require('../src/lib/static-evidence');
+const { collectStatic, parseLines, isTest, semgrepConfig, scanAddedSecrets, DEFAULT_SEMGREP_RULES, run } = require('../src/lib/static-evidence');
 
 const ORDER = 'src/main/java/com/acme/OrderService.java';
 const FEES = 'billing/fees.py';
@@ -110,4 +110,63 @@ test('real ruff: hits on changed files, added lines marked, paths relative', { s
   assert.equal(byRule['F401@2'], true);
   assert.equal(byRule['F401@1'], false, 'the old unused import is not on an added line');
   assert.ok(ruff.hits.every((h) => h.path === FEES));
+});
+
+test('semgrepConfig pins ARW baseline rules by default and ignores checkout .semgrep.yml unless opted in', () => {
+  const dir = tmpDir('arw-semgrep-cfg-');
+  const checkoutCfg = path.join(dir, '.semgrep.yml');
+  fs.writeFileSync(checkoutCfg, 'rules: []\n');
+  assert.equal(semgrepConfig(dir, {}), DEFAULT_SEMGREP_RULES);
+  assert.equal(semgrepConfig(dir, { ARW_SEMGREP_ALLOW_REPO_CONFIG: '1' }), checkoutCfg);
+  assert.equal(semgrepConfig(dir, { ARW_SEMGREP_CONFIG: '/custom/rules.yml' }), '/custom/rules.yml');
+});
+
+test('built-in secret scanner catches added secrets without external binaries and skips placeholders', () => {
+  const parsed = parsePatch([
+    'diff --git a/app.py b/app.py',
+    '--- a/app.py',
+    '+++ b/app.py',
+    '@@ -1,1 +1,4 @@',
+    ' x = 1',
+    '+AWS_KEY = "AKIAIOSFODNN7EXAMPLE"',
+    '+API_KEY = "example_placeholder_key_1234567890"',
+    '+TOKEN = "ghp_1234567890abcdef1234567890abcdef1234"',
+  ].join('\n'));
+  const hits = scanAddedSecrets(parsed, ['app.py']);
+  assert.deepEqual(hits.map((h) => [h.rule, h.line]), [
+    ['arw.secret.aws-access-key', 2],
+    ['arw.secret.github-token', 4],
+  ]);
+  assert.ok(!JSON.stringify(hits).includes('ghp_1234567890'), 'raw secret value is never echoed in hit message');
+});
+
+test('missing linter binaries are recorded as explicit capability gaps rather than silently skipped', () => {
+  const r = fixture();
+  const changed = git.changedFiles(r.dir, r.base, r.head);
+  const parsed = parsePatch(git.diffPatch(r.dir, r.base, r.head));
+  const saved = process.env.ARW_PMD_BIN;
+  process.env.ARW_PMD_BIN = 'definitely-missing-pmd-binary-xyz';
+  try {
+    const s = collectStatic({ repo: 'local/x', checkout: r.dir, base: r.base, head: r.head, changed, reviewable: [ORDER], parsed, local: { mode: 'range' } });
+    const pmd = s.linters.find((l) => l.tool === 'pmd');
+    assert.ok(pmd && pmd.skipped === true, 'missing pmd is recorded as skipped');
+    assert.match(pmd.reason, /not found/i);
+    assert.match(s.markdown, /pmd: skipped .* capability gap/);
+    assert.ok(s.linters.some((l) => l.tool === 'secrets'), 'built-in secret scanner runs');
+  } finally {
+    if (saved === undefined) delete process.env.ARW_PMD_BIN;
+    else process.env.ARW_PMD_BIN = saved;
+  }
+});
+
+test('Windows batch wrapper execution refuses shell metacharacters in arguments', { skip: process.platform !== 'win32' }, () => {
+  const dir = tmpDir('arw-win-bat-');
+  const bat = path.join(dir, 'echo-tool.bat');
+  fs.writeFileSync(bat, '@echo off\r\necho %1\r\n');
+  const ok = run(bat, ['./safe.java'], dir, 5000);
+  assert.equal(ok.ok, true);
+  assert.match(ok.out, /safe\.java/);
+  const blocked = run(bat, ['./safe.java&whoami'], dir, 5000);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /refused unsafe argument/);
 });

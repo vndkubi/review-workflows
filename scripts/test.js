@@ -18,5 +18,5 @@ if (listed.status === 0) local = local.concat(listed.stdout.split(/\s+/).filter(
 for (const key of local) delete env[key];
 // Fixture PRs are small: keep the planner path unless a test asks otherwise.
 // The plain review adds a unit to every plan; tests that need it turn it on.
-const res = spawnSync(process.execPath, ['--test', ...(only.length ? only : files)], { stdio: 'inherit', env: { ...env, ARW_SMALL_PR: process.env.ARW_SMALL_PR || 'off', ARW_PLAIN_REVIEW: process.env.ARW_PLAIN_REVIEW || 'off' } });
+const res = spawnSync(process.execPath, ['--test', ...(only.length ? only : files)], { stdio: 'inherit', env: { ...env, ARW_SMALL_PR: process.env.ARW_SMALL_PR || 'off', ARW_PLAIN_REVIEW: process.env.ARW_PLAIN_REVIEW || 'off', ARW_REBUTTAL_SEVERITY: process.env.ARW_REBUTTAL_SEVERITY || 'P2' } });
 process.exit(res.status == null ? 1 : res.status);

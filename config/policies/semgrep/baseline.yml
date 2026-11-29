@@ -1,0 +1,49 @@
+rules:
+  - id: arw.security.sql-string-concat
+    languages: [java, python, javascript, typescript, go]
+    severity: ERROR
+    message: Possible SQL injection via string concatenation or formatting in query execution.
+    pattern-either:
+      - pattern: $STMT.executeQuery($A + $B)
+      - pattern: $STMT.executeUpdate($A + $B)
+      - pattern: $STMT.execute($A + $B)
+      - pattern: $CUR.execute($A + $B)
+      - pattern: $CUR.execute(f"...")
+      - pattern: $CUR.execute("..." % $X)
+      - pattern: $CUR.execute("...".format(...))
+      - pattern: $DB.query($A + $B, ...)
+      - pattern: $DB.Query($A + $B, ...)
+
+  - id: arw.security.command-injection
+    languages: [java, python, javascript, typescript, go]
+    severity: ERROR
+    message: Possible OS command injection via shell execution or concatenated command string.
+    pattern-either:
+      - pattern: Runtime.getRuntime().exec($CMD + $ARG)
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: os.system($CMD)
+      - pattern: child_process.exec($CMD + $ARG, ...)
+      - pattern: exec.Command("sh", "-c", $CMD + $ARG)
+      - pattern: exec.Command("bash", "-c", $CMD + $ARG)
+
+  - id: arw.security.unsafe-deserialization
+    languages: [java, python]
+    severity: ERROR
+    message: Unsafe deserialization of potentially untrusted input.
+    pattern-either:
+      - pattern: new ObjectInputStream($S).readObject()
+      - pattern: pickle.loads($X)
+      - pattern: pickle.load($X)
+      - pattern: yaml.load($X)
+
+  - id: arw.security.tls-verify-disabled
+    languages: [python, javascript, typescript, go]
+    severity: WARNING
+    message: TLS certificate verification appears to be disabled.
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: httpx.$M(..., verify=False, ...)
+      - pattern: "rejectUnauthorized: false"
+      - pattern: "InsecureSkipVerify: true"

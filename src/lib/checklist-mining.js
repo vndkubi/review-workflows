@@ -52,7 +52,7 @@ function decidedFindings() {
         const rej = rejected.get(`${id}\0${f.id}`);
         const outcome = verdict === 'kept' || verdict === 'edited' ? 'kept' : verdict === 'dropped' || rej ? 'rejected' : null;
         if (!outcome) continue;
-        out.push({ run: id, repo: run.identity.repo, finding: f, outcome, reason: rej ? rej.reason : null });
+        out.push({ run: id, repo: run.identity.repo, finding: f, outcome, reason: rej ? rej.reason : null, rejection_kind: rej ? (rej.kind || 'false_positive') : null });
       }
     }
   }
@@ -104,10 +104,15 @@ function mineChecklist({ minRuns = 2 } = {}) {
     });
   }
 
+  // Only false_positive and wontfix_style rejections (or legacy/GitHub drops
+  // without a kind) suppress rules; out_of_scope and duplicate rejections do
+  // not mean the underlying check was wrong.
+  const isRuleRejection = (d) => d.outcome === 'rejected' && (!d.rejection_kind || d.rejection_kind === 'false_positive' || d.rejection_kind === 'wontfix_style');
+
   // avoid: look-alike rejections across runs. Findings that cite a
   // checklist item are judged under "revise" for that item instead.
   const citesKnown = (d) => d.finding.authority && d.finding.authority.kind === 'curated_viewpoint' && known.has(d.finding.authority.id);
-  for (const g of group(decided.filter((d) => d.outcome === 'rejected' && !citesKnown(d)))) {
+  for (const g of group(decided.filter((d) => isRuleRejection(d) && !citesKnown(d)))) {
     const runs = new Set(g.members.map((m) => m.run));
     if (runs.size < minRuns) continue;
     const reasons = [...new Set(g.members.map((m) => m.reason).filter(Boolean))];
@@ -125,6 +130,7 @@ function mineChecklist({ minRuns = 2 } = {}) {
   for (const d of decided) {
     const a = d.finding.authority;
     if (!a || a.kind !== 'curated_viewpoint' || !known.has(a.id)) continue;
+    if (d.outcome === 'rejected' && !isRuleRejection(d)) continue;
     const c = byCk.get(a.id) || { kept: 0, rejected: 0, examples: [] };
     c[d.outcome] += 1;
     if (d.outcome === 'rejected' && c.examples.length < 5) c.examples.push({ run: d.run, finding: d.finding.id, title: d.finding.title, severity: d.finding.severity });

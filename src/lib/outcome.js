@@ -3,8 +3,68 @@
 // recommendation. A recommendation is never an approval; the human gate is
 // separate and recorded only by `arw gate`.
 
+const { parsePatch } = require('./patch');
+const { collapse } = require('./validate');
+
 const BLOCKING = new Set(['P1', 'P2']);
 const SUGGESTION = new Set(['test_gap', 'process']);
+const EVIDENCE_RANK = { L3: 1, L2: 2, L1: 3 };
+
+function addedLinesByPath(patch) {
+  if (!patch) return null;
+  const map = new Map();
+  for (const f of parsePatch(patch)) {
+    const set = new Set();
+    for (const h of f.hunks || []) {
+      for (const l of h.lines || []) {
+        if (l.type === '+') set.add(l.new_line);
+      }
+    }
+    map.set(f.path, set);
+  }
+  return map;
+}
+
+// Deterministic pre-existing check: a finding whose reviewed-side code evidence
+// touches no added line in the PR diff AND whose quoted code already existed
+// verbatim at base_sha is classified as pre_existing (non-blocking).
+function isPreExisting(f, { addedMap, sources }) {
+  if (!addedMap || !sources) return false;
+  const code = (f.evidence || []).filter((e) => e && e.kind === 'code' && e.revision !== 'base' && !e.repo);
+  if (!code.length) return false;
+  for (const ev of code) {
+    const added = addedMap.get(ev.path);
+    if (added) {
+      for (let line = ev.start_line - 1; line <= ev.end_line + 1; line += 1) {
+        if (added.has(line)) return false;
+      }
+    }
+    const baseText = sources.show('base', ev.path);
+    const q = collapse(ev.quote || '');
+    if (!baseText || !q || !collapse(baseText).includes(q)) return false;
+  }
+  return true;
+}
+
+function staticCorroborates(f, staticLinters) {
+  if (!Array.isArray(staticLinters) || !staticLinters.length) return false;
+  const code = (f.evidence || []).filter((e) => e && e.kind === 'code' && e.revision !== 'base' && !e.repo);
+  if (!code.length) return false;
+  for (const r of staticLinters) {
+    for (const h of (r && r.hits) || []) {
+      if (!h.path || !h.line) continue;
+      if (code.some((ev) => ev.path === h.path && h.line >= ev.start_line - 3 && h.line <= ev.end_line + 3)) return true;
+    }
+  }
+  return false;
+}
+
+function bucketOf(f, { preExisting = false } = {}) {
+  if (preExisting) return 'pre_existing';
+  if (SUGGESTION.has(f.category)) return 'suggestion';
+  if (f.fix && f.fix.kind === 'not_code' && (!BLOCKING.has(f.severity) || f.confidence === 'HYPOTHESIS')) return 'question';
+  return 'defect';
+}
 
 // packets: [{ unit_id, role, packet }] (valid packets only)
 // jobs:    [{ unit_id, role, required, status }]
@@ -12,22 +72,31 @@ const SUGGESTION = new Set(['test_gap', 'process']);
 // repro: Map finding_id -> validated repro record (repro.loadReproRecords).
 // reviewable: the frozen reviewable files; each needs a "reviewed" row somewhere.
 // units: the review units; their assigned viewpoints form the matrix.
-function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new Map(), reviewable = null, units = [] }) {
+function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new Map(), reviewable = null, units = [], patch = null, sources = null, staticLinters = null }) {
   const findings = [];
   const clusterOf = new Map();
   for (const c of clusters) for (const id of c.members) clusterOf.set(id, c);
+  const addedMap = addedLinesByPath(patch);
 
   for (const { unit_id, role, packet } of packets) {
     for (const f of packet.findings) {
       const cluster = clusterOf.get(f.id);
       const own = rebuttals.get(f.id);
+      const preExisting = isPreExisting(f, { addedMap, sources });
+      const bucket = bucketOf(f, { preExisting });
       let state;
       let rebuttalFrom = null;
-      if (!BLOCKING.has(f.severity)) {
-        state = 'not_challenged';
-      } else if (own) {
+      if (own) {
         state = { FINDING_STANDS: 'stands', FINDING_WITHDRAWN: 'withdrawn', UNRESOLVED: 'unresolved' }[own.verdict];
         rebuttalFrom = f.id;
+      } else if (!BLOCKING.has(f.severity)) {
+        const donor = cluster && cluster.members.find((id) => id !== f.id && rebuttals.get(id) && rebuttals.get(id).verdict === 'FINDING_STANDS');
+        if (donor) {
+          state = 'stands';
+          rebuttalFrom = donor;
+        } else {
+          state = 'not_challenged';
+        }
       } else {
         // A STANDS verdict covers the other blocking members of the cluster;
         // a withdrawal never propagates.
@@ -39,12 +108,14 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new
           state = 'unverified';
         }
       }
+      const votes = cluster ? cluster.votes : 1;
+      const toolLead = staticCorroborates(f, staticLinters);
       // Execution beats a model's withdrawal: a test that failed twice on the
       // reviewed head keeps the finding open.
-      let repro_ = reproFields(f.id, cluster, repro, state);
+      let repro_ = reproFields(f.id, cluster, repro, state, { votes, toolLead });
       let overruled = false;
       if (state === 'withdrawn') {
-        const proven = reproFields(f.id, cluster, repro, 'stands');
+        const proven = reproFields(f.id, cluster, repro, 'stands', { votes: 1, toolLead: false });
         if (proven.evidence_level !== 'L1') {
           state = 'stands';
           repro_ = proven;
@@ -58,13 +129,16 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new
         severity: f.severity,
         // Test and process remarks: shown as suggestions, never in the verdict.
         suggestion: SUGGESTION.has(f.category),
+        pre_existing: preExisting,
+        bucket,
+        tool_corroborated: toolLead,
         confidence: f.confidence,
         title: f.title,
         state,
         rebuttal_from: rebuttalFrom,
         cluster_id: cluster ? cluster.id : null,
         canonical: cluster ? cluster.canonical_id === f.id : true,
-        votes: cluster ? cluster.votes : 1,
+        votes,
         withdrawal_overruled: overruled,
         ...repro_,
       });
@@ -115,7 +189,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new
     return { id: item.id, kind: item.kind, risk: item.risk, result, verdicts: vs };
   });
 
-  const blockingOpen = findings.filter((f) => BLOCKING.has(f.severity) && f.state !== 'withdrawn');
+  const blockingOpen = findings.filter((f) => BLOCKING.has(f.severity) && f.state !== 'withdrawn' && !f.pre_existing && f.bucket !== 'question' && !f.suggestion);
   let recommendation = 'no_blocking_findings';
   if (blockingOpen.length) recommendation = 'changes_requested';
   else if (gaps.length) recommendation = 'needs_investigation';
@@ -150,13 +224,21 @@ function impactMatrix(units, packets) {
   return cells;
 }
 
-// Static, quote-validated evidence is L1 (SUSPECTED); agreement between models
-// is not proof. CONFIRMED needs a harness-executed test that failed twice on
-// the reviewed head (L3). A record is shared by its duplicate cluster.
-function reproFields(id, cluster, repro, state) {
+// Static, quote-validated evidence stays L1 (SUSPECTED); agreement between
+// models or static leads is recorded as `corroborated: true` (for ranking)
+// without claiming execution proof. Single-sided RED_PROVEN is L2
+// (REPRODUCED); CONFIRMED (L3) requires a harness-executed test with a control
+// (fix makes it pass, or base passes it). A record is shared by its cluster.
+function reproFields(id, cluster, repro, state, { votes = 1, toolLead = false } = {}) {
   const from = repro.has(id) ? id : cluster ? cluster.members.find((m) => repro.has(m)) : null;
   const rec = from ? repro.get(from) : null;
-  const out = { evidence_level: 'L1', label: state === 'withdrawn' ? 'NOT_A_BUG' : 'SUSPECTED', repro: null };
+  const corroborated = state === 'stands' && (votes >= 2 || toolLead);
+  const out = {
+    evidence_level: 'L1',
+    label: state === 'withdrawn' ? 'NOT_A_BUG' : 'SUSPECTED',
+    corroborated,
+    repro: null,
+  };
   if (!rec) return out;
   // Recomputed from the runs when the record is loaded; a record without the
   // field (built by hand, or before controls existed) has none.
@@ -196,4 +278,4 @@ function effectiveAliases(synthesis, metas) {
   });
 }
 
-module.exports = { computeOutcome, reproFields, effectiveAliases, BLOCKING };
+module.exports = { computeOutcome, reproFields, effectiveAliases, isPreExisting, bucketOf, BLOCKING, SUGGESTION, EVIDENCE_RANK };

@@ -126,7 +126,8 @@ async function intake(dir, run, { key, fromFile, fromPr, extras = [], imageFiles
   for (const file of extras) {
     writeFileAtomic(path.join(dir, 'evidence', path.basename(file).replace(/[^A-Za-z0-9._-]/g, '_')), clean(fs.readFileSync(file, 'utf8')));
   }
-  setStage(dir, run, 'intake', 'EXECUTED_PASS', { source, ...(intent ? { intent } : {}), confluence_pages: pages.map((p) => ({ id: p.id, title: p.title })), linked: linked.map((l) => ({ key: l.key, relation: l.relation })), images: savedImages.map((i) => ({ name: i.name, bytes: i.bytes, source: i.source })), extras: extras.map((f) => path.basename(f)), redactions: redactions.reduce((n, r) => n + r.count, 0) });
+  const intentDigest = fromPr ? require('./pr-intent').stableIntentDigest(fromPr) : null;
+  setStage(dir, run, 'intake', 'EXECUTED_PASS', { source, ...(intent ? { intent } : {}), ...(intentDigest ? { intent_digest: intentDigest } : {}), confluence_pages: pages.map((p) => ({ id: p.id, title: p.title })), linked: linked.map((l) => ({ key: l.key, relation: l.relation })), images: savedImages.map((i) => ({ name: i.name, bytes: i.bytes, source: i.source })), extras: extras.map((f) => path.basename(f)), redactions: redactions.reduce((n, r) => n + r.count, 0) });
 }
 
 function validateAnalysis(candidate, { key, items, repoDir }) {

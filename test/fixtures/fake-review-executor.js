@@ -77,11 +77,29 @@ function rawReview(prompt, cwd) {
   return { findings };
 }
 
+function rebuttal(prompt) {
+  const digest = prompt.match(/CONTEXT DIGEST: ([a-f0-9]{64})/)[1];
+  const fMatch = prompt.match(/FINDING:\s*(\{[\s\S]*?\})\n/);
+  const f = fMatch ? JSON.parse(fMatch[1]) : {};
+  return {
+    schema_version: '1.0',
+    context_digest: digest,
+    finding_id: f.id || 'F1',
+    finding_sha256: (prompt.match(/FINDING SHA256: ([a-f0-9]{64})/) || [])[1] || '0'.repeat(64),
+    role: 'red-team',
+    verdict: 'FINDING_STANDS',
+    defense_attempted: 'checked surrounding lines for a guard',
+    reason: 'no guard prevents the defect',
+    evidence: Array.isArray(f.evidence) && f.evidence.length ? [f.evidence[0]] : [],
+  };
+}
+
 module.exports = async function fakeExecutor(opts) {
   fs.mkdirSync(opts.attemptDir, { recursive: true });
   const p = opts.prompt;
   if (p.includes('RAW-PROMPT OUTPUT')) return result(JSON.stringify(rawReview(p, opts.cwd)), p);
   if (p.startsWith('You are a read-only planner')) return result(JSON.stringify(plan(p)), p);
+  if (p.includes('JOB: red-team rebuttal')) return result(JSON.stringify(rebuttal(p)), p);
   if (p.includes('JOB: ')) return result(JSON.stringify(packet(p, opts.cwd)), p);
   return { ok: false, output: null, exit_code: 1, elapsed_ms: 1, usage: null, turns: 0, commands: 0, error_class: 'config', error_message: `fake executor: unexpected prompt ${p.slice(0, 60)}`, model: 'fake', prompt_bytes: p.length };
 };

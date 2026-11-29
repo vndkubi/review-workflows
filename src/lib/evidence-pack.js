@@ -5,7 +5,7 @@
 const { grepFiles, showFile } = require('./git');
 const { analyzeImpact, renderImpact } = require('./impact');
 
-const LIMITS = { refsPerSymbol: 50, symbols: 40, signals: 30 };
+const LIMITS = { refsPerSymbol: 50, symbols: 40, signalsPerFile: 10, signals: 200 };
 
 const SKIP_PATTERNS = [
   /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Pipfile\.lock|uv\.lock|gradle\.lockfile)$/,
@@ -96,6 +96,7 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [] }) {
     symbols.get(name).declared_in.add(file);
   };
   const signals = [];
+  let signalsTruncated = false;
 
   for (const f of reviewable) {
     const language = languageOf(f.path);
@@ -112,12 +113,18 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [] }) {
         if (first) enclosingDeclaration(lang, headLines, first.new_line).forEach((s) => addSymbol(s, language, f.path));
       }
     }
+    let fileSignals = 0;
     for (const hunk of pf ? pf.hunks : []) {
       for (const l of hunk.lines) {
-        if (l.type !== '+' || signals.length >= LIMITS.signals) continue;
+        if (l.type !== '+') continue;
         for (const [kind, re] of BOUNDARY_SIGNALS) {
           if (re.test(l.text)) {
-            signals.push({ kind, path: f.path, line: l.new_line, text: l.text.trim().slice(0, 160) });
+            if (fileSignals >= LIMITS.signalsPerFile || signals.length >= LIMITS.signals) {
+              signalsTruncated = true;
+            } else {
+              signals.push({ kind, path: f.path, line: l.new_line, text: l.text.trim().slice(0, 160) });
+              fileSignals += 1;
+            }
             break;
           }
         }
@@ -147,12 +154,13 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [] }) {
     symbols: symbolRows,
     symbols_truncated: symbols.size > LIMITS.symbols,
     signals,
+    signals_truncated: signalsTruncated,
     impact,
-    text: renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbolsTruncated: symbols.size > LIMITS.symbols, signals, cwd }) + (impact && !impact.error ? renderImpact(impact) : ''),
+    text: renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbolsTruncated: symbols.size > LIMITS.symbols, signals, signalsTruncated, cwd }) + (impact && !impact.error ? renderImpact(impact) : ''),
   };
 }
 
-function renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbolsTruncated, signals, cwd }) {
+function renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbolsTruncated, signals, signalsTruncated = false, cwd }) {
   const out = [];
   out.push('# Evidence pack (deterministic, built at freeze time; no model involved)');
   out.push(`base: ${base}`, `head: ${head}`, '');
@@ -175,9 +183,10 @@ function renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbo
     out.push(`  referenced_in (${s.referenced_in.length}${s.truncated ? '+, TRUNCATED' : ''}): ${s.referenced_in.join(', ') || '(none)'}`);
   }
   if (symbolsTruncated) out.push(`(symbol list truncated at ${LIMITS.symbols})`);
-  out.push('', `## Boundary signals on added lines (cap ${LIMITS.signals})`);
+  out.push('', `## Boundary signals on added lines (cap ${LIMITS.signalsPerFile}/file, ${LIMITS.signals} total)`);
   if (!signals.length) out.push('(none)');
   signals.forEach((s) => out.push(`[${s.kind}] ${s.path}:${s.line}  ${s.text}`));
+  if (signalsTruncated) out.push(`(boundary signal list truncated at ${LIMITS.signalsPerFile}/file or ${LIMITS.signals} total)`);
   out.push('', '## Notes');
   out.push('- Symbol lookup is lexical (whole-word git grep); dynamic dispatch, reflection and DI wiring are not resolved.');
   out.push('- Other services and repositories were not searched: cross-service impact is UNKNOWN unless shown above.');

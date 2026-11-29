@@ -108,4 +108,24 @@ function meanSd(values) {
   return { mean: round4(mean), sd: round4(sd) };
 }
 
-module.exports = { mcnemar, bootstrapDiff, stability, meanSd, mulberry32, jaccard, anchorJaccard };
+// Wilson score interval (95% by default, z = 1.96): calibrated on small N
+// and near 0 or 1, unlike Wald normal intervals.
+function wilsonCI(k, n, z = 1.96) {
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const p = Math.max(0, Math.min(1, k / n));
+  const z2 = z * z;
+  const denom = 1 + z2 / n;
+  const center = (p + z2 / (2 * n)) / denom;
+  const half = (z * Math.sqrt((p * (1 - p) + z2 / (4 * n)) / n)) / denom;
+  return { est: round4(p), lo: round4(Math.max(0, center - half)), hi: round4(Math.min(1, center + half)), n };
+}
+
+function fBeta(precision, recall, beta = 1) {
+  if (precision == null || recall == null) return null;
+  const b2 = beta * beta;
+  const denom = b2 * precision + recall;
+  if (!denom) return 0;
+  return round4(((1 + b2) * precision * recall) / denom);
+}
+
+module.exports = { mcnemar, bootstrapDiff, stability, meanSd, wilsonCI, fBeta, mulberry32, jaccard, anchorJaccard };

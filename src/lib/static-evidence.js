@@ -6,22 +6,73 @@
 //
 // Linters run on the PR checkout with secrets removed from the environment,
 // without a shell (file names come from the PR), and only tools that read
-// source without executing it are built in: ruff, semgrep (with a local
-// config), PMD. Anything else is opt-in per repository ("static_commands").
+// source without executing it are built in: ruff, semgrep (using ARW's own
+// pinned baseline rules by default), PMD, plus a built-in secret scanner.
+// Anything else is opt-in per repository ("static_commands").
+const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { nowIso, envInt } = require('./util');
+const { ROOT, nowIso, envInt } = require('./util');
 const git = require('./git');
 const { scrubbedEnv } = require('./repro');
 
 const MAX_HITS = 80;
 const MAX_ANNOTATIONS = 30;
+const UNSAFE_CMD_CHARS = /[&|<>^%!\r\n"]/;
+const DEFAULT_SEMGREP_RULES = path.join(ROOT, 'config', 'policies', 'semgrep', 'baseline.yml');
+
+function resolveWinBin(cmd) {
+  if (process.platform !== 'win32') return null;
+  if (/\.(bat|cmd)$/i.test(cmd) && fs.existsSync(cmd)) return cmd;
+  if (path.isAbsolute(cmd) || /[\\/]/.test(cmd)) return null;
+  try {
+    const out = execFileSync('where.exe', [cmd], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+    const first = String(out).split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+    return first && /\.(bat|cmd)$/i.test(first) ? first : null;
+  } catch {
+    return null;
+  }
+}
+
+function npmShimJsEntry(cmdFile) {
+  try {
+    const text = fs.readFileSync(cmdFile, 'utf8');
+    const m = text.match(/"%(?:dp0|_prog)%"[\\/]([^"\r\n]+\.(?:m?c?js))"/i) || text.match(/%dp0%\\([^\s"\r\n]+\.(?:m?c?js))/i);
+    if (!m) return null;
+    const candidate = path.resolve(path.dirname(cmdFile), m[1]);
+    return fs.existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
 
 function run(cmd, args, cwd, timeoutMs) {
+  const execOpts = { cwd, env: scrubbedEnv(), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true };
+  const execBatch = (batchPath) => {
+    const jsEntry = npmShimJsEntry(batchPath);
+    if (jsEntry) return run(process.execPath, [jsEntry, ...args], cwd, timeoutMs);
+    if (args.some((a) => UNSAFE_CMD_CHARS.test(String(a)))) {
+      return { ok: false, error: 'refused unsafe argument for Windows batch wrapper' };
+    }
+    try {
+      return { ok: true, out: execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', batchPath, ...args], execOpts) };
+    } catch (err) {
+      if (err.code === 'ENOENT') return { ok: false, missing: true };
+      if (err.stdout) return { ok: true, out: String(err.stdout) };
+      return { ok: false, error: (err.stderr ? String(err.stderr) : err.message).trim().split('\n')[0].slice(0, 200) };
+    }
+  };
+  if (process.platform === 'win32' && /\.(bat|cmd)$/i.test(cmd)) {
+    return fs.existsSync(cmd) ? execBatch(cmd) : { ok: false, missing: true };
+  }
   try {
-    return { ok: true, out: execFileSync(cmd, args, { cwd, env: scrubbedEnv(), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }) };
+    return { ok: true, out: execFileSync(cmd, args, execOpts) };
   } catch (err) {
-    if (err.code === 'ENOENT') return { ok: false, missing: true };
+    if (err.code === 'ENOENT') {
+      const winBatch = resolveWinBin(cmd);
+      if (winBatch) return execBatch(winBatch);
+      return { ok: false, missing: true };
+    }
     // Linters exit non-zero when they find something; their stdout is the result.
     if (err.stdout) return { ok: true, out: String(err.stdout) };
     return { ok: false, error: (err.stderr ? String(err.stderr) : err.message).trim().split('\n')[0].slice(0, 200) };
@@ -45,6 +96,46 @@ function rel(checkout, file) {
   return p.split(path.sep).join('/').replace(/^\.\//, '');
 }
 
+function semgrepConfig(checkout, env = process.env) {
+  if (env.ARW_SEMGREP_CONFIG) return env.ARW_SEMGREP_CONFIG;
+  if (env.ARW_SEMGREP_ALLOW_REPO_CONFIG === '1') {
+    const repoCfg = ['.semgrep.yml', '.semgrep.yaml', '.semgrep'].map((c) => path.join(checkout, c)).find((c) => fs.existsSync(c));
+    if (repoCfg) return repoCfg;
+  }
+  return fs.existsSync(DEFAULT_SEMGREP_RULES) ? DEFAULT_SEMGREP_RULES : null;
+}
+
+const SECRET_RULES = [
+  ['private-key', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/, 'Private key header added in diff'],
+  ['aws-access-key', /\bAKIA[0-9A-Z]{16}\b/, 'Potential AWS access key ID added in diff'],
+  ['github-token', /\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b/, 'Potential GitHub token added in diff'],
+  ['slack-token', /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/, 'Potential Slack token added in diff'],
+  ['stripe-live-key', /\bsk_live_[0-9A-Za-z]{20,}\b/, 'Potential Stripe live secret key added in diff'],
+  ['hardcoded-secret', /\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|private[_-]?key|auth[_-]?token)\s*[:=]\s*['"]([A-Za-z0-9/+=_-]{20,})['"]/i, 'Potential hardcoded credential literal added in diff'],
+];
+const PLACEHOLDER_SECRET = /example|dummy|sample|placeholder|changeme|your[_-]|xxxx|0000|123456|fake|mock/i;
+
+function scanAddedSecrets(parsed, files) {
+  const allowed = files ? new Set(files) : null;
+  const hits = [];
+  for (const f of parsed || []) {
+    if (allowed && !allowed.has(f.path)) continue;
+    for (const hunk of f.hunks || []) {
+      for (const l of hunk.lines || []) {
+        if (l.type !== '+') continue;
+        for (const [rule, re, message] of SECRET_RULES) {
+          const m = re.exec(l.text);
+          if (!m) continue;
+          if (rule === 'hardcoded-secret' && PLACEHOLDER_SECRET.test(m[1] || '')) continue;
+          hits.push({ path: f.path, line: l.new_line, rule: `arw.secret.${rule}`, message, on_added_line: true });
+          break;
+        }
+      }
+    }
+  }
+  return hits;
+}
+
 const LINTERS = [
   {
     name: 'ruff',
@@ -56,7 +147,7 @@ const LINTERS = [
   {
     name: 'semgrep',
     applies: () => true,
-    config: (checkout) => process.env.ARW_SEMGREP_CONFIG || ['.semgrep.yml', '.semgrep.yaml', '.semgrep'].map((c) => path.join(checkout, c)).find((c) => require('node:fs').existsSync(c)),
+    config: (checkout) => semgrepConfig(checkout),
     enabled() {
       return available(binOf('semgrep'));
     },
@@ -103,11 +194,22 @@ function runLinters({ checkout, files, repoCfg, parsed, log }) {
     if (!c || !c.name || !Array.isArray(c.command) || !c.command.length) continue;
     tools.push({ name: c.name, applies: (f) => !c.extensions || c.extensions.some((e) => f.endsWith(e)), enabled: () => true, args: (files) => c.command.slice(1).flatMap((a) => (a === '{files}' ? files.map(arg) : [a])), cmd: c.command[0], parse: parseLines });
   }
+  const secretHits = scanAddedSecrets(parsed, files);
+  if (files.length) {
+    if (secretHits.length) log(`static: secrets ${secretHits.length} hit(s) on added lines`);
+    results.push({ tool: 'secrets', hits: secretHits.slice(0, MAX_HITS), total: secretHits.length });
+  }
   for (const tool of tools) {
     const mine = files.filter((f) => tool.applies(f));
     if (!mine.length) continue;
-    if (tool.config && !tool.config(checkout)) continue;
-    if (!tool.enabled()) continue;
+    if (tool.config && !tool.config(checkout)) {
+      results.push({ tool: tool.name, skipped: true, reason: 'no rules configured', hits: [], total: 0 });
+      continue;
+    }
+    if (!tool.enabled()) {
+      results.push({ tool: tool.name, skipped: true, reason: 'binary not found on PATH', hits: [], total: 0 });
+      continue;
+    }
     const res = run(tool.cmd || binOf(tool.name), tool.args(mine, checkout), checkout, timeout);
     if (!res.ok) {
       results.push({ tool: tool.name, error: res.error || 'not runnable', hits: [] });
@@ -208,6 +310,10 @@ function renderMarkdown(s) {
   if (s.linters.length) {
     lines.push('', '### Linters on changed files');
     for (const r of s.linters) {
+      if (r.skipped) {
+        lines.push(`- ${r.tool}: skipped (${r.reason}) — capability gap`);
+        continue;
+      }
       if (r.error) {
         lines.push(`- ${r.tool}: not run (${r.error})`);
         continue;
@@ -241,4 +347,4 @@ function collectStatic({ repo, checkout, base, head, changed: changedFiles, revi
   return s;
 }
 
-module.exports = { collectStatic, testImpact, parseLines, renderMarkdown, isTest };
+module.exports = { collectStatic, testImpact, parseLines, renderMarkdown, isTest, semgrepConfig, scanAddedSecrets, DEFAULT_SEMGREP_RULES, run };

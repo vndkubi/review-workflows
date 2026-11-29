@@ -11,7 +11,7 @@
 // reproductions always run again.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readJson, readJsonIfExists, writeJsonAtomic, sha256, sha256Value, nowIso } = require('./util');
+const { readJson, readJsonIfExists, writeJsonAtomic, sha256, sha256Value, canonicalJson, nowIso } = require('./util');
 const { revisionDir, planDigest } = require('./freeze');
 const { makeSources, validatePacket, validateRebuttal } = require('./validate');
 const git = require('./git');
@@ -23,9 +23,44 @@ function stableInputs(context) {
   return Object.fromEntries(context.inputs.filter((i) => !VOLATILE.has(i.id)).map((i) => [i.id, i.sha256]));
 }
 
+function impactSig(c) {
+  return [
+    c.repo || '',
+    (c.from && c.from.path) || '',
+    (c.from && c.from.symbol) || '',
+    (c.to && c.to.path) || '',
+    (c.to && c.to.symbol) || '',
+    c.confidence || '',
+    c.via || '',
+    c.mismatch || '',
+  ].join('\0');
+}
+
 function unitKey(unit) {
-  const { status, desc, ...rest } = unit;
-  return JSON.stringify(rest);
+  const { status, desc, risk, effort_boost, impacts, ...rest } = unit;
+  const normImpacts = (impacts || []).map(impactSig).sort();
+  return canonicalJson({ ...rest, ...(normImpacts.length ? { impacts: normImpacts } : {}) });
+}
+
+// Remap C<n> impact verdict ids when an unrelated file added/removed callers
+// and shifted global C<n> numbering, while keeping the review.schema.json contract.
+function remapImpactVerdicts(packet, oldUnit, newUnit) {
+  const oldImpacts = (oldUnit && oldUnit.impacts) || [];
+  const newImpacts = (newUnit && newUnit.impacts) || [];
+  if (!oldImpacts.length || !Array.isArray(packet.impact_verdicts) || !packet.impact_verdicts.length) return packet;
+  const newBySig = new Map();
+  for (const c of newImpacts) {
+    const sig = impactSig(c);
+    if (!newBySig.has(sig)) newBySig.set(sig, []);
+    newBySig.get(sig).push(c.id);
+  }
+  const idMap = new Map();
+  for (const c of oldImpacts) {
+    const list = newBySig.get(impactSig(c));
+    if (list && list.length) idMap.set(c.id, list.shift());
+  }
+  packet.impact_verdicts = packet.impact_verdicts.map((v) => (idMap.has(v.caller) ? { ...v, caller: idMap.get(v.caller) } : v));
+  return packet;
 }
 
 function changedBetween(cwd, a, b) {
@@ -96,6 +131,7 @@ function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
       const packet = readJson(path.join(oldDir, rel));
       if (!citedFilesUnchanged(packet, changed)) continue;
       packet.context_digest = to.context_digest;
+      remapImpactVerdicts(packet, old, unit);
       let refs = [];
       if (unit.kind === 'seam') {
         refs = unit.depends_on.flatMap((dep) => units.find((u) => u.id === dep).roles.map((r) => {
@@ -128,4 +164,4 @@ function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
   return done(null);
 }
 
-module.exports = { carryOver, changedBetween, VOLATILE };
+module.exports = { carryOver, changedBetween, unitKey, impactSig, remapImpactVerdicts, VOLATILE };

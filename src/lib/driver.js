@@ -10,8 +10,8 @@ const crypto = require('node:crypto');
 const { sha256, sha256Value, writeJsonAtomic, readJson, readJsonIfExists, parseModelJson, envInt, nowIso, runPool, ensureDir } = require('./util');
 const { loadContext, verifyContext, revisionDir, reviewDir, readInput } = require('./freeze');
 const { makeSources, canonicalizeCandidate, salvageCandidate, salvagePacket, validatePacket, validateRebuttal, validateSynthesis, validatePlain } = require('./validate');
-const { findingClusters } = require('./cluster');
-const { computeOutcome, BLOCKING } = require('./outcome');
+const { findingClusters, SEVERITY_RANK } = require('./cluster');
+const { computeOutcome, BLOCKING, SUGGESTION } = require('./outcome');
 const { effortFor } = require('./effort');
 const prompts = require('./prompts');
 const { loadReproRecords } = require('./repro');
@@ -469,7 +469,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       label: `${unit.id}-${role}`,
       outRel: packetRel(unit.id, role),
       model: modelFor(unit, models),
-      effort: effortFor('packet', unit, models.effort),
+      effort: effortFor(unit.plain ? 'plain_convert' : 'packet', unit, models.effort),
       outputSchema: outputSchema('review', 'packet'),
       fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, unit_id: unit.id, role, dependency_refs: depRefs }),
       buildPrompt: (repair) => prompts.packetPrompt(runDir, context, { unit, role, dependencyRefs: depRefs, packetPaths: depPaths, repair }),
@@ -484,7 +484,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       // Riskiest first inside each kind: a budget stop leaves the least risky undone.
       .sort((a, b) => order[a.unit.kind] - order[b.unit.kind] || (b.unit.risk || 0) - (a.unit.risk || 0));
     log(`W1 ${w1.length} job(s) (${passed.size} already valid)`);
-    await runPool(w1, workers, async ({ unit, role }) => {
+    const runW1Job = async ({ unit, role }) => {
       // The plain review writes its prose first; the packet then converts it.
       if (unit.plain) {
         const plainRel = `plain/${unit.id}.json`;
@@ -509,7 +509,16 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       }
       const spec = packetJob(unit, role);
       setJob(spec.key, await runModelJob(env, spec));
-    });
+    };
+    // Warm the shared prefix cache with one lead worker before fanning out the
+    // rest of W1 so concurrent cold starts do not all miss the provider cache.
+    if (w1.length > 1 && workers > 1 && process.env.ARW_CACHE_WARM !== 'off') {
+      log(`W1 warming prefix cache with ${w1[0].unit.id}/${w1[0].role}`);
+      await runW1Job(w1[0]);
+      await runPool(w1.slice(1), workers, runW1Job);
+    } else {
+      await runPool(w1, workers, runW1Job);
+    }
 
     // W2: seams once every dependency packet is valid.
     state = collectState(runDir, context, review, grading);
@@ -535,19 +544,30 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     log(`W2 ${seamJobs.length} seam job(s)`);
     await runPool(seamJobs, workers, async (spec) => setJob(spec.key, await runModelJob(env, spec)));
 
-    // W3: one blind rebuttal per cluster with blocking members; a withdrawal
-    // or an unresolved verdict hands the cluster to its next blocking member.
+    // W3: one blind rebuttal per cluster with challengeable members (P1..P3 by
+    // default, configurable via ARW_REBUTTAL_SEVERITY); a withdrawal or an
+    // unresolved verdict hands the cluster to its next challengeable member.
     state = collectState(runDir, context, review, grading);
+    const patchText = readOrNull(path.join(dir, 'review.patch'));
+    const staticLinters = (readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).linters || null;
     if (!skipRebuttals) {
+      const sevLimit = process.env.ARW_REBUTTAL_SEVERITY === 'P2' ? 'P2' : 'P3';
+      const preCheck = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters });
+      const metaById = new Map(preCheck.findings.map((m) => [m.id, m]));
+      const challengeable = (id) => {
+        const f = state.findingById.get(id);
+        const m = metaById.get(id);
+        return Boolean(f && SEVERITY_RANK[f.severity] <= SEVERITY_RANK[sevLimit] && !SUGGESTION.has(f.category) && !(m && m.pre_existing));
+      };
       const targets = state.clusters.filter(
         (c) =>
-          c.members.some((id) => BLOCKING.has(state.findingById.get(id).severity)) &&
+          c.members.some(challengeable) &&
           !c.members.some((id) => state.rebuttals.get(id) && state.rebuttals.get(id).verdict === 'FINDING_STANDS'),
       );
-      log(`W3 ${targets.length} cluster(s) need a rebuttal`);
+      log(`W3 ${targets.length} cluster(s) need a rebuttal (severity <= ${sevLimit})`);
       await runPool(targets, workers, async (cluster) => {
-        const blocking = cluster.members.filter((id) => BLOCKING.has(state.findingById.get(id).severity));
-        for (const id of blocking.slice(0, maxRebuttalRounds)) {
+        const members = cluster.members.filter(challengeable);
+        for (const id of members.slice(0, maxRebuttalRounds)) {
           const existing = state.rebuttals.get(id);
           if (existing && existing.verdict === 'FINDING_STANDS') return;
           if (existing) continue;
@@ -573,7 +593,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     state = collectState(runDir, context, review, grading);
     // With the repro records already on disk: a reproduction can overrule a
     // withdrawal and so change the recommendation the synthesis copies.
-    let outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, repro: loadReproRecords(runDir, context).records, reviewable: context.source.reviewable, units: review.units });
+    let outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, repro: loadReproRecords(runDir, context).records, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters });
     const synth = synthesisCheck(runDir, context, state, outcome);
     if (!skipSynthesis && state.packets.length && !synth.valid) {
       const packetRefs = state.packets.map((p) => p.ref);
@@ -633,7 +653,10 @@ function finish(runDir, optOuts = {}) {
   const drift = verifyContext(runDir, context);
   const state = collectState(runDir, context, run.review, grading);
   const reproState = loadReproRecords(runDir, context);
-  const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, repro: reproState.records, reviewable: context.source.reviewable, units: run.review.units });
+  const patchText = readOrNull(path.join(dir, 'review.patch'));
+  const staticLinters = (readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).linters || null;
+  const sources = makeSources(runDir, context);
+  const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, repro: reproState.records, reviewable: context.source.reviewable, units: run.review.units, patch: patchText, sources, staticLinters });
   // A repro record whose artifacts changed is not evidence of anything.
   outcome.gaps.push(...reproState.errors);
   outcome.complete = outcome.gaps.length === 0;

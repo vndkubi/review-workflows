@@ -3,6 +3,7 @@
 // same defect reported by several voters is corroboration (votes), and costs
 // only one red-team rebuttal.
 const { collapse } = require('./validate');
+const { jaccard, concepts, codeTokens } = require('./semantic');
 
 const STOPWORDS = new Set(
   'a an the of to in on for and or is are be by with when not no it its this that from at as can may does do should missing wrong incorrect'.split(' '),
@@ -17,13 +18,6 @@ function words(title) {
       .split(/[^\p{L}\p{N}_]+/u)
       .filter((w) => w.length > 1 && !STOPWORDS.has(w)),
   );
-}
-
-function jaccard(a, b) {
-  if (!a.size && !b.size) return 0;
-  let inter = 0;
-  for (const w of a) if (b.has(w)) inter += 1;
-  return inter / (a.size + b.size - inter);
 }
 
 function spansOverlap(a, b) {
@@ -47,13 +41,37 @@ function sameAsis(a, b) {
 
 const SAME_TITLE = 0.6;
 
+function fixTokens(f) {
+  return f && f.fix && f.fix.kind === 'code_change' && f.fix.asis ? codeTokens(f.fix.asis) : new Set();
+}
+
+function titleSimilarity(a, b) {
+  const wordSim = jaccard(words(a.title), words(b.title));
+  const semSim = jaccard(concepts(`${a.title} ${a.asis || ''}`), concepts(`${b.title} ${b.asis || ''}`));
+  return Math.max(wordSim, semSim);
+}
+
+function sharedCanonicalConcepts(a, b) {
+  const ca = concepts(`${a.title} ${a.asis || ''}`);
+  const cb = concepts(`${b.title} ${b.asis || ''}`);
+  let n = 0;
+  for (const x of ca) if (x.startsWith('#') && cb.has(x)) n += 1;
+  return n;
+}
+
 // 0 when not duplicates, otherwise how strongly they look alike.
 function duplicateStrength(a, b) {
-  const sim = jaccard(words(a.title), words(b.title));
+  const sim = titleSimilarity(a, b);
   const overlap = spansOverlap(a, b);
   const asis = sameAsis(a, b);
-  if (!(sim >= SAME_TITLE || (overlap && sim >= 0.2) || (asis && sim >= 0.1))) return 0;
-  return sim + (overlap ? 0.3 : 0) + (asis ? 0.3 : 0);
+  const ta = fixTokens(a);
+  const tb = fixTokens(b);
+  const fixSim = jaccard(ta, tb);
+  const sameFix = asis || (ta.size >= 2 && tb.size >= 2 && fixSim >= 0.6);
+  const exactFixOverlap = overlap && (asis || (ta.size >= 2 && tb.size >= 2 && fixSim >= 0.8));
+  const conceptOverlap = overlap && sharedCanonicalConcepts(a, b) >= 1 && sim >= 0.12;
+  if (!(sim >= SAME_TITLE || (overlap && sim >= 0.2) || conceptOverlap || (sameFix && sim >= 0.1) || exactFixOverlap)) return 0;
+  return sim + (overlap ? 0.3 : 0) + (sameFix ? 0.3 : 0);
 }
 
 function isDuplicate(a, b) {
@@ -77,7 +95,7 @@ function findingClusters(entries) {
     }
   }
   pairs.sort((x, y) => y[0] - x[0] || x[1] - y[1] || x[2] - y[2]);
-  const distinct = (i, j) => entries[i].voter === entries[j].voter && jaccard(words(entries[i].finding.title), words(entries[j].finding.title)) < SAME_TITLE;
+  const distinct = (i, j) => entries[i].voter === entries[j].voter && titleSimilarity(entries[i].finding, entries[j].finding) < SAME_TITLE;
   const clusterOf = entries.map((_, i) => i);
   const members = new Map(entries.map((_, i) => [i, [i]]));
   for (const [, i, j] of pairs) {

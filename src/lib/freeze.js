@@ -10,6 +10,7 @@ const { loadProject } = require('./project-policy');
 const POLICY_GLOBS = [
   ['agents', /\.md$/],
   ['config/policies', /\.md$/],
+  ['config/policies/semgrep', /\.ya?ml$/],
   ['config/schemas', /\.json$/],
 ];
 
@@ -29,7 +30,7 @@ function policyFiles() {
 // verifyContext checks the live files against the frozen hashes.
 function policyInputs(project = null) {
   const shared = policyFiles().map((file) => ({
-    id: `policy-${path.basename(path.dirname(file))}-${path.basename(file).replace(/\.(md|json)$/, '').replace(/\./g, '-')}`,
+    id: `policy-${path.basename(path.dirname(file))}-${path.basename(file).replace(/\.(md|json|ya?ml)$/, '').replace(/\./g, '-')}`,
     kind: 'policy',
     content: fs.readFileSync(file, 'utf8'),
   }));
