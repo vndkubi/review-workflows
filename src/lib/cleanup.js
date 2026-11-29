@@ -13,22 +13,85 @@ const git = require('./git');
 
 const DAY = 24 * 3600 * 1000;
 
-function sizeOf(p) {
+// Bytes under p (symlinks are not followed). Subtrees named in `skip` (a Set
+// of absolute paths) are left out, so a caller that measures them on their
+// own walks every byte once. A worktree's .git is a file; the object store
+// lives in the source repo.
+function sizeOf(p, skip = null) {
+  let st;
+  try {
+    st = fs.lstatSync(p);
+  } catch {
+    return 0;
+  }
+  if (st.isSymbolicLink()) return 0;
+  if (!st.isDirectory()) return st.size;
   let total = 0;
   const stack = [p];
   while (stack.length) {
     const cur = stack.pop();
-    let st;
+    let entries;
     try {
-      st = fs.lstatSync(cur);
+      entries = fs.readdirSync(cur, { withFileTypes: true });
     } catch {
       continue;
     }
-    if (st.isSymbolicLink()) continue;
-    if (st.isDirectory()) {
-      // A worktree's .git is a file; the object store lives in the source repo.
-      for (const name of fs.readdirSync(cur)) stack.push(path.join(cur, name));
-    } else total += st.size;
+    for (const e of entries) {
+      const full = path.join(cur, e.name);
+      if (skip && skip.has(full)) continue;
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) stack.push(full);
+      else {
+        try {
+          total += fs.lstatSync(full).size;
+        } catch {
+          /* gone */
+        }
+      }
+    }
+  }
+  return total;
+}
+
+// The same walk without blocking the event loop: asynchronous reads, and a
+// turn of the loop every few directories.
+const YIELD_EVERY = 50;
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+async function sizeOfAsync(p, skip = null) {
+  let st;
+  try {
+    st = await fs.promises.lstat(p);
+  } catch {
+    return 0;
+  }
+  if (st.isSymbolicLink()) return 0;
+  if (!st.isDirectory()) return st.size;
+  let total = 0;
+  let dirs = 0;
+  const stack = [p];
+  while (stack.length) {
+    const cur = stack.pop();
+    let entries;
+    try {
+      entries = await fs.promises.readdir(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const files = [];
+    for (const e of entries) {
+      const full = path.join(cur, e.name);
+      if (skip && skip.has(full)) continue;
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) stack.push(full);
+      else files.push(full);
+    }
+    for (let i = 0; i < files.length; i += 256) {
+      const sizes = await Promise.all(files.slice(i, i + 256).map((file) => fs.promises.lstat(file).then((x) => x.size, () => 0)));
+      for (const n of sizes) total += n;
+    }
+    dirs += 1;
+    if (dirs % YIELD_EVERY === 0) await nextTurn();
   }
   return total;
 }
@@ -52,9 +115,13 @@ function attemptDirs(runDir) {
   return out;
 }
 
-// [{ kind, id, dir, size, last, worktrees:[{path,size,source}], attempts }]
-function diskUsage() {
-  const rows = [];
+// What a run's size is made of, found without measuring anything: the review
+// worktree (outside the run directory), and the subtrees inside it that are
+// reported on their own (repro-wt, tests-wt, attempt files). Each is measured
+// once, and the run directory is measured without them: no byte is counted
+// twice.
+function plan() {
+  const out = [];
   for (const kind of ['prs', 'tickets']) {
     const base = path.join(RUNS, kind);
     if (!fs.existsSync(base)) continue;
@@ -62,21 +129,51 @@ function diskUsage() {
       const dir = path.join(base, id);
       if (!fs.statSync(dir).isDirectory()) continue;
       const run = readJsonIfExists(path.join(dir, 'run.json'), {});
-      const worktrees = [];
+      const worktrees = []; // { path, source, inside }
       if (kind === 'prs') {
         const source = run.identity && run.identity.source_checkout;
         const review = run.identity && run.identity.checkout;
         // Only worktrees this tool created: under the worktree root or the run's repro-wt.
-        if (review && path.resolve(review).startsWith(path.resolve(worktreeRoot()) + path.sep) && fs.existsSync(review)) worktrees.push({ path: review, size: sizeOf(review), source });
+        if (review && path.resolve(review).startsWith(path.resolve(worktreeRoot()) + path.sep) && fs.existsSync(review)) worktrees.push({ path: review, source, inside: false });
         const repro = path.join(dir, 'repro-wt');
-        if (fs.existsSync(repro)) worktrees.push({ path: repro, size: sizeOf(repro), source: review || source });
+        if (fs.existsSync(repro)) worktrees.push({ path: repro, source: review || source, inside: true });
         const testsWt = path.join(dir, 'tests-wt'); // left behind by an interrupted impacted-test run
-        if (fs.existsSync(testsWt)) worktrees.push({ path: testsWt, size: sizeOf(testsWt), source: review || source });
+        if (fs.existsSync(testsWt)) worktrees.push({ path: testsWt, source: review || source, inside: true });
       }
-      const attempts = attemptDirs(dir).reduce((n, d) => n + sizeOf(d), 0);
-      const wtSize = worktrees.reduce((n, w) => n + w.size, 0);
-      rows.push({ kind: kind === 'prs' ? 'pr' : 'ticket', id, dir, size: sizeOf(dir) - (fs.existsSync(path.join(dir, 'repro-wt')) ? sizeOf(path.join(dir, 'repro-wt')) : 0) + wtSize, last: new Date(lastTouched(dir)).toISOString(), worktrees, attempts });
+      out.push({ kind: kind === 'prs' ? 'pr' : 'ticket', id, dir, last: new Date(lastTouched(dir)).toISOString(), worktrees, attempts: attemptDirs(dir) });
     }
+  }
+  return out;
+}
+
+// The paths measured on their own, inside the run directory.
+const separate = (p) => [...p.worktrees.filter((w) => w.inside).map((w) => w.path), ...p.attempts];
+
+function finish(p, sizes, restSize) {
+  const worktrees = p.worktrees.map((w) => ({ path: w.path, size: sizes.get(w.path), source: w.source }));
+  const attempts = p.attempts.reduce((n, d) => n + sizes.get(d), 0);
+  const inside = separate(p).reduce((n, d) => n + sizes.get(d), 0);
+  const review = p.worktrees.filter((w) => !w.inside).reduce((n, w) => n + sizes.get(w.path), 0);
+  return { kind: p.kind, id: p.id, dir: p.dir, size: restSize + inside + review, last: p.last, worktrees, attempts };
+}
+
+// [{ kind, id, dir, size, last, worktrees:[{path,size,source}], attempts }]
+function diskUsage() {
+  const rows = plan().map((p) => {
+    const sizes = new Map();
+    for (const d of [...separate(p), ...p.worktrees.filter((w) => !w.inside).map((w) => w.path)]) sizes.set(d, sizeOf(d));
+    return finish(p, sizes, sizeOf(p.dir, new Set(separate(p))));
+  });
+  return rows.sort((a, b) => b.size - a.size);
+}
+
+// The same numbers, without blocking the event loop (the dashboard).
+async function diskUsageAsync() {
+  const rows = [];
+  for (const p of plan()) {
+    const sizes = new Map();
+    for (const d of [...separate(p), ...p.worktrees.filter((w) => !w.inside).map((w) => w.path)]) sizes.set(d, await sizeOfAsync(d));
+    rows.push(finish(p, sizes, await sizeOfAsync(p.dir, new Set(separate(p)))));
   }
   return rows.sort((a, b) => b.size - a.size);
 }
@@ -117,4 +214,4 @@ function clean({ olderThanDays = 14, worktrees = true, attempts = true, runs = f
   return { applied: Boolean(apply), cutoff: new Date(cutoff).toISOString(), actions, bytes: actions.reduce((n, a) => n + a.bytes, 0) };
 }
 
-module.exports = { diskUsage, clean, sizeOf };
+module.exports = { diskUsage, diskUsageAsync, clean, sizeOf };

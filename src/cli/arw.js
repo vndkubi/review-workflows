@@ -48,6 +48,10 @@ Measuring the reviewer:
                                                checklist items mined from kept and rejected findings
   arw project init | check <owner/name>        one repository's own viewpoints and profile
                                                (config/projects/<owner>/<name>/)
+  arw project onboard <dir | owner/name> [--name owner/name] [--dry-run] [--yes-run] [--skip-verify] [--force]
+                    interactive: reads the repository (no model), asks what the code cannot say (upstream
+                    sources, downstream clients), proves a build and one test on this host (you agree to each
+                    command; --yes-run does not ask), drafts profile.md and checklist.md, writes only after you approve
 
 Human gates (the runtime never approves):
   arw gate approve|reject|status (--ticket KEY | --repo owner/name --pr <n>) --gate ${Object.keys(GATES).join('|')} [--note "..."]
@@ -331,8 +335,30 @@ function cmdChecklist(argv) {
   throw new Error('usage: arw checklist propose [--min-runs 2] | accept <id> [--text "..."] [--category BZ]');
 }
 
-function cmdProject(argv) {
+async function cmdProjectOnboard(argv) {
+  const args = parseArgs(argv, ['dryRun', 'yesRun', 'skipVerify', 'force']);
+  const target = args._[0];
+  if (!target) throw new Error('usage: arw project onboard <dir | owner/name> [--name owner/name] [--dry-run] [--yes-run] [--skip-verify] [--force]');
+  if (!process.stdin.isTTY) console.error('note: stdin is not a terminal; answers are read from it line by line');
+  const { onboardProject } = require('../lib/onboard');
+  const io = require('../lib/terminal-io').terminalIo();
+  try {
+    const res = await onboardProject({ target, name: typeof args.name === 'string' ? args.name : null, dryRun: Boolean(args.dryRun), yesRun: Boolean(args.yesRun), skipVerify: Boolean(args.skipVerify), force: Boolean(args.force), io, executor, models: models(), log: (m) => console.error(`  ${m}`) });
+    return res.status === 'DECLINED' ? 1 : 0;
+  } catch (err) {
+    if (err.code === 'ONBOARD_ABORTED') {
+      console.error(`stopped: ${err.message}. Nothing was written.`);
+      return 1;
+    }
+    throw err;
+  } finally {
+    io.close();
+  }
+}
+
+async function cmdProject(argv) {
   const [sub, repo] = argv;
+  if (sub === 'onboard') return cmdProjectOnboard(argv.slice(1));
   const project = require('../lib/project-policy');
   if (sub === 'init' && repo) {
     const dir = project.initProject(repo);
@@ -350,7 +376,7 @@ function cmdProject(argv) {
     console.log(`${r.items.length} viewpoint(s) in ${r.dir}`);
     return r.errors.length ? 1 : 0;
   }
-  throw new Error('usage: arw project init <owner/name> | check <owner/name>');
+  throw new Error('usage: arw project init <owner/name> | check <owner/name> | onboard <dir | owner/name> [--name owner/name] [--dry-run] [--yes-run] [--skip-verify] [--force]');
 }
 
 function cmdRetro(argv) {

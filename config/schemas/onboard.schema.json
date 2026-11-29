@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "arw/onboard.schema.json",
+  "title": "Onboarding contracts: one verification step, and the synthesized project policy",
+  "$defs": {
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^[^\\s:]+:[1-9][0-9]*$"
+    },
+    "envName": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "question": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "question", "default_answer", "why"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "question": {
+          "$ref": "#/$defs/text"
+        },
+        "default_answer": {
+          "type": "string"
+        },
+        "why": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "verifyStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "diagnosis", "scope_note"],
+      "properties": {
+        "status": {
+          "enum": ["run", "ask_user", "skip"]
+        },
+        "diagnosis": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "scope_note": {
+          "type": "string"
+        },
+        "env_hints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/envName"
+          }
+        },
+        "questions": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/question"
+          }
+        }
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "source"],
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "synthesis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "viewpoints"],
+      "properties": {
+        "profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["summary", "modules", "flows", "invariants", "hot_spots"],
+          "properties": {
+            "summary": {
+              "$ref": "#/$defs/text"
+            },
+            "modules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "role", "source"],
+                "properties": {
+                  "name": {
+                    "$ref": "#/$defs/text"
+                  },
+                  "role": {
+                    "$ref": "#/$defs/text"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/source"
+                  }
+                }
+              }
+            },
+            "flows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/claim"
+              }
+            },
+            "invariants": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/claim"
+              }
+            },
+            "hot_spots": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/claim"
+              }
+            }
+          }
+        },
+        "viewpoints": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "text", "source", "paths"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^PRJ-[A-Z]+-[0-9]+$"
+              },
+              "text": {
+                "$ref": "#/$defs/text"
+              },
+              "source": {
+                "$ref": "#/$defs/source"
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/text"
+                }
+              },
+              "lines": {
+                "type": "string",
+                "pattern": "^/.+/[imsu]*$"
+              }
+            }
+          }
+        },
+        "static_commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "command"],
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/text"
+              },
+              "command": {
+                "$ref": "#/$defs/text"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

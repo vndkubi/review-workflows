@@ -3,7 +3,7 @@
 // the setup scripts: what this machine has, the project files, and presets
 // that set the few settings that matter for a way of working.
 const fs = require('node:fs');
-const { spawnSync } = require('node:child_process');
+const cp = require('node:child_process');
 const settings = require('./settings');
 const { fixHint } = require('./setup-hints');
 
@@ -51,8 +51,65 @@ const TOOLS = [
 const SIGN_IN = { 'codex login': 'run: codex login', 'gh auth': 'run: gh auth login (only needed for GitHub PR reviews and publishing)' };
 
 function run(cmd, args) {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 20000, windowsHide: true });
+  const r = cp.spawnSync(cmd, args, { encoding: 'utf8', timeout: 20000, windowsHide: true });
   return { ok: !r.error && r.status === 0, out: `${r.stdout || ''}${r.stderr || ''}`.trim().split(/\r?\n/)[0] || '', missing: Boolean(r.error && r.error.code === 'ENOENT') };
+}
+
+function runAsync(cmd, args, timeout = 10000) {
+  return new Promise((resolve) => {
+    try {
+      cp.execFile(cmd, args, { encoding: 'utf8', timeout, windowsHide: true }, (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          out: `${stdout || ''}${stderr || ''}`.trim().split(/\r?\n/)[0] || '',
+          missing: Boolean(err && err.code === 'ENOENT'),
+        });
+      });
+    } catch (err) {
+      resolve({ ok: false, out: '', missing: Boolean(err && err.code === 'ENOENT') });
+    }
+  });
+}
+
+async function defaultProbeAsync(id) {
+  const { resolveCodex } = require('./codex');
+  const codex = (args) => {
+    const { cmd, pre } = resolveCodex();
+    return runAsync(cmd, [...pre, ...args]);
+  };
+  switch (id) {
+    case 'node':
+    case 'host-code':
+    case 'jdk':
+      return defaultProbe(id);
+    case 'git': {
+      const r = await runAsync('git', ['--version']);
+      return { ok: r.ok, detail: r.ok ? r.out : 'not found' };
+    }
+    case 'codex': {
+      const r = await codex(['--version']);
+      return { ok: r.ok, detail: r.ok ? r.out : 'not found' };
+    }
+    case 'codex login': {
+      const r = await codex(['login', 'status']);
+      return { ok: r.ok, detail: r.ok ? r.out : 'not signed in' };
+    }
+    case 'gh': {
+      const r = await runAsync('gh', ['--version']);
+      return { ok: r.ok, detail: r.ok ? r.out : 'not found' };
+    }
+    case 'gh auth': {
+      const r = await runAsync('gh', ['auth', 'status']);
+      return { ok: r.ok, detail: r.ok ? 'signed in' : 'not signed in' };
+    }
+    case 'docker': {
+      const r = await runAsync(process.env.ARW_DOCKER || 'docker', ['info', '--format', '{{.ServerVersion}}'], 4000);
+      if (r.ok || r.missing) return { ok: r.ok, detail: r.ok ? `daemon ${r.out}` : 'not found' };
+      return { ok: false, detail: 'installed, daemon not running', fix: 'start Docker Desktop (or the docker service), then check again' };
+    }
+    default:
+      return { ok: false, detail: 'unknown check' };
+  }
 }
 
 // { ok, detail } for one tool on this machine.
@@ -122,6 +179,15 @@ function checkEnvironment({ probe = defaultProbe, platform = process.platform } 
   return { items, ready: items.every((i) => !i.required || i.ok) };
 }
 
+async function checkEnvironmentAsync({ probe = defaultProbeAsync, platform = process.platform } = {}) {
+  const items = await Promise.all(TOOLS.map(async ([id, label, required, hintName]) => {
+    const r = await probe(id);
+    const fix = r.ok ? null : r.fix || SIGN_IN[id] || (hintName && fixHint(hintName, platform)) || null;
+    return { id, label, required, ok: Boolean(r.ok), detail: r.detail || '', fix };
+  }));
+  return { items, ready: items.every((i) => !i.required || i.ok) };
+}
+
 function projectState() {
   const { env } = settings.files();
   const preset = (settings.readEnvSettings().find((e) => e.key === 'ARW_PRESET') || {}).value || null;
@@ -166,4 +232,4 @@ function reviewDefaults(args, env = process.env) {
   };
 }
 
-module.exports = { PRESETS, TOOLS, checkEnvironment, defaultProbe, projectState, init, applyPreset, reviewDefaults };
+module.exports = { PRESETS, TOOLS, checkEnvironment, checkEnvironmentAsync, defaultProbe, defaultProbeAsync, projectState, init, applyPreset, reviewDefaults };

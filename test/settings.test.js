@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { tmpDir, makeRepo } = require('./helpers');
 
@@ -78,4 +79,38 @@ test('MCP config: stdio or http, secrets only as ${NAME}, tool mapping validated
   assert.throws(() => settings.writeMcp({ transport: 'stdio', command: 'docker', tools: { other: { name: 'x' } } }), /only issue, page, search/);
   settings.writeMcp(null);
   assert.equal(settings.readMcp(), null);
+});
+
+test('upsertRepo adds or patches one repository without wiping its other fields', () => {
+  const repo = makeRepo();
+  fs.writeFileSync(process.env.ARW_REPOS_FILE, JSON.stringify({ note: 'kept', repos: { 'acme/other': { checkout: repo.dir, watch: true }, 'acme/svc': { checkout: repo.dir, remote: 'upstream', watch: true, static_commands: [{ name: 'mypy', command: ['mypy', '{files}'] }] } } }));
+  const res = settings.upsertRepo('acme/svc', { test_command: 'pytest -q {selector}', related: [{ repo: 'acme/common', role: 'upstream' }], build_deps: ['acme/common'], onboard: { status: 'VERIFIED' } });
+  assert.equal(res.created, false);
+  const file = JSON.parse(fs.readFileSync(process.env.ARW_REPOS_FILE, 'utf8'));
+  assert.equal(file.note, 'kept', 'top-level keys outside repos stay');
+  assert.deepEqual(file.repos['acme/other'], { checkout: repo.dir, watch: true }, 'other repositories stay');
+  const svc = file.repos['acme/svc'];
+  assert.equal(svc.remote, 'upstream');
+  assert.equal(svc.watch, true);
+  assert.deepEqual(svc.static_commands, [{ name: 'mypy', command: ['mypy', '{files}'] }]);
+  assert.equal(svc.test_command, 'pytest -q {selector}');
+  assert.deepEqual(svc.build_deps, ['acme/common']);
+  assert.equal(svc.checkout, repo.dir.split(path.sep).join('/'));
+
+  const added = settings.upsertRepo('acme/new', { checkout: repo.dir });
+  assert.equal(added.created, true);
+  assert.equal(settings.readRepos()['acme/new'].checkout, repo.dir.split(path.sep).join('/'));
+  assert.deepEqual(settings.upsertRepo('acme/new', { test_command: null }).entry, { checkout: repo.dir.split(path.sep).join('/') }, 'null removes a field');
+});
+
+test('upsertRepo refuses a bad name, a checkout that is not a git repository, a multi-line command and unknown fields', () => {
+  const repo = makeRepo();
+  const before = fs.readFileSync(process.env.ARW_REPOS_FILE, 'utf8');
+  assert.throws(() => settings.upsertRepo('not-a-name', { checkout: repo.dir }), /owner\/repository/);
+  assert.throws(() => settings.upsertRepo('acme/x', { checkout: path.join(repo.dir, 'missing') }), /does not exist/);
+  assert.throws(() => settings.upsertRepo('acme/x', { checkout: os.tmpdir() }), /not a git repository/);
+  assert.throws(() => settings.upsertRepo('acme/x', {}), /needs a checkout/);
+  assert.throws(() => settings.upsertRepo('acme/svc', { test_command: 'a\nb' }), /one line/);
+  assert.throws(() => settings.upsertRepo('acme/svc', { watch: true }), /watch cannot be set here/);
+  assert.equal(fs.readFileSync(process.env.ARW_REPOS_FILE, 'utf8'), before, 'a refused patch writes nothing');
 });

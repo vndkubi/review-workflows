@@ -327,9 +327,44 @@ function addRepo(name, checkout) {
   return { ...writeRepos(list), added: true };
 }
 
+// Adds or patches ONE repository: validates the name (owner/name) and the
+// checkout (an existing git repository), merges the patch into the entry
+// and keeps every other field and repository as it is. A null value removes
+// that field. Used by `arw project onboard`; the dashboard keeps writeRepos.
+const UPSERT_FIELDS = ['checkout', 'remote', 'test_command', 'related', 'static_commands', 'build_deps', 'onboard'];
+function upsertRepo(name, patch = {}) {
+  const fail = (msg) => {
+    throw Object.assign(new Error(msg), { status: 422 });
+  };
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(String(name || ''))) fail(`${JSON.stringify(name)}: name must be owner/repository`);
+  for (const key of Object.keys(patch || {})) if (!UPSERT_FIELDS.includes(key)) fail(`${name}: ${key} cannot be set here: only ${UPSERT_FIELDS.join(', ')}`);
+  const file = readJsonIfExists(REPOS_FILE(), { repos: {} });
+  const repos = { ...(file.repos || {}) };
+  const existing = repos[name];
+  const entry = { ...(existing || {}) };
+  for (const [key, value] of Object.entries(patch || {})) {
+    if (value === undefined) continue;
+    if (value === null) delete entry[key];
+    else entry[key] = value;
+  }
+  const checkout = String(entry.checkout || '').trim();
+  if (!checkout) fail(`${name}: needs a checkout (an existing git repository)`);
+  if (!fs.existsSync(checkout)) fail(`${name}: checkout ${checkout} does not exist`);
+  if (!git.git(checkout, ['rev-parse', '--git-dir'], { allowFail: true })) fail(`${name}: ${checkout} is not a git repository`);
+  entry.checkout = checkout.replace(/\\/g, '/');
+  if (entry.remote != null && !/^[A-Za-z0-9._-]+$/.test(String(entry.remote))) fail(`${name}: bad remote name`);
+  if (entry.test_command != null && (typeof entry.test_command !== 'string' || /[\r\n]/.test(entry.test_command))) fail(`${name}: test command must be one line`);
+  if (entry.related != null && !Array.isArray(entry.related)) fail(`${name}: related must be a list`);
+  if (entry.static_commands != null && (!Array.isArray(entry.static_commands) || entry.static_commands.some((c) => !c || typeof c.name !== 'string' || !Array.isArray(c.command) || c.command.some((a) => typeof a !== 'string')))) fail(`${name}: static_commands must be a list of { name, command: [argv] }`);
+  if (entry.build_deps != null && (!Array.isArray(entry.build_deps) || entry.build_deps.some((d) => typeof d !== 'string'))) fail(`${name}: build_deps must be a list of repository names`);
+  repos[name] = entry;
+  writeJsonAtomic(REPOS_FILE(), { ...file, repos });
+  return { repos, entry, created: !existing };
+}
+
 // Where the settings live (tests point them elsewhere).
 function files() {
   return { env: ENV_FILE(), repos: REPOS_FILE(), mcp: MCP_FILE() };
 }
 
-module.exports = { ENV_SETTINGS, ESSENTIAL_KEYS, files, readAll, readEnvSettings, writeEnvSettings, readRepos, writeRepos, addRepo, readMcp, writeMcp, parseEnvFile, modelSuggestions };
+module.exports = { ENV_SETTINGS, ESSENTIAL_KEYS, files, readAll, readEnvSettings, writeEnvSettings, readRepos, writeRepos, addRepo, upsertRepo, readMcp, writeMcp, parseEnvFile, modelSuggestions };

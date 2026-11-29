@@ -7,7 +7,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { execFileSync } = require('node:child_process');
+const cp = require('node:child_process');
+const { execFileSync } = cp;
 const { ROOT, writeFileAtomic, ensureDir } = require('../lib/util');
 const { recordGate } = require('../lib/runs');
 const { buildReview } = require('../lib/publish');
@@ -17,6 +18,7 @@ const { reposConfig } = github;
 const feedback = require('../lib/feedback');
 const memory = require('../lib/memory');
 const data = require('./data');
+const cache = require('./cache');
 const insights = require('./insights');
 const { atlassianConfig, checkMcp } = require('../lib/ticket-mcp');
 const settings = require('../lib/settings');
@@ -136,7 +138,80 @@ function reviewJob(repo, pr, body) {
   return { kind: 'review', title: `${repo}#${pr}`, args, target: { type: 'pr', id: `${repo.replace('/', '__')}__${pr}` } };
 }
 
-function createServer({ port, token = crypto.randomBytes(24).toString('hex'), queue = new JobQueue(), githubApi = github.apiGet } = {}) {
+// What the Insights numbers are made of, as a signature of stat calls only:
+// each run's files that retro, acceptance and checklist mining read, the
+// rejected-findings memory and the shared checklist.
+function insightsSignature() {
+  const base = path.join(RUNS, 'prs');
+  const parts = [];
+  let ids = [];
+  try {
+    ids = fs.readdirSync(base).sort();
+  } catch {
+    /* no runs yet */
+  }
+  for (const id of ids) {
+    const dir = path.join(base, id);
+    const revBase = path.join(dir, 'review', 'revisions');
+    let revisions = [];
+    try {
+      revisions = fs.readdirSync(revBase).sort();
+    } catch {
+      /* not reviewed */
+    }
+    const files = [path.join(dir, 'run.json'), path.join(dir, 'review', 'context.json'), path.join(dir, 'feedback.json'), path.join(dir, 'plan-work', 'receipts.json')];
+    for (const r of revisions) files.push(path.join(revBase, r, 'validation.json'), path.join(revBase, r, 'receipts.json'));
+    parts.push(`${id}:${cache.filesSig(files)}:${revisions.join(',')}`);
+  }
+  parts.push(cache.statKey(path.join(RUNS, 'memory', 'rejected.json')));
+  parts.push(cache.statKey(process.env.ARW_CHECKLIST_FILE ? path.resolve(process.env.ARW_CHECKLIST_FILE) : path.join(ROOT, 'config', 'policies', 'checklist.md')));
+  return cache.digest(parts.join('\n'));
+}
+
+const insightsCached = (key, compute, opts) => cache.cached(`insights:${key}`, insightsSignature, compute, opts);
+
+// The repository a case file names, read again only when the file changes.
+const caseRepoMemo = new Map();
+function caseRepo(file) {
+  const stat = cache.statKey(file);
+  const memo = caseRepoMemo.get(file);
+  if (memo && memo.stat === stat) return memo.repo;
+  let repo = null;
+  try {
+    repo = JSON.parse(fs.readFileSync(file, 'utf8')).repo || null;
+  } catch {
+    /* an unreadable case is reported by loadCases */
+  }
+  caseRepoMemo.set(file, { stat, repo });
+  return repo;
+}
+
+// The eval cases are checked with three git processes each: they are checked
+// again only when a case file changes or one of their repositories moves.
+function evalCasesSignature(dir) {
+  const casesDir = path.join(dir, 'cases');
+  const repos = new Set();
+  try {
+    for (const n of fs.readdirSync(casesDir).filter((f) => f.endsWith('.json'))) {
+      const repo = caseRepo(path.join(casesDir, n));
+      if (repo && path.isAbsolute(repo)) repos.add(repo);
+    }
+  } catch {
+    /* no cases yet */
+  }
+  return `${cache.dirFilesSig(casesDir, (n) => n.endsWith('.json'))}|${[...repos].sort().map((r) => `${r}=${cache.gitHeadSig(r)}`).join('|')}`;
+}
+
+function evalRunsSignature(dir) {
+  const runs = path.join(dir, 'runs');
+  try {
+    return fs.readdirSync(runs).sort().map((id) => `${id}=${cache.statKey(path.join(runs, id, 'scorecard.json'))}`).join(',');
+  } catch {
+    return '-';
+  }
+}
+
+function createServer({ port, token = crypto.randomBytes(24).toString('hex'), queue = new JobQueue(), githubApi = github.apiGet, executor = null, onboardFn = null } = {}) {
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const who = `${os.userInfo().username} (dashboard)`;
   // A PR the watcher found becomes an ordinary review job.
@@ -163,8 +238,19 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/runs$/, () => data.listRuns()],
     ['GET', /^\/api\/system$/, () => systemInfo()],
     ['GET', /^\/api\/settings$/, () => settings.readAll()],
-    ['GET', /^\/api\/disk$/, () => require('../lib/cleanup').diskUsage().map(({ worktrees, ...r }) => ({ ...r, worktrees: worktrees.length, worktree_bytes: worktrees.reduce((n, w) => n + w.size, 0) }))],
+    // Walking runs/ and wt/ takes seconds to minutes when they are large: it never
+    // blocks the server (asynchronous reads), two requests share one scan, and the
+    // answer is kept for 30 s, or until a cleanup finishes (?refresh=1 scans again).
+    ['GET', /^\/api\/disk$/, (m, q) => {
+      if (q.get('refresh')) cache.invalidate('disk');
+      const lastClean = () => {
+        const done = queue.list().filter((j) => j.kind === 'clean' && j.finished_at).sort((a, b) => String(a.finished_at).localeCompare(String(b.finished_at))).pop();
+        return done ? `${done.id}:${done.finished_at}:${done.status}` : 'none';
+      };
+      return cache.cachedAsync('disk', lastClean, async () => (await require('../lib/cleanup').diskUsageAsync()).map(({ worktrees, ...r }) => ({ ...r, worktrees: worktrees.length, worktree_bytes: worktrees.reduce((n, w) => n + w.size, 0) })), { maxAgeMs: 30000 });
+    }],
     ['POST', /^\/api\/clean$/, (m, q, body) => {
+      cache.invalidate('disk');
       const days = Number.isInteger(Number(body.olderThan)) && Number(body.olderThan) >= 0 ? Number(body.olderThan) : 14;
       const args = ['clean', '--older-than', String(days)];
       if (body.runs) args.push('--runs');
@@ -200,25 +286,39 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/jobs\/([\w-]+)\/log$/, (m, q) => queue.readLog(m[1], q.get('from'))],
     ['POST', /^\/api\/jobs\/([\w-]+)\/cancel$/, (m) => queue.cancel(m[1]) || Promise.reject(data.httpError(404, 'no such job'))],
 
-    ['GET', /^\/api\/github\/prs$/, (m, q) => {
+    ['GET', /^\/api\/github\/prs$/, async (m, q) => {
       const repo = knownRepo(q.get('repo') || '');
-      let out;
-      try {
-        out = execFileSync('gh', ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '40', '--json', 'number,title,author,headRefName,updatedAt,isDraft'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      } catch (err) {
-        const why = String(err.stderr || err.message).trim().split(/\r?\n/)[0];
-        throw data.httpError(502, `GitHub could not list the pull requests of ${repo} (${why}). For a repository that is not on GitHub, review local changes instead.`);
-      }
-      return JSON.parse(out);
+      if (q.get('refresh')) cache.invalidate(`github:prs:${repo}`);
+      return cache.cachedAsync(`github:prs:${repo}`, () => 'ok', () => new Promise((resolve, reject) => {
+        cp.execFile('gh', ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '40', '--json', 'number,title,author,headRefName,updatedAt,isDraft'], { encoding: 'utf8', timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
+          if (err) {
+            const why = String(stderr || err.message).trim().split(/\r?\n/)[0];
+            return reject(data.httpError(502, `GitHub could not list the pull requests of ${repo} (${why}). For a repository that is not on GitHub, review local changes instead.`));
+          }
+          try {
+            resolve(JSON.parse(stdout));
+          } catch (parseErr) {
+            reject(data.httpError(502, `GitHub returned invalid JSON for ${repo}: ${parseErr.message}`));
+          }
+        });
+      }), { maxAgeMs: 30000 });
     }],
 
     // First-run setup: the same core as `arw setup` and the setup scripts.
-    ['GET', /^\/api\/setup$/, () => {
+    ['GET', /^\/api\/setup$/, async (m, q) => {
       const setup = require('../lib/setup');
-      return { environment: setup.checkEnvironment(), state: setup.projectState(), presets: setup.PRESETS, essentials: require('../lib/settings').ESSENTIAL_KEYS };
+      if (q.get('refresh')) cache.invalidate('setup:env');
+      const environment = await cache.cachedAsync('setup:env', () => 'ok', () => setup.checkEnvironmentAsync(), { maxAgeMs: 30000 });
+      return { environment, state: setup.projectState(), presets: setup.PRESETS, essentials: require('../lib/settings').ESSENTIAL_KEYS };
     }],
-    ['POST', /^\/api\/setup\/init$/, () => require('../lib/setup').init()],
-    ['POST', /^\/api\/setup\/preset$/, (m, q, body) => require('../lib/setup').applyPreset(String(body.id || ''), { force: Boolean(body.force) })],
+    ['POST', /^\/api\/setup\/init$/, () => {
+      cache.invalidate('setup:env');
+      return require('../lib/setup').init();
+    }],
+    ['POST', /^\/api\/setup\/preset$/, (m, q, body) => {
+      cache.invalidate('setup:env');
+      return require('../lib/setup').applyPreset(String(body.id || ''), { force: Boolean(body.force) });
+    }],
     ['POST', /^\/api\/reviews$/, async (m, q, body) => {
       const repo = knownRepo(String(body.repo || ''));
       return queue.enqueue(reviewJob(repo, prNumber(body.pr), body));
@@ -282,7 +382,9 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       const reason = String(body.reason || '').trim();
       if (!reason) throw data.httpError(400, 'a reason is needed: it is shown when a similar finding comes back');
       try {
-        return feedback.rejectFinding(dir, m[2], { reason: reason.slice(0, 500), source: who });
+        const rejected = feedback.rejectFinding(dir, m[2], { reason: reason.slice(0, 500), source: who });
+        cache.invalidate('insights:');
+        return rejected;
       } catch (err) {
         throw data.httpError(400, err.message);
       }
@@ -290,32 +392,41 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['POST', /^\/api\/prs\/([^/]+)\/feedback$/, (m) => {
       const { dir } = data.prDirFromId(m[1]);
       try {
-        return feedback.readBack(dir, { api: githubApi, graphql: githubApi === github.apiGet ? github.graphql : null });
+        const back = feedback.readBack(dir, { api: githubApi, graphql: githubApi === github.apiGet ? github.graphql : null });
+        cache.invalidate('insights:');
+        return back;
       } catch (err) {
         throw data.httpError(400, err.message);
       }
     }],
-    ['GET', /^\/api\/acceptance$/, () => feedback.acceptanceStats()],
+    ['GET', /^\/api\/acceptance$/, () => insightsCached('acceptance', () => feedback.acceptanceStats())],
     ['GET', /^\/api\/watch$/, () => {
       const w = require('../lib/watch');
       return { enabled: process.env.ARW_WATCH === 'on', interval_s: Number(process.env.ARW_WATCH_INTERVAL) || 300, repos: w.watchedRepos(), state: w.loadState() };
     }],
-    ['POST', /^\/api\/watch\/poll$/, () => require('../lib/watch').pollOnce({ enqueue: watchEnqueue })],
-    ['GET', /^\/api\/checklist\/proposals$/, () => require('../lib/checklist-mining').mineChecklist()],
+    ['POST', /^\/api\/watch\/poll$/, () => require('../lib/watch').pollOnceAsync({ enqueue: watchEnqueue })],
+    ['GET', /^\/api\/checklist\/proposals$/, () => insightsCached('proposals', () => require('../lib/checklist-mining').mineChecklist())],
     ['POST', /^\/api\/checklist\/accept$/, (m, q, body) => {
       try {
-        return require('../lib/checklist-mining').acceptProposal(String(body.id || ''), { text: body.text ? String(body.text) : undefined, category: body.category ? String(body.category) : undefined });
+        const accepted = require('../lib/checklist-mining').acceptProposal(String(body.id || ''), { text: body.text ? String(body.text) : undefined, category: body.category ? String(body.category) : undefined });
+        cache.invalidate('insights:');
+        return accepted;
       } catch (err) {
         throw data.httpError(400, err.message);
       }
     }],
     ['GET', /^\/api\/retro$/, (m, q) => {
       const days = Number(q.get('since'));
-      return require('../lib/retro').retrospective({ sinceDays: Number.isFinite(days) && days > 0 ? Math.min(days, 3650) : undefined });
+      const sinceDays = Number.isFinite(days) && days > 0 ? Math.min(days, 3650) : undefined;
+      // A "last N days" window moves with the clock, not only with the files.
+      return insightsCached(`retro:${sinceDays || 'all'}`, () => require('../lib/retro').retrospective({ sinceDays }), { maxAgeMs: 10 * 60 * 1000 });
     }],
-    ['GET', /^\/api\/evals$/, () => {
+    ['GET', /^\/api\/evals$/, async () => {
       const evals = require('../lib/eval');
-      return { dir: evals.evalDir(), cases: evals.loadCases().map((c) => ({ id: c.id, repo: c.repo, expected: (c.expected || []).length, not_expected: (c.not_expected || []).length, errors: c.errors })), runs: evals.listRuns() };
+      const dir = evals.evalDir();
+      const cases = await cache.cachedAsync(`evals:cases:${dir}`, () => evalCasesSignature(dir), async () => (await evals.loadCasesAsync()).map((c) => ({ id: c.id, repo: c.repo, expected: (c.expected || []).length, not_expected: (c.not_expected || []).length, errors: c.errors })));
+      const runs = cache.cached(`evals:runs:${dir}`, () => evalRunsSignature(dir), () => evals.listRuns());
+      return { dir, cases, runs };
     }],
     ['GET', /^\/api\/evals\/compare$/, (m, q) => evalCall(() => require('../lib/eval').compare(String(q.get('a') || ''), String(q.get('b') || '')))],
     ['GET', /^\/api\/evals\/([A-Za-z0-9._-]+)$/, (m) => evalCall(() => require('../lib/eval').loadRun(m[1]))],
@@ -327,11 +438,20 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       if (body.config && Object.keys(require('../lib/eval').CONFIGS).includes(String(body.config))) args.push('--config', String(body.config));
       return queue.enqueue({ kind: 'eval', title: `eval${body.label ? ` ${body.label}` : ''}`, args, target: { type: 'eval' } });
     }],
-    ['POST', /^\/api\/evals\/([A-Za-z0-9._-]+)\/rescore$/, (m) => evalCall(() => require('../lib/eval').rescore(m[1]))],
-    ['POST', /^\/api\/evals\/([A-Za-z0-9._-]+)\/label$/, (m, q, body) => evalCall(() => require('../lib/eval').labelFinding({ runId: m[1], caseId: String(body.case || ''), findingId: String(body.finding || ''), as: String(body.as || '') }))],
+    ['POST', /^\/api\/evals\/([A-Za-z0-9._-]+)\/rescore$/, (m) => evalCall(() => {
+      const card = require('../lib/eval').rescore(m[1]);
+      cache.invalidate('evals:');
+      return card;
+    })],
+    ['POST', /^\/api\/evals\/([A-Za-z0-9._-]+)\/label$/, (m, q, body) => evalCall(() => {
+      const labelled = require('../lib/eval').labelFinding({ runId: m[1], caseId: String(body.case || ''), findingId: String(body.finding || ''), as: String(body.as || '') });
+      cache.invalidate('evals:');
+      return labelled;
+    })],
     ['GET', /^\/api\/memory$/, () => memory.loadMemory().entries.slice().reverse()],
     ['POST', /^\/api\/memory\/(RJ-[0-9a-f]+)\/forget$/, (m) => {
       if (!memory.forget(m[1])) throw data.httpError(404, 'no such memory entry');
+      cache.invalidate('insights:');
       return { forgotten: m[1] };
     }],
     ['POST', /^\/api\/prs\/([^/]+)\/publish$/, (m, q, body) => {
@@ -367,6 +487,8 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       return recordGate(dir, 'SPEC', decision, { by: who, note: String(body.note || '') });
     }],
     ...require('./sandbox-api').routes({ queue }),
+    // Onboarding sessions: the engine's questions answered from the page.
+    ...require('./onboard-api').routes({ executor, onboardFn }),
   ];
 
   function decisionOf(body) {
@@ -468,11 +590,9 @@ function startDashboard({ port = 8787, open = true } = {}) {
     const every = Math.max(60, Number(process.env.ARW_WATCH_INTERVAL) || 300) * 1000;
     if (Date.now() - lastPoll < every) return;
     lastPoll = Date.now();
-    try {
-      require('../lib/watch').pollOnce({ enqueue: server.watchEnqueue, log: (m) => process.stderr.write(`${m}\n`) });
-    } catch (err) {
+    require('../lib/watch').pollOnceAsync({ enqueue: server.watchEnqueue, log: (m) => process.stderr.write(`${m}\n`) }).catch((err) => {
       process.stderr.write(`watch: ${err.message}\n`);
-    }
+    });
   }, 60000);
   watchTimer.unref();
   return new Promise((resolve, reject) => {

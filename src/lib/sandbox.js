@@ -13,7 +13,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn, execFileSync } = require('node:child_process');
+const childProcess = require('node:child_process');
+const { spawn, execFileSync } = childProcess;
 
 const DEFAULT_IMAGES = { maven: 'maven:3.9-eclipse-temurin-17', gradle: 'gradle:8-jdk17' };
 
@@ -99,6 +100,38 @@ function daemonError() {
   }
 }
 
+// The same question without blocking the event loop, for the dashboard: a
+// stopped or hanging daemon can take half a minute to answer, and the
+// synchronous form freezes every request meanwhile. Shares the remembered
+// answer with daemonError, and callers that arrive while the probe runs share
+// it. `timeoutMs` bounds the wait.
+let probing = null;
+function daemonErrorAsync({ timeoutMs = 4000 } = {}) {
+  if (daemon.ok) return Promise.resolve(null);
+  if (daemon.error && Date.now() - daemon.at < 60000) return Promise.resolve(daemon.error);
+  if (probing) return probing;
+  let done = false;
+  const mine = new Promise((resolve) => {
+    const settle = (state) => {
+      done = true;
+      probing = null;
+      daemon = { ...state, at: Date.now() };
+      resolve(state.error);
+    };
+    try {
+      childProcess.execFile(dockerBin(), ['version', '--format', '{{.Server.Version}}'], { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+        if (!err) return settle({ ok: true, error: null });
+        const why = err.code === 'ENOENT' ? `${dockerBin()} not found` : err.killed ? `timed out after ${timeoutMs / 1000} s` : String((stderr && String(stderr).trim()) || err.message).split('\n')[0];
+        return settle({ ok: false, error: `docker is not available: ${why}` });
+      });
+    } catch (err) {
+      settle({ ok: false, error: `docker is not available: ${err.code === 'ENOENT' ? `${dockerBin()} not found` : err.message}` });
+    }
+  });
+  if (!done) probing = mine;
+  return mine;
+}
+
 // Same contract as repro's shellRunner: { exit_code, timed_out, spawn_error, elapsed_ms }.
 // No docker means ENVIRONMENT_BLOCKED, never a run on the host.
 function dockerRunner({ command, argv = null, cwd, logFile, timeoutMs, toolchain, image = null, network = null, mounts = null, env = null }) {
@@ -169,4 +202,4 @@ function manifest() {
   };
 }
 
-module.exports = { enabled, mode, imageFor, dockerArgs, dockerRunner, toContainer, manifest, daemonError, DEFAULT_IMAGES, _resetDaemon: () => { daemon = { ok: false, at: 0, error: null }; } };
+module.exports = { enabled, mode, imageFor, dockerArgs, dockerRunner, toContainer, manifest, daemonError, daemonErrorAsync, DEFAULT_IMAGES, _resetDaemon: () => { daemon = { ok: false, at: 0, error: null }; probing = null; } };

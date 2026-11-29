@@ -227,6 +227,7 @@ async function render() {
     else if (view === 'job') renderJob(arg);
     else if (view === 'settings' || view === 'system') await renderSettings();
     else if (view === 'setup') await renderSetup();
+    else if (view === 'onboard') await renderOnboard(arg ? decodeURIComponent(arg) : null);
     else renderHome();
   } catch (err) {
     put($main, h('div', { class: 'notice bad' }, err.message));
@@ -1704,18 +1705,33 @@ function reposEditor(repos) {
 
 const mb = (b) => `${(b / 1048576).toFixed(1)} MB`;
 
-async function diskPanel() {
-  const rows = await api('GET', '/api/disk').catch(() => []);
+// Measuring runs/ and wt/ walks every file: with many runs it takes a while.
+// The panel opens with its controls and measures only when asked (and again,
+// with the server's answer refreshed, on request).
+function diskPanel() {
   const days = h('input', { type: 'number', min: '0', value: '14' });
   const runs = h('input', { type: 'checkbox' });
   const go = (apply) => () => {
     if (apply && !confirm(`Remove ${runs.checked ? 'whole runs' : 'worktrees and attempt files'} untouched for ${days.value} days?`)) return;
     startJob(api('POST', '/api/clean', { olderThan: Number(days.value), runs: runs.checked, apply }), apply ? 'Cleanup' : 'Cleanup preview');
   };
-  const total = rows.reduce((n, r) => n + r.size, 0);
+  const usage = h('div', {});
+  const measure = async (refresh) => {
+    put(usage, h('p', { class: 'muted small', role: 'status' }, 'Measuring runs and worktrees… (the dashboard stays usable meanwhile)'));
+    try {
+      const rows = await api('GET', `/api/disk${refresh ? '?refresh=1' : ''}`);
+      const total = rows.reduce((n, r) => n + r.size, 0);
+      put(usage,
+        h('div', { class: 'row' }, h('strong', {}, `${mb(total)} in ${rows.length} run(s)`), h('button', { type: 'button', class: 'btn', onclick: () => measure(true) }, 'Refresh')),
+        rows.length ? table(['Run', 'Size', 'Worktrees', 'Attempt files', 'Last activity'], rows.slice(0, 20).map((r) => [h('a', { href: r.kind === 'pr' ? `#/pr/${r.id}` : `#/ticket/${r.id}` }, r.id), mb(r.size), r.worktrees ? `${r.worktrees} · ${mb(r.worktree_bytes)}` : '—', mb(r.attempts), h('span', { class: 'small muted' }, fmtTime(r.last))])) : h('p', { class: 'muted' }, 'No runs yet.'));
+    } catch (err) {
+      put(usage, h('div', { class: 'notice bad' }, `Could not measure: ${err.message}`), h('button', { type: 'button', class: 'btn', onclick: () => measure(true) }, 'Try again'));
+    }
+  };
+  put(usage, h('button', { type: 'button', class: 'btn', onclick: () => measure(false) }, 'Calculate disk usage'), h('span', { class: 'small muted' }, ' Walks runs/ and the worktrees; with many runs it takes a moment.'));
   return h('section', { class: 'panel' },
-    h('h2', {}, `Disk usage (${mb(total)})`),
-    rows.length ? table(['Run', 'Size', 'Worktrees', 'Attempt files', 'Last activity'], rows.slice(0, 20).map((r) => [h('a', { href: r.kind === 'pr' ? `#/pr/${r.id}` : `#/ticket/${r.id}` }, r.id), mb(r.size), r.worktrees ? `${r.worktrees} · ${mb(r.worktree_bytes)}` : '—', mb(r.attempts), h('span', { class: 'small muted' }, fmtTime(r.last))])) : h('p', { class: 'muted' }, 'No runs yet.'),
+    h('h2', {}, 'Disk usage'),
+    usage,
     h('div', { class: 'row mt12' }, h('label', { class: 'small' }, 'Untouched for ', days, ' days'), h('label', { class: 'small' }, runs, ' whole runs (otherwise worktrees and attempt files)'),
       h('button', { class: 'btn', onclick: go(false) }, 'Preview'), h('button', { class: 'btn danger', onclick: go(true) }, 'Clean up')),
     h('p', { class: 'small muted' }, 'Removing a review worktree makes that run read-only: reports stay, re-validation and the source view need it.'));
@@ -1724,31 +1740,43 @@ async function diskPanel() {
 // ---------- insights: retrospective, checklist proposals, acceptance ----------
 async function renderInsights() {
   const since = sessionStorage.getItem('retro-since') || '30';
-  const [r, mined, acc] = await Promise.all([
-    api('GET', `/api/retro${since === 'all' ? '' : `?since=${since}`}`),
-    api('GET', '/api/checklist/proposals'),
-    api('GET', '/api/acceptance'),
-  ]);
   const pick = h('select', { 'aria-label': 'period' }, [['7', 'last 7 days'], ['30', 'last 30 days'], ['90', 'last 90 days'], ['all', 'all runs']].map(([v, l]) => h('option', { value: v, selected: v === since }, l)));
   pick.addEventListener('change', () => { sessionStorage.setItem('retro-since', pick.value); render(); });
-  const t = r.totals;
   const pctOf = (x) => (x == null ? '–' : `${Math.round(x * 100)}%`);
+  // The page opens at once; each part fills in when its own answer arrives
+  // (the three are computed from the run directories, which can take a while).
+  const wait = (what) => h('p', { class: 'muted small', role: 'status' }, `Loading ${what}…`);
+  const fail = (what, err) => h('div', { class: 'notice bad' }, `${what}: ${err.message}`);
+  const retroTop = h('div', {}, wait('the retrospective'));
+  const proposalsBox = h('div', {}, wait('checklist proposals'));
+  const retroBottom = h('div', {});
+  const acceptanceBox = h('div', {}, wait('acceptance'));
   put($main,
     h('h1', {}, 'Insights'),
     h('p', { class: 'muted' }, 'Measured from run directories and your decisions; no model involved. Suggestions name the evidence they rest on.'),
     h('div', { class: 'row' }, pick),
-    h('div', { class: 'stats' }, stat(t.runs, 'runs'), stat(t.calls, 'model calls'), stat(t.repairs, 'repairs'), stat(t.input_tokens, 'input tokens'), stat(t.findings, 'findings'), stat(t.withdrawn, 'withdrawn'), stat(t.confirmed, 'CONFIRMED')),
-    ...section('Suggestions', h('ul', {}, r.suggestions.map((s) => h('li', {}, h('span', { class: 'badge' }, s.area), ` ${s.text}`)))),
-    ...section(`Checklist proposals (${mined.proposals.length})`, checklistProposals(mined)),
-    ...section('Jobs', table(['Kind', 'Jobs', 'Calls', 'Repairs', 'First try', 'Ended invalid', 'Input tokens'],
-      Object.entries(r.kinds).sort((a, b) => b[1].input_tokens - a[1].input_tokens).map(([k, x]) => [h('span', { class: 'mono small' }, k), x.jobs, x.calls, x.repairs, pctOf(x.first_try_rate), x.failed, fmtNum(x.input_tokens)]))),
-    ...section('Most common validator rejections', r.patterns.length
-      ? h('ul', {}, r.patterns.slice(0, 15).map((p) => h('li', { class: 'small' }, h('strong', {}, `${p.count}× `), h('code', {}, p.pattern), h('span', { class: 'muted' }, ` — ${Object.keys(p.kinds).join(', ')}`))))
-      : h('p', { class: 'muted small' }, 'None recorded.')),
-    ...section('Who produces findings', table(['Reviewer', 'Findings', 'Own', 'Withdrawn', 'Kept', 'Dropped'],
-      Object.entries(r.producers).map(([w, p]) => [w, p.findings, p.canonical, p.withdrawn, p.kept, p.dropped]))),
-    acceptanceView(acc),
+    retroTop, proposalsBox, retroBottom, acceptanceBox,
   );
+  api('GET', `/api/retro${since === 'all' ? '' : `?since=${since}`}`).then((r) => {
+    const t = r.totals;
+    put(retroTop,
+      h('div', { class: 'stats' }, stat(t.runs, 'runs'), stat(t.calls, 'model calls'), stat(t.repairs, 'repairs'), stat(t.input_tokens, 'input tokens'), stat(t.findings, 'findings'), stat(t.withdrawn, 'withdrawn'), stat(t.confirmed, 'CONFIRMED')),
+      ...section('Suggestions', h('ul', {}, r.suggestions.map((s) => h('li', {}, h('span', { class: 'badge' }, s.area), ` ${s.text}`)))));
+    put(retroBottom,
+      ...section('Jobs', table(['Kind', 'Jobs', 'Calls', 'Repairs', 'First try', 'Ended invalid', 'Input tokens'],
+        Object.entries(r.kinds).sort((a, b) => b[1].input_tokens - a[1].input_tokens).map(([k, x]) => [h('span', { class: 'mono small' }, k), x.jobs, x.calls, x.repairs, pctOf(x.first_try_rate), x.failed, fmtNum(x.input_tokens)]))),
+      ...section('Most common validator rejections', r.patterns.length
+        ? h('ul', {}, r.patterns.slice(0, 15).map((p) => h('li', { class: 'small' }, h('strong', {}, `${p.count}× `), h('code', {}, p.pattern), h('span', { class: 'muted' }, ` — ${Object.keys(p.kinds).join(', ')}`))))
+        : h('p', { class: 'muted small' }, 'None recorded.')),
+      ...section('Who produces findings', table(['Reviewer', 'Findings', 'Own', 'Withdrawn', 'Kept', 'Dropped'],
+        Object.entries(r.producers).map(([w, p]) => [w, p.findings, p.canonical, p.withdrawn, p.kept, p.dropped]))));
+  }, (err) => put(retroTop, fail('Retrospective', err)));
+  api('GET', '/api/checklist/proposals').then(
+    (mined) => put(proposalsBox, ...section(`Checklist proposals (${mined.proposals.length})`, checklistProposals(mined))),
+    (err) => put(proposalsBox, fail('Checklist proposals', err)));
+  api('GET', '/api/acceptance').then(
+    (acc) => put(acceptanceBox, acceptanceView(acc)),
+    (err) => put(acceptanceBox, fail('Acceptance', err)));
 }
 
 function checklistProposals(mined) {
@@ -1876,6 +1904,19 @@ async function renderEvalCompare(a, b) {
   );
 }
 
+// A panel built on demand: a placeholder now, the panel once load() is called
+// (once). A failure is shown in its place.
+function lazyPanel(build) {
+  const box = h('div', {}, h('p', { class: 'muted small', role: 'status' }, 'Loading…'));
+  let started = false;
+  const load = () => {
+    if (started) return;
+    started = true;
+    Promise.resolve().then(build).then((el) => put(box, el), (err) => put(box, h('div', { class: 'notice bad' }, err.message)));
+  };
+  return { box, load };
+}
+
 async function watchPanel() {
   const w = await api('GET', '/api/watch').catch(() => null);
   if (!w) return null;
@@ -1939,6 +1980,11 @@ async function renderSettings() {
     followJob(last.id, { pre });
   }
   const advancedOpen = (() => { try { return localStorage.getItem('settings-advanced') === '1'; } catch { return false; } })();
+  // Settings opens as soon as its own data is here. What lives under Advanced
+  // and needs more requests (watcher, rejected findings) is built when the
+  // section is opened; the disk panel measures only when asked.
+  const lazy = [lazyPanel(watchPanel), lazyPanel(memoryPanel)];
+  const loadAdvanced = () => lazy.forEach((l) => l.load());
   put($main,
     h('h1', {}, 'Settings'),
     h('p', { class: 'muted small' }, 'Saved to .env and config/*.json. New jobs use the new values right away; secrets are never shown again after saving.'),
@@ -1948,13 +1994,16 @@ async function renderSettings() {
       h('p', {}, 'Preset: ', h('strong', {}, preset || 'none (your own values)'), h('span', { class: 'small muted' }, ' — a preset sets the few settings that decide cost and depth.'),
         ' ', h('a', { class: 'btn', href: '#/setup' }, preset ? 'Change preset or check this machine' : 'Open setup'))),
     settingsSection('Essentials', essentials, s.models),
-    h('section', { class: 'panel' }, h('h2', {}, 'Repositories'), reposEditor(s.repos)),
+    h('section', { class: 'panel' },
+      h('div', { class: 'row' }, h('h2', {}, 'Repositories'), h('span', { class: 'spacer' }), h('a', { class: 'btn primary', href: '#/onboard' }, 'Onboard repository')),
+      h('p', { class: 'small muted' }, 'Onboarding reads a repository, proves a build and one test on this machine, and drafts its profile and checklist. Nothing is written until you approve.'),
+      reposEditor(s.repos)),
     h('section', { class: 'panel' },
       h('h2', {}, 'Diagnostics'),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => startJob(api('POST', '/api/doctor', {}), 'Doctor') }, 'Run doctor'),
         h('span', { class: 'small muted' }, 'git, gh, codex (a real call that must read a file), repositories and the ticket source.')),
       diag),
-    h('details', { class: 'advanced', open: advancedOpen, ontoggle: (e) => { try { localStorage.setItem('settings-advanced', e.target.open ? '1' : '0'); } catch { /* storage blocked */ } } },
+    h('details', { class: 'advanced', open: advancedOpen, ontoggle: (e) => { try { localStorage.setItem('settings-advanced', e.target.open ? '1' : '0'); } catch { /* storage blocked */ } if (e.target.open) loadAdvanced(); } },
       h('summary', {}, h('strong', {}, 'Advanced'), h('span', { class: 'small muted' }, ` — ${s.env.length - essentials.length - 1} more settings, tickets (Jira/MCP), the watcher, rejected findings and disk usage. Their defaults are fine to start.`)),
       ['executor', 'review', 'static', 'repro', 'automation'].map((g) => settingsSection(GROUP_TITLES[g], by(g), s.models)),
       h('section', { class: 'panel' },
@@ -1963,11 +2012,223 @@ async function renderSettings() {
         h('h3', {}, 'MCP server (when Jira/Confluence are not reachable from this machine)'),
         mcpEditor(s.mcp, mcpSecret)),
       settingsSection('Jira / Confluence REST', jira, s.models),
-      await watchPanel(),
-      await memoryPanel(),
-      await diskPanel()),
+      lazy[0].box,
+      lazy[1].box,
+      diskPanel()),
     h('p', { class: 'small muted' }, `Files: ${s.files.env} · ${s.files.repos} · ${s.files.mcp}`),
   );
+  if (advancedOpen) loadAdvanced();
+}
+
+// ---------- onboarding wizard ----------
+// `arw project onboard` from the page. The engine's questions arrive as the session's
+// pending question and an answer goes back to it; nothing is written, and no
+// command runs on this machine, before a person answers. Everything the
+// repository, the model or the engine says is shown as text.
+const ONBOARD_STAGES = [['recon', 'Read the repository'], ['questions', 'Questions'], ['verify', 'Build and test here'], ['synthesis', 'Draft the policy'], ['gate', 'Review and approve']];
+const onboardLive = (s) => s.status === 'running' || s.status === 'waiting_input';
+const ONBOARD_STATUS = {
+  running: ['working', 'warn'],
+  waiting_input: ['waiting for you', 'warn'],
+  done: ['finished', 'ok'],
+  declined: ['declined: nothing written', 'warn'],
+  aborted: ['stopped: nothing written', 'warn'],
+  error: ['failed', 'bad'],
+};
+const ONBOARD_OUTCOME = { WRITTEN: 'written to config', DRY_RUN: 'dry run: nothing written', DECLINED: 'declined: nothing written' };
+
+function onboardStepper(s) {
+  const at = s.status === 'done' ? ONBOARD_STAGES.length : onboardLive(s) ? ONBOARD_STAGES.findIndex(([id]) => id === s.stage) : -1;
+  return h('ol', { class: 'stepper', 'aria-label': 'progress' }, ONBOARD_STAGES.map(([id, label], i) => h('li', { class: i < at ? 'done' : i === at ? 'current' : '', 'aria-current': i === at ? 'step' : null }, label)));
+}
+
+// The pending question, as the right control: the host command gets its four
+// buttons, the approval its two, anything else a text box.
+function onboardQuestion(s, actions) {
+  const p = s.pending;
+  if (!p) return null;
+  const send = (value) => async (e) => {
+    const panel = e.currentTarget.closest('.question');
+    const buttons = panel ? [...panel.querySelectorAll('button')] : [];
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      await actions.answer(value(), p.seq);
+    } finally {
+      buttons.forEach((b) => { b.disabled = false; });
+    }
+  };
+  const constant = (v) => () => v;
+  const body = [];
+  if (p.id === 'run-confirm') {
+    body.push(
+      h('h3', {}, 'Run this command on this machine?'),
+      h('pre', { class: 'log' }, p.text),
+      h('p', { class: 'small muted' }, 'It runs in the repository folder with credentials removed from its environment. Edit changes the command first; Skip ends the verification; Quit stops the onboarding.'),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn primary', onclick: send(constant('y')) }, 'Run'),
+        h('button', { type: 'button', class: 'btn', onclick: send(constant('e')) }, 'Edit'),
+        h('button', { type: 'button', class: 'btn', onclick: send(constant('s')) }, 'Skip verification'),
+        h('button', { type: 'button', class: 'btn danger', onclick: send(constant('q')) }, 'Quit')));
+  } else if (p.kind === 'confirm' && p.id === 'approve-write') {
+    body.push(
+      h('h3', {}, 'Approve and write?'),
+      h('p', {}, 'Review the draft below. Approving writes the repository entry to config/repos.json and the profile and checklist to config/projects/. Nothing has been written yet.'),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn primary', onclick: send(constant(true)) }, 'Approve and write'),
+        h('button', { type: 'button', class: 'btn', onclick: send(constant(false)) }, 'Decline')));
+  } else if (p.kind === 'confirm') {
+    body.push(
+      h('h3', {}, 'Question'),
+      h('p', {}, p.text),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: p.default_value ? 'btn primary' : 'btn', onclick: send(constant(true)) }, 'Yes'),
+        h('button', { type: 'button', class: p.default_value ? 'btn' : 'btn primary', onclick: send(constant(false)) }, 'No')));
+  } else {
+    const isCommand = p.id === 'edit-command';
+    const input = h('input', { type: 'text', class: 'wide', value: p.default_value, 'aria-label': isCommand ? 'command' : 'answer', placeholder: /path/.test(p.id || '') ? 'D:/src/repo (leave empty for none)' : '' });
+    const submit = send(() => input.value);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit({ currentTarget: input }); });
+    body.push(
+      h('h3', {}, isCommand ? 'Edit the command' : 'Question'),
+      h('pre', { class: 'log' }, p.text),
+      input,
+      h('div', { class: 'row mt8' },
+        h('button', { type: 'button', class: 'btn primary', onclick: submit }, isCommand ? 'Use this command' : 'Answer'),
+        p.default_value !== '' ? h('button', { type: 'button', class: 'linkbtn small', onclick: () => { input.value = p.default_value; } }, 'restore the suggestion') : null,
+        !isCommand ? h('span', { class: 'small muted' }, 'An empty answer is an answer (for example: no such repository).') : null));
+  }
+  return h('section', { class: 'panel question live', role: 'group', 'aria-label': 'question' }, body);
+}
+
+function onboardResult(s) {
+  const r = s.result;
+  if (!r) return null;
+  const v = r.verification;
+  return h('section', { class: 'panel' },
+    h('div', { class: 'row' }, h('h2', {}, ONBOARD_OUTCOME[r.status] || r.status || 'finished'), v ? statusBadge(v.status === 'VERIFIED' ? 'verified' : v.status) : null, r.name ? h('code', {}, r.name) : null),
+    v && v.test_command ? h('p', { class: 'small' }, 'Verified on this machine with ', h('code', {}, v.test_command)) : null,
+    v && v.reason ? h('p', { class: 'small muted' }, v.reason) : null,
+    (r.upstream || []).length ? h('p', { class: 'small' }, 'Upstream: ', r.upstream.map((u) => h('span', { class: 'chip' }, `${u.name} · ${u.verification ? u.verification.status : '?'}`))) : null,
+    r.status === 'WRITTEN' ? h('p', { class: 'small' }, 'Check it with ', h('code', {}, `arw project check ${r.name}`), '. Reviews of this repository now use the profile and checklist below.') : null,
+    r.profile_md ? h('details', { open: true }, h('summary', {}, h('strong', {}, 'profile.md')), h('pre', { class: 'log' }, r.profile_md)) : null,
+    r.checklist_md ? h('details', { open: true }, h('summary', {}, h('strong', {}, 'checklist.md')), h('pre', { class: 'log' }, r.checklist_md)) : null,
+    r.patch ? h('details', {}, h('summary', {}, h('strong', {}, 'repository entry (config/repos.json)')), h('pre', { class: 'log' }, JSON.stringify(r.patch, null, 2))) : null,
+    r.runDir ? h('p', { class: 'small muted' }, `Drafts and logs: ${r.runDir}`) : null);
+}
+
+// A session as the page shows it. Pure: given the snapshot and the actions.
+function onboardSessionView(s, actions) {
+  const [label, cls] = ONBOARD_STATUS[s.status] || [s.status, 'warn'];
+  const optionName = { dryRun: 'dry run', yesRun: 'run commands without asking', skipVerify: 'skip verification', force: 'overwrite policy' };
+  const opts = Object.entries(s.options || {}).filter(([, on]) => on).map(([k]) => optionName[k] || k);
+  const lines = (s.logs || []).slice(-300);
+  return h('div', {},
+    h('div', { class: 'row' },
+      h('strong', {}, s.name || s.target), s.name ? h('span', { class: 'small muted mono' }, s.target) : null,
+      h('span', { class: `badge ${cls}` }, label), opts.map((o) => h('span', { class: 'chip' }, o)),
+      h('span', { class: 'spacer' }),
+      onboardLive(s) ? h('button', { type: 'button', class: 'btn danger', onclick: () => actions.cancel() }, 'Cancel') : h('button', { type: 'button', class: 'btn', onclick: () => actions.again() }, 'Onboard another')),
+    onboardStepper(s),
+    s.error ? h('div', { class: 'notice bad' }, s.error) : null,
+    onboardQuestion(s, actions),
+    s.preview && !s.result ? h('details', { open: true }, h('summary', {}, h('strong', {}, 'Draft for approval')), h('pre', { class: 'log tall-log' }, s.preview)) : null,
+    onboardResult(s),
+    h('h2', {}, 'Log'),
+    h('pre', { class: 'log live-log onboard-log', 'aria-label': 'log' }, lines.length ? lines.map((l) => h('span', { class: 'log-line' }, l.text)) : h('span', { class: 'log-line log-dim' }, 'Nothing yet.')));
+}
+
+async function renderOnboard(id) {
+  if (!id) return renderOnboardStart();
+  const url = `/api/onboard/${encodeURIComponent(id)}`;
+  let s = await api('GET', url);
+  const box = h('div', {});
+  put($main, h('h1', {}, 'Onboard repository'), box);
+  let last = '';
+  let reloaded = false;
+  const signature = (x) => JSON.stringify([x.status, x.stage, x.pending && x.pending.seq, x.logs.length, x.logs.length ? x.logs[x.logs.length - 1].text : '', Boolean(x.result), Boolean(x.preview), x.error]);
+  const draw = (force) => {
+    const key = signature(s);
+    if (!force && key === last) return;
+    last = key;
+    put(box, onboardSessionView(s, actions));
+    const log = box.querySelector('.onboard-log');
+    if (log) log.scrollTop = log.scrollHeight;
+  };
+  const refresh = async () => {
+    s = await api('GET', url);
+    draw(false);
+    // a repository was added: the header chips and the repository list follow
+    if (s.result && s.result.status === 'WRITTEN' && !reloaded) {
+      reloaded = true;
+      loadConfig().catch(() => {});
+    }
+    if (!onboardLive(s)) clearInterval(state.viewTimer);
+  };
+  const actions = {
+    answer: async (value, seq) => {
+      try {
+        s = await api('POST', `${url}/answer`, { seq, value });
+        draw(true);
+      } catch (err) {
+        toast(err.message);
+        await refresh().catch(() => {});
+      }
+    },
+    cancel: async () => {
+      if (!confirm('Stop this onboarding? Nothing will be written.')) return;
+      try {
+        s = await api('POST', `${url}/cancel`, {});
+        draw(true);
+        clearInterval(state.viewTimer);
+      } catch (err) {
+        toast(err.message);
+      }
+    },
+    again: () => { location.hash = '#/onboard'; },
+  };
+  draw(true);
+  if (onboardLive(s)) state.viewTimer = setInterval(() => refresh().catch(() => {}), 800);
+  else if (s.result && s.result.status === 'WRITTEN') loadConfig().catch(() => {});
+}
+
+async function renderOnboardStart() {
+  const sessions = await api('GET', '/api/onboard/sessions').catch(() => []);
+  const msg = h('div', {});
+  const target = h('input', { type: 'text', class: 'wide', placeholder: 'D:/src/payment-api (a git checkout), or a configured owner/name', 'aria-label': 'Repository folder or name' });
+  const configured = (state.config && state.config.repos) || [];
+  const pick = h('select', { 'aria-label': 'configured repository' }, [h('option', { value: '' }, configured.length ? 'Or pick a configured repository…' : 'No configured repository yet'), ...configured.map((r) => h('option', { value: r }, r))]);
+  pick.addEventListener('change', () => { if (pick.value) target.value = pick.value; });
+  const name = h('input', { type: 'text', class: 'minw', pattern: '[A-Za-z0-9._\\-]+/[A-Za-z0-9._\\-]+', placeholder: 'owner/name (optional)', 'aria-label': 'owner/name' });
+  const dryRun = h('input', { type: 'checkbox', 'aria-label': 'Dry run' });
+  const skipVerify = h('input', { type: 'checkbox', 'aria-label': 'Skip host build/test verification' });
+  const force = h('input', { type: 'checkbox', 'aria-label': 'Overwrite an existing project policy' });
+  const start = async () => {
+    put(msg);
+    try {
+      const body = { target: target.value.trim(), dryRun: dryRun.checked, skipVerify: skipVerify.checked, force: force.checked };
+      if (name.value.trim()) body.name = name.value.trim();
+      const res = await api('POST', '/api/onboard/start', body);
+      location.hash = `#/onboard/${encodeURIComponent(res.id)}`;
+    } catch (err) {
+      put(msg, h('div', { class: 'notice bad' }, err.message));
+    }
+  };
+  target.addEventListener('keydown', (e) => { if (e.key === 'Enter') start(); });
+  put($main,
+    h('h1', {}, 'Onboard repository'),
+    h('p', { class: 'muted' }, 'Reads a repository, asks only what the code cannot say, proves a build and one test on this machine, and drafts its profile and checklist. You decide each command that runs and approve before anything is written.'),
+    h('section', { class: 'panel' },
+      h('h2', {}, 'Repository'),
+      h('div', { class: 'row' }, target),
+      h('div', { class: 'row mt8' }, pick, name),
+      h('div', { class: 'row mt12' }, h('label', { class: 'small' }, dryRun, ' Dry run (preview only, do not write config)')),
+      h('div', { class: 'row' }, h('label', { class: 'small' }, skipVerify, ' Skip host build/test verification')),
+      h('div', { class: 'row' }, h('label', { class: 'small' }, force, ' Overwrite an existing project policy (--force)')),
+      h('div', { class: 'row mt12' }, h('button', { type: 'button', class: 'btn primary', onclick: start }, 'Start onboarding'), h('span', { class: 'small muted' }, 'The same steps as arw project onboard.')),
+      msg),
+    ...section('Recent', sessions.length
+      ? table(['Repository', 'Status', 'Stage', 'Started', ''], sessions.map((x) => [x.name || x.target, h('span', { class: `badge ${(ONBOARD_STATUS[x.status] || [0, 'warn'])[1]}` }, (ONBOARD_STATUS[x.status] || [x.status])[0]), x.stage, h('span', { class: 'small muted' }, fmtTime(x.created_at)), h('a', { href: `#/onboard/${encodeURIComponent(x.id)}` }, 'open')]))
+      : h('p', { class: 'muted small' }, 'No onboarding in this dashboard session yet.')));
 }
 
 // ---------- setup wizard ----------
@@ -2016,6 +2277,7 @@ async function renderSetup() {
     h('section', { class: 'panel' },
       h('h2', {}, '3. A repository'),
       h('p', { class: 'small muted' }, 'Map owner/name to a local clone. To also build it in a sandbox, use Sandbox → Set up from a source folder.'),
+      h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/onboard' }, 'Onboard a repository'), h('span', { class: 'small muted' }, 'guided: reads it, builds and tests it here, drafts its profile and checklist, adds it after you approve')),
       reposEditor(cfg.repos)),
     h('section', { class: 'panel' },
       h('h2', {}, 'Then'),

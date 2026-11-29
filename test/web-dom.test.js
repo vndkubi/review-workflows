@@ -77,7 +77,7 @@ function makeContext() {
     fetch: () => Promise.reject(new Error('no dashboard server in this test')),
   });
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'public', 'app.js'), 'utf8');
-  vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary;`, context, { filename: 'app.js' });
+  vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView;`, context, { filename: 'app.js' });
   return context;
 }
 
@@ -170,4 +170,45 @@ test('prSummary separates execution complete from verification pending', () => {
   });
   assert.match(incomplete.textContent, /incomplete/);
   assert.doesNotMatch(incomplete.textContent, /execution complete/);
+});
+
+// ---- the onboarding wizard ----
+const evil = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+const session = (over = {}) => ({ id: 'abcd', target: 'D:/src/' + evil, name: null, options: { dryRun: true }, status: 'waiting_input', stage: 'verify', logs: [{ at: 'x', text: 'recon ' + evil }], pending: null, preview: null, result: null, error: null, ...over });
+const noActions = { answer() {}, cancel() {}, again() {} };
+const buttonsOf = (root) => elements(root).filter((el) => el.tagName === 'button').map((el) => el.textContent);
+
+test('the wizard shows repository, model and engine text as text, never as markup', () => {
+  const app = makeContext();
+  const view = app.__onboardView(session({
+    error: evil,
+    pending: { seq: 1, kind: 'ask', id: 'verify-q:profile', text: 'Which profile? ' + evil, default_value: evil },
+    preview: '=== Onboarding preview ===\n' + evil,
+    result: { status: 'DECLINED', name: 'acme/' + evil, verification: { status: 'SKIPPED', reason: evil }, upstream: [{ name: evil, verification: { status: 'VERIFIED' } }], patch: { checkout: evil }, profile_md: '# ' + evil, checklist_md: evil, runDir: evil },
+  }), noActions);
+  assert.equal(elements(view).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0, 'no element came out of untrusted text');
+  assert.ok(view.textContent.includes(evil), 'the text itself is shown');
+  assert.equal(elements(view).filter((el) => el.tagName === 'input').some((el) => el.attributes.value === evil), true, 'the default answer is a value, not markup');
+});
+
+test('the wizard offers Run, Edit, Skip and Quit for a host command, and Approve or Decline at the gate', () => {
+  const app = makeContext();
+  const command = app.__onboardView(session({ pending: { seq: 2, kind: 'ask', id: 'run-confirm', text: 'Run on this host, in the repository folder:\n  mvn -B test\n[Y] run / [e] edit / [s] skip / [q] quit', default_value: 'y' } }), noActions);
+  assert.deepEqual(buttonsOf(command).filter((b) => b !== 'Cancel'), ['Run', 'Edit', 'Skip verification', 'Quit']);
+  assert.match(command.textContent, /mvn -B test/);
+  const gate = app.__onboardView(session({ stage: 'gate', pending: { seq: 3, kind: 'confirm', id: 'approve-write', text: 'Approve & write?', default_value: false }, preview: '--- profile.md ---' }), noActions);
+  assert.deepEqual(buttonsOf(gate).filter((b) => b !== 'Cancel'), ['Approve and write', 'Decline']);
+  assert.match(gate.textContent, /Nothing has been written yet/);
+  const finished = app.__onboardView(session({ status: 'done', stage: 'done', result: { status: 'WRITTEN', name: 'acme/x', verification: { status: 'VERIFIED', test_command: 'mvn -B test' } } }), noActions);
+  assert.ok(buttonsOf(finished).includes('Onboard another') && !buttonsOf(finished).includes('Cancel'));
+  assert.match(finished.textContent, /written to config/);
+  assert.match(finished.textContent, /arw project check acme\/x/);
+});
+
+test('a stopped, declined or failed session never shows a finished step', () => {
+  const app = makeContext();
+  for (const status of ['aborted', 'declined', 'error']) {
+    const view = app.__onboardView(session({ status, stage: 'done', error: status === 'error' ? 'boom' : null }), noActions);
+    assert.equal(elements(view).filter((el) => /\bdone\b/.test(el.className)).length, 0, status);
+  }
 });

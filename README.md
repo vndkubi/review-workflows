@@ -207,7 +207,9 @@ Measured with real containers (`ARW_DOCKER_TESTS=1`, test/bootstrap-docker.test.
 | 4. library broken | BUILD_FAILED | BLOCKED, not run | 12 s |
 
 **In a review** (`ARW_SANDBOX=bootstrap`), the impacted tests and the reproduction tests run in an environment
-prepared once per review (`<run>/sandbox-env.json`):
+prepared once per review (`<run>/sandbox-env.json`). A stored environment is reused only when it is READY and was
+prepared for the same base and head; a BLOCKED one is retried and a new push or rebase prepares it again (what was
+already built or resolved is reused, so that is cheap):
 
 - the image discovered for the PR head;
 - the configured repositories this one needs built from source (by the build graph), bootstrapped or reused,
@@ -434,7 +436,10 @@ disables linters.
 
 **Impacted tests (opt-in).** With `ARW_RUN_IMPACTED_TESTS=on` (or `"run_impacted_tests": true` on a repository)
 the existing tests found by test impact (up to `ARW_IMPACTED_TESTS_MAX`, 10; the others are named as not run) run at the base and at the head in
-their own worktree, grouped per toolchain and module (Maven `-Dtest=A,B`, Gradle `--tests`, pytest paths). Each
+their own worktree, grouped per toolchain and module (Maven `-Dtest=A,B`, Gradle `--tests`, pytest paths). Every
+build runs from the worktree root, scoped to the test's module and what it depends on (Maven `-pl <module> -am`, or
+`-f <module>/pom.xml` for a module the root reactor does not list; Gradle `-p <module>`), so sibling modules are built
+at that revision instead of being taken from a local repository. Each
 test file gets a verdict — **newly failing** (passes on base, fails on head: broken by this change), still
 failing, fixed, passing, new test passing/failing — with the failing cases' messages. The result is frozen
 into the evidence pack and shown in the report and the Overview tab. This executes PR code like repro does,
@@ -649,6 +654,36 @@ runs/prs/<owner>__<repo>__<n>/
   checkout, whose files the PR author controls. A malformed checklist stops the review. A local review
   (`arw review --local`) uses `local/<folder name>`. Add a viewpoint when an eval or a kept finding shows
   a defect the shared checklist misses, and put that case in the eval corpus.
+
+### Onboarding a repository: `arw project onboard`
+
+`arw project onboard <dir | owner/name> [--name owner/name] [--dry-run] [--yes-run] [--skip-verify] [--force]`
+brings a new repository (Maven, Gradle, Python, Node, Go, ...; one repository or several) under review. It is
+interactive and stops at a human gate:
+
+1. **Recon** (no model call): build files, modules, the commands CI runs, suspected internal dependencies
+   (same organisation, VCS or path dependencies), API endpoints and outbound calls, read from git objects.
+2. **Questions**, only what the code cannot say: for each suspected internal dependency, the local path of its
+   source repository and whether it must be built from source first (it is then recon'd, built first and
+   registered too); which web, mobile or other repositories call this one, and at which refs (`HEAD`, `v3.2`);
+   build flags, and which CI variables (names only, never credentials) a local build needs.
+3. **Verify** on the host: the model proposes ONE command per answer (`mvn -pl <mod> -am` with one test, one pytest
+   file, ...), you answer `[Y] run / [e] edit / [s] skip / [q] quit` before each (`--yes-run` skips the question),
+   the runtime runs it with secrets removed (`GH_TOKEN`, `JIRA_*`, `OPENAI_API_KEY`, ... never reach it) and the
+   JDK the host plan picked. A failure goes back as a summary of at most 4 KB; four commands at most. A command
+   with shell chaining, a deletion or a git call is refused, and one that changes a tracked file is not a
+   verification. The result is `VERIFIED`, `SKIPPED` or `UNVERIFIED`, never a silent pass.
+4. **Synthesis**: a `profile.md` (at most 150 lines and 6 KB) and up to ten `PRJ-*` viewpoints that the shared
+   `CK-*` checklist does not already cover, plus linters (`static_commands`) this host has. The runtime rejects a
+   draft whose schema, size or checklist does not parse, or that cites a `path:line` HEAD does not have.
+5. **Gate**: the preview shows the `config/repos.json` entry, `profile.md`, `checklist.md` and the verification
+   status; only `Approve & write? [y/N]` writes them. `--dry-run` stops before. Drafts, logs and receipts stay
+   under `runs/onboard/<owner>__<name>/`. An existing project policy is replaced only with `--force`.
+
+The entry gets `related` (`{ "repo": "acme/common", "role": "upstream" }`, `{ "repo": "acme/web", "role":
+"downstream", "refs": ["HEAD", "v3.2"] }`), `build_deps` and an `onboard` record (status, verified command, head).
+`test_command` is not written: it is a template for reproductions (`{selector}`, `{junit}`) and the verified command
+is not one. Every refs entry is resolved to a sha; impact analysis reads the first one.
 
 ## Tests
 

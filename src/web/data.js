@@ -12,6 +12,7 @@ const git = require('../lib/git');
 const memory = require('../lib/memory');
 const { isAsked } = require('../lib/impact-checks');
 const { TEST } = require('../lib/viewpoint-checks');
+const cache = require('./cache');
 
 const PR_ID = /^[A-Za-z0-9._-]+__[A-Za-z0-9._-]+__\d+$/;
 const TICKET_KEY = /^[A-Z][A-Z0-9]+-\d+$/;
@@ -62,50 +63,88 @@ function countBySeverity(findings, aliased = new Set()) {
   return out;
 }
 
+// One ticket's row for the sidebar (null when it has no run.json).
+function ticketSummary(tdir, key) {
+  const run = readJsonIfExists(path.join(tdir, key, 'run.json'));
+  if (!run) return null;
+  const stages = run.stages || {};
+  const spec = readJsonIfExists(path.join(tdir, key, 'spec.json'));
+  return {
+    key,
+    state: ticketState(path.join(tdir, key), stages),
+    items: spec ? spec.review_items.length : 0,
+    clean: spec ? spec.clean : null,
+    updated_at: latest(Object.values(stages).map((s) => s.at)) || run.created_at,
+  };
+}
+
+// One PR's row for the sidebar (null when it has no run.json or identity).
+function prSummary(pdir, id) {
+  const run = readJsonIfExists(path.join(pdir, id, 'run.json'));
+  if (!run || !run.identity) return null;
+  const v = currentValidation(path.join(pdir, id));
+  const verification = verificationCounts(path.join(pdir, id), v);
+  return {
+    id,
+    repo: run.identity.repo,
+    pr: run.identity.pr,
+    title: run.identity.title,
+    ticket: run.identity.ticket || null,
+    status: v ? v.status : (run.phases && run.phases.batch && run.phases.batch.status) || 'NOT_RUN',
+    validated: Boolean(v),
+    recommendation: v ? v.recommendation : null,
+    complete: v ? v.complete : null,
+    counts: v ? countBySeverity(v.findings) : null,
+    unverified: verification.unverified,
+    cannot_determine: verification.cannot_determine,
+    gaps: verification.gaps,
+    confirmed: v ? v.findings.filter((f) => f.label === 'CONFIRMED').length : 0,
+    usage: v && v.usage ? { calls: v.usage.calls + ((v.usage.plan && v.usage.plan.calls) || 0), tokens_in: v.usage.input_tokens + ((v.usage.plan && v.usage.plan.input_tokens) || 0), tokens_out: v.usage.output_tokens + ((v.usage.plan && v.usage.plan.output_tokens) || 0), elapsed_ms: v.usage.elapsed_ms } : null,
+    updated_at: latest(Object.values(run.phases || {}).map((p) => p.at)) || run.created_at,
+  };
+}
+
+// The context a run's review/context.json points at: a few bytes, read again
+// only when the pointer file changes.
+const pointerMemo = new Map();
+function contextIdOf(dir) {
+  const file = path.join(dir, 'review', 'context.json');
+  const stat = cache.statKey(file);
+  if (stat === '-') return null;
+  const memo = pointerMemo.get(file);
+  if (memo && memo.stat === stat) return memo.id;
+  const pointer = readJsonIfExists(file);
+  const id = (pointer && pointer.context_id) || null;
+  pointerMemo.set(file, { stat, id });
+  return id;
+}
+
+// The sidebar lists every run on every refresh. A run's row is kept while
+// the files it is made of keep their modification times (the run, the context
+// pointer, the validation and the synthesis it points at; for a ticket the
+// run, the spec and its gate), so only a changed run is read again.
 function listRuns() {
   const tickets = [];
   const prs = [];
   const tdir = path.join(RUNS, 'tickets');
   if (fs.existsSync(tdir)) {
     for (const key of fs.readdirSync(tdir).filter((k) => TICKET_KEY.test(k))) {
-      const run = readJsonIfExists(path.join(tdir, key, 'run.json'));
-      if (!run) continue;
-      const stages = run.stages || {};
-      const spec = readJsonIfExists(path.join(tdir, key, 'spec.json'));
-      tickets.push({
-        key,
-        state: ticketState(path.join(tdir, key), stages),
-        items: spec ? spec.review_items.length : 0,
-        clean: spec ? spec.clean : null,
-        updated_at: latest(Object.values(stages).map((s) => s.at)) || run.created_at,
-      });
+      const dir = path.join(tdir, key);
+      const row = cache.cached(`runs:ticket:${dir}`, () => cache.filesSig([path.join(dir, 'run.json'), path.join(dir, 'spec.json'), path.join(dir, 'gates', 'SPEC.json')]), () => ticketSummary(tdir, key));
+      if (row) tickets.push(row);
     }
   }
   const pdir = path.join(RUNS, 'prs');
   if (fs.existsSync(pdir)) {
     for (const id of fs.readdirSync(pdir).filter((n) => PR_ID.test(n))) {
-      const run = readJsonIfExists(path.join(pdir, id, 'run.json'));
-      if (!run || !run.identity) continue;
-      const v = currentValidation(path.join(pdir, id));
-      const verification = verificationCounts(path.join(pdir, id), v);
-      prs.push({
-        id,
-        repo: run.identity.repo,
-        pr: run.identity.pr,
-        title: run.identity.title,
-        ticket: run.identity.ticket || null,
-        status: v ? v.status : (run.phases && run.phases.batch && run.phases.batch.status) || 'NOT_RUN',
-        validated: Boolean(v),
-        recommendation: v ? v.recommendation : null,
-        complete: v ? v.complete : null,
-        counts: v ? countBySeverity(v.findings) : null,
-        unverified: verification.unverified,
-        cannot_determine: verification.cannot_determine,
-        gaps: verification.gaps,
-        confirmed: v ? v.findings.filter((f) => f.label === 'CONFIRMED').length : 0,
-        usage: v && v.usage ? { calls: v.usage.calls + ((v.usage.plan && v.usage.plan.calls) || 0), tokens_in: v.usage.input_tokens + ((v.usage.plan && v.usage.plan.input_tokens) || 0), tokens_out: v.usage.output_tokens + ((v.usage.plan && v.usage.plan.output_tokens) || 0), elapsed_ms: v.usage.elapsed_ms } : null,
-        updated_at: latest(Object.values(run.phases || {}).map((p) => p.at)) || run.created_at,
-      });
+      const dir = path.join(pdir, id);
+      const signature = () => {
+        const ctx = contextIdOf(dir);
+        const rev = ctx ? revisionDir(dir, ctx) : null;
+        return cache.filesSig([path.join(dir, 'run.json'), path.join(dir, 'review', 'context.json'), rev && path.join(rev, 'validation.json'), rev && path.join(rev, 'synthesis.json')]);
+      };
+      const row = cache.cached(`runs:pr:${dir}`, signature, () => prSummary(pdir, id));
+      if (row) prs.push(row);
     }
   }
   const byDate = (a, b) => String(b.updated_at).localeCompare(String(a.updated_at));

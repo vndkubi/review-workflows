@@ -9,6 +9,11 @@ Read the root `AGENTS.md` first. This file holds what is specific to editing `sr
   anything long (reviews, validate, doctor) is a job: `jobs.js` spawns `node src/cli/arw.js ...` and the
   page follows its log. A new long action becomes a job, not an in-process call.
 - `public/app.js` is plain browser JS, no build, no framework.
+- One exception to "long means a job": onboarding (the onboard-api module) runs `onboardProject` in this process, because a job has
+  no channel for its questions. Each question is parked until `POST /api/onboard/:id/answer`; the model call and the host
+  commands are child processes, so the loop stays free. Keep it so: nothing runs on the host before the person answers
+  `run-confirm` (unless the request said `yesRun`), nothing is written before `approve-write`, and a cancelled session
+  refuses every later question, so it can never be approved.
 
 ## Guards to keep (each one answers a past bug or attack)
 - Untrusted text (findings, quotes, tickets, PR text) is rendered only through text nodes (`h()` in

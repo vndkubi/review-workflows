@@ -120,3 +120,35 @@ test('run, score, label, rescore, and build a case from a reviewed run', async (
   assert.deepEqual(evals.validateCase(built.case), []);
   assert.throws(() => evals.caseFromRun(runDir, { id: 'from-review' }), /exists/);
 });
+
+test('loadCases and loadCasesAsync batch git checks per repo and match validateCase on every edge case', async () => {
+  const r = repoWithBugs();
+  sh(r.dir, ['tag', 'v1.0']);
+  const nonGit = tmpDir('arw-eval-nongit-');
+  const dir = tmpDir('arw-eval-batch-');
+  const saved = process.env.ARW_EVAL_DIR;
+  process.env.ARW_EVAL_DIR = dir;
+  try {
+    fs.mkdirSync(path.join(dir, 'cases'), { recursive: true });
+    const specs = [
+      { id: 'ok-sha', repo: r.dir, base: r.base, head: r.head, expected: [{ id: 'E1', path: 'billing/total.py' }] },
+      { id: 'ok-tag', repo: r.dir, base: r.base, head: 'v1.0', expected: [{ id: 'E1', path: 'billing/total.py' }] },
+      { id: 'bad-head', repo: r.dir, base: r.base, head: 'deadbeef0000', expected: [{ id: 'E1', path: 'billing/total.py' }] },
+      { id: 'dash-ref', repo: r.dir, base: '--bad', head: r.head, expected: [{ id: 'E1', path: 'billing/total.py' }] },
+      { id: 'non-git', repo: nonGit, base: 'a', head: 'b', expected: [{ id: 'E1', path: 'a.py' }] },
+      { id: 'missing-dir', repo: path.join(nonGit, 'gone'), base: 'a', head: 'b', expected: [{ id: 'E1', path: 'a.py' }] },
+    ];
+    for (const s of specs) fs.writeFileSync(path.join(dir, 'cases', `${s.id}.json`), JSON.stringify(s));
+    const syncCases = evals.loadCases();
+    const asyncCases = await evals.loadCasesAsync();
+    assert.equal(syncCases.length, specs.length);
+    assert.equal(asyncCases.length, specs.length);
+    for (const s of specs) {
+      const expected = evals.validateCase(s);
+      assert.deepEqual(syncCases.find((c) => c.id === s.id).errors, expected, `sync ${s.id}`);
+      assert.deepEqual(asyncCases.find((c) => c.id === s.id).errors, expected, `async ${s.id}`);
+    }
+  } finally {
+    process.env.ARW_EVAL_DIR = saved;
+  }
+});

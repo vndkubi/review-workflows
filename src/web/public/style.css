@@ -216,3 +216,12 @@ details.advanced > summary { cursor: pointer; padding: 10px 0; }
 .vp-detail:not(:empty) { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
 ul.evidence.plain { list-style: none; margin: 0; padding: 0; }
 ul.evidence.plain pre.code { max-width: 640px; }
+
+/* onboarding wizard */
+.stepper { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 12px 0; }
+.stepper li { font-size: 12px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 12px; color: var(--muted); background: var(--panel); }
+.stepper li.done { color: var(--ok); border-color: var(--ok); }
+.stepper li.current { color: var(--accent-text); background: var(--accent); border-color: var(--accent); }
+.question h3 { margin: 0 0 8px; }
+.question pre.log { white-space: pre-wrap; max-height: 220px; }
+.onboard-log { max-height: 280px; }

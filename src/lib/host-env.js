@@ -241,4 +241,4 @@ function runnerChoice({ mode, daemonError, env = process.env }) {
   return env.ARW_SANDBOX_FALLBACK === 'off' ? 'blocked' : 'host';
 }
 
-module.exports = { findJdks, pickJdk, hostPlan, prepareDependencies, hasBuildFile, scopeArgs, notInReactor, runnerChoice, defaultRoots, jdkAt, missingArtifacts, testRuntimeArtifacts, fetchArtifacts };
+module.exports = { findJdks, pickJdk, whichOnPath, hostPlan, prepareDependencies, hasBuildFile, scopeArgs, notInReactor, runnerChoice, defaultRoots, jdkAt, missingArtifacts, testRuntimeArtifacts, fetchArtifacts };

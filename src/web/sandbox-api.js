@@ -7,8 +7,29 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { reposConfig } = require('../lib/github');
 const data = require('./data');
+const cache = require('./cache');
 
 const MAX_FILE = 512 * 1024;
+
+const bootstrapLib = () => require('../lib/bootstrap');
+
+// The verification records, read again only when a record file is added,
+// removed or changed (every request used to parse all of them, twice).
+function records() {
+  const home = bootstrapLib().home();
+  return [...cache.cached(`sandbox:records:${home}`, () => cache.dirFilesSig(path.join(home, 'records'), (n) => n.endsWith('.json')), () => bootstrapLib().listRecords())];
+}
+
+// A repository's discovery at a revision. Discovery reads git objects only, so
+// it is the same answer while HEAD has not moved (a sha never changes); any
+// other revision name is read fresh. Callers get their own copy.
+function discover({ checkout, repo, rev = 'HEAD' }) {
+  const run = () => require('../lib/discovery').discoverRepo({ checkout, rev, repo });
+  const dir = path.resolve(checkout);
+  const sig = rev === 'HEAD' ? cache.gitHeadSig(dir) : /^[0-9a-f]{40}$/.test(rev) ? 'sha' : '-';
+  if (sig === '-') return run();
+  return structuredClone(cache.cached(`sandbox:discover:${dir}:${repo}:${rev}`, () => sig, run));
+}
 
 function configured() {
   return Object.entries(reposConfig().repos || {}).map(([name, r]) => ({ name, checkout: r.checkout || null, exists: Boolean(r.checkout && fs.existsSync(r.checkout)) }));
@@ -41,7 +62,7 @@ function librariesOf(disc, dir) {
   const others = [];
   for (const r of configured().filter((x) => x.exists && path.resolve(x.checkout).toLowerCase() !== path.resolve(dir).toLowerCase())) {
     try {
-      others.push(require('../lib/discovery').discoverRepo({ checkout: r.checkout, repo: r.name }));
+      others.push(discover({ checkout: r.checkout, repo: r.name }));
     } catch {
       /* listed on the page as not discovered */
     }
@@ -68,14 +89,13 @@ function recordSummary(r) {
 }
 
 function routes({ queue }) {
-  const b = () => require('../lib/bootstrap');
+  const b = bootstrapLib;
   const discovery = () => require('../lib/discovery');
   return [
-    ['GET', /^\/api\/sandbox$/, () => {
+    ['GET', /^\/api\/sandbox$/, async () => {
       const sandbox = require('../lib/sandbox');
-      const records = b().listRecords();
       const latest = {};
-      for (const r of records) latest[r.repo] = recordSummary(r);
+      for (const r of records()) latest[r.repo] = recordSummary(r);
       // A bad ARW_SANDBOX blocks reviews; the page says why instead of failing.
       let mode, manifest, modeError = null;
       try {
@@ -86,14 +106,14 @@ function routes({ queue }) {
         manifest = null;
         modeError = err.message;
       }
-      return { mode, mode_error: modeError, manifest, docker: sandbox.daemonError(), home: b().home(), repos: configured().map((r) => ({ ...r, latest: latest[r.name] || null })) };
+      return { mode, mode_error: modeError, manifest, docker: await sandbox.daemonErrorAsync(), home: b().home(), repos: configured().map((r) => ({ ...r, latest: latest[r.name] || null })) };
     }],
     ['GET', /^\/api\/sandbox\/discover$/, (m, q) => {
       const r = repoOrThrow(String(q.get('repo') || ''));
       const rev = String(q.get('rev') || 'HEAD');
       if (!REV.test(rev)) throw data.httpError(400, 'bad revision');
       try {
-        return discovery().discoverRepo({ checkout: r.checkout, rev, repo: r.name });
+        return discover({ checkout: r.checkout, rev, repo: r.name });
       } catch (err) {
         throw data.httpError(400, err.message);
       }
@@ -103,21 +123,21 @@ function routes({ queue }) {
       const skipped = [];
       for (const r of configured().filter((x) => x.exists)) {
         try {
-          discs.push(discovery().discoverRepo({ checkout: r.checkout, repo: r.name }));
+          discs.push(discover({ checkout: r.checkout, repo: r.name }));
         } catch (err) {
           skipped.push({ repo: r.name, error: err.message });
         }
       }
       return { ...require('../lib/build-graph').buildGraph(discs), skipped };
     }],
-    ['GET', /^\/api\/sandbox\/records$/, () => b().listRecords().reverse().map(recordSummary)],
+    ['GET', /^\/api\/sandbox\/records$/, () => records().reverse().map(recordSummary)],
     ['GET', /^\/api\/sandbox\/records\/([0-9a-f]{24})$/, (m) => {
-      const rec = b().listRecords().find((r) => r.fingerprint === m[1]);
+      const rec = records().find((r) => r.fingerprint === m[1]);
       if (!rec) throw data.httpError(404, 'no such record');
       return { ...rec, intact: Boolean(b().loadRecord(m[1])) };
     }],
     ['GET', /^\/api\/sandbox\/records\/([0-9a-f]{24})\/file$/, (m, q) => {
-      const rec = b().listRecords().find((r) => r.fingerprint === m[1]);
+      const rec = records().find((r) => r.fingerprint === m[1]);
       const rel = String(q.get('path') || '');
       const entry = rec && [...(rec.evidence || []), ...(rec.artifacts || [])].find((e) => e.path === rel);
       if (!entry || !/\.(log|xml|pom)$/.test(rel)) throw data.httpError(404, 'not a file of this record');
@@ -133,7 +153,7 @@ function routes({ queue }) {
       const name = configuredAs ? configuredAs.name : discovery().suggestName(dir);
       let disc;
       try {
-        disc = discovery().discoverRepo({ checkout: dir, repo: name });
+        disc = discover({ checkout: dir, repo: name });
       } catch (err) {
         throw data.httpError(400, err.message);
       }

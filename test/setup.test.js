@@ -131,6 +131,23 @@ test('the environment check lists each tool, says which are required and how to 
   assert.equal(stopped.items.find((i) => i.id === 'docker').fix, 'start Docker Desktop');
 });
 
+test('checkEnvironmentAsync runs probes in parallel and matches checkEnvironment', async () => {
+  const { checkEnvironment, checkEnvironmentAsync } = require('../src/lib/setup');
+  let active = 0;
+  let peak = 0;
+  const asyncProbe = async (id) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, 25));
+    active -= 1;
+    return probeWith({ ...allOk, codex: false, jdk: false })(id);
+  };
+  const syncRes = checkEnvironment({ probe: probeWith({ ...allOk, codex: false, jdk: false }), platform: 'win32' });
+  const asyncRes = await checkEnvironmentAsync({ probe: asyncProbe, platform: 'win32' });
+  assert.deepEqual(asyncRes, syncRes);
+  assert.ok(peak >= 2, `probes ran in parallel (peak concurrency ${peak})`);
+});
+
 test('init creates .env and an empty repos.json once, never overwriting them', async () => {
   const { init, projectState } = require('../src/lib/setup');
   await withFiles((dir) => {

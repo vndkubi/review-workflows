@@ -211,3 +211,31 @@ test('init writes a skeleton that parses; check reports sources missing from the
   assert.match(w, /PRJ-A-3: source .*OrderService\.java has \d+ lines, not 999/);
   assert.doesNotMatch(w, /PRJ-A-1|PRJ-A-4/);
 });
+
+// ---- onboarding helpers: verifySources and writeProject ----
+test('verifySources checks that every path:line exists at the revision, with its line count', () => {
+  const repo = makeRepo();
+  const ok = project.verifySources(repo.dir, ['src/main/java/com/acme/OrderService.java:12', 'billing/fees.py:1']);
+  assert.deepEqual(ok, { ok: true, errors: [] });
+  const bad = project.verifySources(repo.dir, ['src/main/java/com/acme/Nope.java:3', 'billing/fees.py:99', 'billing/fees.py:0', 'docs/adr.md', 'incident INC-42']);
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors[0], /Nope\.java:3: src\/main\/java\/com\/acme\/Nope\.java is not in HEAD/);
+  assert.match(bad.errors[1], /billing\/fees\.py:99: billing\/fees\.py has \d+ lines, not 99/);
+  assert.match(bad.errors[2], /billing\/fees\.py:0: line numbers start at 1/);
+  assert.match(bad.errors[3], /docs\/adr\.md: is not in HEAD|docs\/adr\.md is not in HEAD/);
+  assert.match(bad.errors[4], /incident INC-42: not a path:line citation/);
+  assert.equal(project.verifySources(repo.dir, ['billing/fees.py:1'], repo.base).ok, true, 'a given revision is read');
+});
+
+test('writeProject validates the checklist, refuses to overwrite, and writes LF files', () => {
+  const dir = project.writeProject('acme/written', { checklist: CHECKLIST.replace(/\n/g, '\r\n'), profile: PROFILE });
+  assert.equal(dir, project.projectDir('acme/written'));
+  assert.equal(fs.readFileSync(path.join(dir, 'checklist.md'), 'utf8'), CHECKLIST, 'CRLF is normalised: frozen hashes are byte-exact');
+  assert.equal(fs.readFileSync(path.join(dir, 'profile.md'), 'utf8'), PROFILE);
+  assert.throws(() => project.writeProject('acme/written', { checklist: CHECKLIST, profile: 'other' }), /already has a project policy/);
+  assert.equal(fs.readFileSync(path.join(dir, 'profile.md'), 'utf8'), PROFILE, 'nothing was overwritten');
+  project.writeProject('acme/written', { checklist: CHECKLIST, profile: 'replaced\n', overwrite: true });
+  assert.equal(fs.readFileSync(path.join(dir, 'profile.md'), 'utf8'), 'replaced\n');
+  assert.throws(() => project.writeProject('acme/never-written', { checklist: '- PRJ-X-1: no source line\n', profile: PROFILE }), /needs a "source:" line/);
+  assert.equal(fs.existsSync(project.projectDir('acme/never-written')), false, 'an invalid checklist writes nothing');
+});

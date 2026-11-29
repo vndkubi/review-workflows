@@ -11,7 +11,7 @@
 // in its own process and runs directory. Scoring is model-free.
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { ROOT, readJson, readJsonIfExists, writeJsonAtomic, writeFileAtomic, ensureDir, nowIso, envInt, sha256 } = require('./util');
 const { worktreeRoot } = require('./runs');
 const { revisionDir, toolDigest } = require('./freeze');
@@ -68,15 +68,83 @@ function checkLabel(l, at, errors) {
 const scoredLabels = (labels) => (labels || []).filter((l) => l.excluded === undefined);
 const excludedLabels = (labels) => (labels || []).filter((l) => l.excluded !== undefined).map((l) => ({ id: l.id, reason: l.excluded }));
 
-function validateCase(c) {
+function parseBatchCheck(refs, stdout) {
+  const commits = new Set();
+  const lines = String(stdout || '').split(/\r?\n/);
+  for (let i = 0; i < refs.length; i += 1) {
+    if (/^[0-9a-f]{40} commit \d+$/.test((lines[i] || '').trim())) commits.add(refs[i]);
+  }
+  return commits;
+}
+
+function verifyRepoCommitsSync(repo, refs) {
+  if (!fs.existsSync(repo)) return { isRepo: false, commits: new Set() };
+  const probe = spawnSync('git', ['rev-parse', '--git-dir'], { cwd: repo, encoding: 'utf8', windowsHide: true });
+  if (probe.error || probe.status !== 0) return { isRepo: false, commits: new Set() };
+  if (!refs.length) return { isRepo: true, commits: new Set() };
+  const input = `${refs.map((r) => `${r}^{commit}`).join('\n')}\n`;
+  const res = spawnSync('git', ['cat-file', '--batch-check'], { cwd: repo, input, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  if (res.error || res.status !== 0) return { isRepo: true, commits: new Set() };
+  return { isRepo: true, commits: parseBatchCheck(refs, res.stdout) };
+}
+
+function runGitAsync(cwd, args, input = null) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn('git', args, { cwd, windowsHide: true, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
+    } catch {
+      resolve({ ok: false, stdout: '' });
+      return;
+    }
+    const chunks = [];
+    child.stdout.on('data', (c) => chunks.push(c));
+    child.on('error', () => resolve({ ok: false, stdout: '' }));
+    child.on('close', (code) => resolve({ ok: code === 0, stdout: Buffer.concat(chunks).toString('utf8') }));
+    if (input != null) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
+  });
+}
+
+async function verifyRepoCommitsAsync(repo, refs) {
+  if (!fs.existsSync(repo)) return { isRepo: false, commits: new Set() };
+  const probe = await runGitAsync(repo, ['rev-parse', '--git-dir']);
+  if (!probe.ok) return { isRepo: false, commits: new Set() };
+  if (!refs.length) return { isRepo: true, commits: new Set() };
+  const input = `${refs.map((r) => `${r}^{commit}`).join('\n')}\n`;
+  const res = await runGitAsync(repo, ['cat-file', '--batch-check'], input);
+  if (!res.ok) return { isRepo: true, commits: new Set() };
+  return { isRepo: true, commits: parseBatchCheck(refs, res.stdout) };
+}
+
+function collectRepoRefs(rawCases) {
+  const byRepo = new Map();
+  for (const { c } of rawCases) {
+    if (!c || typeof c !== 'object' || !c.repo || !path.isAbsolute(c.repo)) continue;
+    if (!byRepo.has(c.repo)) byRepo.set(c.repo, new Set());
+    const set = byRepo.get(c.repo);
+    for (const k of ['base', 'head']) {
+      if (typeof c[k] === 'string' && c[k] && !c[k].startsWith('-') && !/[\r\n]/.test(c[k])) set.add(c[k]);
+    }
+  }
+  return byRepo;
+}
+
+function validateCase(c, { gitCheck = null } = {}) {
   const errors = [];
   if (!c || typeof c !== 'object') return ['a case is a JSON object'];
   if (!/^[A-Za-z0-9._-]+$/.test(String(c.id || ''))) errors.push('id: letters, digits, . _ -');
+  const checked = gitCheck && c.repo ? gitCheck.get(c.repo) : null;
   if (!c.repo || !path.isAbsolute(c.repo)) errors.push('repo: absolute path of a local clone');
-  else if (!fs.existsSync(c.repo) || !git.git(c.repo, ['rev-parse', '--git-dir'], { allowFail: true })) errors.push(`repo: ${c.repo} is not a git repository`);
-  for (const k of ['base', 'head']) if (!c[k] || typeof c[k] !== 'string' || c[k].startsWith('-')) errors.push(`${k}: a commit or ref`);
+  else if (checked ? !checked.isRepo : !fs.existsSync(c.repo) || !git.git(c.repo, ['rev-parse', '--git-dir'], { allowFail: true })) errors.push(`repo: ${c.repo} is not a git repository`);
+  for (const k of ['base', 'head']) if (!c[k] || typeof c[k] !== 'string' || c[k].startsWith('-') || /[\r\n]/.test(c[k])) errors.push(`${k}: a commit or ref`);
   if (!errors.length) {
-    for (const k of ['base', 'head']) if (!git.git(c.repo, ['rev-parse', '--verify', '--quiet', `${c[k]}^{commit}`], { allowFail: true })) errors.push(`${k}: ${c[k]} is not a commit in ${c.repo}`);
+    for (const k of ['base', 'head']) {
+      const ok = checked ? checked.commits.has(c[k]) : Boolean(git.git(c.repo, ['rev-parse', '--verify', '--quiet', `${c[k]}^{commit}`], { allowFail: true }));
+      if (!ok) errors.push(`${k}: ${c[k]} is not a commit in ${c.repo}`);
+    }
   }
   (c.expected || []).forEach((l, i) => checkLabel(l, `expected[${i}]`, errors));
   (c.not_expected || []).forEach((l, i) => checkLabel(l, `not_expected[${i}]`, errors));
@@ -85,13 +153,30 @@ function validateCase(c) {
   return errors;
 }
 
-function loadCases({ only } = {}) {
+function readRawCases({ only } = {}) {
   const dir = casesDir();
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => {
-    const c = readJson(path.join(dir, f));
-    return { ...c, file: path.join(dir, f), errors: validateCase(c) };
-  }).filter((c) => !only || only.includes(c.id));
+    const file = path.join(dir, f);
+    return { file, c: readJson(file) };
+  }).filter(({ c }) => !only || (c && only.includes(c.id)));
+}
+
+function loadCases({ only } = {}) {
+  const raw = readRawCases({ only });
+  if (!raw.length) return [];
+  const gitCheck = new Map();
+  for (const [repo, refs] of collectRepoRefs(raw)) gitCheck.set(repo, verifyRepoCommitsSync(repo, [...refs]));
+  return raw.map(({ file, c }) => ({ ...c, file, errors: validateCase(c, { gitCheck }) }));
+}
+
+async function loadCasesAsync({ only } = {}) {
+  const raw = readRawCases({ only });
+  if (!raw.length) return [];
+  const entries = [...collectRepoRefs(raw).entries()];
+  const results = await Promise.all(entries.map(async ([repo, refs]) => [repo, await verifyRepoCommitsAsync(repo, [...refs])]));
+  const gitCheck = new Map(results);
+  return raw.map(({ file, c }) => ({ ...c, file, errors: validateCase(c, { gitCheck }) }));
 }
 
 // ---------- scoring ----------
@@ -963,4 +1048,4 @@ function labelFinding({ runId, caseId, findingId, as, severity, linkTo, repeat =
   return label;
 }
 
-module.exports = { runMatrix, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, runEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+module.exports = { runMatrix, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, runEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, matches, hitsLabel, nearMisses, assignProse, keywordsOf };

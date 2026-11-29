@@ -14,7 +14,7 @@
 // would be a blind spot nobody sees.
 const fs = require('node:fs');
 const path = require('node:path');
-const { ROOT } = require('./util');
+const { ROOT, writeFileAtomic } = require('./util');
 const git = require('./git');
 
 const ITEM = /^-\s*(PRJ-[A-Z]+-[0-9]+):\s*(\S.*)$/;
@@ -147,6 +147,18 @@ function initProject(repo) {
   return dir;
 }
 
+// What a "path:line" citation lacks at `rev` of the checkout, or null when it
+// holds: { kind: 'missing' } (no such file) or { kind: 'short', count } (the
+// file has fewer lines).
+function sourceProblem(checkout, file, line, rev = 'HEAD') {
+  const text = git.git(checkout, ['show', `${rev}:${file}`], { allowFail: true });
+  if (text == null) return { kind: 'missing' };
+  const count = text.replace(/\n$/, '').split('\n').length;
+  return line != null && line > count ? { kind: 'short', count } : null;
+}
+
+const SOURCE = /^([\w./-]+\.[\w]+)(?::(\d+))?$/;
+
 // Parse errors, plus warnings for path:line sources that HEAD of the
 // checkout does not have (a cite may go stale; that is for a person to fix,
 // not a reason to stop reviews).
@@ -158,18 +170,52 @@ function checkProject(repo, { checkout = null } = {}) {
   const warnings = [];
   if (checkout) {
     for (const item of items) {
-      const m = item.source.match(/^([\w./-]+\.[\w]+)(?::(\d+))?$/);
+      const m = item.source.match(SOURCE);
       if (!m) continue;
-      const text = git.git(checkout, ['show', `HEAD:${m[1]}`], { allowFail: true });
-      if (text == null) {
-        warnings.push(`${item.id}: source ${m[1]} is not in ${checkout} at HEAD`);
-        continue;
-      }
-      const count = text.replace(/\n$/, '').split('\n').length;
-      if (m[2] && Number(m[2]) > count) warnings.push(`${item.id}: source ${m[1]} has ${count} lines, not ${m[2]}`);
+      const problem = sourceProblem(checkout, m[1], m[2] ? Number(m[2]) : null);
+      if (problem && problem.kind === 'missing') warnings.push(`${item.id}: source ${m[1]} is not in ${checkout} at HEAD`);
+      else if (problem) warnings.push(`${item.id}: source ${m[1]} has ${problem.count} lines, not ${m[2]}`);
     }
   }
   return { dir, errors, warnings, items };
 }
 
-module.exports = { projectsDir, projectDir, parseChecklist, loadProject, initProject, checkProject, globRegex };
+// Strict form for generated policy: every source must be a path:line (or a
+// path) that exists at `rev`, with the line inside the file. { ok, errors }.
+function verifySources(checkout, sources, rev = 'HEAD') {
+  const errors = [];
+  for (const src of sources || []) {
+    const m = String(src).match(SOURCE);
+    if (!m) {
+      errors.push(`${src}: not a path:line citation`);
+      continue;
+    }
+    if (m[2] != null && Number(m[2]) < 1) {
+      errors.push(`${src}: line numbers start at 1`);
+      continue;
+    }
+    const problem = sourceProblem(checkout, m[1], m[2] != null ? Number(m[2]) : null, rev);
+    if (problem && problem.kind === 'missing') errors.push(`${src}: ${m[1]} is not in ${rev}`);
+    else if (problem) errors.push(`${src}: ${m[1]} has ${problem.count} lines, not ${m[2]}`);
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+// Writes checklist.md and profile.md of one repository. The checklist must
+// parse (the runtime would refuse to review otherwise); an existing policy is
+// replaced only with overwrite. Text is written with LF: frozen hashes are
+// byte-exact.
+function writeProject(repo, { checklist, profile, overwrite = false } = {}) {
+  const dir = projectDir(repo);
+  if (typeof checklist !== 'string' || typeof profile !== 'string') throw new Error('writeProject needs the checklist and the profile as text');
+  const lf = (t) => t.replace(/\r\n/g, '\n');
+  const parsed = parseChecklist(lf(checklist));
+  if (parsed.errors.length) throw new Error(`checklist for ${repo} is invalid:\n- ${parsed.errors.join('\n- ')}`);
+  const files = ['checklist.md', 'profile.md'].map((n) => path.join(dir, n));
+  if (!overwrite && files.some((f) => fs.existsSync(f))) throw new Error(`${dir} already has a project policy; pass overwrite to replace it`);
+  writeFileAtomic(files[0], lf(checklist));
+  writeFileAtomic(files[1], lf(profile));
+  return dir;
+}
+
+module.exports = { projectsDir, projectDir, parseChecklist, loadProject, initProject, checkProject, globRegex, verifySources, writeProject };
