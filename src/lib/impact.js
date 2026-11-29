@@ -528,28 +528,58 @@ function signatureMismatches(indexes, changed, baseIndexes) {
   return out;
 }
 
-// Declarations named in configuration (Spring XML, MyBatis mappers, YAML,
-// properties) or looked up by name (reflection, getattr). Raw text, since
-// these references live in strings.
-function configAndReflection(cwd, target) {
+// Batched config/reflection lookup across all changed Java/Python methods in
+// at most 3 `git grep` subprocesses (instead of O(N) spawns per changed symbol,
+// which hung on 100+ declaration PRs in 13k-file monorepos).
+function configAndReflectionAll(cwd, targets) {
   const out = [];
-  const lang = target.index.lang;
-  const fqn = lang === 'java' ? [target.index.pkg, target.owner].filter(Boolean).join('.') : [target.index.module, target.owner].filter(Boolean).join('.');
-  const grep = (pattern, globs) => String(git.git(cwd, ['grep', '-n', '-F', pattern, '--', ...globs], { allowFail: true }) || '').split('\n').filter(Boolean).slice(0, 20)
+  const jpTargets = (targets || []).filter((t) => (t.index.lang === 'java' || t.index.lang === 'python') && !t.kind);
+  if (!jpTargets.length) return out;
+  const parseGrep = (raw) => String(raw || '').split('\n').filter(Boolean)
     .map((l) => { const m = /^(.*?):(\d+):(.*)$/.exec(l); return m ? { file: m[1], line: Number(m[2]), text: m[3] } : null; }).filter(Boolean);
+  const batchGrep = (patterns, globs) => {
+    const uniq = [...new Set(patterns)].filter(Boolean);
+    if (!uniq.length) return [];
+    const hits = [];
+    const CHUNK = 60;
+    for (let i = 0; i < uniq.length; i += CHUNK) {
+      const args = ['grep', '-n', '-F'];
+      for (const p of uniq.slice(i, i + CHUNK)) args.push('-e', p);
+      args.push('--', ...globs);
+      hits.push(...parseGrep(git.git(cwd, args, { allowFail: true })));
+    }
+    return hits;
+  };
   const CONFIG = ['*.xml', '*.yml', '*.yaml', '*.properties', '*.json', '*.conf', '*.cfg', '*.ini', '*.toml'];
-  if (target.owner && fqn.includes('.')) {
-    for (const hit of grep(fqn, CONFIG)) {
-      // A mapper/bean file for the owner: does it name this method too?
-      const named = grep(`"${target.name}"`, [hit.file]).find((h) => /\bid\s*=|method|name\s*=/.test(h.text));
-      out.push({ file: hit.file, line: named ? named.line : hit.line, caller: null, confidence: 'config', note: named ? `names ${target.name}` : `names ${fqn}` });
+  const fqnTargets = [];
+  for (const t of jpTargets) {
+    const fqn = t.index.lang === 'java' ? [t.index.pkg, t.owner].filter(Boolean).join('.') : [t.index.module, t.owner].filter(Boolean).join('.');
+    if (t.owner && fqn.includes('.')) fqnTargets.push({ target: t, fqn });
+  }
+  if (fqnTargets.length) {
+    const cfgHits = batchGrep(fqnTargets.map((x) => x.fqn), CONFIG);
+    for (const { target, fqn } of fqnTargets) {
+      const matched = cfgHits.filter((h) => h.text.includes(fqn)).slice(0, 20);
+      for (const hit of matched) {
+        const named = parseGrep(git.git(cwd, ['grep', '-n', '-F', `"${target.name}"`, '--', hit.file], { allowFail: true }))
+          .find((h) => /\bid\s*=|method|name\s*=/.test(h.text));
+        out.push({ target, file: hit.file, line: named ? named.line : hit.line, caller: null, confidence: 'config', note: named ? `names ${target.name}` : `names ${fqn}` });
+      }
     }
   }
-  if (!COMMON_NAMES.has(target.name) && target.name.length >= 4) {
-    const quoted = lang === 'java' ? [`"${target.name}"`] : [`"${target.name}"`, `'${target.name}'`];
-    for (const q of quoted) {
-      for (const hit of grep(q, lang === 'java' ? ['*.java'] : ['*.py'])) {
-        if (/getMethod|getDeclaredMethod|\.invoke\(|MethodHandles|getattr|setattr|hasattr|methodcaller|importlib/.test(hit.text)) out.push({ file: hit.file, line: hit.line, caller: null, confidence: 'reflection', note: hit.text.trim().slice(0, 120) });
+  const REFL_RE = /getMethod|getDeclaredMethod|\.invoke\(|MethodHandles|getattr|setattr|hasattr|methodcaller|importlib/;
+  for (const [lang, globs] of [['java', ['*.java']], ['python', ['*.py']]]) {
+    const mine = jpTargets.filter((t) => t.index.lang === lang && !COMMON_NAMES.has(t.name) && t.name.length >= 4);
+    if (!mine.length) continue;
+    const patterns = mine.flatMap((t) => (lang === 'java' ? [`"${t.name}"`] : [`"${t.name}"`, `'${t.name}'`]));
+    const hits = batchGrep(patterns, globs).filter((h) => REFL_RE.test(h.text));
+    for (const target of mine) {
+      const qs = lang === 'java' ? [`"${target.name}"`] : [`"${target.name}"`, `'${target.name}'`];
+      let count = 0;
+      for (const hit of hits) {
+        if (!qs.some((q) => hit.text.includes(q))) continue;
+        out.push({ target, file: hit.file, line: hit.line, caller: null, confidence: 'reflection', note: hit.text.trim().slice(0, 120) });
+        if (++count >= 20) break;
       }
     }
   }
@@ -682,6 +712,10 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
   const dirty = rev ? new Set() : git.dirtyFiles(cwd);
   const useCache = indexCache.enabled(env);
   const key = useCache ? indexCache.cacheKey() : null;
+  const repoId = useCache ? (git.git(cwd, ['rev-parse', '--git-common-dir'], { allowFail: true }) || path.resolve(cwd)).trim() : null;
+  const packMap = useCache ? indexCache.loadRepoPack(key, repoId, { env }) : new Map();
+  let packDirty = false;
+  const nextPack = useCache ? new Map() : null;
 
   const kept = [];
   const needBlob = [];
@@ -697,12 +731,11 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
         skip(rel, 'too_large');
         return;
       }
-      if (useCache) {
-        const hit = indexCache.getCached(key, entry.sha, { env, relPath: rel });
-        if (hit) {
-          kept.push({ rel, index: hit });
-          return;
-        }
+      if (useCache && packMap.has(entry.sha)) {
+        const rawCached = packMap.get(entry.sha);
+        nextPack.set(entry.sha, rawCached);
+        kept.push({ rel, index: indexCache.deserializeIndex(rawCached, rel) });
+        return;
       }
       needBlob.push({ rel, sha: entry.sha });
     } else if (rev) {
@@ -726,13 +759,17 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
       }
       const idx = indexFile(rel, text);
       if (idx) {
-        if (useCache) indexCache.putCached(key, sha, idx, { env });
+        if (useCache) {
+          nextPack.set(sha, indexCache.serializeIndex(idx));
+          packDirty = true;
+        }
         kept.push({ rel, index: idx });
       } else {
         skip(rel, 'unreadable');
       }
     }
   }
+  if (useCache && packDirty) indexCache.saveRepoPack(key, repoId, nextPack, { env });
   for (const rel of needDisk) {
     const { index, reason } = readIndex(cwd, rel);
     if (index) kept.push({ rel, index });
@@ -774,8 +811,9 @@ function computeTiers(indexes, parsed, { hasJavac = false, cliTiers = {} } = {})
 
 // { changed: [...], edges: [...], truncated, scanned, related, tiers }
 // related: [{ name, dir, sha?, role?, resolved_refs? }]
-function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
+function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes = null }) {
   const { indexes, index, max } = indexAll(cwd);
+  if (typeof onIndexes === 'function') onIndexes(indexes);
   const hierarchy = hierarchyOf(indexes);
   // javac's call graph for the Java files, when a JDK 11+ is available.
   const javaAst = require('./java-ast');
@@ -808,10 +846,10 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
     engine = `${engine} + ${cliRefined.tool}`;
   }
   const baseIndexes = new Map();
-  for (const f of parsed) {
-    const rel = f.old_path || f.path;
-    if (!INDEXABLE_RE.test(rel || '')) continue;
-    const text = git.showFile(cwd, base, rel);
+  const basePaths = [...new Set((parsed || []).map((f) => f.old_path || f.path).filter((rel) => INDEXABLE_RE.test(rel || '')))];
+  const baseBlobs = git.readBlobs(cwd, base, basePaths);
+  for (const rel of basePaths) {
+    const text = baseBlobs.get(rel);
     if (text != null) baseIndexes.set(rel, indexFile(rel, text));
   }
   const changed = changedMethods(indexes, parsed, baseIndexes);
@@ -856,11 +894,9 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
     }
     frontier = next;
   }
-  // References by name: configuration files and reflection.
-  for (const target of changed) {
-    for (const s of configAndReflection(cwd, target)) {
-      edges.push({ level: 1, to: { path: target.path, symbol: label(target) }, from: { path: s.file, line: s.line, symbol: `(${s.confidence})` }, confidence: s.confidence, note: s.note });
-    }
+  // References by name: configuration files and reflection (batched).
+  for (const s of configAndReflectionAll(cwd, changed)) {
+    edges.push({ level: 1, to: { path: s.target.path, symbol: label(s.target) }, from: { path: s.file, line: s.line, symbol: `(${s.confidence})` }, confidence: s.confidence, note: s.note });
   }
   // Other repositories: downstream repos are searched for callers at their
   // pinned revision using batched readBlobs + index-cache; upstream repos are

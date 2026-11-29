@@ -192,9 +192,10 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
   // Call sites of the changed declarations, from a structural index that
   // ignores comments and strings (ARW_IMPACT=off skips it).
   let impact = null;
+  let sharedIndexes = null;
   if (process.env.ARW_IMPACT !== 'off') {
     try {
-      impact = analyzeImpact({ cwd, base, parsed, related });
+      impact = analyzeImpact({ cwd, base, parsed, related, onIndexes: (list) => { sharedIndexes = list; } });
     } catch (err) {
       impact = { error: err.message, scanned: 0, changed: [], edges: [], truncated: false };
     }
@@ -202,7 +203,7 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
   let callees = null;
   if (process.env.ARW_MAX_CALLEE_CARDS !== '0') {
     try {
-      const idxResult = indexAll(cwd);
+      const idxList = sharedIndexes || indexAll(cwd).indexes;
       const upstream = (related || []).filter((r) => r && r.role === 'upstream');
       let disc = null;
       if (profile && (profile.build_systems || []).some((b) => b === 'maven' || b === 'gradle')) {
@@ -212,7 +213,7 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
           disc = null;
         }
       }
-      callees = buildCalleeCards({ cwd, head, parsed, indexes: idxResult.indexes, upstream, discovery: disc });
+      callees = buildCalleeCards({ cwd, head, parsed, indexes: idxList, upstream, discovery: disc });
     } catch {
       callees = null;
     }

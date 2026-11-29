@@ -26,6 +26,7 @@ const SKIP_CALLS = new Set([
   'format', 'valueOf', 'toString', 'equals', 'hashCode', 'get', 'set', 'add', 'put', 'size', 'length', 'isEmpty',
   'map', 'filter', 'forEach', 'reduce', 'push', 'pop', 'slice', 'split', 'join', 'trim', 'len', 'str', 'int', 'float',
   'bool', 'list', 'dict', 'tuple', 'range', 'append', 'extend', 'info', 'debug', 'warn', 'error', 'log',
+  'run', 'call', 'apply', 'test', 'expect', 'describe', 'mock', 'patch', 'render', 'open', 'close', 'read', 'write',
 ]);
 
 // Minimal zero-dependency ZIP entry reader (supports store=0 and deflate=8).

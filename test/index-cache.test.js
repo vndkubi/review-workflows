@@ -80,4 +80,13 @@ test('index-cache round-trips FileIndex (including Map<Set> vars), isolates keys
   assert.equal(pruned.removed, 1);
   assert.equal(indexCache.getCached(keyA, blobSha, { root }), null);
   assert.ok(indexCache.getCached(keyB, blobSha, { root }));
+
+  // Single gzipped repo pack round-trips Map<blobSha, serializedIndex>.
+  const packMap = new Map([[blobSha, indexCache.serializeIndex(sample)]]);
+  assert.equal(indexCache.saveRepoPack(keyB, '/repo/sentry', packMap, { root }), true);
+  const loaded = indexCache.loadRepoPack(keyB, '/repo/sentry', { root });
+  assert.equal(loaded.size, 1);
+  const restored = indexCache.deserializeIndex(loaded.get(blobSha), 'src/A.java');
+  assert.deepEqual(restored.methods, sample.methods);
+  assert.ok(restored.vars instanceof Map);
 });

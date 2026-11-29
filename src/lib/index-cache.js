@@ -5,9 +5,10 @@
 // unchanged blobs while invalidating automatically on any runtime change.
 const fs = require('node:fs');
 const path = require('node:path');
-const { ROOT, sha256, readJsonIfExists, writeJsonAtomic } = require('./util');
+const zlib = require('node:zlib');
+const { ROOT, sha256, readJsonIfExists, writeJsonAtomic, ensureDir } = require('./util');
 
-const INDEX_SCHEMA_VERSION = '2';
+const INDEX_SCHEMA_VERSION = '3';
 
 let memoKey = null;
 
@@ -77,6 +78,45 @@ function putCached(key, blobSha, idx, { root = null, env = process.env } = {}) {
   }
 }
 
+function repoPackPath(root, key, repoId) {
+  const hash = sha256(String(repoId || 'default')).slice(0, 16);
+  return path.join(root, key, `pack-${hash}.json.gz`);
+}
+
+// Load a single gzipped pack of blobSha -> FileIndex for one repository.
+// Much faster than thousands of per-blob files on Windows NTFS.
+function loadRepoPack(key, repoId, { root = null, env = process.env } = {}) {
+  if (!enabled(env) || !key || !repoId) return new Map();
+  const file = repoPackPath(root || cacheRoot(env), key, repoId);
+  if (!fs.existsSync(file)) return new Map();
+  try {
+    const raw = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString('utf8'));
+    if (!raw || raw.schema !== INDEX_SCHEMA_VERSION || !raw.entries) return new Map();
+    const out = new Map();
+    for (const [sha, idx] of Object.entries(raw.entries)) out.set(sha, idx);
+    return out;
+  } catch {
+    return new Map();
+  }
+}
+
+function saveRepoPack(key, repoId, entriesMap, { root = null, env = process.env } = {}) {
+  if (!enabled(env) || !key || !repoId || !entriesMap || !entriesMap.size) return false;
+  const file = repoPackPath(root || cacheRoot(env), key, repoId);
+  try {
+    ensureDir(path.dirname(file));
+    const entries = {};
+    for (const [sha, idx] of entriesMap.entries()) entries[sha] = idx;
+    const gz = zlib.gzipSync(Buffer.from(JSON.stringify({ schema: INDEX_SCHEMA_VERSION, entries }), 'utf8'), { level: 1 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, gz);
+    fs.renameSync(tmp, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function pruneStaleCache(currentKey = cacheKey(), { root = null, env = process.env } = {}) {
   const base = root || cacheRoot(env);
   if (!fs.existsSync(base)) return { removed: 0 };
@@ -103,5 +143,7 @@ module.exports = {
   deserializeIndex,
   getCached,
   putCached,
+  loadRepoPack,
+  saveRepoPack,
   pruneStaleCache,
 };
