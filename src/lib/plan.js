@@ -408,7 +408,8 @@ function coalesceSmallUnits(units, { parsed = [], impact = null, cochange = null
     if (e && e.from && e.to) linkFiles(e.from.path, e.to.path);
   }
   for (const p of (cochange && cochange.partners) || []) {
-    if (p && p.source && p.partner) linkFiles(p.source, p.partner);
+    const src = p && (p.file || p.source);
+    if (src && p.partner) linkFiles(src, p.partner);
   }
 
   // Clone units so callers never observe partial mutation.

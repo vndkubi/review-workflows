@@ -400,27 +400,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   // The riskiest unit reasons at a higher effort (effort.js).
   markBoost(built.units);
   // Attach fix-churn hotspots & missing co-change partners per unit for deep-read prompt guidance.
-  if (cochange && ((cochange.hotspots && cochange.hotspots.length) || (cochange.partners && cochange.partners.length))) {
-    const hsMap = new Map((cochange.hotspots || []).map((h) => [h.path, h]));
-    const partnerMap = new Map();
-    for (const p of cochange.partners || []) {
-      const list = partnerMap.get(p.source) || [];
-      if (!list.includes(p.partner)) list.push(p.partner);
-      partnerMap.set(p.source, list);
-    }
-    for (const u of built.units) {
-      if (!['business', 'technical', 'orphan'].includes(u.kind)) continue;
-      const hs = [];
-      for (const cov of u.covers || []) {
-        if (!cov.startsWith('file:')) continue;
-        const p = cov.slice(5);
-        const h = hsMap.get(p);
-        const partners = partnerMap.get(p) || [];
-        if (h || partners.length) hs.push({ path: p, fixes: h ? h.fixes : 0, partners: partners.slice(0, 5) });
-      }
-      if (hs.length) u.hotspots = hs;
-    }
-  }
+  attachHotspots(built.units, cochange);
   if (size.large) log(`large PR: ${size.files} files, ${size.lines} changed lines (limits ${size.limits.files} files / ${size.limits.lines} lines); reviewing riskiest units first`);
   run.review = { plan_path: 'pr-review-plan.md', mode: reviewMode({ singleAgent, freeReview }), required_coverage: built.required_coverage, units: built.units, single_role: Boolean(singleRole), size, split: size.large ? suggestSplit(built.units, parsed) : null };
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
@@ -610,4 +590,46 @@ function revalidate(runDir) {
   return { validation, report: writeReport(runDir, validation, run.identity) };
 }
 
-module.exports = { reviewPr, reproOnly, revalidate, prepare, planPhase, freezePhase, ticketInputs, ensurePrIntent, ensureSandboxEnvironment };
+// Attach fix-churn hotspots & missing co-change partners onto substantive
+// units. Consumes analyzeCochange() output where hotspots is an object map
+// ({ [path]: { touches, fix_commits, reverts, churn_bonus } }) and partners
+// entries use `file` (also tolerating legacy array/{path,source} shapes).
+function attachHotspots(units, cochange) {
+  if (!cochange || cochange.skipped || !Array.isArray(units)) return;
+  const rawHotspots = cochange.hotspots;
+  const hsMap = new Map();
+  if (Array.isArray(rawHotspots)) {
+    for (const h of rawHotspots) {
+      if (h && h.path) hsMap.set(h.path, { fixes: h.fixes || h.fix_commits || 0 });
+    }
+  } else if (rawHotspots && typeof rawHotspots === 'object') {
+    for (const [p, h] of Object.entries(rawHotspots)) {
+      if (h && (h.churn_bonus > 0 || h.fix_commits > 0)) {
+        hsMap.set(p, { fixes: h.fix_commits || h.fixes || 0 });
+      }
+    }
+  }
+  const partnerMap = new Map();
+  for (const p of cochange.partners || []) {
+    const src = p && (p.file || p.source);
+    if (!src || !p.partner) continue;
+    const list = partnerMap.get(src) || [];
+    if (!list.includes(p.partner)) list.push(p.partner);
+    partnerMap.set(src, list);
+  }
+  if (!hsMap.size && !partnerMap.size) return;
+  for (const u of units) {
+    if (!['business', 'technical', 'orphan'].includes(u.kind)) continue;
+    const hs = [];
+    for (const cov of u.covers || []) {
+      if (!cov.startsWith('file:')) continue;
+      const p = cov.slice(5);
+      const h = hsMap.get(p);
+      const partners = partnerMap.get(p) || [];
+      if (h || partners.length) hs.push({ path: p, fixes: h ? h.fixes : 0, partners: partners.slice(0, 5) });
+    }
+    if (hs.length) u.hotspots = hs;
+  }
+}
+
+module.exports = { reviewPr, reproOnly, revalidate, prepare, planPhase, freezePhase, ticketInputs, ensurePrIntent, ensureSandboxEnvironment, attachHotspots };

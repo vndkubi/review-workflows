@@ -70,3 +70,34 @@ test('cochange gracefully skips shallow or short history repositories', () => {
   assert.match(res.reason, /fewer than 10 commits/i);
   assert.deepEqual(res.partners, []);
 });
+
+test('incident: attachHotspots and coalesceSmallUnits consume analyzeCochange object hotspots and partner.file without throwing', () => {
+  const { attachHotspots } = require('../src/lib/pr-review');
+  const { coalesceSmallUnits } = require('../src/lib/plan');
+  const cochange = {
+    skipped: false,
+    commits_scanned: 30,
+    hotspots: {
+      'src/Order.java': { touches: 6, fix_commits: 4, reverts: 0, churn_bonus: 1 },
+      'src/Calm.java': { touches: 2, fix_commits: 0, reverts: 0, churn_bonus: 0 },
+    },
+    partners: [
+      { file: 'src/Order.java', partner: 'src/Invoice.java', co_commits: 5, file_commits: 6, confidence: 0.83 },
+    ],
+  };
+  const units = [
+    { id: 'B1', kind: 'business', covers: ['file:src/Order.java'], roles: ['business', 'technical'], risk: 20, status: 'NOT_RUN' },
+    { id: 'T1', kind: 'technical', covers: ['file:src/Invoice.java'], roles: ['technical'], risk: 20, status: 'NOT_RUN' },
+    ...Array.from({ length: 12 }, (_, i) => ({
+      id: `T${i + 2}`, kind: 'technical', covers: [`file:src/m${i}/F${i}.java`], roles: ['technical'], risk: 5, status: 'NOT_RUN',
+    })),
+  ];
+  attachHotspots(units, cochange);
+  assert.deepEqual(units[0].hotspots, [{ path: 'src/Order.java', fixes: 4, partners: ['src/Invoice.java'] }]);
+  assert.equal(units[1].hotspots, undefined);
+
+  const coalesced = coalesceSmallUnits(units, { cochange });
+  assert.equal(coalesced.coalesced, true);
+  const orderUnit = coalesced.units.find((u) => u.covers.includes('file:src/Order.java'));
+  assert.ok(orderUnit.covers.includes('file:src/Invoice.java'), 'cochange partner.file should couple Order and Invoice');
+});
