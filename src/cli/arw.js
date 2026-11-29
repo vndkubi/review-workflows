@@ -477,6 +477,13 @@ async function cmdEval(argv) {
     console.log(`${applied.length} label(s) applied; re-score each run with: arw eval rescore <run>`);
     return 0;
   }
+  if (sub === 'audit') {
+    const id = args._[0];
+    if (!id) throw new Error('usage: arw eval audit <eval run> [--json]');
+    const audit = evals.auditEvalRun(String(id));
+    console.log(args.json ? JSON.stringify(audit, null, 2) : evals.renderAudit(audit));
+    return 0;
+  }
   if (sub === 'label') {
     if (!args.run || !args.case || !args.finding || !args.as) throw new Error('usage: arw eval label --run <eval run> --case <id> --finding <id> --as tp|fp [--severity P2] [--to <label>] [--repeat n]');
     const label = evals.labelFinding({ runId: String(args.run), caseId: String(args.case), findingId: String(args.finding), as: String(args.as), severity: args.severity, linkTo: args.to ? String(args.to) : undefined, repeat: args.repeat ? Number(args.repeat) : null });
@@ -524,8 +531,8 @@ async function cmdEval(argv) {
   arw eval cases                                  list and check the labelled cases
   arw eval run [--case a,b] [--label name] [--config raw-prompt|single-agent|free-review|multi-agent|multi-agent+repro] [--repeat k]
                                                   review every case (one process and runs dir each), then score
-  arw eval list | show <run> | rescore <run> | compare <run A> <run B>
-                                                  compare: McNemar and bootstrap 95% CIs when both ran on the same tool code
+  arw eval list | show <run> | rescore <run> | compare <run A> <run B> | audit <run> [--json]
+                                                  compare: McNemar and bootstrap 95% CIs; audit: near misses, unit yield, red-team & repairs
   arw eval yield <run>... [--json]                per stage: calls, tokens, reads per job, findings, TP, labels only it found
   arw eval matrix --file cells.json [--repeat k] [--budget-usd x] [--budget-calls n] [--budget-hours h]
                                                   cells [{name, config, env}] one after another; stops cleanly at the budget

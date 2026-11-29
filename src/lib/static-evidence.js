@@ -185,7 +185,7 @@ function addedLineSet(parsed) {
   return out;
 }
 
-function runLinters({ checkout, files, repoCfg, parsed, log }) {
+function runLinters({ checkout, head = 'HEAD', files, repoCfg, parsed, callees = null, log = () => {} }) {
   const timeout = envInt('ARW_STATIC_TIMEOUT_MS', 120000);
   const added = addedLineSet(parsed);
   const results = [];
@@ -198,6 +198,13 @@ function runLinters({ checkout, files, repoCfg, parsed, log }) {
   if (files.length) {
     if (secretHits.length) log(`static: secrets ${secretHits.length} hit(s) on added lines`);
     results.push({ tool: 'secrets', hits: secretHits.slice(0, MAX_HITS), total: secretHits.length });
+  }
+  if (files.length && process.env.ARW_STRUCTURAL_LEADS !== 'off') {
+    const structHits = require('./structural-leads').scanStructuralLeads({ checkout, head, parsed, files, callees });
+    if (structHits.length) {
+      log(`static: structural ${structHits.length} lead(s) on added lines`);
+      results.push({ tool: 'structural', hits: structHits.slice(0, MAX_HITS), total: structHits.length });
+    }
   }
   for (const tool of tools) {
     const mine = files.filter((f) => tool.applies(f));
@@ -351,7 +358,7 @@ function renderMarkdown(s) {
   return `${lines.join('\n')}\n`;
 }
 
-function collectStatic({ repo, checkout, base, head, changed: changedFiles, reviewable, parsed, local, repoCfg, api, impact = null, log = () => {} }) {
+function collectStatic({ repo, checkout, base, head, changed: changedFiles, reviewable, parsed, local, repoCfg, api, impact = null, callees = null, log = () => {} }) {
   // git.changedFiles entries ({status, path}); deleted files have no head side.
   const changed = changedFiles.filter((f) => typeof f === 'string' || f.status !== 'D').map((f) => (typeof f === 'string' ? f : f.path));
   const s = {
@@ -359,7 +366,7 @@ function collectStatic({ repo, checkout, base, head, changed: changedFiles, revi
     head,
     base,
     ci: local ? null : ciChecks({ repo, head, files: changed, api, log }),
-    linters: process.env.ARW_STATIC === 'off' ? [] : runLinters({ checkout, files: reviewable, repoCfg, parsed, log }),
+    linters: process.env.ARW_STATIC === 'off' ? [] : runLinters({ checkout, head, files: reviewable, repoCfg, parsed, callees, log }),
     tests: testImpact({ checkout, head, changed, impact }),
   };
   s.markdown = renderMarkdown(s);

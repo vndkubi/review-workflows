@@ -80,6 +80,24 @@ function readZipEntry(zipPath, targetEntry) {
   return null;
 }
 
+function extractContractTraits(rawText, startLine, endLine) {
+  const all = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+  const headFrom = Math.max(0, startLine - 4);
+  const to = Math.min(all.length, Math.max(startLine, Math.min(endLine || startLine + 40, startLine + 200)));
+  const region = all.slice(headFrom, to).join('\n');
+  const returns_null =
+    /\breturn\s+null\s*;/.test(region) ||
+    /\breturn\s+None\b/.test(region) ||
+    /@Nullable\b/.test(region) ||
+    /\bOptional\.empty\s*\(/.test(region) ||
+    /->\s*Optional\[/.test(region) ||
+    /\|\s*(?:null|undefined)\b/.test(region) ||
+    /\bOption<[^>\n]+>/.test(region);
+  const throws = /\bthrow\s+new\b|\bthrows\s+[A-Z]|\braise\s+[A-Z]/.test(region);
+  const empty_fallback = /Collections\.empty|\breturn\s+(?:\[\s*\]|\{\s*\}|List\.of\(\)|Map\.of\(\)|Set\.of\(\))/.test(region);
+  return { returns_null, throws, empty_fallback };
+}
+
 function compactSnippet(rawText, startLine, endLine) {
   const all = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
   const from = Math.max(1, startLine - 2);
@@ -160,7 +178,12 @@ function resolveM2Contract({ fqn, methodName, deps, m2Repo }) {
       const lines = srcText.replace(/\r\n/g, '\n').split('\n');
       const idx = lines.findIndex((l) => new RegExp(`\\b${methodName}\\s*\\(`).test(l));
       if (idx >= 0) {
-        return { source: 'm2-sources', location: `${d.artifactId}-${d.version}-sources.jar!/${entry}:${idx + 1}`, lines: compactSnippet(srcText, idx + 1, Math.min(lines.length, idx + 12)) };
+        return {
+          source: 'm2-sources',
+          location: `${d.artifactId}-${d.version}-sources.jar!/${entry}:${idx + 1}`,
+          lines: compactSnippet(srcText, idx + 1, Math.min(lines.length, idx + 12)),
+          traits: extractContractTraits(srcText, idx + 1, Math.min(lines.length, idx + 40)),
+        };
       }
     }
     const binJar = path.join(baseDir, `${d.artifactId}-${d.version}.jar`);
@@ -182,9 +205,10 @@ function resolveM2Contract({ fqn, methodName, deps, m2Repo }) {
 
 function buildCalleeCards({ cwd, head = 'HEAD', parsed = [], indexes = [], upstream = [], discovery = null, m2Repo = null, maxCards = null }) {
   const cap = maxCards != null ? maxCards : envInt('ARW_MAX_CALLEE_CARDS', 12);
-  if (!cap || cap <= 0) return { cards: [], truncated: false };
+  if (!cap || cap <= 0) return { cards: [], truncated: false, traitsByCall: [] };
 
   const cards = [];
+  const traitsByCall = [];
   const seenCard = new Set();
   let totalChars = 0;
   let truncated = false;
@@ -202,28 +226,62 @@ function buildCalleeCards({ cwd, head = 'HEAD', parsed = [], indexes = [], upstr
   };
 
   const byPath = new Map((indexes || []).map((i) => [i.path, i]));
+  // O(1) method-name index across all repo files (avoids O(addedCalls * files) scans on giant repos).
+  const methodsByName = new Map();
+  for (const idx of indexes || []) {
+    for (const m of idx.methods || []) {
+      let arr = methodsByName.get(m.name);
+      if (!arr) {
+        arr = [];
+        methodsByName.set(m.name, arr);
+      }
+      arr.push({ idx, m });
+    }
+  }
   const addedCalls = extractAddedCalls(parsed);
   const rawFileCache = new Map();
+  // Pre-batch local blobs for all candidate callee files (1 git cat-file --batch call).
+  const candidateFiles = new Set();
+  const MAX_TRAIT_CALLS = 80;
+  for (const call of addedCalls.slice(0, MAX_TRAIT_CALLS)) {
+    const callerIdx = byPath.get(call.file);
+    if (callerIdx) candidateFiles.add(callerIdx.path);
+    const matches = methodsByName.get(call.name) || [];
+    for (const hit of matches.slice(0, 4)) candidateFiles.add(hit.idx.path);
+  }
+  if (candidateFiles.size) {
+    for (const [rel, text] of git.readBlobs(cwd, head, [...candidateFiles]).entries()) {
+      rawFileCache.set(rel, text);
+    }
+  }
   const readLocal = (rel) => {
     if (!rawFileCache.has(rel)) rawFileCache.set(rel, git.showFile(cwd, head, rel) || (fs.existsSync(path.join(cwd, rel)) ? fs.readFileSync(path.join(cwd, rel), 'utf8') : null));
     return rawFileCache.get(rel);
   };
 
   // Index upstream repos once (batched + cached via impact.indexAll).
-  const upstreamIndexes = [];
+  const upstreamByName = new Map();
   const impactMod = require('./impact');
   for (const u of (upstream || []).filter((x) => x && x.dir && fs.existsSync(x.dir))) {
     const sha = u.sha || git.revParse(u.dir, 'HEAD');
     const files = require('./related').filesAt(u.dir, sha);
     const done = impactMod.indexAll(u.dir, process.env, { files, rev: sha });
-    for (const idx of done.indexes) upstreamIndexes.push({ repo: u.name, dir: u.dir, sha, idx });
+    for (const idx of done.indexes) {
+      for (const m of idx.methods || []) {
+        let arr = upstreamByName.get(m.name);
+        if (!arr) {
+          arr = [];
+          upstreamByName.set(m.name, arr);
+        }
+        arr.push({ repo: u.name, dir: u.dir, sha, idx, m });
+      }
+    }
   }
 
-  // 1. Same-repo & upstream-repo method lookups.
+  // 1. Same-repo & upstream-repo method lookups (O(1) by method name).
   const m2Root = m2Repo || path.join(os.homedir(), '.m2', 'repository');
   let m2Checks = 0;
-  for (const call of addedCalls) {
-    if (cards.length >= cap) { truncated = true; break; }
+  for (const call of addedCalls.slice(0, MAX_TRAIT_CALLS)) {
     const callerIdx = byPath.get(call.file);
     // Resolve declared receiver type when available.
     const wantedTypes = new Set();
@@ -234,42 +292,64 @@ function buildCalleeCards({ cwd, head = 'HEAD', parsed = [], indexes = [], upstr
       }
     }
 
-    // 1a. Same repo (excluding same file, which the reviewer already reads in full).
+    // 1a. Same file traits (never emitted as a prompt card since reviewer reads the file,
+    //     but tracked in traitsByCall for structural-leads nullability checks).
+    if (callerIdx && (!call.receiver || call.receiver === 'this' || call.receiver === 'self')) {
+      const sameM = (callerIdx.methods || []).find((x) => x.name === call.name);
+      if (sameM) {
+        const raw = readLocal(callerIdx.path);
+        if (raw) {
+          const traits = extractContractTraits(raw, sameM.start, sameM.end);
+          traitsByCall.push({ file: call.file, line: call.line, receiver: call.receiver, name: call.name, location: `${callerIdx.path}:${sameM.start}-${sameM.end}`, traits });
+          continue;
+        }
+      }
+    }
+
+    // 1b. Same repo cross-file lookup (O(1) via methodsByName).
     let matched = false;
-    for (const idx of indexes) {
+    for (const { idx, m } of methodsByName.get(call.name) || []) {
       if (idx.path === call.file) continue;
-      const m = (idx.methods || []).find((x) => x.name === call.name && (!wantedTypes.size || (x.owner && wantedTypes.has(x.owner))));
-      if (!m) continue;
+      if (wantedTypes.size && (!m.owner || !wantedTypes.has(m.owner))) continue;
       const raw = readLocal(idx.path);
       if (!raw) continue;
       const sym = m.owner ? `${m.owner}.${m.name}` : m.name;
-      pushCard({ symbol: sym, source: 'repo', location: `${idx.path}:${m.start}-${m.end}`, lines: compactSnippet(raw, m.start, m.end) });
+      const location = `${idx.path}:${m.start}-${m.end}`;
+      const traits = extractContractTraits(raw, m.start, m.end);
+      traitsByCall.push({ file: call.file, line: call.line, receiver: call.receiver, name: call.name, location, traits });
+      if (cards.length < cap) pushCard({ symbol: sym, source: 'repo', location, lines: compactSnippet(raw, m.start, m.end), traits });
+      else truncated = true;
       matched = true;
       break;
     }
     if (matched) continue;
 
-    // 1b. Upstream related repos.
-    for (const u of upstreamIndexes) {
-      const m = (u.idx.methods || []).find((x) => x.name === call.name && (!wantedTypes.size || (x.owner && wantedTypes.has(x.owner))));
-      if (!m) continue;
+    // 1c. Upstream related repos (O(1) via upstreamByName).
+    for (const u of upstreamByName.get(call.name) || []) {
+      const m = u.m;
+      if (wantedTypes.size && (!m.owner || !wantedTypes.has(m.owner))) continue;
       const raw = git.showFile(u.dir, u.sha, u.idx.path);
       if (!raw) continue;
       const sym = m.owner ? `${m.owner}.${m.name}` : m.name;
-      pushCard({ symbol: sym, source: `upstream:${u.repo}`, location: `[${u.repo} @ ${u.sha.slice(0, 12)}] ${u.idx.path}:${m.start}-${m.end}`, lines: compactSnippet(raw, m.start, m.end) });
+      const location = `[${u.repo} @ ${u.sha.slice(0, 12)}] ${u.idx.path}:${m.start}-${m.end}`;
+      const traits = extractContractTraits(raw, m.start, m.end);
+      traitsByCall.push({ file: call.file, line: call.line, receiver: call.receiver, name: call.name, location, traits });
+      if (cards.length < cap) pushCard({ symbol: sym, source: `upstream:${u.repo}`, location, lines: compactSnippet(raw, m.start, m.end), traits });
+      else truncated = true;
       matched = true;
       break;
     }
     if (matched) continue;
 
     // 2. Java ~/.m2 local cache (direct deterministic coordinate path only).
-    if (callerIdx && callerIdx.lang === 'java' && wantedTypes.size && discovery && Array.isArray(discovery.dependencies) && m2Checks < MAX_EXTERNAL_M2) {
+    if (cards.length < cap && callerIdx && callerIdx.lang === 'java' && wantedTypes.size && discovery && Array.isArray(discovery.dependencies) && m2Checks < MAX_EXTERNAL_M2) {
       for (const typeName of wantedTypes) {
         const fqn = (callerIdx.imports || []).find((imp) => imp.endsWith(`.${typeName}`));
         if (!fqn) continue;
         m2Checks += 1;
         const m2Card = resolveM2Contract({ fqn, methodName: call.name, deps: discovery.dependencies, m2Repo: m2Root });
         if (m2Card) {
+          if (m2Card.traits) traitsByCall.push({ file: call.file, line: call.line, receiver: call.receiver, name: call.name, location: m2Card.location, traits: m2Card.traits });
           pushCard({ symbol: `${typeName}.${call.name}`, ...m2Card });
           matched = true;
           break;
@@ -313,18 +393,27 @@ function buildCalleeCards({ cwd, head = 'HEAD', parsed = [], indexes = [], upstr
     }
   }
 
-  return { cards, truncated };
+  return { cards, truncated, traitsByCall };
+}
+
+function formatTraitTags(traits) {
+  if (!traits) return '';
+  const tags = [];
+  if (traits.returns_null) tags.push('[RETURNS_NULL]');
+  if (traits.throws) tags.push('[THROWS]');
+  if (traits.empty_fallback) tags.push('[EMPTY_FALLBACK]');
+  return tags.length ? ` ${tags.join(' ')}` : '';
 }
 
 function renderCalleeCards(res) {
   if (!res || !res.cards || !res.cards.length) return '';
   const out = ['', `## Callee contract cards (${res.cards.length}; zero-build signatures, guards & wire contracts)`];
   for (const c of res.cards) {
-    out.push(`### ${c.symbol} [${c.source}] (${c.location})`);
+    out.push(`### ${c.symbol} [${c.source}]${formatTraitTags(c.traits)} (${c.location})`);
     for (const l of c.lines) out.push(`  ${l}`);
   }
   if (res.truncated) out.push('(additional callee cards omitted to stay within context budget; ARW_MAX_CALLEE_CARDS)');
   return `${out.join('\n')}\n`;
 }
 
-module.exports = { buildCalleeCards, renderCalleeCards, readZipEntry, extractAddedCalls };
+module.exports = { buildCalleeCards, renderCalleeCards, readZipEntry, extractAddedCalls, extractContractTraits };

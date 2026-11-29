@@ -1148,4 +1148,127 @@ function labelFinding({ runId, caseId, findingId, as, severity, linkTo, repeat =
   return label;
 }
 
-module.exports = { runMatrix, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, runEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+function unitPrefixOf(findingId) {
+  const m = /^([A-Z])\d*[^-]*-([a-z]+)-F/.exec(String(findingId || ''));
+  return m ? `${m[1]}-${m[2]}` : 'other';
+}
+
+// Read-only calibration audit of an eval run: surfaces near_found pairs with
+// ready-to-run link commands, finding yield by unit role, red-team verdict
+// distribution, and repair call overhead.
+function auditEvalRun(runId) {
+  const card = loadRun(runId);
+  const runRoot = path.join(runsDir(), runId);
+  const caseDefs = new Map(loadCases().map((c) => [c.id, c]));
+  const nearMissesList = [];
+  const byUnit = {};
+  const redteam = { FINDING_STANDS: 0, FINDING_WITHDRAWN: 0, UNRESOLVED: 0, total: 0 };
+  const repairs = { jobs: 0, total_calls: 0, repair_calls: 0 };
+
+  for (const c of card.cases || []) {
+    const def = caseDefs.get(c.id);
+    const truthById = new Map(((def && def.expected) || []).map((e) => [e.id, e]));
+    const findings = (c.details && c.details.findings) || [];
+    const findingById = new Map(findings.map((f) => [f.id, f]));
+
+    for (const f of findings) {
+      const k = unitPrefixOf(f.id);
+      if (!byUnit[k]) byUnit[k] = { total: 0, tp: 0, fp: 0, unlabelled: 0 };
+      byUnit[k].total += 1;
+      if (f.verdict === 'tp' || (f.labels && f.labels.length)) byUnit[k].tp += 1;
+      else if (f.verdict === 'fp') byUnit[k].fp += 1;
+      else byUnit[k].unlabelled += 1;
+    }
+
+    for (const e of (c.details && c.details.expected) || []) {
+      if (e.found || !Array.isArray(e.near) || !e.near.length) continue;
+      const t = truthById.get(e.id) || {};
+      const repFlag = c.repeat && c.repeat > 1 ? ` --repeat ${c.repeat}` : '';
+      nearMissesList.push({
+        case_id: c.id,
+        repeat: c.repeat || 1,
+        label_id: e.id,
+        expected_summary: String(t.prose || t.note || (t.keywords || []).join(', ') || '').slice(0, 180),
+        candidates: e.near.map((fid) => {
+          const f = findingById.get(fid) || { id: fid };
+          return {
+            id: fid,
+            severity: f.severity || null,
+            title: f.title || '',
+            path: f.path || null,
+            lines: f.lines || null,
+            link_cmd: `node src/cli/arw.js eval label --run ${runId} --case ${c.id} --finding ${fid} --as tp --to ${e.id}${repFlag}`,
+          };
+        }),
+      });
+    }
+
+    if (c.run_dir) {
+      const caseRunDir = path.isAbsolute(c.run_dir) ? c.run_dir : path.join(runRoot, c.run_dir);
+      const revsDir = path.join(caseRunDir, 'review', 'revisions');
+      if (fs.existsSync(revsDir)) {
+        for (const rev of fs.readdirSync(revsDir)) {
+          const revDir = path.join(revsDir, rev);
+          const rbDir = path.join(revDir, 'rebuttals');
+          if (fs.existsSync(rbDir)) {
+            for (const f of fs.readdirSync(rbDir).filter((x) => x.endsWith('.json'))) {
+              const r = readJsonIfExists(path.join(rbDir, f));
+              if (r && r.verdict && Object.prototype.hasOwnProperty.call(redteam, r.verdict)) {
+                redteam[r.verdict] += 1;
+                redteam.total += 1;
+              }
+            }
+          }
+          const rec = readJsonIfExists(path.join(revDir, 'receipts.json'));
+          if (rec && typeof rec === 'object') {
+            for (const arr of Object.values(rec)) {
+              if (!Array.isArray(arr) || !arr.length) continue;
+              repairs.jobs += 1;
+              repairs.total_calls += arr.length;
+              if (arr.length > 1) repairs.repair_calls += arr.length - 1;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    run_id: runId,
+    totals: card.totals || {},
+    near_misses: nearMissesList,
+    by_unit: byUnit,
+    redteam,
+    repairs: {
+      ...repairs,
+      repair_rate: repairs.total_calls ? Number((repairs.repair_calls / repairs.total_calls).toFixed(3)) : 0,
+    },
+  };
+}
+
+function renderAudit(audit) {
+  const t = audit.totals || {};
+  const lines = [
+    `Eval Audit: ${audit.run_id}`,
+    `Recall: ${t.found ?? 0}/${t.expected ?? 0} (${t.recall != null ? `${(t.recall * 100).toFixed(1)}%` : '-'}) | Near: ${t.near_found ?? audit.near_misses.length} (upper ${t.recall_upper != null ? `${(t.recall_upper * 100).toFixed(1)}%` : '-'}) | Unlabelled: ${t.unlabelled ?? 0}`,
+    `Red-team: ${audit.redteam.total} total — STANDS=${audit.redteam.FINDING_STANDS} (${audit.redteam.total ? `${((100 * audit.redteam.FINDING_STANDS) / audit.redteam.total).toFixed(1)}%` : '-'}), WITHDRAWN=${audit.redteam.FINDING_WITHDRAWN}, UNRESOLVED=${audit.redteam.UNRESOLVED}`,
+    `Repairs: ${audit.repairs.repair_calls}/${audit.repairs.total_calls} calls (${(audit.repairs.repair_rate * 100).toFixed(1)}%) across ${audit.repairs.jobs} jobs`,
+    '',
+    'BY UNIT ROLE:',
+    ...Object.entries(audit.by_unit)
+      .sort((a, b) => b[1].total - a[1].total)
+      .map(([k, v]) => `  ${k.padEnd(14)} total=${String(v.total).padStart(3)}  tp=${String(v.tp).padStart(3)}  fp=${String(v.fp).padStart(3)}  unlabelled=${String(v.unlabelled).padStart(3)}`),
+    '',
+    `NEAR MISSES (${audit.near_misses.length}):`,
+  ];
+  for (const nm of audit.near_misses) {
+    lines.push(`- ${nm.case_id} (r${nm.repeat}) :: ${nm.label_id} — ${nm.expected_summary}`);
+    for (const cand of nm.candidates.slice(0, 3)) {
+      lines.push(`    -> ${cand.id} [${cand.severity || '-'}] ${cand.path || ''}:${Array.isArray(cand.lines) ? cand.lines.join('-') : ''} | ${cand.title}`);
+      lines.push(`       link: ${cand.link_cmd}`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+module.exports = { runMatrix, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, runEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, matches, hitsLabel, nearMisses, assignProse, keywordsOf };

@@ -321,7 +321,7 @@ async function runModelJob(env, spec) {
     }
     // Values the runtime already knows (refs, hashes) are filled, not copied:
     // models reliably garble 64-hex strings.
-    const changes = [...(spec.fill ? spec.fill(candidate) : []), ...canonicalizeCandidate(candidate, env.sources)];
+    const changes = [...(spec.fill ? spec.fill(candidate) : []), ...canonicalizeCandidate(candidate, env.sources, spec.unit || null)];
     let errors = spec.validate(candidate);
     // The last attempt still rejected: keep the packet with what is lost
     // recorded, rather than lose it to one small error.
@@ -465,6 +465,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     let state = collectState(runDir, context, review, grading);
     const passed = new Set(state.jobs.filter((j) => j.status === STATUS.PASS).map((j) => `${j.unit_id}/${j.role}`));
     const packetJob = (unit, role, depRefs = [], depPaths = []) => ({
+      unit,
       key: `${unit.id}/${role}`,
       label: `${unit.id}-${role}`,
       outRel: packetRel(unit.id, role),
@@ -555,7 +556,9 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // unresolved verdict hands the cluster to its next challengeable member.
     state = collectState(runDir, context, review, grading);
     const patchText = readOrNull(path.join(dir, 'review.patch'));
-    const staticLinters = (readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).linters || null;
+    const staticDoc = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
+    const staticLinters = staticDoc.linters || null;
+    const staticImpactEdges = (staticDoc.impact && Array.isArray(staticDoc.impact.edges) ? staticDoc.impact.edges : []);
     if (!skipRebuttals) {
       const sevLimit = process.env.ARW_REBUTTAL_SEVERITY === 'P2' ? 'P2' : 'P3';
       const preCheck = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters });
@@ -579,6 +582,10 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
           if (existing) continue;
           const finding = state.findingById.get(id);
           const findingSha256 = sha256Value(finding);
+          const fCode = (finding.evidence || []).find((ev) => ev && ev.kind === 'code');
+          const callers = fCode
+            ? staticImpactEdges.filter((e) => e && e.to && e.to.path === fCode.path && e.from && e.from.path !== fCode.path).slice(0, 5)
+            : [];
           const res = await runModelJob(env, {
             label: `rebuttal-${id}`,
             outRel: `rebuttals/${id}.json`,
@@ -586,7 +593,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
             effort: effortFor('rebuttal', null, models.effort),
             outputSchema: outputSchema('review', 'rebuttal'),
             fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, finding_id: id, finding_sha256: findingSha256, role: 'red-team' }),
-            buildPrompt: (repair) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, repair }),
+            buildPrompt: (repair) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, repair }),
             validate: (candidate) => validateRebuttal(candidate, { sources: env.sources, finding }),
           });
           if (res.status === STATUS.PASS && res.value.verdict === 'FINDING_STANDS') return;

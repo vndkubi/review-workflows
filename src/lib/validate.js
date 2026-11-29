@@ -214,11 +214,50 @@ function linesFor(ev, sources) {
   return sources.artifact(ev.path);
 }
 
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findPolicyViewpointSource(sources, vpId) {
+  if (!sources || !sources.context || !Array.isArray(sources.context.inputs) || !sources.input) return null;
+  const lineRe = new RegExp(`^\\s*-\\s*${escapeRegExp(vpId)}\\s*:`);
+  for (const inp of sources.context.inputs) {
+    if (!inp || inp.kind !== 'policy') continue;
+    const lines = sources.input(inp.id);
+    if (!Array.isArray(lines)) continue;
+    let idx = lines.findIndex((l) => lineRe.test(l));
+    if (idx < 0) idx = lines.findIndex((l) => l.includes(vpId));
+    if (idx >= 0) {
+      return { kind: 'input', path: inp.id, start_line: idx + 1, end_line: idx + 1, quote: lines[idx] };
+    }
+  }
+  return null;
+}
+
+const OVERLAP_WINDOW = 15;
+function findingOverlapsViewpoint(f, v, unit) {
+  const fCode = (f && Array.isArray(f.evidence) ? f.evidence : []).filter((ev) => ev && ev.kind === 'code' && !ev.repo);
+  if (!fCode.length) return false;
+  const vCode = (v && Array.isArray(v.evidence) ? v.evidence : []).filter((ev) => ev && ev.kind === 'code' && !ev.repo);
+  for (const fe of fCode) {
+    if (vCode.some((ve) => ve.path === fe.path && fe.start_line <= ve.end_line + OVERLAP_WINDOW && ve.start_line <= fe.end_line + OVERLAP_WINDOW)) {
+      return true;
+    }
+  }
+  const sites = (unit && unit.check_sites && v && unit.check_sites[v.viewpoint]) || [];
+  for (const fe of fCode) {
+    if (sites.some((s) => s.path === fe.path && fe.start_line <= s.line + OVERLAP_WINDOW && s.line <= fe.end_line + OVERLAP_WINDOW)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Canonicalize before validate: re-anchor a quote that occurs at exactly one
 // place in the cited file, drop sha256 values models invent for code/input
 // evidence, and strip decorations around requirement ids. Quote text itself
 // is never altered. Returns the list of changes made.
-function canonicalizeCandidate(candidate, sources) {
+function canonicalizeCandidate(candidate, sources, unit = null) {
   const changes = [];
   const fixEvidence = (ev, at) => {
     if (!ev || typeof ev !== 'object') return;
@@ -352,7 +391,51 @@ function canonicalizeCandidate(candidate, sources) {
         f.authority.id = m[0];
       }
     }
+    // Widen an evidence range within +/-15 lines when verbatim fix.asis sits
+    // immediately adjacent in the same file (keeps strict git-show invariant).
+    if (f.fix && f.fix.kind === 'code_change' && typeof f.fix.asis === 'string' && f.fix.asis.trim() && Array.isArray(f.evidence)) {
+      const asis = collapse(f.fix.asis);
+      const alreadyIn = f.evidence.some((ev) => ev && ev.kind === 'code' && collapse(regionText(ev, sources)).includes(asis));
+      if (!alreadyIn) {
+        for (let j = 0; j < f.evidence.length; j += 1) {
+          const ev = f.evidence[j];
+          if (!ev || ev.kind !== 'code' || ev.repo || !Number.isInteger(ev.start_line) || !Number.isInteger(ev.end_line)) continue;
+          const lines = linesFor(ev, sources);
+          if (!lines) continue;
+          const from = Math.max(1, ev.start_line - OVERLAP_WINDOW);
+          const to = Math.min(lines.length, ev.end_line + OVERLAP_WINDOW);
+          const { hits, height } = locateWithin(lines, f.fix.asis, from, to);
+          if (hits.length === 1) {
+            const newStart = Math.min(ev.start_line, hits[0]);
+            const newEnd = Math.max(ev.end_line, hits[0] + height - 1);
+            if (newEnd - newStart <= MAX_RANGE) {
+              changes.push(`$.findings[${i}].evidence[${j}]: widened ${ev.start_line}-${ev.end_line} -> ${newStart}-${newEnd} to include verbatim fix.asis`);
+              ev.start_line = newStart;
+              ev.end_line = newEnd;
+              break;
+            }
+          }
+        }
+      }
+    }
   });
+  // Anti-bug-silencing link: when a viewpoint verdict is "fail" and an
+  // overlapping finding already exists under inferred authority, link it to
+  // that curated_viewpoint so the repair loop does not pressure the model to
+  // flip "fail" to "pass".
+  if (Array.isArray(candidate.viewpoint_verdicts) && Array.isArray(candidate.findings)) {
+    for (const v of candidate.viewpoint_verdicts) {
+      if (!v || v.verdict !== 'fail' || !v.viewpoint) continue;
+      const alreadyLinked = candidate.findings.some((f) => f && f.authority && f.authority.kind === 'curated_viewpoint' && f.authority.id === v.viewpoint);
+      if (alreadyLinked) continue;
+      const idx = candidate.findings.findIndex((f) => f && f.authority && f.authority.kind === 'inferred' && findingOverlapsViewpoint(f, v, unit));
+      if (idx < 0) continue;
+      const policySource = findPolicyViewpointSource(sources, v.viewpoint);
+      if (!policySource) continue;
+      candidate.findings[idx].authority = { kind: 'curated_viewpoint', id: v.viewpoint, source: policySource };
+      changes.push(`$.findings[${idx}].authority: inferred -> curated_viewpoint ${v.viewpoint} (linked from failed viewpoint verdict)`);
+    }
+  }
   return changes;
 }
 
@@ -597,7 +680,8 @@ function validatePacket(packet, env) {
           errors.push(`${at}: "pass" for ${v.viewpoint} also needs the code that guarantees it (${guarantee}), quoted apart from the lines it was asked about; if you cannot find it, answer "fail" or "cannot_determine"`);
         }
       }
-      if (v.verdict === 'fail' && !under.length) errors.push(`${at}: "fail" for ${v.viewpoint} needs a finding whose authority is curated_viewpoint ${v.viewpoint}`);
+      const dualBacked = !under.length && v.verdict === 'fail' && packet.findings.some((f) => f.authority && f.authority.kind === 'requirement' && findingOverlapsViewpoint(f, v, unit));
+      if (v.verdict === 'fail' && !under.length && !dualBacked) errors.push(`${at}: "fail" for ${v.viewpoint} needs a finding whose authority is curated_viewpoint ${v.viewpoint}`);
       if (v.verdict !== 'fail' && under.length) errors.push(`${at}: ${under.map((f) => f.id).join(', ')} violates ${v.viewpoint}, but its verdict is "${v.verdict}"; use "fail"`);
       v.evidence.forEach((ev, j) => errors.push(...validateEvidence(ev, sources, `${at}.evidence[${j}]`)));
     });
@@ -724,7 +808,30 @@ function validateRebuttal(rebuttal, env) {
   const expected = sha256Value(finding);
   if (rebuttal.finding_sha256 !== expected) errors.push(`$.finding_sha256: must be ${expected}`);
   rebuttal.evidence.forEach((ev, i) => errors.push(...validateEvidence(ev, sources, `$.evidence[${i}]`)));
-  if (!rebuttal.evidence.some((ev) => ev.kind === 'code')) errors.push('$.evidence: needs at least one code evidence you found yourself');
+  const codeEvs = rebuttal.evidence.filter((ev) => ev.kind === 'code');
+  if (!codeEvs.length) errors.push('$.evidence: needs at least one code evidence you found yourself');
+  // Anti-sycophancy gate: FINDING_STANDS must quote independent context outside
+  // the finding's own cited lines (caller, callee, guard, config, or enclosing
+  // method), unless the finding's file is tiny (<=15 lines) or opted out.
+  if (process.env.ARW_REDTEAM_STRICT !== 'off' && rebuttal.verdict === 'FINDING_STANDS' && codeEvs.length) {
+    const fRanges = (finding.evidence || []).filter((ev) => ev && ev.kind === 'code' && !ev.repo && ev.revision !== 'base');
+    const tinyOnly = fRanges.length > 0 && fRanges.every((fr) => {
+      const lines = sources.code(fr.path, 'reviewed');
+      return !lines || lines.length <= 15;
+    });
+    if (fRanges.length && !tinyOnly) {
+      const overlapsFinding = (ev) =>
+        !ev.repo &&
+        ev.revision !== 'base' &&
+        fRanges.some((fr) => ev.path === fr.path && ev.start_line <= fr.end_line && fr.start_line <= ev.end_line);
+      const hasIndependent = codeEvs.some((ev) => !overlapsFinding(ev));
+      if (!hasIndependent) {
+        errors.push(
+          '$.evidence: FINDING_STANDS cannot rely solely on re-quoting the finding\'s own lines; inspect and quote surrounding context outside the finding lines (a caller, callee, guard, config, or enclosing method), or answer UNRESOLVED if you cannot verify reachability',
+        );
+      }
+    }
+  }
   return errors;
 }
 

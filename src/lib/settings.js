@@ -30,6 +30,8 @@ const ENV_SETTINGS = [
   ['ARW_REFACTOR_VERIFY', 'review', 'enum', 'on', 'Run the tests that cover a refactor suggestion\'s file on the head and again with the suggestion applied (executes PR code where ARW_SANDBOX says; on the host only with ARW_ALLOW_HOST_CODE=1). off = every kept suggestion stays UNVERIFIED.', ['on', 'off']],
   ['ARW_REFACTOR_LINT_GATE', 'review', 'enum', 'on', 'Re-run static linters and built-in secret scanner after applying refactor suggestions; any new hit marks the suggestion BROKEN.', ['on', 'off']],
   ['ARW_MAX_LEADS_PER_UNIT', 'review', 'number', '15', 'Maximum added-line static/secret/CI leads assigned per unit for explicit LLM reachability triage. 0 = off.', null, [0, 100]],
+  ['ARW_STRUCTURAL_LEADS', 'static', 'enum', 'on', 'Zero-token built-in structural/contract lead detectors (nullable callee dereference, falsy-zero .get(), zip(dict.values()), undeclared serializer keys, ReDoS, loop rescan, unused private methods) routed to LLM triage.', ['on', 'off']],
+  ['ARW_REDTEAM_STRICT', 'review', 'enum', 'on', 'Require FINDING_STANDS red-team rebuttals to quote code outside the finding\'s own lines (caller, callee, guard, or enclosing context) rather than merely re-quoting the claim.', ['on', 'off']],
   ['CODEX_OUTPUT_SCHEMA', 'executor', 'bool', '1', 'Enforce JSON output with --output-schema (falls back automatically if output degenerates).'],
   ['CODEX_USE_USER_CONFIG', 'executor', 'bool', '0', 'Load ~/.codex/*.toml (plugins, MCP servers, profiles) into the workers\' private CODEX_HOME. Off = lean workers. Never the global AGENTS.md or skills.'],
   ['CODEX_PROFILE', 'executor', 'string', '', 'codex profile (-p); only with user config.'],

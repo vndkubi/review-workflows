@@ -243,7 +243,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const cochange = analyzeCochange({ cwd: checkout, head, reviewable: preliminaryReviewable, isSkipped: require('./evidence-pack').isSkipped });
   const pack = buildEvidencePack({ cwd: checkout, base, head, changed, parsed, related, profile, cochange });
   // CI results, linter hits and test impact: frozen with the pack as leads.
-  const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, log });
+  const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
   // ARW_SANDBOX=bootstrap: the environment PR code runs in, prepared before
   // the first run (dependencies resolved at base; repositories it needs built).
@@ -380,6 +380,28 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   scoreUnits(built.units, fileRisks(parsed, reviewable, pack.signals, cochange));
   // The riskiest unit reasons at a higher effort (effort.js).
   markBoost(built.units);
+  // Attach fix-churn hotspots & missing co-change partners per unit for deep-read prompt guidance.
+  if (cochange && ((cochange.hotspots && cochange.hotspots.length) || (cochange.partners && cochange.partners.length))) {
+    const hsMap = new Map((cochange.hotspots || []).map((h) => [h.path, h]));
+    const partnerMap = new Map();
+    for (const p of cochange.partners || []) {
+      const list = partnerMap.get(p.source) || [];
+      if (!list.includes(p.partner)) list.push(p.partner);
+      partnerMap.set(p.source, list);
+    }
+    for (const u of built.units) {
+      if (!['business', 'technical', 'orphan'].includes(u.kind)) continue;
+      const hs = [];
+      for (const cov of u.covers || []) {
+        if (!cov.startsWith('file:')) continue;
+        const p = cov.slice(5);
+        const h = hsMap.get(p);
+        const partners = partnerMap.get(p) || [];
+        if (h || partners.length) hs.push({ path: p, fixes: h ? h.fixes : 0, partners: partners.slice(0, 5) });
+      }
+      if (hs.length) u.hotspots = hs;
+    }
+  }
   if (size.large) log(`large PR: ${size.files} files, ${size.lines} changed lines (limits ${size.limits.files} files / ${size.limits.lines} lines); reviewing riskiest units first`);
   run.review = { plan_path: 'pr-review-plan.md', mode: reviewMode({ singleAgent, freeReview }), required_coverage: built.required_coverage, units: built.units, single_role: Boolean(singleRole), size, split: size.large ? suggestSplit(built.units, parsed) : null };
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });

@@ -354,6 +354,14 @@ ${leads.map((l) => `- ${leadLine(l)}`).join('\n')}
   } else {
     lines.push('lead_verdicts: [] (no static lead checks for this unit and role).');
   }
+  if ((unit.effort_boost || (unit.hotspots && unit.hotspots.length)) && ['business', 'technical', 'orphan'].includes(unit.kind)) {
+    const hsDesc = (unit.hotspots || [])
+      .map((h) => `${h.path}${h.fixes ? ` (${h.fixes} recent fixes)` : ''}${h.partners && h.partners.length ? ` [co-change partners: ${h.partners.join(', ')}]` : ''}`)
+      .join('; ');
+    lines.push(
+      `HIGH-RISK HOTSPOT MANDATE: this unit touches high-risk or fix-churn files${hsDesc ? ` (${hsDesc})` : ''}. Do not skim only the diff hunk: open the relevant Callee Contract Cards, callers, and co-change partners to verify contracts, nullability, key alignment, and edge cases before answering any check as "pass".`,
+    );
+  }
   const anchorText = anchors.length ? renderAnchors(anchors, unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5))) : '';
   if (anchorText) lines.push(`DIFF ANCHORS (hunks of this unit's files at the reviewed head):\n${anchorText}`);
   lines.push(`COVERAGE IDS: ${JSON.stringify(coverageIds(unit))}`);
@@ -365,7 +373,8 @@ ${leads.map((l) => `- ${leadLine(l)}`).join('\n')}
 }
 
 // Blind mode: only the claim and the code it points at — not the reviewer's
-// evidence list or reasoning.
+// evidence list or reasoning. Optional deterministic caller hints from impact
+// analysis help the red-team check reachability without breaking blind mode.
 function rebuttalPrompt(runDir, context, job) {
   const f = job.finding;
   const firstCode = f.evidence.find((ev) => ev.kind === 'code');
@@ -382,8 +391,18 @@ function rebuttalPrompt(runDir, context, job) {
   const lines = [
     `JOB: red-team rebuttal of finding ${f.id}.`,
     `FINDING (blind mode — claim only): ${JSON.stringify(claim, null, 2)}`,
-    'schema_version, context_digest, finding_id, finding_sha256 and role are filled in by the runtime. evidence must include at least one code evidence you found yourself.',
   ];
+  const callers = Array.isArray(job.callers) ? job.callers.slice(0, 5) : [];
+  if (callers.length && firstCode) {
+    lines.push(
+      `KNOWN CALLERS OF ${firstCode.path} (deterministic impact index; check reachability and upstream guards):`,
+      ...callers.map((c) => `- ${c.repo ? `[${c.repo}] ` : ''}${c.from.path}:${c.from.line} (${c.from.symbol || 'call'} -> ${c.to && c.to.symbol ? c.to.symbol : firstCode.path}, ${c.confidence || 'resolved'})`),
+    );
+  }
+  lines.push(
+    'INDEPENDENT EVIDENCE: for FINDING_STANDS, evidence must include at least one code quote outside the finding\'s own location lines (an upstream caller, callee definition, guard, config, test, or enclosing context) proving you checked reachability rather than re-quoting code_in_question. Use UNRESOLVED if reachability cannot be verified from the checkout.',
+    'schema_version, context_digest, finding_id, finding_sha256 and role are filled in by the runtime. evidence must include at least one code evidence you found yourself.',
+  );
   return [globalRules(), runBlock(runDir, context), roleBlock(runDir, context, 'red-team-reviewer', 'rebuttal'), lines.join('\n'), repairBlock(job.repair)]
     .filter(Boolean)
     .join('\n\n');
