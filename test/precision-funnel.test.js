@@ -177,3 +177,43 @@ test('structured rejection_kind: out_of_scope does not suppress other PRs', () =
   const mOther = memory.matchRejected(f2, { scope: 'acme/rej', run: 'run-2' });
   assert.equal(memory.publishAction(f2, mOther), 'publish', 'out_of_scope rejection does not silence future PRs');
 });
+
+test('regression (martian-sentry-5): isPreExisting works with real makeSources (sources.code, not sources.show)', () => {
+  const { makeRepo } = require('./helpers');
+  const git = require('../src/lib/git');
+  const { freezeContext } = require('../src/lib/freeze');
+  const { makeSources } = require('../src/lib/validate');
+  const { dir, base, head } = makeRepo();
+  const runDir = tmpDir('arw-pf-real-src-');
+  const patch = git.diffPatch(dir, base, head);
+  const context = freezeContext({
+    runDir,
+    checkout: dir,
+    base,
+    head,
+    changed: git.changedFiles(dir, base, head),
+    reviewable: ['src/main/java/com/acme/OrderService.java'],
+    patch,
+    review: { units: [], required_coverage: [] },
+    inputs: [{ id: 'evidence-pack', kind: 'evidence', content: '# pack\n' }],
+  });
+  const sources = makeSources(runDir, context);
+  const preExistingFinding = mkFinding('T1-technical-F1', {
+    severity: 'P2',
+    evidence: [{ kind: 'code', path: 'src/main/java/com/acme/OrderService.java', start_line: 6, end_line: 6, quote: 'private static final BigDecimal THRESHOLD = new BigDecimal("1000000");' }],
+  });
+  const out = computeOutcome({
+    packets: [{ unit_id: 'T1', role: 'technical', packet: { findings: [preExistingFinding], coverage: [], item_verdicts: [] } }],
+    jobs: [{ unit_id: 'T1', role: 'technical', status: 'EXECUTED_PASS' }],
+    clusters: [],
+    rebuttals: new Map(),
+    items: [],
+    repro: new Map(),
+    reviewable: ['src/main/java/com/acme/OrderService.java'],
+    units: [],
+    patch,
+    sources,
+  });
+  assert.equal(out.findings[0].pre_existing, true);
+  assert.equal(out.findings[0].bucket, 'pre_existing');
+});

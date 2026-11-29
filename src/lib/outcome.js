@@ -39,7 +39,13 @@ function isPreExisting(f, { addedMap, sources }) {
         if (added.has(line)) return false;
       }
     }
-    const baseText = sources.show('base', ev.path);
+    let baseText = null;
+    if (typeof sources.code === 'function') {
+      const lines = sources.code(ev.path, 'base');
+      baseText = Array.isArray(lines) ? lines.join('\n') : null;
+    } else if (typeof sources.show === 'function') {
+      baseText = sources.show('base', ev.path);
+    }
     const q = collapse(ev.quote || '');
     if (!baseText || !q || !collapse(baseText).includes(q)) return false;
   }
