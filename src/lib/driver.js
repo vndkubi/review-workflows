@@ -510,12 +510,18 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       const spec = packetJob(unit, role);
       setJob(spec.key, await runModelJob(env, spec));
     };
-    // Warm the shared prefix cache with one lead worker before fanning out the
-    // rest of W1 so concurrent cold starts do not all miss the provider cache.
-    if (w1.length > 1 && workers > 1 && process.env.ARW_CACHE_WARM !== 'off') {
-      log(`W1 warming prefix cache with ${w1[0].unit.id}/${w1[0].role}`);
-      await runW1Job(w1[0]);
-      await runPool(w1.slice(1), workers, runW1Job);
+    // Opt-in prefix-cache warming (ARW_CACHE_WARM=on): run one lightweight
+    // non-hunt job first before fanning out the rest of W1. Off by default
+    // (measured on Luna: staggering V0 added +439s wall time and lowered cache
+    // hit rate because a slow max-effort job exceeds cache TTL).
+    if (w1.length > 1 && workers > 1 && process.env.ARW_CACHE_WARM === 'on') {
+      const idx = w1.findIndex(({ unit }) => !unit.hunt && !unit.plain);
+      const leadIdx = idx >= 0 ? idx : 0;
+      const lead = w1[leadIdx];
+      const rest = w1.filter((_, i) => i !== leadIdx);
+      log(`W1 warming prefix cache with ${lead.unit.id}/${lead.role}`);
+      await runW1Job(lead);
+      await runPool(rest, workers, runW1Job);
     } else {
       await runPool(w1, workers, runW1Job);
     }

@@ -68,9 +68,8 @@ function duplicateStrength(a, b) {
   const tb = fixTokens(b);
   const fixSim = jaccard(ta, tb);
   const sameFix = asis || (ta.size >= 2 && tb.size >= 2 && fixSim >= 0.6);
-  const exactFixOverlap = overlap && (asis || (ta.size >= 2 && tb.size >= 2 && fixSim >= 0.8));
-  const conceptOverlap = overlap && sharedCanonicalConcepts(a, b) >= 1 && sim >= 0.12;
-  if (!(sim >= SAME_TITLE || (overlap && sim >= 0.2) || conceptOverlap || (sameFix && sim >= 0.1) || exactFixOverlap)) return 0;
+  const conceptOverlap = overlap && sharedCanonicalConcepts(a, b) >= 1 && sim >= 0.15;
+  if (!(sim >= SAME_TITLE || (overlap && sim >= 0.2) || conceptOverlap || (sameFix && sim >= 0.1))) return 0;
   return sim + (overlap ? 0.3 : 0) + (sameFix ? 0.3 : 0);
 }
 

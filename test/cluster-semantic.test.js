@@ -50,7 +50,7 @@ test('fix codeTokens overlap merges rephrased findings targeting the same code c
   });
   const b = finding('V0-technical-F1', {
     title: 'MongoDB sanitization rewrites text globally',
-    asis: 'Global substitution corrupts identical tokens elsewhere.',
+    asis: 'Global replacement corrupts matching values elsewhere.',
     path: 'MongoPlugin.java',
     line: 41,
     fixAsis: 'query.replace(specialArg, quotedSpecialArg);',
@@ -58,6 +58,31 @@ test('fix codeTokens overlap merges rephrased findings targeting the same code c
   const clusters = findingClusters([{ finding: a, voter: 'B1/business' }, { finding: b, voter: 'V0/technical' }]);
   assert.equal(clusters.length, 1);
   assert.equal(clusters[0].votes, 2);
+});
+
+// Incident (appsmith-817d146c, 29 Nov 2026): ISODate timezone truncation and
+// superlinear regex backtracking both edited the same regex constant line;
+// identical fix.asis alone must NOT merge unrelated defects with low semantic similarity.
+test('unrelated defects editing the same regex line do not merge despite identical fix.asis', () => {
+  const regexLine = 'private static final String MONGODB_SPECIAL_TYPE_INSIDE_QUOTES_REGEX_TEMPLATE = "(\\"(E\\((.*?)\\))\\")";';
+  const iso = finding('B1-business-F1', {
+    title: 'ISODate values with positive timezone offsets are truncated during substitution',
+    asis: 'The regex omits plus signs so positive UTC offsets are dropped.',
+    path: 'MongoPlugin.java',
+    line: 141,
+    fixAsis: regexLine,
+  });
+  const redos = finding('B1-technical-F2', {
+    title: 'Malformed special-type text can trigger superlinear regex backtracking',
+    asis: 'Nested quantifiers cause catastrophic backtracking on untrusted input.',
+    path: 'MongoPlugin.java',
+    line: 141,
+    severity: 'P3',
+    fixAsis: regexLine,
+  });
+  assert.equal(isDuplicate(iso, redos), false);
+  const clusters = findingClusters([{ finding: iso, voter: 'B1/business' }, { finding: redos, voter: 'B1/technical' }]);
+  assert.equal(clusters.length, 2);
 });
 
 test('two distinct findings from the same voter are never folded into one cluster', () => {

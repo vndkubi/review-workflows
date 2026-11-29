@@ -12,15 +12,15 @@ const { effortFor } = require('../src/lib/effort');
 const { reviewPr } = require('../src/lib/pr-review');
 const fake = require('./fixtures/fake-review-executor');
 
-test('effortFor uses low by default for plain_convert while keeping hunt packet at max', () => {
-  assert.equal(effortFor('plain_convert', { id: 'P0', hunt: true, plain: true }, 'high', {}), 'low');
-  assert.equal(effortFor('plain_convert', { id: 'P0', hunt: true, plain: true }, 'high', { ARW_PLAIN_CONVERT_EFFORT: 'medium' }), 'medium');
+test('effortFor uses medium by default for plain_convert while keeping hunt packet at max', () => {
+  assert.equal(effortFor('plain_convert', { id: 'P0', hunt: true, plain: true }, 'high', {}), 'medium');
+  assert.equal(effortFor('plain_convert', { id: 'P0', hunt: true, plain: true }, 'high', { ARW_PLAIN_CONVERT_EFFORT: 'low' }), 'low');
   assert.equal(effortFor('plain_convert', { id: 'P0', hunt: true, plain: true }, 'high', { ARW_PLAIN_CONVERT_EFFORT: 'inherit' }), 'high');
   assert.equal(effortFor('packet', { id: 'P0', hunt: true, plain: true }, 'high', {}), 'max');
   assert.equal(effortFor('plain_convert', { id: 'P0', hunt: true, plain: true }, 'high', { CODEX_EFFORT: 'managed' }), null);
 });
 
-test('driver runs P0 prose at max, P0 conversion at low, and staggers the first W1 job to warm prefix cache', async () => {
+test('driver runs P0 prose at max, P0 conversion at medium, and staggers a non-hunt W1 job when ARW_CACHE_WARM=on', async () => {
   const repo = makeRepo();
   const efforts = new Map();
   let inFlightW1 = 0;
@@ -70,7 +70,9 @@ test('driver runs P0 prose at max, P0 conversion at low, and staggers the first 
     base: repo.base,
   };
   const savedPlain = process.env.ARW_PLAIN_REVIEW;
+  const savedWarm = process.env.ARW_CACHE_WARM;
   process.env.ARW_PLAIN_REVIEW = 'on';
+  process.env.ARW_CACHE_WARM = 'on';
   try {
     const res = await reviewPr({
       repo: 'acme/effort-test',
@@ -86,10 +88,13 @@ test('driver runs P0 prose at max, P0 conversion at low, and staggers the first 
     });
     assert.equal(res.validation.status, 'EXECUTED_PASS');
     assert.equal(efforts.get('P0-plain'), 'max', 'P0 prose stays at max effort');
-    assert.equal(efforts.get('unit-P0'), 'low', 'P0 packet conversion drops to low effort');
-    assert.equal(firstW1SawConcurrent, false, 'first W1 job finishes alone to warm prefix cache before fanning out');
+    assert.equal(efforts.get('unit-P0'), 'medium', 'P0 packet conversion defaults to medium effort');
+    assert.equal(firstW1Tag, 'unit-T1', 'cache warming picks a non-hunt unit rather than slow max-effort V0');
+    assert.equal(firstW1SawConcurrent, false, 'lead W1 job finishes alone to warm prefix cache before fanning out');
   } finally {
     if (savedPlain === undefined) delete process.env.ARW_PLAIN_REVIEW;
     else process.env.ARW_PLAIN_REVIEW = savedPlain;
+    if (savedWarm === undefined) delete process.env.ARW_CACHE_WARM;
+    else process.env.ARW_CACHE_WARM = savedWarm;
   }
 });

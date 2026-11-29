@@ -433,7 +433,7 @@ file paths appended where `{files}` appears). Commands run without a shell, with
 environment, and file names are passed as `./path` so a PR cannot turn one into an option. `ARW_STATIC=off`
 disables linters.
 
-Additional runtime controls: `ARW_PLAIN_CONVERT_EFFORT` (default `low`, for P0 prose-to-JSON conversion), `ARW_CACHE_WARM` (default `on`, staggers the first `W1` job to prime prefix caches), `ARW_REBUTTAL_SEVERITY` (default `P3`, challenges `P1..P3` non-suggestion/non-pre-existing clusters in `W3`), and `ARW_MAX_INLINE_COMMENTS` (default `7`, caps inline GitHub review comments with overflow collapsed in the review body).
+Additional runtime controls: `ARW_PLAIN_CONVERT_EFFORT` (default `medium`, for P0 prose-to-JSON conversion), `ARW_CACHE_WARM` (default `off`, opt-in stagger of one lightweight `W1` job to prime prefix caches), `ARW_REBUTTAL_SEVERITY` (default `P3`, challenges `P1..P3` non-suggestion/non-pre-existing clusters in `W3`), and `ARW_MAX_INLINE_COMMENTS` (default `7`, caps inline GitHub review comments with overflow collapsed in the review body).
 
 **Impacted tests (opt-in).** With `ARW_RUN_IMPACTED_TESTS=on` (or `"run_impacted_tests": true` on a repository)
 the existing tests found by test impact (up to `ARW_IMPACTED_TESTS_MAX`, 10; the others are named as not run) run at the base and at the head in
