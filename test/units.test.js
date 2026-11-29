@@ -243,6 +243,33 @@ test('outcome: a synthesis alias hides a P1/P2 only inside its runtime duplicate
   assert.deepEqual(effectiveAliases(null, metas), []);
 });
 
+// Incident: 20261129-102845Z-p3-quality-luna-multi (appsmith-817d146c D1 ReDoS
+// and martian-keycloak-36880 M4 NPE). Both were found as P3 defects in their
+// own runtime clusters, then hidden by synthesis aliases pointing to unrelated
+// P2 findings in other clusters.
+test('outcome: a synthesis alias hides a P3 defect only inside its runtime duplicate cluster', () => {
+  const { effectiveAliases } = require('../src/lib/outcome');
+  const metas = [
+    { id: 'B1-business-F1', severity: 'P2', cluster_id: 'C1', suggestion: false },
+    { id: 'B1-technical-F2', severity: 'P3', cluster_id: 'C2', suggestion: false, tool_corroborated: true },
+    { id: 'B1-technical-F3', severity: 'P3', cluster_id: 'C1', suggestion: false },
+    { id: 'B1-technical-F4', severity: 'P3', cluster_id: 'C3', suggestion: true },
+    { id: 'B1-technical-F5', severity: 'P4', cluster_id: 'C4', suggestion: false },
+  ];
+  const synthesis = {
+    aliases: [
+      { id: 'B1-technical-F2', duplicate_of: 'B1-business-F1', reason: 'different defect on same line' },
+      { id: 'B1-technical-F3', duplicate_of: 'B1-business-F1', reason: 'same runtime cluster' },
+      { id: 'B1-technical-F4', duplicate_of: 'B1-business-F1', reason: 'suggestion may alias' },
+      { id: 'B1-technical-F5', duplicate_of: 'B1-business-F1', reason: 'P4 may alias' },
+    ],
+  };
+  assert.deepEqual(
+    effectiveAliases(synthesis, metas).map((a) => a.id),
+    ['B1-technical-F3', 'B1-technical-F4', 'B1-technical-F5'],
+  );
+});
+
 // Incident: a quote-valid FINDING_WITHDRAWN from the red-team removed a P1
 // before reproduction, so no execution could ever contradict the model.
 test('outcome: a withdrawn blocking finding is still reproduced, and a reproduced one stays open', () => {

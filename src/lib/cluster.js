@@ -51,17 +51,37 @@ function titleSimilarity(a, b) {
   return Math.max(wordSim, semSim);
 }
 
+function canonicalConcepts(f) {
+  const out = new Set();
+  for (const x of concepts(`${f.title} ${f.asis || ''}`)) if (x.startsWith('#')) out.add(x);
+  return out;
+}
+
 function sharedCanonicalConcepts(a, b) {
-  const ca = concepts(`${a.title} ${a.asis || ''}`);
-  const cb = concepts(`${b.title} ${b.asis || ''}`);
+  const ca = canonicalConcepts(a);
+  const cb = canonicalConcepts(b);
   let n = 0;
-  for (const x of ca) if (x.startsWith('#') && cb.has(x)) n += 1;
+  for (const x of ca) if (cb.has(x)) n += 1;
   return n;
+}
+
+// Distinct root-cause classes that frequently touch the same line or method
+// (e.g., ReDoS vs formatting on the same regex constant, or NPE vs auth logic
+// on the same lookup line) must not collapse on weak line/fix overlap.
+const NON_NULL_CLASSES = ['#auth', '#boundary', '#injection', '#concurrency', '#secret', '#performance'];
+function disjointDefectClass(a, b) {
+  const ca = canonicalConcepts(a);
+  const cb = canonicalConcepts(b);
+  if (ca.has('#performance') !== cb.has('#performance')) return true;
+  if (ca.has('#missing') && !cb.has('#missing') && NON_NULL_CLASSES.some((c) => cb.has(c))) return true;
+  if (cb.has('#missing') && !ca.has('#missing') && NON_NULL_CLASSES.some((c) => ca.has(c))) return true;
+  return false;
 }
 
 // 0 when not duplicates, otherwise how strongly they look alike.
 function duplicateStrength(a, b) {
   const sim = titleSimilarity(a, b);
+  if (sim < SAME_TITLE && disjointDefectClass(a, b)) return 0;
   const overlap = spansOverlap(a, b);
   const asis = sameAsis(a, b);
   const ta = fixTokens(a);
@@ -69,7 +89,7 @@ function duplicateStrength(a, b) {
   const fixSim = jaccard(ta, tb);
   const sameFix = asis || (ta.size >= 2 && tb.size >= 2 && fixSim >= 0.6);
   const conceptOverlap = overlap && sharedCanonicalConcepts(a, b) >= 1 && sim >= 0.15;
-  if (!(sim >= SAME_TITLE || (overlap && sim >= 0.2) || conceptOverlap || (sameFix && sim >= 0.1))) return 0;
+  if (!(sim >= SAME_TITLE || (overlap && sim >= 0.2) || conceptOverlap || (sameFix && sim >= 0.2))) return 0;
   return sim + (overlap ? 0.3 : 0) + (sameFix ? 0.3 : 0);
 }
 

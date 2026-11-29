@@ -35,6 +35,7 @@ const GROUPS = {
   logging: ['log', 'logging', 'logger', 'message'],
   resource: ['leak', 'close', 'closed', 'resource', 'stream', 'connection', 'release'],
   validation: ['validate', 'validation', 'check', 'guard', 'verify', 'input'],
+  performance: ['backtrack', 'backtracking', 'redos', 'catastrophic', 'superlinear', 'quadratic', 'exponential', 'complexity', 'rescan'],
 };
 
 const CANON = new Map();

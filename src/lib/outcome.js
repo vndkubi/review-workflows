@@ -306,14 +306,17 @@ function reproFields(id, cluster, repro, state, { votes = 1, toolLead = false } 
 }
 
 // The synthesis aliases that may hide a finding from the report and the
-// published review. The coordinator's word is enough for P3/P4; a P1/P2 is
-// hidden only when the runtime put both findings in the same duplicate cluster.
+// published review. The coordinator's word is enough only for P4/suggestions;
+// a P1/P2/P3 defect is hidden only when the runtime put both findings in the
+// same duplicate cluster (prevents synthesis from silently hiding distinct P3
+// defects such as ReDoS or NPEs on nearby lines).
+const GUARDED_ALIAS = new Set(['P1', 'P2', 'P3']);
 function effectiveAliases(synthesis, metas) {
   const byId = new Map(metas.map((m) => [m.id, m]));
   return (synthesis ? synthesis.aliases : []).filter((a) => {
     const m = byId.get(a.id);
     const to = byId.get(a.duplicate_of);
-    if (!m || !BLOCKING.has(m.severity)) return true;
+    if (!m || m.suggestion || !GUARDED_ALIAS.has(m.severity)) return true;
     return Boolean(m.cluster_id && to && to.cluster_id === m.cluster_id);
   });
 }

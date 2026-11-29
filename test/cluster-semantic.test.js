@@ -85,6 +85,69 @@ test('unrelated defects editing the same regex line do not merge despite identic
   assert.equal(clusters.length, 2);
 });
 
+// Incident (20261129-102845Z-p3-quality-luna-multi): verbatim Luna outputs on
+// appsmith-817d146c (D1 ReDoS) and martian-keycloak-36880 (M4 NPE) were folded
+// into unrelated P2 clusters because sameFix (sim>=0.1) and overlap (sim>=0.2)
+// ignored disjoint defect classes (#performance vs formatting, #missing vs #auth).
+test('verbatim Phase 3 incidents: ReDoS vs ISODate/ObjectId and NPE vs auth grant rejection stay in separate clusters', () => {
+  const regexLine = 'private static final String MONGODB_SPECIAL_TYPE_INSIDE_QUOTES_REGEX_TEMPLATE = "(\\"(E\\((.*?((\\\\w|-|:|\\\\.|,|\\\\s)+).*?)?\\))\\")";';
+  const redos = finding('B1-technical-F2', {
+    title: 'Mongo special-type regex can backtrack heavily on unmatched values',
+    asis: 'The nested quantified regex can trigger heavy backtracking on adversarial inputs.',
+    path: 'MongoPlugin.java',
+    line: 141,
+    severity: 'P3',
+    fixAsis: regexLine,
+  });
+  const objId = finding('B1-business-F1', {
+    title: 'Single-quoted ObjectId substitutions regress to string values',
+    asis: 'Single-quoted ObjectId values are no longer unwrapped as ObjectId.',
+    path: 'MongoPlugin.java',
+    line: 141,
+    severity: 'P2',
+    fixAsis: regexLine,
+  });
+  const iso = finding('P0-technical-F1', {
+    title: 'Mongo special type substitution can truncate ISODate offsets',
+    asis: 'Positive timezone offsets in ISODate are truncated by the regex character class.',
+    path: 'MongoPlugin.java',
+    line: 141,
+    severity: 'P2',
+  });
+  assert.equal(isDuplicate(redos, objId), false);
+  assert.equal(isDuplicate(redos, iso), false);
+  const appClusters = findingClusters([
+    { finding: objId, voter: 'B1/business' },
+    { finding: redos, voter: 'B1/technical' },
+    { finding: iso, voter: 'P0/technical' },
+  ]);
+  const redosCluster = appClusters.find((c) => c.members.includes('B1-technical-F2'));
+  assert.deepEqual(redosCluster.members, ['B1-technical-F2']);
+
+  const npe = finding('B2-technical-F3', {
+    title: 'Disabled realm schema can leave the per-client fallback with a null resource',
+    asis: 'getResourceTypeResource can return null and cause NullPointerException in findByResource.',
+    path: 'ClientPermissionsV2.java',
+    line: 214,
+    severity: 'P3',
+    fixAsis: 'Resource resource = getResourceTypeResource(session, server, type);',
+  });
+  const auth = finding('V0-technical-F1', {
+    title: 'All-client grants are rejected by per-client authorization checks',
+    asis: 'Per-client resource checks reject grants configured at the Clients resource level.',
+    path: 'ClientPermissionsV2.java',
+    line: 214,
+    severity: 'P2',
+    fixAsis: 'Resource resource = getResourceTypeResource(session, server, type);',
+  });
+  assert.equal(isDuplicate(npe, auth), false);
+  const kcClusters = findingClusters([
+    { finding: npe, voter: 'B2/technical' },
+    { finding: auth, voter: 'V0/technical' },
+  ]);
+  assert.equal(kcClusters.length, 2);
+});
+
 test('two distinct findings from the same voter are never folded into one cluster', () => {
   const a = finding('B1-business-F1', { title: 'Missing null guard on customer', asis: 'NPE when null', line: 10 });
   const b = finding('B1-business-F2', { title: 'SQL injection via string concatenation', asis: 'Concatenated query', line: 11 });
