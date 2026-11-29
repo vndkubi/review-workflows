@@ -149,11 +149,26 @@ function prProgress(id, { active = false, jobStatus = null } = {}) {
   const { dir } = prDirFromId(id);
   const run = readJsonIfExists(path.join(dir, 'run.json'), {});
   const rev = currentRevision(dir);
-  const out = { phases: run.phases || {}, context_id: rev ? rev.id : null, units: [], waves: [], calls: 0, tokens_in: 0, tokens_out: 0, repro: [] };
+  const out = {
+    phases: run.phases || {},
+    context_id: rev ? rev.id : null,
+    units: [],
+    waves: [],
+    calls: 0,
+    tokens_in: 0,
+    tokens_out: 0,
+    repro: [],
+    done_units: 0,
+    total_units: 0,
+    elapsed_ms: 0,
+    avg_unit_ms: null,
+    eta_ms: null,
+  };
   const logFile = path.join(dir, 'review', 'driver.log');
-  const parsed = fs.existsSync(logFile) ? parseDriverLog(fs.readFileSync(logFile, 'utf8')) : { jobs: [], waves: [] };
+  const logText = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+  const parsed = logText ? parseDriverLog(logText) : { jobs: [], waves: [] };
   out.waves = parsed.waves.slice(-12);
-  out.steps = reviewSteps({ run, driverLog: fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '', active, jobStatus, hasReport: Boolean(rev && fs.existsSync(path.join(rev.dir, 'report.md'))) });
+  out.steps = reviewSteps({ run, driverLog: logText, active, jobStatus, hasReport: Boolean(rev && fs.existsSync(path.join(rev.dir, 'report.md'))) });
   const live = new Map(parsed.jobs.map((j) => [j.label, j]));
   const state = rev ? readJsonIfExists(path.join(rev.dir, 'jobs.json'), {}) : {};
   for (const unit of (run.review && run.review.units) || []) {
@@ -165,13 +180,17 @@ function prProgress(id, { active = false, jobStatus = null } = {}) {
     }
   }
   out.other = parsed.jobs.filter((j) => /^(rebuttal-|synthesis|repro-)/.test(j.label));
+  const unitElapsed = [];
   if (rev) {
     const receipts = readJsonIfExists(path.join(rev.dir, 'receipts.json'), {});
-    for (const list of Object.values(receipts)) {
+    for (const [output, list] of Object.entries(receipts)) {
       for (const r of list) {
         out.calls += 1;
         out.tokens_in += (r.usage && r.usage.input_tokens) || 0;
         out.tokens_out += (r.usage && r.usage.output_tokens) || 0;
+        if (/^packets\//.test(output) && typeof r.elapsed_ms === 'number' && r.elapsed_ms > 0) {
+          unitElapsed.push(r.elapsed_ms);
+        }
       }
     }
     const rdir = path.join(rev.dir, 'repro');
@@ -181,6 +200,25 @@ function prProgress(id, { active = false, jobStatus = null } = {}) {
         if (rec && rec.finding_id) out.repro.push({ finding: rec.finding_id, status: rec.status, runs: (rec.runs || []).map((r) => `${r.phase}:${r.status}`), fix: rec.fix ? rec.fix.verified : null });
       }
     }
+  }
+  out.total_units = out.units.length;
+  out.done_units = out.units.filter((u) => u.status === 'EXECUTED_PASS' || u.live === 'accepted').length;
+  const startWave = [...parsed.waves].reverse().find((w) => w.wave === 'start');
+  const lastWave = parsed.waves[parsed.waves.length - 1];
+  const lastJob = parsed.jobs[parsed.jobs.length - 1];
+  const startIso = (startWave && startWave.at) || (run.phases && run.phases.batch && run.phases.batch.at) || (run.phases && run.phases.prepare && run.phases.prepare.at) || null;
+  const endIso = active ? null : ((lastWave && lastWave.at) || (lastJob && lastJob.at) || null);
+  if (startIso) {
+    const t0 = Date.parse(startIso);
+    const t1 = endIso ? Date.parse(endIso) : Date.now();
+    if (Number.isFinite(t0) && Number.isFinite(t1) && t1 >= t0) out.elapsed_ms = t1 - t0;
+  }
+  if (unitElapsed.length) {
+    out.avg_unit_ms = Math.round(unitElapsed.reduce((a, b) => a + b, 0) / unitElapsed.length);
+    const workersMatch = startWave && /workers=(\d+)/.exec(startWave.text || '');
+    const workers = Math.max(1, Number((workersMatch && workersMatch[1]) || process.env.ARW_WORKERS || 4));
+    const remaining = Math.max(0, out.total_units - out.done_units);
+    out.eta_ms = remaining > 0 ? Math.round((remaining * out.avg_unit_ms) / workers) : 0;
   }
   return out;
 }

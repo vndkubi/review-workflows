@@ -324,6 +324,35 @@ function preliminaryFindings(dir) {
   return { packets, findings };
 }
 
+// Compact live provisional findings feed while a review is still running
+// (or before validation). Always marked provisional so UI keeps them distinct
+// from clustered, red-teamed, and reproduced findings.
+function prLiveFindings(id) {
+  const { dir } = prDirFromId(id);
+  const pre = preliminaryFindings(dir);
+  if (!pre) return { provisional: true, packets: 0, findings: [] };
+  return {
+    provisional: true,
+    packets: pre.packets,
+    findings: pre.findings.map((x) => {
+      const f = x.detail || {};
+      const code = (f.evidence || []).find((e) => e.kind === 'code');
+      return {
+        id: x.id,
+        severity: x.severity,
+        category: f.category || 'defect',
+        title: x.title,
+        unit_id: x.unit_id,
+        role: x.role,
+        path: code ? code.path : null,
+        start_line: code ? code.start_line : null,
+        end_line: code ? (code.end_line || code.start_line) : null,
+        quote: code && code.quote ? String(code.quote).split('\n')[0].trim().slice(0, 140) : null,
+      };
+    }),
+  };
+}
+
 function prDetail(id) {
   const { dir } = prDirFromId(id);
   const run = readJsonIfExists(path.join(dir, 'run.json'));
@@ -421,4 +450,4 @@ function sourceSnippet(id, file, { revision = 'reviewed', start = 1, end = start
   return { path: file, revision, sha: rev, from, to, highlight: [Number(start), Number(end)], lines: lines.slice(from - 1, to) };
 }
 
-module.exports = { listRuns, ticketDetail, prDetail, viewpointView, impactView, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };
+module.exports = { listRuns, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };

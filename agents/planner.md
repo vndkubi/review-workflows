@@ -14,6 +14,7 @@ You do not review code and you do not judge correctness.
    - Technical units T1..Tn: one per technical surface not tied to a business rule (persistence mapping,
      configuration, migrations, infrastructure, refactors). No AC ids.
    - Keep each unit small enough to review carefully: roughly up to 8 files or 400 changed lines.
+   - On large PRs (20+ files), aim for 8–16 cohesive subsystem units rather than single-file units; group tightly coupled helpers, configs, models, and tests within the same module/feature together.
    - A file may belong to several units when several hypotheses touch it; the runtime adds seam units.
    - You may leave trivial files unassigned; the runtime adds orphan units and whole-diff viewpoints.
 4. gaps: AC items the diff does not seem to implement, and anything in the PR that no requirement explains.

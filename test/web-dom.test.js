@@ -77,7 +77,7 @@ function makeContext() {
     fetch: () => Promise.reject(new Error('no dashboard server in this test')),
   });
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'public', 'app.js'), 'utf8');
-  vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView;`, context, { filename: 'app.js' });
+  vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView; this.__briefView = briefView; this.__resolvePrView = resolvePrView;`, context, { filename: 'app.js' });
   return context;
 }
 
@@ -211,4 +211,58 @@ test('a stopped, declined or failed session never shows a finished step', () => 
     const view = app.__onboardView(session({ status, stage: 'done', error: status === 'error' ? 'boom' : null }), noActions);
     assert.equal(elements(view).filter((el) => /\bdone\b/.test(el.className)).length, 0, status);
   }
+});
+
+test('action-first briefView leads with Verdict & blocking findings, shows evidence level, and escapes untrusted text', () => {
+  const app = makeContext();
+  const nodes = app.__briefView({
+    title: evil,
+    intent: { text: 'derived ' + evil, confirmed: false },
+    purpose: [],
+    parts: [],
+    behaviour: { rows: [], passed: [], tally: {}, base_recorded: false },
+    affected: { counts: {}, attention: [], outside: 'none', index_gap: null },
+    decisions: [{ source: 'REVIEW', text: 'Record gate' }],
+    verdict: {
+      recommendation: 'block_until_fixed',
+      complete: true,
+      blocking: [{
+        source: 'B1-business-F1',
+        severity: 'P1',
+        label: 'CONFIRMED',
+        evidence_level: 'L3',
+        votes: 2,
+        corroborated: true,
+        text: 'XSS check ' + evil,
+        where: 'src/app.py:10',
+        path: 'src/app.py',
+        start_line: 10,
+        end_line: 12,
+        against: 'CK-SEC-1',
+      }],
+      others: { P3: 1, P4: 0, suggestions: 0 },
+      unchecked: [],
+      undecided: [],
+    },
+    reading: [],
+  }, { id: 'acme__app__1' }, () => {});
+  const root = new Element('div');
+  root.append(...nodes);
+  const headings = elements(root).filter((el) => el.tagName === 'h2').map((el) => el.textContent);
+  assert.equal(headings[0], 'Verdict & blocking findings');
+  assert.equal(headings[1], 'Needs your decision & gaps');
+  assert.equal(elements(root).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
+  assert.match(root.textContent, /L3 CONFIRMED/);
+  assert.match(root.textContent, /corroborated · 2 votes/);
+  assert.ok(root.textContent.includes(evil));
+});
+
+test('resolvePrView maps legacy 13 tab names into 4 primary views and sub-tabs', () => {
+  const app = makeContext();
+  assert.deepEqual([...app.__resolvePrView('Brief')], ['Brief & Decide', null]);
+  assert.deepEqual([...app.__resolvePrView('Findings')], ['Findings', null]);
+  assert.deepEqual([...app.__resolvePrView('Viewpoints')], ['Spec & Coverage', 'Viewpoints']);
+  assert.deepEqual([...app.__resolvePrView('Impact')], ['Spec & Coverage', 'Impact']);
+  assert.deepEqual([...app.__resolvePrView('Calls')], ['Diagnostics', 'Calls']);
+  assert.deepEqual([...app.__resolvePrView('Logs')], ['Diagnostics', 'Logs']);
 });

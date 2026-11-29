@@ -271,6 +271,50 @@ function isTest(f) {
 
 const TEST_IMPACT_SRC_RE = /\.(java|py|tsx?|jsx?|mjs|cjs|go|kts?|swift|rs)$/i;
 
+// Generic file basenames whose bare name appears in dozens of unrelated tests across modules.
+const GENERIC_BASENAMES = new Set([
+  'index', 'main', 'app', 'utils', 'util', 'helpers', 'helper', 'common', 'base', 'core',
+  'types', 'models', 'model', 'views', 'view', 'urls', 'tasks', 'task', 'constants', 'defaults',
+  'config', 'settings', 'schemas', 'schema', 'serializers', 'serializer', 'integration', 'integrations',
+  'client', 'server', 'service', 'services', 'handler', 'handlers', 'manager', 'managers',
+  'controller', 'controllers', 'processor', 'processors', 'worker', 'workers', 'factory',
+  'router', 'routes', 'middleware', 'errors', 'exceptions', 'mixins', 'endpoints', 'api',
+  'cli', 'db', 'store', 'state', 'hooks', 'context', 'actions', 'reducers', 'selectors',
+  'components', 'test', 'tests', 'spec',
+]);
+
+const GENERIC_DIR_SEGMENTS = new Set(['', '.', 'src', 'lib', 'app', 'main', 'java', 'kotlin', 'python', 'js', 'ts', 'test', 'tests', '__tests__', 'spec']);
+
+function normalizedDirSegments(p) {
+  const dir = path.posix.dirname(p || '');
+  if (!dir || dir === '.') return [];
+  const raw = dir.split('/').filter(Boolean);
+  let start = 0;
+  // Strip common top-level layout roots (src/main/java, src/test/java, src, lib, tests, etc.).
+  while (start < raw.length && GENERIC_DIR_SEGMENTS.has(raw[start])) start += 1;
+  let end = raw.length;
+  while (end > start && (raw[end - 1] === '__tests__' || raw[end - 1] === 'tests' || raw[end - 1] === 'test' || raw[end - 1] === 'spec')) end -= 1;
+  return raw.slice(start, end);
+}
+
+// Higher score means the test directory lives closer to the source's module/package directory.
+function commonDirDepth(testPath, srcPath) {
+  const s = normalizedDirSegments(srcPath);
+  const t = normalizedDirSegments(testPath);
+  if (!s.length || !t.length) return 0;
+  let score = 0;
+  const maxPrefix = Math.min(s.length, t.length);
+  for (let i = 0; i < maxPrefix; i += 1) {
+    if (s[i] === t[i]) score += 1;
+    else break;
+  }
+  // Immediate parent module/package match is the strongest directory signal.
+  if (s[s.length - 1] === t[t.length - 1]) score += 2;
+  return score;
+}
+
+const TEST_HOW_RANK = { 'name+call': 3, call: 2, name: 1, reference: 0 };
+
 function testCandidatesByName(src, tests) {
   const pack = require('./adapters').packForPath(src);
   return pack && pack.testPatterns ? pack.testPatterns.matchByName(src, tests) : [];
@@ -299,8 +343,13 @@ function testImpact({ checkout, head, changed, impact = null }) {
       if (content && /#\[cfg\(test\)\]/.test(content) && !byName.includes(src)) byName.push(src);
     }
     const globs = testGrepGlob(src);
+    const parent = path.posix.basename(path.posix.dirname(src));
+    const useQualifiedGrep = GENERIC_BASENAMES.has(name.toLowerCase()) && parent && !GENERIC_DIR_SEGMENTS.has(parent);
+    const grepArgs = useQualifiedGrep
+      ? ['grep', '-l', '-F', '-e', `${parent}/${name}`, '-e', `${parent}.${name}`, head, '--', ...globs]
+      : ['grep', '-l', '-w', '-F', name, head, '--', ...globs];
     const grep = globs.length
-      ? String(git.git(checkout, ['grep', '-l', '-w', '-F', name, head, '--', ...globs], { allowFail: true }) || '')
+      ? String(git.git(checkout, grepArgs, { allowFail: true }) || '')
         .split('\n').filter(Boolean).map((l) => l.slice(head.length + 1)).filter((t) => isTest(t) && !byName.includes(t)).slice(0, 10)
       : [];
     // Tests that call a changed declaration of this file, directly or through up to two callers.
@@ -312,15 +361,26 @@ function testImpact({ checkout, head, changed, impact = null }) {
         else reached.add(e.from.path);
       }
     }
-    const callers = [...new Set(calls)].filter((t) => !byName.includes(t));
+    const callsSet = new Set(calls);
+    const callers = [...callsSet].filter((t) => !byName.includes(t));
     const found = [
-      ...byName.map((t) => ({ path: t, how: callers.includes(t) ? 'name+call' : 'name' })),
+      ...byName.map((t) => ({ path: t, how: callsSet.has(t) ? 'name+call' : 'name' })),
       ...callers.map((t) => ({ path: t, how: 'call' })),
-      ...grep.filter((t) => !callers.includes(t)).map((t) => ({ path: t, how: 'reference' })),
+      ...grep.filter((t) => !callsSet.has(t)).map((t) => ({ path: t, how: 'reference' })),
     ].map((t) => ({ ...t, changed_in_pr: changedSet.has(t.path) }));
+    found.sort((a, b) =>
+      Number(b.changed_in_pr) - Number(a.changed_in_pr)
+      || (TEST_HOW_RANK[b.how] || 0) - (TEST_HOW_RANK[a.how] || 0)
+      || commonDirDepth(b.path, src) - commonDirDepth(a.path, src)
+      || a.path.localeCompare(b.path)
+    );
     out.push({ source: src, tests: found });
   }
   return { sources: out, tests_changed: changed.filter(isTest) };
+}
+
+function isPriorityTest(x) {
+  return Boolean(x.changed_in_pr || x.how === 'call' || x.how === 'name+call');
 }
 
 function renderMarkdown(s) {
@@ -350,9 +410,28 @@ function renderMarkdown(s) {
   }
   lines.push('', '### Test impact');
   if (!s.tests.sources.length) lines.push('- no changed Java/Python source files');
+  const maxLoose = Math.max(0, envInt('ARW_MAX_TESTS_PER_SOURCE', 4));
   for (const t of s.tests.sources) {
-    if (!t.tests.length) lines.push(`- ${t.source}: no test found by name or reference`);
-    else lines.push(`- ${t.source}: ${t.tests.map((x) => `${x.path} (${x.how}${x.changed_in_pr ? ', changed in this PR' : ', not changed in this PR'})`).join('; ')}`);
+    if (!t.tests.length) {
+      lines.push(`- ${t.source}: no test found by name or reference`);
+      continue;
+    }
+    const sorted = [...t.tests].sort((a, b) =>
+      Number(Boolean(b.changed_in_pr)) - Number(Boolean(a.changed_in_pr))
+      || (TEST_HOW_RANK[b.how] || 0) - (TEST_HOW_RANK[a.how] || 0)
+      || commonDirDepth(b.path, t.source) - commonDirDepth(a.path, t.source)
+      || a.path.localeCompare(b.path)
+    );
+    let shown = sorted;
+    if (maxLoose > 0) {
+      const priority = sorted.filter(isPriorityTest);
+      const loose = sorted.filter((x) => !isPriorityTest(x));
+      const looseBudget = Math.max(0, maxLoose - priority.length);
+      shown = [...priority, ...loose.slice(0, looseBudget)];
+    }
+    const omitted = sorted.length - shown.length;
+    const suffix = omitted > 0 ? ` (+${omitted} more in static.json)` : '';
+    lines.push(`- ${t.source}: ${shown.map((x) => `${x.path} (${x.how}${x.changed_in_pr ? ', changed in this PR' : ', not changed in this PR'})`).join('; ')}${suffix}`);
   }
   lines.push(`- test files changed in this PR: ${s.tests.tests_changed.length ? s.tests.tests_changed.join(', ') : 'none'}`);
   return `${lines.join('\n')}\n`;

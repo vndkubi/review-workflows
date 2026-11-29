@@ -132,7 +132,7 @@ function reviewJob(repo, pr, body) {
   const args = ['review', '--repo', repo, '--pr', String(pr)];
   if (body.ticket) args.push('--ticket', checkKey(body.ticket));
   if (body.workers) args.push('--workers', String(Math.max(1, Math.min(8, Number(body.workers) || 4))));
-  for (const flag of ['singleRole', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'noRepro', 'refresh']) {
+  for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'noRepro', 'refresh']) {
     if (body[flag]) args.push(`--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
   }
   return { kind: 'review', title: `${repo}#${pr}`, args, target: { type: 'pr', id: `${repo.replace('/', '__')}__${pr}` } };
@@ -275,6 +275,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       const latest = mine.sort((a, b) => String(b.queued_at).localeCompare(String(a.queued_at)))[0];
       return insights.prProgress(m[1], { active: mine.some((j) => ['queued', 'running'].includes(j.status)), jobStatus: latest ? latest.status : null });
     }],
+    ['GET', /^\/api\/prs\/([^/]+)\/live-findings$/, (m) => data.prLiveFindings(m[1])],
     ['GET', /^\/api\/prs\/([^/]+)\/log$/, (m) => data.prDriverLog(m[1])],
     ['GET', /^\/api\/prs\/([^/]+)\/calls$/, (m) => insights.prCalls(m[1])],
     ['GET', /^\/api\/prs\/([^/]+)\/repro$/, (m) => insights.prRepro(m[1])],
@@ -351,7 +352,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       }
       const args = ['review', '--local', dir, '--base', base, '--mode', mode];
       if (body.workers) args.push('--workers', String(Math.max(1, Math.min(8, Number(body.workers) || 4))));
-      for (const flag of ['singleRole', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'noRepro']) {
+      for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'noRepro']) {
         if (body[flag]) args.push(`--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
       }
       return queue.enqueue({ kind: 'review', title: `local ${path.basename(dir)} (${mode})`, args, target: { type: 'pr', id } });
@@ -429,6 +430,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       return { dir, cases, runs };
     }],
     ['GET', /^\/api\/evals\/compare$/, (m, q) => evalCall(() => require('../lib/eval').compare(String(q.get('a') || ''), String(q.get('b') || '')))],
+    ['GET', /^\/api\/evals\/([A-Za-z0-9._-]+)\/audit$/, (m) => evalCall(() => require('../lib/eval').auditEvalRun(m[1]))],
     ['GET', /^\/api\/evals\/([A-Za-z0-9._-]+)$/, (m) => evalCall(() => require('../lib/eval').loadRun(m[1]))],
     ['POST', /^\/api\/evals\/run$/, (m, q, body) => {
       const args = ['eval', 'run'];
@@ -444,7 +446,14 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       return card;
     })],
     ['POST', /^\/api\/evals\/([A-Za-z0-9._-]+)\/label$/, (m, q, body) => evalCall(() => {
-      const labelled = require('../lib/eval').labelFinding({ runId: m[1], caseId: String(body.case || ''), findingId: String(body.finding || ''), as: String(body.as || '') });
+      const labelled = require('../lib/eval').labelFinding({
+        runId: m[1],
+        caseId: String(body.case || ''),
+        findingId: String(body.finding || ''),
+        as: String(body.as || ''),
+        linkTo: body.to ? String(body.to) : undefined,
+        repeat: body.repeat != null && body.repeat !== '' ? Number(body.repeat) : null,
+      });
       cache.invalidate('evals:');
       return labelled;
     })],

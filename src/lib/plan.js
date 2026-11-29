@@ -2,6 +2,7 @@
 // Turns the planner's B/T proposal into the enforced unit ledger. Orphans (O),
 // seams (S) and the whole-diff viewpoints (V0, V1) are added by code, so the
 // coverage rules never depend on the model remembering them.
+const path = require('node:path');
 
 const ORPHAN_CHUNK = 8;
 
@@ -319,4 +320,246 @@ function patchPlan(cachedPlan, reviewableFiles, items) {
   return { ...cachedPlan, units };
 }
 
-module.exports = { buildUnits, patchPlan, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, huntUnits, renderPlanMarkdown, VIEWPOINTS, LENSES };
+const COALESCE_TRIGGER_UNITS = 12;
+const COALESCE_MAX_FILES = 6;
+const COALESCE_MAX_LINES = 400;
+const COALESCE_PROTECTED_RISK = 100;
+const COALESCE_TAIL_RISK = 30;
+const SUBSTANTIVE_KINDS = new Set(['business', 'technical', 'orphan']);
+
+function unitFiles(u) {
+  return (u.covers || []).filter((c) => c.startsWith('file:')).map((c) => c.slice(5));
+}
+
+function fileLang(p) {
+  const ext = path.posix.extname(p || '').toLowerCase();
+  if (ext === '.py') return 'python';
+  if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'].includes(ext)) return 'jsts';
+  if (['.java', '.kt', '.kts'].includes(ext)) return 'jvm';
+  if (ext === '.go') return 'go';
+  if (ext === '.rs') return 'rust';
+  if (ext === '.swift') return 'swift';
+  if (ext === '.rb') return 'ruby';
+  if (ext === '.cs') return 'csharp';
+  if (['.c', '.cc', '.cpp', '.h', '.hpp'].includes(ext)) return 'cpp';
+  return ext || 'other';
+}
+
+function primaryLang(files) {
+  const counts = new Map();
+  for (const f of files) {
+    const l = fileLang(f);
+    counts.set(l, (counts.get(l) || 0) + 1);
+  }
+  let best = 'other';
+  let bestN = -1;
+  for (const [l, n] of counts) {
+    if (n > bestN || (n === bestN && l < best)) {
+      best = l;
+      bestN = n;
+    }
+  }
+  return best;
+}
+
+function modulePrefix(p, depth = 2) {
+  const dir = path.posix.dirname(p || '');
+  if (!dir || dir === '.') return '.';
+  return dir.split('/').filter(Boolean).slice(0, depth).join('/');
+}
+
+function changedLinesByFile(parsed) {
+  const out = new Map();
+  for (const f of parsed || []) {
+    let n = 0;
+    for (const h of f.hunks || []) {
+      for (const l of h.lines || []) if (l.type === '+' || l.type === '-') n += 1;
+    }
+    out.set(f.path, n);
+  }
+  return out;
+}
+
+// Deterministically coalesce tiny low-risk micro-units on large PRs (>12
+// substantive units) while preserving high-risk, lead-bearing, item-bearing,
+// and >=4-file units untouched. 100% file coverage is preserved.
+function coalesceSmallUnits(units, { parsed = [], impact = null, cochange = null, env = process.env, singleRole = false } = {}) {
+  if (!Array.isArray(units) || (env && env.ARW_COALESCE_UNITS === 'off')) {
+    return { units, coalesced: false, merged: 0 };
+  }
+  const substantiveCount = units.filter((u) => SUBSTANTIVE_KINDS.has(u.kind)).length;
+  if (substantiveCount <= COALESCE_TRIGGER_UNITS) {
+    return { units, coalesced: false, merged: 0 };
+  }
+
+  const lineMap = changedLinesByFile(parsed);
+  const linesOf = (files) => files.reduce((sum, f) => sum + (lineMap.get(f) || 0), 0);
+
+  // Build undirected file coupling graph from impact edges + co-change partners.
+  const coupled = new Map();
+  const linkFiles = (a, b) => {
+    if (!a || !b || a === b) return;
+    if (!coupled.has(a)) coupled.set(a, new Set());
+    if (!coupled.has(b)) coupled.set(b, new Set());
+    coupled.get(a).add(b);
+    coupled.get(b).add(a);
+  };
+  for (const e of (impact && impact.edges) || []) {
+    if (e && e.from && e.to) linkFiles(e.from.path, e.to.path);
+  }
+  for (const p of (cochange && cochange.partners) || []) {
+    if (p && p.source && p.partner) linkFiles(p.source, p.partner);
+  }
+
+  // Clone units so callers never observe partial mutation.
+  const working = units.map((u) => ({
+    ...u,
+    covers: [...(u.covers || [])],
+    depends_on: [...(u.depends_on || [])],
+    roles: [...(u.roles || [])],
+  }));
+
+  // Snapshot original protection flags before any merges occur.
+  const isInitiallyProtected = (u) => {
+    if (!SUBSTANTIVE_KINDS.has(u.kind)) return true;
+    if ((u.risk || 0) >= COALESCE_PROTECTED_RISK) return true;
+    if ((u.leads || []).length > 0) return true;
+    if ((u.covers || []).some((c) => !c.startsWith('file:'))) return true;
+    if (unitFiles(u).length >= 4) return true;
+    return false;
+  };
+  const protectedIds = new Set(working.filter(isInitiallyProtected).map((u) => u.id));
+  const mergedInto = new Map(); // absorbed unit id -> surviving unit id
+
+  const canMerge = (a, b) => {
+    if (!a || !b || a === b) return false;
+    if (protectedIds.has(a.id) || protectedIds.has(b.id)) return false;
+    const fa = unitFiles(a);
+    const fb = unitFiles(b);
+    if (!fa.length || !fb.length) return false;
+    // At least one side must be a micro-unit (<= 2 files).
+    if (fa.length > 2 && fb.length > 2) return false;
+    if (primaryLang(fa) !== primaryLang(fb)) return false;
+    const combined = [...new Set([...fa, ...fb])];
+    if (combined.length > COALESCE_MAX_FILES) return false;
+    if (linesOf(combined) > COALESCE_MAX_LINES) return false;
+    return true;
+  };
+
+  const kindRank = { business: 3, technical: 2, orphan: 1 };
+  const mergePair = (a, b) => {
+    // Keep the higher-priority kind (or higher risk / earlier id) as survivor.
+    const [keep, drop] = ((kindRank[b.kind] || 0) > (kindRank[a.kind] || 0)) ? [b, a] : [a, b];
+    keep.covers = [...new Set([...keep.covers, ...drop.covers])];
+    keep.roles = [...new Set([...keep.roles, ...drop.roles])];
+    if (singleRole && keep.roles.length > 1) {
+      keep.roles = [keep.roles.includes('business') ? 'business' : 'technical'];
+    }
+    keep.risk = (keep.risk || 0) + (drop.risk || 0);
+    const fromIds = [...(keep.coalesced_from || [keep.id]), ...(drop.coalesced_from || [drop.id])];
+    keep.coalesced_from = [...new Set(fromIds)];
+    const combinedDesc = `${keep.desc}; ${drop.desc}`;
+    keep.desc = combinedDesc.length > 240 ? `${combinedDesc.slice(0, 237)}...` : combinedDesc;
+    mergedInto.set(drop.id, keep.id);
+    for (const [k, v] of mergedInto) if (v === drop.id) mergedInto.set(k, keep.id);
+    const idx = working.indexOf(drop);
+    if (idx >= 0) working.splice(idx, 1);
+    return keep;
+  };
+
+  const currentSubstantive = () => working.filter((u) => SUBSTANTIVE_KINDS.has(u.kind));
+  let merged = 0;
+
+  const runPass = (matcher, { allowOnlyOneFile = false, maxRisk = Infinity } = {}) => {
+    let progress = true;
+    while (progress) {
+      progress = false;
+      const subs = currentSubstantive().filter((u) => !protectedIds.has(u.id));
+      for (let i = 0; i < subs.length && !progress; i += 1) {
+        const a = subs[i];
+        if (!working.includes(a)) continue;
+        const fa = unitFiles(a);
+        if (allowOnlyOneFile && fa.length > 1 && !a.coalesced_from) continue;
+        if ((a.risk || 0) >= maxRisk && !a.coalesced_from) continue;
+        for (let j = i + 1; j < subs.length; j += 1) {
+          const b = subs[j];
+          if (!working.includes(b)) continue;
+          const fb = unitFiles(b);
+          if (allowOnlyOneFile && fb.length !== 1) continue;
+          if ((b.risk || 0) >= maxRisk) continue;
+          if (!canMerge(a, b)) continue;
+          if (!matcher(a, b, fa, fb)) continue;
+          mergePair(a, b);
+          merged += 1;
+          progress = true;
+          break;
+        }
+      }
+    }
+  };
+
+  // Tier 1: impact or co-change coupled units.
+  runPass((_a, _b, fa, fb) => {
+    const fbSet = new Set(fb);
+    return fa.some((f) => {
+      const partners = coupled.get(f);
+      if (!partners) return false;
+      for (const p of partners) if (fbSet.has(p)) return true;
+      return false;
+    });
+  });
+
+  // Tier 2a: exact parent directory match.
+  runPass((_a, _b, fa, fb) => {
+    const dirsA = new Set(fa.map((f) => path.posix.dirname(f)));
+    return fb.some((f) => dirsA.has(path.posix.dirname(f)));
+  });
+
+  // Tier 2b: same 2-segment module prefix.
+  runPass((_a, _b, fa, fb) => {
+    const modsA = new Set(fa.map((f) => modulePrefix(f, 2)));
+    return fb.some((f) => modsA.has(modulePrefix(f, 2)));
+  });
+
+  // Tier 3a: low-risk 1-file tail sharing top-level directory.
+  runPass((_a, _b, fa, fb) => {
+    const rootsA = new Set(fa.map((f) => modulePrefix(f, 1)));
+    return fb.some((f) => rootsA.has(modulePrefix(f, 1)));
+  }, { allowOnlyOneFile: true, maxRisk: COALESCE_TAIL_RISK });
+
+  // Tier 3b: remaining low-risk 1-file tail with same language.
+  runPass(() => true, { allowOnlyOneFile: true, maxRisk: COALESCE_TAIL_RISK });
+
+  if (!merged) return { units, coalesced: false, merged: 0 };
+
+  // Remap seam dependencies after merging; drop seams that collapsed to <2 parents and dedupe identical seams.
+  const resolveId = (id) => {
+    let cur = id;
+    while (mergedInto.has(cur)) cur = mergedInto.get(cur);
+    return cur;
+  };
+  const seenSeams = new Map();
+  const finalUnits = [];
+  for (const u of working) {
+    if (u.kind !== 'seam') {
+      finalUnits.push(u);
+      continue;
+    }
+    const deps = [...new Set((u.depends_on || []).map(resolveId))].sort();
+    if (deps.length < 2) continue;
+    const key = deps.join('+');
+    if (seenSeams.has(key)) {
+      const prev = seenSeams.get(key);
+      prev.covers = [...new Set([...prev.covers, ...u.covers])];
+      continue;
+    }
+    u.depends_on = deps;
+    u.desc = `Seam between ${deps.join(', ')}: interactions in shared files`;
+    seenSeams.set(key, u);
+    finalUnits.push(u);
+  }
+
+  return { units: finalUnits, coalesced: true, merged };
+}
+
+module.exports = { buildUnits, coalesceSmallUnits, patchPlan, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, huntUnits, renderPlanMarkdown, VIEWPOINTS, LENSES };

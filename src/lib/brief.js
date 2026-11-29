@@ -184,8 +184,22 @@ function buildBrief({ identity, validation, plan, items = [], specMd = '', findi
     const f = findings.get(m.id) || {};
     const code = (f.evidence || []).find((e) => e.kind === 'code');
     const a = f.authority || {};
-    return { source: m.id, severity: m.severity, label: m.label, text: f.title || m.id, where: code ? `${code.path}:${code.start_line}` : null, against: a.kind === 'inferred' ? 'reviewer judgement' : a.id || null };
-  }).sort((a, b) => a.severity.localeCompare(b.severity));
+    const votes = m.votes || 1;
+    return {
+      source: m.id,
+      severity: m.severity,
+      label: m.label,
+      evidence_level: m.evidence_level || '',
+      votes,
+      corroborated: votes >= 2,
+      text: f.title || m.id,
+      where: code ? `${code.path}:${code.start_line}` : null,
+      path: code ? code.path : null,
+      start_line: code ? code.start_line : null,
+      end_line: code ? (code.end_line || code.start_line) : null,
+      against: a.kind === 'inferred' ? 'reviewer judgement' : a.id || null,
+    };
+  }).sort((a, b) => a.severity.localeCompare(b.severity) || (b.votes - a.votes));
   const others = {
     P3: open.filter((m) => m.severity === 'P3' && !m.suggestion).length,
     P4: open.filter((m) => m.severity === 'P4' && !m.suggestion).length,

@@ -225,3 +225,17 @@ ul.evidence.plain pre.code { max-width: 640px; }
 .question h3 { margin: 0 0 8px; }
 .question pre.log { white-space: pre-wrap; max-height: 220px; }
 .onboard-log { max-height: 280px; }
+
+/* Phase 4: 4-view subtabs, progress bar, provisional findings, action-first brief, mode selector */
+.subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 14px; }
+.subtab { background: var(--panel); border: 1px solid var(--border); color: var(--muted); border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.subtab.active { color: var(--text); border-color: var(--accent); background: var(--bg); font-weight: 600; }
+.prog-bar { width: 100%; height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; margin: 6px 0; }
+.prog-fill { height: 100%; background: var(--accent); transition: width 0.25s ease; }
+.provisional-panel { border-left: 3px solid var(--warn, #d97706); }
+.brief-blocking { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 14px; }
+.brief-blocking-item { border: 1px solid var(--border); border-left: 3px solid var(--bad, #dc2626); border-radius: 6px; padding: 10px 12px; background: var(--panel); }
+.mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 4px 0 8px; }
+.mode-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--panel); cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.mode-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.mode-card input[type="radio"] { margin-right: 6px; }

@@ -60,6 +60,8 @@ const ENV_SETTINGS = [
   ['ARW_INDEX_CACHE', 'static', 'enum', 'on', 'Persistent (tool_digest, blob_sha) symbol index cache under runs/cache/index/.', ['on', 'off']],
   ['ARW_COCHANGE_COMMITS', 'static', 'number', '300', 'Git log commit window for evolutionary coupling partners and fix-churn hotspot scoring. 0 = off.', null, [0, 5000]],
   ['ARW_MAX_CALLEE_CARDS', 'static', 'number', '12', 'Maximum compact zero-build Callee Contract Cards included in the evidence pack. 0 = off.', null, [0, 50]],
+  ['ARW_MAX_TESTS_PER_SOURCE', 'static', 'number', '4', 'Maximum loose name/reference test matches rendered per source file in evidence-pack.txt (changed-in-PR and call-graph tests are always shown; static.json keeps all). 0 = unlimited.', null, [0, 50]],
+  ['ARW_COALESCE_UNITS', 'review', 'enum', 'on', 'Deterministically coalesce tiny low-risk micro-units on large PRs (>12 substantive units) while preserving high-risk, lead-bearing, and item-bearing units.', ['on', 'off']],
   ['ARW_JAVA_HOME', 'static', 'string', '', 'JDK for the Java indexer (its bin/java is used). Empty = java on PATH. Use a JDK at least as new as the Java your projects build with.'],
   ['ARW_JAVA_CLASSPATH', 'static', 'string', '', 'Extra classpath for javac (library jars), so more calls resolve.'],
   ['ARW_STATIC', 'static', 'enum', 'on', 'Run linters on the changed files before planning.', ['on', 'off']],

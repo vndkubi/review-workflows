@@ -11,7 +11,7 @@ const git = require('./git');
 const { parsePatch } = require('./patch');
 const { buildEvidencePack } = require('./evidence-pack');
 const { validateAgainst, outputSchema } = require('./schema');
-const { buildUnits, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, renderPlanMarkdown } = require('./plan');
+const { buildUnits, coalesceSmallUnits, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, renderPlanMarkdown } = require('./plan');
 const { assignChecks } = require('./viewpoint-checks');
 const { assignImpacts } = require('./impact-checks');
 const { assignLeads } = require('./lead-checks');
@@ -355,29 +355,48 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   // from what its changed lines touch (code decides, never the planner).
   // The repository's own PRJ viewpoints follow the shared ones.
   const checklistFile = path.join(ROOT, 'config', 'policies', 'checklist.md');
+  const checklistText = fs.existsSync(checklistFile) ? fs.readFileSync(checklistFile, 'utf8') : '';
   const project = loadProject(run.identity.repo);
-  assignChecks(built.units, parsed, fs.existsSync(checklistFile) ? fs.readFileSync(checklistFile, 'utf8') : '', project ? project.rules : []);
-  // Impact checks: the callers of each unit's changed declarations.
-  assignImpacts(built.units, pack.impact);
-  // Static leads triage: added-line linter, secret scanner, and CI leads.
-  assignLeads(built.units, staticRecord);
-  // Test-implementation collusion pairs: units touching both a source file and
-  // its paired changed test file get an explicit prompt check under CK-TS-4.
+  const projectRules = project ? project.rules : [];
+  const risks = fileRisks(parsed, reviewable, pack.signals, cochange);
   const testSources = (staticRecord.tests && staticRecord.tests.sources) || [];
-  for (const u of built.units) {
-    const fileSet = new Set((u.covers || []).filter((c) => c.startsWith('file:')).map((c) => c.slice(5)));
-    const pairs = [];
-    for (const src of testSources) {
-      if (!fileSet.has(src.source)) continue;
-      for (const t of src.tests || []) {
-        if (t.changed_in_pr && fileSet.has(t.path)) pairs.push({ source: src.source, test: t.path });
-      }
+  const annotateUnits = (units) => {
+    for (const u of units) {
+      delete u.checks;
+      delete u.impacts;
+      delete u.leads;
+      delete u.collusion_pairs;
+      delete u.boost;
     }
-    if (pairs.length) u.collusion_pairs = pairs;
+    assignChecks(units, parsed, checklistText, projectRules);
+    assignImpacts(units, pack.impact);
+    assignLeads(units, staticRecord);
+    for (const u of units) {
+      const fileSet = new Set((u.covers || []).filter((c) => c.startsWith('file:')).map((c) => c.slice(5)));
+      const pairs = [];
+      for (const src of testSources) {
+        if (!fileSet.has(src.source)) continue;
+        for (const t of src.tests || []) {
+          if (t.changed_in_pr && fileSet.has(t.path)) pairs.push({ source: src.source, test: t.path });
+        }
+      }
+      if (pairs.length) u.collusion_pairs = pairs;
+    }
+    scoreUnits(units, risks);
+  };
+  annotateUnits(built.units);
+  // Large-PR micro-unit coalescing: deterministically group tiny low-risk units
+  // while keeping high-risk, lead-bearing, item-bearing, and >=4-file units untouched.
+  const beforeCount = built.units.length;
+  const coalesced = coalesceSmallUnits(built.units, { parsed, impact: pack.impact, cochange, singleRole });
+  if (coalesced.coalesced) {
+    built.units = coalesced.units;
+    built.required_coverage = [...new Set(built.units.flatMap((u) => u.covers || []))].sort();
+    annotateUnits(built.units);
+    log(`coalesced ${beforeCount} -> ${built.units.length} units (${coalesced.merged} micro-unit merge${coalesced.merged === 1 ? '' : 's'})`);
   }
   // Size and risk: riskiest units run first; a large PR gets a split proposal.
   const size = prSize(parsed, reviewable);
-  scoreUnits(built.units, fileRisks(parsed, reviewable, pack.signals, cochange));
   // The riskiest unit reasons at a higher effort (effort.js).
   markBoost(built.units);
   // Attach fix-churn hotspots & missing co-change partners per unit for deep-read prompt guidance.
