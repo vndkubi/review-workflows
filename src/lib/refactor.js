@@ -245,15 +245,53 @@ function replacementLines(lines, span, tobe) {
   return rows.map((l) => (l.trim() ? base + l.slice(cut) : ''));
 }
 
+function lintGateEnabled(env = process.env) {
+  return env.ARW_REFACTOR_LINT_GATE !== 'off' && env.ARW_REFACTOR_VERIFY !== 'off';
+}
+
+// Run configured static linters & built-in secret scanner on `files` in `wt`,
+// returning Map<key, { count, tool, path, rule, line, message }>.
+function lintSnapshot(wt, files, repoCfg = null) {
+  const staticEv = require('./static-evidence');
+  const syntheticParsed = [];
+  for (const rel of files) {
+    const abs = path.join(wt, rel);
+    if (!fs.existsSync(abs)) continue;
+    const raw = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n');
+    const lines = raw.split('\n').map((text, i) => ({ type: '+', new_line: i + 1, text }));
+    syntheticParsed.push({ path: rel, hunks: [{ lines }] });
+  }
+  const res = staticEv.runLinters({ checkout: wt, files, repoCfg: repoCfg || {}, parsed: syntheticParsed, log: () => {} });
+  const counts = new Map();
+  for (const toolRes of res) {
+    if (toolRes.skipped || toolRes.error) continue;
+    for (const h of toolRes.hits || []) {
+      const k = `${toolRes.tool}\0${h.path}\0${h.rule || h.message}`;
+      const prev = counts.get(k);
+      if (prev) prev.count += 1;
+      else counts.set(k, { count: 1, tool: toolRes.tool, path: h.path, rule: h.rule || '', line: h.line || 0, message: h.message || '' });
+    }
+  }
+  return counts;
+}
+
+function newLintHits(before, after, file) {
+  const added = [];
+  for (const [k, a] of after.entries()) {
+    if (file && a.path !== file) continue;
+    const bCount = before.has(k) ? before.get(k).count : 0;
+    if (a.count > bCount) added.push({ ...a, delta: a.count - bCount });
+  }
+  return added;
+}
+
 // Runs the tests that cover each candidate's file on the head as it is and
-// with the candidates applied. Returns { verdicts: Map id -> { status, reason,
-// tests }, logs }. VERIFIED: its tests passed before and after. BROKEN: a test
-// that passed fails, or no longer builds, with it applied. UNVERIFIED: nothing
-// could show either. All candidates are applied together first (triage keeps
-// them apart); only when that run is not green is each suspect run alone.
-// PR code runs where the review's sandbox says, never on the host by fallback,
-// and on a host only with the consent repro asks for (ARW_ALLOW_HOST_CODE=1).
-async function verifySuggestions({ runDir, context, doc, records, runner = null, log = () => {} }) {
+// with the candidates applied, plus the linter re-run gate ("0 new hits").
+// Returns { verdicts: Map id -> { status, reason, tests }, logs }.
+// VERIFIED: its tests passed before and after AND 0 new linter hits.
+// BROKEN: a test that passed fails, or no longer builds, OR a new linter hit
+// is introduced with it applied. UNVERIFIED: nothing could show either.
+async function verifySuggestions({ runDir, context, doc, records, runner = null, repoCfg = null, log = () => {} }) {
   const verdicts = new Map();
   const logs = [];
   const candidates = records.filter((x) => x.status === 'CANDIDATE');
@@ -267,6 +305,7 @@ async function verifySuggestions({ runDir, context, doc, records, runner = null,
   const { planRuns, runGroup, prepareWorktree } = require('./impacted-tests');
   const { defaultRunner } = require('./repro');
   const { checkout, head_sha: head } = context.source;
+  const doLint = lintGateEnabled();
   // Which tests cover a file: the frozen test impact; a changed test covers itself.
   const impact = (readJsonIfExists(path.join(runDir, 'static.json')) || {}).tests || { sources: [], tests_changed: [] };
   const testsOf = (file) => {
@@ -279,12 +318,12 @@ async function verifySuggestions({ runDir, context, doc, records, runner = null,
   for (const c of candidates) {
     const tests = testsOf(c.span.path).filter((t) => runnable.has(t));
     if (tests.length) want.set(c.id, tests);
-    else unverified(c, `no test covers ${c.span.path}`);
+    else if (!doLint) unverified(c, `no test covers ${c.span.path}`);
   }
   const todo = candidates.filter((c) => want.has(c.id));
-  if (!todo.length) return { verdicts, logs };
+  if (!todo.length && !doLint) return { verdicts, logs };
 
-  const exec = runner || defaultRunner(runDir, () => {}, { fallback: false, requireHostConsent: true });
+  const exec = todo.length ? (runner || defaultRunner(runDir, () => {}, { fallback: false, requireHostConsent: true })) : null;
   const logDir = ensureDir(path.join(revisionDir(runDir, context.context_id), 'refactor', 'logs'));
   const timeoutMs = envInt('ARW_IMPACTED_TESTS_TIMEOUT_MS', 900000);
   const wt = path.join(runDir, 'refactor-wt');
@@ -307,8 +346,13 @@ async function verifySuggestions({ runDir, context, doc, records, runner = null,
     return { byTest, problem };
   };
   const statusOf = (res, t) => (res.byTest[t] ? res.byTest[t].status : 'no_result');
-  const judge = (c, usable, after) => {
+  const judge = (c, usable, after, addedLint = []) => {
     const tests = usable.map((t) => ({ path: t, baseline: 'pass', after: statusOf(after, t) }));
+    if (addedLint.length) {
+      const first = addedLint[0];
+      const total = addedLint.reduce((n, x) => n + x.delta, 0);
+      return { status: 'BROKEN', reason: `introduces ${total} new ${first.tool} hit(s): ${first.rule || first.message} at ${first.path}:${first.line}`, tests };
+    }
     const bad = tests.filter((t) => t.after === 'fail' || t.after === 'command_failed');
     const names = (list) => list.map((t) => t.path).join(', ');
     if (bad.length) return { status: 'BROKEN', reason: `${names(bad)} ${bad.some((t) => t.after === 'command_failed') ? 'no longer builds or runs' : bad.length === 1 ? 'fails' : 'fail'} with it applied`, tests };
@@ -328,38 +372,69 @@ async function verifySuggestions({ runDir, context, doc, records, runner = null,
   };
   try {
     prepareWorktree(checkout, wt, head);
-    const before = await run('baseline');
-    const usable = new Map();
-    for (const c of todo) {
-      const tests = want.get(c.id);
-      const green = tests.filter((t) => statusOf(before, t) === 'pass');
-      if (green.length) usable.set(c.id, green);
-      else unverified(c, before.problem ? `the tests could not run: ${before.problem}` : `its tests do not pass on the head as it is (${tests.map((t) => `${t}: ${statusOf(before, t)}`).join(', ')})`, tests.map((t) => ({ path: t, baseline: statusOf(before, t), after: null })));
+    const candFiles = [...new Set(candidates.map((c) => c.span.path))];
+    const lintBefore = doLint ? lintSnapshot(wt, candFiles, repoCfg) : null;
+
+    // Untested candidates still pass through the linter re-run gate ("0 new hits").
+    const untested = candidates.filter((c) => !want.has(c.id));
+    if (doLint && untested.length) {
+      for (const c of untested) {
+        reset();
+        const failed = apply([c]);
+        if (failed.has(c.id)) {
+          unverified(c, `no test covers ${c.span.path}; could not apply for lint check: ${failed.get(c.id)}`);
+          continue;
+        }
+        const addedLint = newLintHits(lintBefore, lintSnapshot(wt, [c.span.path], repoCfg), c.span.path);
+        if (addedLint.length) {
+          const first = addedLint[0];
+          const total = addedLint.reduce((n, x) => n + x.delta, 0);
+          verdicts.set(c.id, { status: 'BROKEN', reason: `introduces ${total} new ${first.tool} hit(s): ${first.rule || first.message} at ${first.path}:${first.line}`, tests: [], lint_gate: 'fail' });
+        } else {
+          verdicts.set(c.id, { status: 'UNVERIFIED', reason: `no test covers ${c.span.path}`, tests: [], lint_gate: 'pass' });
+        }
+      }
+      reset();
     }
-    let ready = todo.filter((c) => usable.has(c.id));
-    if (ready.length) {
-      const failed = apply(ready);
-      for (const c of ready) if (failed.has(c.id)) unverified(c, `could not be applied: ${failed.get(c.id)}`);
-      ready = ready.filter((c) => !failed.has(c.id));
-    }
-    if (ready.length) {
-      const together = await run('all', new Set(ready.flatMap((c) => usable.get(c.id))));
-      const first = ready.map((c) => [c, judge(c, usable.get(c.id), together)]);
-      const suspects = first.filter(([, v]) => v.status !== 'VERIFIED');
-      for (const [c, v] of first) if (v.status === 'VERIFIED' || ready.length === 1) verdicts.set(c.id, v);
-      // A candidate whose tests were not green with all applied is tried
-      // alone: the failure may belong to another suggestion on the same tests.
-      if (ready.length > 1) {
-        for (const [c] of suspects) {
-          reset();
-          const failed = apply([c]);
-          if (failed.has(c.id)) unverified(c, `could not be applied: ${failed.get(c.id)}`);
-          else verdicts.set(c.id, judge(c, usable.get(c.id), await run(c.id, new Set(usable.get(c.id)))));
+
+    if (todo.length) {
+      const before = await run('baseline');
+      const usable = new Map();
+      for (const c of todo) {
+        const tests = want.get(c.id);
+        const green = tests.filter((t) => statusOf(before, t) === 'pass');
+        if (green.length) usable.set(c.id, green);
+        else unverified(c, before.problem ? `the tests could not run: ${before.problem}` : `its tests do not pass on the head as it is (${tests.map((t) => `${t}: ${statusOf(before, t)}`).join(', ')})`, tests.map((t) => ({ path: t, baseline: statusOf(before, t), after: null })));
+      }
+      let ready = todo.filter((c) => usable.has(c.id));
+      if (ready.length) {
+        const failed = apply(ready);
+        for (const c of ready) if (failed.has(c.id)) unverified(c, `could not be applied: ${failed.get(c.id)}`);
+        ready = ready.filter((c) => !failed.has(c.id));
+      }
+      if (ready.length) {
+        const lintAfterAll = doLint ? lintSnapshot(wt, [...new Set(ready.map((c) => c.span.path))], repoCfg) : null;
+        const together = await run('all', new Set(ready.flatMap((c) => usable.get(c.id))));
+        const first = ready.map((c) => [c, judge(c, usable.get(c.id), together, lintAfterAll ? newLintHits(lintBefore, lintAfterAll, c.span.path) : [])]);
+        const suspects = first.filter(([, v]) => v.status !== 'VERIFIED');
+        for (const [c, v] of first) if (v.status === 'VERIFIED' || ready.length === 1) verdicts.set(c.id, v);
+        // A candidate whose tests or lint were not green with all applied is tried
+        // alone: the failure may belong to another suggestion on the same file/tests.
+        if (ready.length > 1) {
+          for (const [c] of suspects) {
+            reset();
+            const failed = apply([c]);
+            if (failed.has(c.id)) unverified(c, `could not be applied: ${failed.get(c.id)}`);
+            else {
+              const lintSolo = doLint ? newLintHits(lintBefore, lintSnapshot(wt, [c.span.path], repoCfg), c.span.path) : [];
+              verdicts.set(c.id, judge(c, usable.get(c.id), await run(c.id, new Set(usable.get(c.id))), lintSolo));
+            }
+          }
         }
       }
     }
   } catch (err) {
-    for (const c of todo) if (!verdicts.has(c.id)) unverified(c, `verification stopped: ${String(err.message).split('\n')[0]}`);
+    for (const c of candidates) if (!verdicts.has(c.id)) unverified(c, `verification stopped: ${String(err.message).split('\n')[0]}`);
   } finally {
     git.git(checkout, ['worktree', 'remove', '--force', wt], { allowFail: true });
   }

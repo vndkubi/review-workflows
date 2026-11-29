@@ -12,6 +12,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const git = require('./git');
+const indexCache = require('./index-cache');
+const polyglot = require('./polyglot-index');
 
 const MAX_FILE_BYTES = 400 * 1024;
 const COMMON_NAMES = new Set(['get', 'set', 'add', 'put', 'run', 'call', 'apply', 'accept', 'test', 'main', 'init', 'equals', 'hashCode', 'toString', 'compareTo', 'close', 'build', 'of', 'size', 'isEmpty', 'contains', 'remove', 'clear', 'update', 'save', 'find', 'execute', 'handle', 'process', 'create', 'delete', 'read', 'write', 'start', 'stop', '__init__', '__str__', '__repr__', '__eq__', 'setUp', 'tearDown']);
@@ -126,12 +128,14 @@ function indexJava(rel, raw) {
   const pkg = (/\bpackage\s+([\w.]+)\s*;/.exec(text) || [])[1] || '';
   const imports = [...text.matchAll(/\bimport\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;/g)].map((m) => m[1]);
   const types = [];
+  const fields = [];
   for (const m of text.matchAll(/\b(class|interface|enum|record)\s+(\w+)([^{;]*)\{/g)) {
     const open = m.index + m[0].length - 1;
     // Supertypes from "extends A implements B, C" (generic arguments dropped).
     const header = m[3].replace(/<[^<>]*(?:<[^<>]*>[^<>]*)*>/g, '');
     const supers = [...header.matchAll(/\b(?:extends|implements)\s+([\w$.\s,]+)/g)].flatMap((x) => x[1].split(',').map((s) => s.trim().split('.').pop()).filter((s) => /^[A-Z]/.test(s)));
-    types.push({ name: m[2], start: lineAt(text, m.index), end: lineAt(text, closeBrace(text, open)), open, supers });
+    const end = lineAt(text, closeBrace(text, open));
+    types.push({ name: m[2], kind: m[1], start: lineAt(text, m.index), end, open, supers, header: m[3] });
   }
   // Declared types of fields, parameters and locals: name -> Set(simple type).
   // Scope-insensitive on purpose: a name's types in one file rarely collide.
@@ -187,7 +191,60 @@ function indexJava(rel, raw) {
     }
     methods.push({ name, owner: type ? type.name : null, start: line, end: lineAt(text, closeBrace(text, bodyOpen)), params, varargs: inner.includes('...') });
   }
-  return { lang: 'java', path: rel, text, pkg, imports, types, methods, vars };
+  const inMethod = (line) => methods.some((m) => m.start <= line && line <= m.end);
+  // Record components generate 0-arg accessor methods and fields.
+  for (const t of types) {
+    if (t.kind === 'record') {
+      const paren = /\(([^)]*)\)/.exec(t.header || '');
+      if (paren && paren[1].trim()) {
+        for (const comp of paren[1].split(',')) {
+          const clean = comp.replace(/@\w+(?:\([^)]*\))?\s*/g, '').replace(/<[^<>]*>/g, '').trim();
+          const cm = /\b([A-Za-z_$][\w$]*)$/.exec(clean);
+          if (!cm) continue;
+          const cname = cm[1];
+          if (!methods.some((x) => x.owner === t.name && x.name === cname)) {
+            methods.push({ name: cname, owner: t.name, start: t.start, end: t.start, params: 0, varargs: false });
+          }
+          fields.push({ name: cname, owner: t.name, kind: 'field', start: t.start, end: t.start });
+        }
+      }
+    } else if (t.kind === 'enum') {
+      const bodyEnd = closeBrace(text, t.open);
+      const body = text.slice(t.open + 1, bodyEnd);
+      const semi = body.indexOf(';');
+      const constSection = semi >= 0 ? body.slice(0, semi) : body;
+      let depth = 0;
+      let curStart = 0;
+      for (let i = 0; i <= constSection.length; i += 1) {
+        const ch = constSection[i] || ',';
+        if (ch === '(' || ch === '{') depth += 1;
+        else if (ch === ')' || ch === '}') depth -= 1;
+        else if (ch === ',' && depth === 0) {
+          const seg = constSection.slice(curStart, i);
+          const em = /(?:^|[\s}])([A-Za-z_$][\w$]*)\s*(?:\(|{|$)/.exec(seg.replace(/@\w+(?:\([^)]*\))?/g, ''));
+          if (em && !JAVA_NOT_METHODS.has(em[1])) {
+            const pos = t.open + 1 + curStart + seg.indexOf(em[1]);
+            const line = lineAt(text, pos);
+            fields.push({ name: em[1], owner: t.name, kind: 'enum_const', start: line, end: line });
+          }
+          curStart = i + 1;
+        }
+      }
+    }
+  }
+  // Class-level fields (outside methods).
+  for (const m of text.matchAll(/(?:^|\n)[ \t]*(?:(?:public|protected|private|static|final|volatile|transient)\s+)+(?:[\w$]+(?:\s*<[^;(){}=]*?>)?(?:\s*\[\s*\])*)\s+([A-Za-z_$][\w$]*)\s*(?:=|;)/g)) {
+    const name = m[1];
+    if (JAVA_NOT_METHODS.has(name)) continue;
+    const line = lineAt(text, m.index + m[0].indexOf(name));
+    if (inMethod(line)) continue;
+    const owner = typeAt(line);
+    if (!owner) continue;
+    if (!fields.some((f) => f.owner === owner.name && f.name === name && f.start === line)) {
+      fields.push({ name, owner: owner.name, kind: 'field', start: line, end: line });
+    }
+  }
+  return { lang: 'java', path: rel, text, pkg, imports, types: types.map(({ header, ...t }) => t), methods, fields, vars };
 }
 
 // ---------- Python ----------
@@ -219,6 +276,16 @@ function indexPython(rel, raw) {
     const owner = classes.filter((c) => c.start < d.start && d.end <= c.end).sort((a, b) => b.start - a.start)[0];
     return { name: d.name, owner: owner ? owner.name : null, start: d.start, end: d.end };
   });
+  const inMethod = (line) => methods.some((m) => m.start <= line && line <= m.end);
+  const fields = [];
+  lines.forEach((l, i) => {
+    const line = i + 1;
+    if (inMethod(line)) return;
+    const m = /^(\s*)([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=/.exec(l);
+    if (!m) return;
+    const owner = classes.filter((c) => c.start < line && line <= c.end).sort((a, b) => b.start - a.start)[0];
+    fields.push({ name: m[2], owner: owner ? owner.name : null, kind: 'field', start: line, end: line });
+  });
   // x = Cls(...), self.x = Cls(...), x: Cls (parameters and annotations).
   const vars = new Map();
   const addVar = (name, type) => {
@@ -227,13 +294,13 @@ function indexPython(rel, raw) {
   };
   for (const m of text.matchAll(/(?:\bself\.)?\b([a-z_]\w*)\s*(?::\s*[\w.]*?\.?([A-Z]\w*)[^=\n,)]*)?=\s*(?:[\w.]*?\.)?([A-Z]\w*)\s*\(/g)) addVar(m[1], m[3]);
   for (const m of text.matchAll(/\b([a-z_]\w*)\s*:\s*(?:[\w.]*\.)?([A-Z]\w*)\b/g)) addVar(m[1], m[2]);
-  return { lang: 'python', path: rel, text, module, imports, types: classes, methods, vars };
+  return { lang: 'python', path: rel, text, module, imports, types: classes, methods, fields, vars };
 }
 
 function indexFile(rel, raw) {
   if (rel.endsWith('.java')) return indexJava(rel, raw);
   if (rel.endsWith('.py')) return indexPython(rel, raw);
-  return null;
+  return polyglot.indexPolyglot(rel, raw);
 }
 
 // ---------- resolution ----------
@@ -297,29 +364,71 @@ function receiverTypes(idx, prev) {
   return idx.vars && idx.vars.get(r) ? idx.vars.get(r) : null;
 }
 
+// Reference sites of a changed field or enum constant across `indexes`.
+function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes)) {
+  const out = [];
+  if (!target.name || target.name.length < 3 || COMMON_NAMES.has(target.name)) return out;
+  const re = new RegExp(`(^|[^\\w$])(${target.name})(?![\\w$(])`, 'g');
+  for (const idx of indexes) {
+    if (!polyglot.sameLangFamily(idx.lang, target.index.lang)) continue;
+    for (const m of idx.text.matchAll(re)) {
+      const at = m.index + m[1].length;
+      const line = lineAt(idx.text, at);
+      if (idx.path === target.path && line >= target.start && line <= target.end) continue;
+      if ((idx.fields || []).some((f) => f.name === target.name && f.start === line)) continue;
+      const prev = idx.text.slice(Math.max(0, at - 200), at);
+      const receiver = (/([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*$/.exec(prev) || [])[1];
+      const caller = enclosing(idx, line);
+      const site = { file: idx.path, line, caller: caller ? { name: caller.name, owner: caller.owner, start: caller.start, end: caller.end } : null };
+      if (receiver && target.owner && receiver === target.owner) {
+        out.push({ ...site, confidence: 'typed' });
+        continue;
+      }
+      if (receiver && /^[A-Z]/.test(receiver) && target.owner && receiver !== target.owner && !/^[A-Z0-9_]+$/.test(receiver)) continue;
+      const types = target.owner ? receiverTypes(idx, prev) : null;
+      if (types) {
+        if (types.has(target.owner)) out.push({ ...site, confidence: 'typed' });
+        else if ([...types].some((t) => isSubtype(hierarchy, target.owner, t))) out.push({ ...site, confidence: 'interface', via: [...types].find((t) => isSubtype(hierarchy, target.owner, t)) });
+        continue;
+      }
+      const sameScope = idx === target.index && (!target.owner || (caller && caller.owner === target.owner));
+      const qualified = /(?:\.|::)\s*$/.test(prev);
+      const ok = idx.lang === 'java'
+        ? javaResolves(idx, target, sameScope && !qualified)
+        : idx.lang === 'python'
+          ? pythonResolves(idx, target, idx === target.index)
+          : polyglot.polyglotResolves(idx.lang, idx, target, sameScope && !qualified);
+      if (ok) out.push({ ...site, confidence: 'resolved' });
+    }
+  }
+  const seen = new Set();
+  return out.filter((s) => { const k = `${s.file}:${s.line}:${s.confidence}`; return !seen.has(k) && seen.add(k); });
+}
+
 // Call sites of `target` (a method in `target.index`) across `indexes`.
 // Confidence: typed (receiver's declared type is the owner), interface (it
 // is a supertype of the owner: dispatch, as with injected interfaces),
 // resolved (import/package/module or same class), name-only.
 function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null) {
+  if (target.kind === 'field' || target.kind === 'enum_const') return referenceSites(target, indexes, hierarchy);
   const out = [];
   const re = new RegExp(`(^|[^\\w$])(${target.name})\\s*\\(`, 'g');
   const javaAst = require('./java-ast');
   const targetFqn = ast && target.index.lang === 'java' && target.owner ? javaAst.fqnOf(ast, target.path, target.owner) : null;
   for (const idx of indexes) {
-    if (idx.lang !== target.index.lang) continue;
+    if (!polyglot.sameLangFamily(idx.lang, target.index.lang)) continue;
     for (const m of idx.text.matchAll(re)) {
       const at = m.index + m[1].length;
       const line = lineAt(idx.text, at);
       if (idx.methods.some((d) => d.name === target.name && d.start === line)) continue; // a declaration, not a call
       const prev = idx.text.slice(Math.max(0, at - 200), at);
-      if (/\b(def|function)\s+$/.test(prev)) continue;
+      if (/\b(def|function|func|fun|fn)\s+$/.test(prev)) continue;
       // `Type name(` is a declaration (abstract and interface methods have no
       // body, so the index does not list them); calls follow `.`, `(`, `=`...
       if (idx.lang === 'java' && /[\w$>\]]\s+$/.test(prev) && !/\b(return|new|else|throw|case|yield|await|assert)\s+$/.test(prev)) continue;
       // `Other.name(` with a type-like receiver other than the owner is a
       // different method (static call or a class of the same method name).
-      const receiver = (/([A-Za-z_$][\w$]*)\s*\.\s*$/.exec(prev) || [])[1];
+      const receiver = (/([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*$/.exec(prev) || [])[1];
       if (receiver && /^[A-Z]/.test(receiver) && receiver !== target.owner && !/^[A-Z0-9_]+$/.test(receiver)) continue;
       const caller = enclosing(idx, line);
       const site = { file: idx.path, line, caller: caller ? { name: caller.name, owner: caller.owner, start: caller.start, end: caller.end } : null };
@@ -345,8 +454,12 @@ function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null
         continue;
       }
       const sameScope = idx === target.index && (!target.owner || (caller && caller.owner === target.owner));
-      const qualified = /\.\s*$/.test(prev);
-      const ok = idx.lang === 'java' ? javaResolves(idx, target, sameScope && !qualified) : pythonResolves(idx, target, idx === target.index);
+      const qualified = /(?:\.|::)\s*$/.test(prev);
+      const ok = idx.lang === 'java'
+        ? javaResolves(idx, target, sameScope && !qualified)
+        : idx.lang === 'python'
+          ? pythonResolves(idx, target, idx === target.index)
+          : polyglot.polyglotResolves(idx.lang, idx, target, sameScope && !qualified);
       out.push({ ...site, confidence: ok ? 'resolved' : 'name-only' });
     }
   }
@@ -443,27 +556,20 @@ function configAndReflection(cwd, target) {
   return out;
 }
 
-// REST paths a changed handler serves (Spring mapping annotations, Flask /
-// FastAPI decorators), read from the raw text above the declaration.
+// REST paths a changed handler serves (delegated to language packs: Spring,
+// Flask/FastAPI, Express/Nest, etc.).
 function endpointsOf(rawText, target) {
-  const lines = String(rawText).split('\n');
-  const above = lines.slice(Math.max(0, target.start - 6), target.start).join('\n');
-  const paths = [];
-  for (const m of above.matchAll(/@(?:Get|Post|Put|Delete|Patch|Request)Mapping\s*\(\s*(?:(?:value|path)\s*=\s*)?\{?\s*"([^"]+)"/g)) paths.push(m[1]);
-  for (const m of above.matchAll(/@\w+(?:\.\w+)*\.(?:get|post|put|delete|patch|route|api_route)\s*\(\s*["']([^"']+)["']/g)) paths.push(m[1]);
-  if (!paths.length) return [];
-  const prefix = target.index.lang === 'java' ? ((/@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?\{?\s*"([^"]+)"[^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*\bclass\s/.exec(rawText) || [])[1] || '') : '';
-  return paths.map((p) => `${prefix.replace(/\/$/, '')}${p.startsWith('/') ? '' : '/'}${p}`.replace(/\/{2,}/g, '/'));
+  return require('./adapters').endpointsFor(target.path, rawText, target);
 }
 
-// Changed declarations: methods whose head range holds an added line, or
-// whose base range held a removed line (looked up by name at head).
+// Changed declarations: methods, record accessors, fields and enum constants
+// whose head range holds an added line, or whose base range held a removed line.
 function changedMethods(indexes, parsed, baseIndexes) {
   const byPath = new Map(indexes.map((i) => [i.path, i]));
   const out = [];
   const seen = new Set();
   const add = (idx, m) => {
-    const key = `${idx.path}#${m.owner || ''}.${m.name}#${m.start}`;
+    const key = `${idx.path}#${m.kind || 'method'}#${m.owner || ''}.${m.name}#${m.start}`;
     if (seen.has(key)) return;
     seen.add(key);
     out.push({ ...m, index: idx, path: idx.path });
@@ -474,7 +580,16 @@ function changedMethods(indexes, parsed, baseIndexes) {
     const added = f.hunks.flatMap((h) => h.lines.filter((l) => l.type === '+').map((l) => l.new_line));
     for (const line of added) {
       const m = enclosing(idx, line);
-      if (m) add(idx, m);
+      if (m) {
+        add(idx, m);
+        // Record header lines declare multiple 1-line component accessors on the same line.
+        if (m.start === line && m.end === line) {
+          for (const extra of idx.methods) if (extra !== m && extra.start === line && extra.end === line) add(idx, extra);
+        }
+      }
+      for (const fld of idx.fields || []) {
+        if (fld.start <= line && line <= fld.end) add(idx, fld);
+      }
     }
     const base = baseIndexes.get(f.old_path || f.path);
     if (base) {
@@ -483,6 +598,12 @@ function changedMethods(indexes, parsed, baseIndexes) {
         const bm = enclosing(base, line);
         const hm = bm && idx.methods.find((x) => x.name === bm.name && x.owner === bm.owner);
         if (hm) add(idx, hm);
+        for (const bf of base.fields || []) {
+          if (bf.start <= line && line <= bf.end) {
+            const hf = (idx.fields || []).find((x) => x.name === bf.name && x.owner === bf.owner);
+            if (hf) add(idx, hf);
+          }
+        }
       }
     }
   }
@@ -508,10 +629,11 @@ function maxEdges(env = process.env) {
 }
 
 const CONFIDENCE_RANK = { ast: 0, 'ast-dispatch': 1, typed: 2, interface: 3, resolved: 4, 'name-only': 8 };
-const TEST_PATH = /(^|\/)(test|tests|__tests__|spec|testsuite)\/|Tests?\.(java|kt)$|(^|\/)test_[^/]*\.py$|_test\.py$/;
+const TEST_PATH = /(^|\/)(test|tests|__tests__|spec|testsuite)\/|Tests?\.(java|kt|swift)$|(^|\/)test_[^/]*\.py$|_test\.(py|go|rs)$|\.(test|spec)\.[jt]sx?$/;
+const INDEXABLE_RE = /\.(java|py|tsx?|jsx?|mjs|cjs|go|kts?|swift|rs)$/i;
 
 function sourceFiles(cwd) {
-  return String(git.git(cwd, ['ls-files', '--', '*.java', '*.py'], { allowFail: true }) || '').split('\n').filter(Boolean);
+  return String(git.git(cwd, ['ls-files', '--', '*.java', '*.py', ...polyglot.POLYGLOT_GLOBS], { allowFail: true }) || '').split('\n').filter(Boolean);
 }
 
 // { index, reason }: reason is 'too_large' or 'unreadable' when there is no index.
@@ -529,11 +651,10 @@ function readIndex(cwd, rel) {
 const dirOf = (rel) => (rel.includes('/') ? rel.split('/').slice(0, 2).join('/').replace(/\/[^/]*\.\w+$/, '') : '.');
 
 // Index the source files of a checkout and account for every one left out.
-// files/read: another file list and reader, e.g. a related repository read
-// at its pinned revision.
-function indexAll(cwd, env = process.env, { files = null, read = null } = {}) {
+// Uses git.treeEntries + git.readBlobs + index-cache for clean tracked files
+// and pinned revisions (`rev`), falling back to disk for dirty/untracked files.
+function indexAll(cwd, env = process.env, { files = null, read = null, rev = null } = {}) {
   const all = files || sourceFiles(cwd);
-  const readOne = read || ((rel) => readIndex(cwd, rel));
   const max = maxFiles(env);
   const indexes = [];
   const skipped = { count: 0, cap: 0, too_large: 0, unreadable: 0, by_dir: [] };
@@ -544,12 +665,82 @@ function indexAll(cwd, env = process.env, { files = null, read = null } = {}) {
     const d = dirOf(rel);
     dirs.set(d, (dirs.get(d) || 0) + 1);
   };
+
+  if (read) {
+    all.forEach((rel, i) => {
+      if (i >= max) return skip(rel, 'cap');
+      const { index, reason } = read(rel);
+      if (index) indexes.push(index);
+      else skip(rel, reason);
+    });
+    skipped.by_dir = [...dirs].map(([dir, n]) => ({ dir, n })).sort((a, b) => b.n - a.n || a.dir.localeCompare(b.dir));
+    return { indexes, index: { total: all.length, indexed: indexes.length, skipped }, max };
+  }
+
+  const targetRev = rev || 'HEAD';
+  const tree = git.treeEntries(cwd, targetRev);
+  const dirty = rev ? new Set() : git.dirtyFiles(cwd);
+  const useCache = indexCache.enabled(env);
+  const key = useCache ? indexCache.cacheKey() : null;
+
+  const kept = [];
+  const needBlob = [];
+  const needDisk = [];
   all.forEach((rel, i) => {
-    if (i >= max) return skip(rel, 'cap');
-    const { index, reason } = readOne(rel);
-    if (index) indexes.push(index);
-    else skip(rel, reason);
+    if (i >= max) {
+      skip(rel, 'cap');
+      return;
+    }
+    const entry = !dirty.has(rel) ? tree.get(rel) : null;
+    if (entry) {
+      if (entry.bytes > MAX_FILE_BYTES) {
+        skip(rel, 'too_large');
+        return;
+      }
+      if (useCache) {
+        const hit = indexCache.getCached(key, entry.sha, { env, relPath: rel });
+        if (hit) {
+          kept.push({ rel, index: hit });
+          return;
+        }
+      }
+      needBlob.push({ rel, sha: entry.sha });
+    } else if (rev) {
+      skip(rel, 'unreadable');
+    } else {
+      needDisk.push(rel);
+    }
   });
+
+  if (needBlob.length) {
+    const blobs = git.readBlobs(cwd, targetRev, needBlob.map((x) => x.rel));
+    for (const { rel, sha } of needBlob) {
+      const text = blobs.get(rel);
+      if (text == null) {
+        skip(rel, 'unreadable');
+        continue;
+      }
+      if (Buffer.byteLength(text) > MAX_FILE_BYTES) {
+        skip(rel, 'too_large');
+        continue;
+      }
+      const idx = indexFile(rel, text);
+      if (idx) {
+        if (useCache) indexCache.putCached(key, sha, idx, { env });
+        kept.push({ rel, index: idx });
+      } else {
+        skip(rel, 'unreadable');
+      }
+    }
+  }
+  for (const rel of needDisk) {
+    const { index, reason } = readIndex(cwd, rel);
+    if (index) kept.push({ rel, index });
+    else skip(rel, reason);
+  }
+
+  const byRel = new Map(kept.map((x) => [x.rel, x.index]));
+  for (const rel of all) if (byRel.has(rel)) indexes.push(byRel.get(rel));
   skipped.by_dir = [...dirs].map(([dir, n]) => ({ dir, n })).sort((a, b) => b.n - a.n || a.dir.localeCompare(b.dir));
   return { indexes, index: { total: all.length, indexed: indexes.length, skipped }, max };
 }
@@ -565,9 +756,24 @@ const label = (m) => `${m.owner ? `${m.owner}.` : ''}${m.name}`;
 
 const FOLLOW = new Set(['ast', 'ast-dispatch', 'typed', 'resolved', 'interface']);
 
-// { changed: [...], edges: [...], truncated, scanned, related }
-// related: [{ name, dir }] other repositories (local checkouts) to search for
-// callers by import and for clients of changed REST endpoints.
+function computeTiers(indexes, parsed, { hasJavac = false, cliTiers = {} } = {}) {
+  const tiers = {};
+  const seenLangs = new Set(indexes.map((i) => i.lang));
+  for (const lang of seenLangs) {
+    if (lang === 'java' && hasJavac) tiers[lang] = 'T3';
+    else if (cliTiers[lang]) tiers[lang] = cliTiers[lang];
+    else tiers[lang] = 'T0';
+  }
+  const hasUnindexedSource = (parsed || []).some((f) => {
+    const p = f.path || '';
+    return /\.(rb|php|cs|scala|groovy|cpp|c|h)$/i.test(p) && !INDEXABLE_RE.test(p);
+  });
+  if (hasUnindexedSource) tiers.other = 'X';
+  return tiers;
+}
+
+// { changed: [...], edges: [...], truncated, scanned, related, tiers }
+// related: [{ name, dir, sha?, role?, resolved_refs? }]
 function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
   const { indexes, index, max } = indexAll(cwd);
   const hierarchy = hierarchyOf(indexes);
@@ -592,10 +798,19 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
     if (ast.parseErrors.length) astNotes.push(`javac could not parse ${ast.parseErrors.length} file(s); their calls use the structural match: ${ast.parseErrors.slice(0, 5).map((e) => `${e.file}:${e.line} (${e.msg})`).join('; ')}${ast.parseErrors.length > 5 ? '; ...' : ''}`);
     if (ast.ambiguous.size) astNotes.push(`declared in more than one file, so javac's answer is not used for them: ${[...ast.ambiguous].slice(0, 5).join(', ')}${ast.ambiguous.size > 5 ? ', ...' : ''}`);
   }
+  const cliRefined = require('./ast-cli').refineWithCli({
+    cwd,
+    indexes,
+    targetFiles: (parsed || []).map((f) => f.path).filter(Boolean),
+  });
+  const tiers = computeTiers(indexes, parsed, { hasJavac: Boolean(ast), cliTiers: cliRefined.tiers });
+  if (cliRefined.tool && Object.keys(cliRefined.tiers).length) {
+    engine = `${engine} + ${cliRefined.tool}`;
+  }
   const baseIndexes = new Map();
   for (const f of parsed) {
     const rel = f.old_path || f.path;
-    if (!/\.(java|py)$/.test(rel || '')) continue;
+    if (!INDEXABLE_RE.test(rel || '')) continue;
     const text = git.showFile(cwd, base, rel);
     if (text != null) baseIndexes.set(rel, indexFile(rel, text));
   }
@@ -623,21 +838,21 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
     level_sites.forEach((x, i) => { x.i = i; });
     level_sites.sort((a, b) => rank(a) - rank(b) || a.i - b.i);
     for (const [k, { target, s }] of level_sites.entries()) {
-        if (k >= edgeCap) {
-          truncated = true;
-          dropped += 1;
-          if (FOLLOW.has(s.confidence)) droppedSure += 1;
-          continue;
+      if (k >= edgeCap) {
+        truncated = true;
+        dropped += 1;
+        if (FOLLOW.has(s.confidence)) droppedSure += 1;
+        continue;
+      }
+      edges.push({ level, to: { path: target.path, symbol: label(target) }, from: { path: s.file, line: s.line, symbol: s.caller ? label(s.caller) : '(top level)' }, confidence: s.confidence, ...(s.via ? { via: s.via } : {}) });
+      if (s.caller && FOLLOW.has(s.confidence)) {
+        const key = `${s.file}#${label(s.caller)}`;
+        if (!visited.has(key)) {
+          visited.add(key);
+          const idx = indexes.find((i) => i.path === s.file);
+          next.push({ ...s.caller, index: idx, path: s.file });
         }
-        edges.push({ level, to: { path: target.path, symbol: label(target) }, from: { path: s.file, line: s.line, symbol: s.caller ? label(s.caller) : '(top level)' }, confidence: s.confidence, ...(s.via ? { via: s.via } : {}) });
-        if (s.caller && FOLLOW.has(s.confidence)) {
-          const key = `${s.file}#${label(s.caller)}`;
-          if (!visited.has(key)) {
-            visited.add(key);
-            const idx = indexes.find((i) => i.path === s.file);
-            next.push({ ...s.caller, index: idx, path: s.file });
-          }
-        }
+      }
     }
     frontier = next;
   }
@@ -647,27 +862,35 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
       edges.push({ level: 1, to: { path: target.path, symbol: label(target) }, from: { path: s.file, line: s.line, symbol: `(${s.confidence})` }, confidence: s.confidence, note: s.note });
     }
   }
-  // Other repositories: callers that import the changed type or module, and
-  // clients of changed REST endpoints (also in this repository's non-source
-  // files, such as a front end).
+  // Other repositories: downstream repos are searched for callers at their
+  // pinned revision using batched readBlobs + index-cache; upstream repos are
+  // libraries consumed by this repo (used for callee contract cards, not callers).
   const scannedRepos = [];
-  // Each related repository is read at its frozen revision (related.js), not
-  // at whatever its working tree holds.
   const shaOf = (r) => r.sha || String(git.git(r.dir, ['rev-parse', 'HEAD'], { allowFail: true }) || '').trim();
+  const downstreamRelated = [];
   for (const r of related) {
     if (!r || !r.dir || !fs.existsSync(r.dir)) continue;
     const sha = shaOf(r);
+    const role = r.role || 'downstream';
+    const refMeta = r.resolved_refs && r.resolved_refs.length ? { resolved_refs: r.resolved_refs } : {};
+    if (role === 'upstream') {
+      scannedRepos.push({ name: r.name, sha, role: 'upstream', files: 0, skipped_reason: 'upstream', ...refMeta });
+      continue;
+    }
+    downstreamRelated.push(r);
     const done = indexAll(r.dir, process.env, {
       files: require('./related').filesAt(r.dir, sha),
-      read: (f) => {
-        const text = git.showFile(r.dir, sha, f);
-        if (text == null) return { index: null, reason: 'unreadable' };
-        if (Buffer.byteLength(text) > MAX_FILE_BYTES) return { index: null, reason: 'too_large' };
-        return { index: indexFile(f, text), reason: null };
-      },
+      rev: sha,
     });
     const other = done.indexes;
-    scannedRepos.push({ name: r.name, sha, files: other.length, ...(done.index.skipped.count ? { not_indexed: done.index.skipped.count, note: skippedText(done.index, done.max) } : {}) });
+    scannedRepos.push({
+      name: r.name,
+      sha,
+      ...(r.role ? { role: r.role } : {}),
+      files: other.length,
+      ...refMeta,
+      ...(done.index.skipped.count ? { not_indexed: done.index.skipped.count, note: skippedText(done.index, done.max) } : {}),
+    });
     const h = hierarchyOf([...indexes, ...other]);
     for (const target of changed) {
       // Across repositories only resolvable calls count: name-only is noise there.
@@ -686,12 +909,12 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
     for (const endpoint of endpointsOf(raw, target)) {
       const literal = endpoint.split(/[{:<]/)[0].replace(/\/$/, '');
       if (literal.length < 4) continue;
-      for (const r of [{ name: null, dir: cwd }, ...related.filter((x) => x && x.dir && fs.existsSync(x.dir))]) {
+      for (const r of [{ name: null, dir: cwd }, ...downstreamRelated]) {
         // A related repository is searched at its frozen revision ("<sha>:path:line:text").
         const sha = r.name === null ? null : shaOf(r);
         const hits = String(git.git(r.dir, ['grep', '-n', '-F', literal, ...(sha ? [sha] : [])], { allowFail: true }) || '').split('\n').filter(Boolean).slice(0, 15);
-        for (const raw of hits) {
-          const l = sha && raw.startsWith(`${sha}:`) ? raw.slice(sha.length + 1) : raw;
+        for (const rawHit of hits) {
+          const l = sha && rawHit.startsWith(`${sha}:`) ? rawHit.slice(sha.length + 1) : rawHit;
           const m = /^(.*?):(\d+):(.*)$/.exec(l);
           if (!m || (r.name === null && m[1] === target.path)) continue;
           if (r.name === null && /(^|\/)(src\/main\/java|.*\.py$)/.test(m[1]) && /Mapping|\.route|\.get\(|\.post\(/.test(m[3])) continue; // another handler, not a client
@@ -705,10 +928,11 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
     index,
     ...(index.skipped.count ? { index_note: skippedText(index, max) } : {}),
     engine,
+    tiers,
     ...(astError ? { ast_error: astError } : {}),
     ...(astNotes.length ? { ast_notes: astNotes } : {}),
     related: scannedRepos,
-    changed: changed.map((m) => ({ path: m.path, symbol: label(m), lines: [m.start, m.end] })),
+    changed: changed.map((m) => ({ path: m.path, symbol: label(m), lines: [m.start, m.end], ...(m.kind ? { kind: m.kind } : {}) })),
     edges,
     mismatches,
     truncated,
@@ -716,15 +940,24 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [] }) {
   };
 }
 
+function renderTiers(tiers) {
+  if (!tiers || !Object.keys(tiers).length) return '';
+  return Object.entries(tiers).sort((a, b) => a[0].localeCompare(b[0])).map(([l, t]) => `${l}[${t}]`).join(', ');
+}
+
 function renderImpact(r) {
   const of = r.index && r.index.total !== r.scanned ? `${r.scanned} of ${r.index.total}` : `${r.scanned}`;
-  const lines = ['', `## Impact: call sites of changed declarations (${r.engine || 'structural'} index of ${of} Java/Python files; comments and strings ignored)`];
+  const tierText = renderTiers(r.tiers);
+  const langs = Object.keys(r.tiers || {});
+  const onlyJp = !langs.length || langs.every((l) => l === 'java' || l === 'python');
+  const fileKind = onlyJp ? 'Java/Python files' : 'source files';
+  const lines = ['', `## Impact: call sites of changed declarations (${r.engine || 'structural'} index of ${of} ${fileKind}${tierText ? `; tiers: ${tierText}` : ''}; comments and strings ignored)`];
   if (r.index_note) lines.push(r.index_note);
   for (const x of r.related || []) if (x.note) lines.push(`[${x.name}] ${x.note}`);
   if (r.ast_error) lines.push(`(javac call graph unavailable: ${r.ast_error}; structural matching only)`);
   for (const n of r.ast_notes || []) lines.push(`(${n})`);
   if (!r.changed.length) {
-    lines.push('(no changed method or function found)');
+    lines.push('(no changed method, function, field or constant found)');
     return `${lines.join('\n')}\n`;
   }
   if (r.mismatches && r.mismatches.length) {
@@ -745,13 +978,20 @@ function renderImpact(r) {
   const named = r.edges.filter((e) => !e.repo && byName.has(e.confidence));
   if (named.length) lines.push('Referenced by name (configuration, reflection, HTTP clients):', ...named.map(fmt));
   const other = r.edges.filter((e) => e.repo);
-  const named2 = (x) => `${x.name}${x.sha ? ` @ ${x.sha.slice(0, 12)}` : ''}`;
-  if (other.length) lines.push(`Other repositories (${(r.related || []).map(named2).join(', ')}); quote them with "repo": "<name>":`, ...other.map(fmt));
-  else if (r.related && r.related.length) lines.push(`Other repositories searched (${r.related.map(named2).join(', ')}): no callers or clients found.`);
+  const named2 = (x) => {
+    const refs = Array.isArray(x.resolved_refs) && x.resolved_refs.length
+      ? ` (${x.resolved_refs.map((rr) => (typeof rr === 'string' ? rr : rr.ref)).join(', ')})`
+      : '';
+    const roleTag = x.role === 'upstream' ? ' [upstream]' : '';
+    return `${x.name}${x.sha ? ` @ ${x.sha.slice(0, 12)}` : ''}${refs}${roleTag}`;
+  };
+  const downstreamList = (r.related || []).filter((x) => x.role !== 'upstream');
+  if (other.length) lines.push(`Other repositories (${downstreamList.map(named2).join(', ')}); quote them with "repo": "<name>":`, ...other.map(fmt));
+  else if (downstreamList.length) lines.push(`Other repositories searched (${downstreamList.map(named2).join(', ')}): no callers or clients found.`);
   if (!r.edges.length) lines.push('No call sites found (callers may live in repositories not configured as related).');
   if (r.truncated) lines.push(r.dropped_edges != null ? `Not listed: ${r.dropped_edges} call site(s) beyond ${r.max_edges} per level (ARW_IMPACT_MAX_EDGES; 0 = all), ${r.dropped_resolved || 0} of them resolved calls: those callers are not followed or asked.` : '(truncated: some call sites per level are not listed)');
   lines.push('Confidence: ast = javac resolved the call to the changed method itself; ast-dispatch = javac resolved it to a supertype method the changed one overrides (interface or base class, e.g. injected); typed = the receiver is declared as the changed type; interface = declared as its supertype (dispatch, e.g. an injected interface); resolved = import/package/module or same class; name-only = only the name matches. config/reflection/http = referenced by name, not by a call.');
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { analyzeImpact, renderImpact, indexFile, enclosing, indexJava, indexPython, stripJava, stripPython, callSites, changedMethods };
+module.exports = { analyzeImpact, renderImpact, renderTiers, indexFile, indexAll, enclosing, indexJava, indexPython, stripJava, stripPython, callSites, referenceSites, changedMethods };

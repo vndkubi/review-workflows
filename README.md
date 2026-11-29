@@ -686,6 +686,13 @@ The entry gets `related` (`{ "repo": "acme/common", "role": "upstream" }`, `{ "r
 `test_command` is not written: it is a template for reproductions (`{selector}`, `{junit}`) and the verified command
 is not one. Every refs entry is resolved to a sha; impact analysis reads the first one.
 
+- `ARW_INDEX_CACHE=on|off` (default `on`): persistent `(tool_digest, blob_sha)` symbol index cache under `runs/cache/index/`.
+- `ARW_COCHANGE_COMMITS` (default `300`, `0` = off): git-log window for evolutionary coupling partners and fix-churn hotspot scoring.
+- `ARW_AST_ENGINE=auto|structural|ast-grep|ctags` (default `auto`): Tier 0 built-in polyglot parser (Java, Python, TS/JS, Go, Kotlin, Swift, Rust) with optional Tier 1 host CLI refinement (`ARW_AST_GREP_BIN`, `ARW_CTAGS_BIN`); Engine Tier Tags (`T0`/`T1`/`T3`/`X`) appear on the report.
+- `ARW_MAX_CALLEE_CARDS` (default `12`, `0` = off): compact zero-build Callee Contract Cards from repo/upstream indexes, Java `~/.m2` `-sources.jar`/`javap`, `.d.ts`/`.pyi`, and wire schemas (`.proto`/`.graphql`/OpenAPI).
+- `ARW_MAX_LEADS_PER_UNIT` (default `15`, `0` = off): added-line static/secret/CI leads assigned for explicit LLM triage (`triaged_out` leads remain visible in the report).
+- `ARW_REFACTOR_LINT_GATE=on|off` (default `on`): re-run linters on refactor suggestions and reject any suggestion introducing a new hit.
+
 ## Tests
 
 ```bash

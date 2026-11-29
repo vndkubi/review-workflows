@@ -535,6 +535,7 @@ function buildSpec({ model, requirements, ticket, blocks }) {
   }
 
   const inferred = m.features.reduce((n, f) => n + f.rules.filter((r) => r.label === 'INFERRED').length, 0);
+  const missingDimensions = checkMissingDimensions(m, requirements);
   const stats = {
     features: features.length,
     rules: m.features.reduce((n, f) => n + f.rules.length, 0),
@@ -545,6 +546,7 @@ function buildSpec({ model, requirements, ticket, blocks }) {
     inferred_rules: inferred,
     downgraded,
     items: items.length,
+    missing_dimensions: missingDimensions.length,
   };
   return {
     spec: {
@@ -557,11 +559,69 @@ function buildSpec({ model, requirements, ticket, blocks }) {
       features,
       questions,
       warnings,
+      missing_dimensions: missingDimensions,
       review_items: items,
       stats,
       clean: stats.gaps === 0 && stats.contradictions === 0 && inferred === 0,
     },
   };
+}
+
+// Deterministic advisory checklist of high-risk domain dimensions that tickets
+// routinely omit (money, security, data, async). Surfaces missing dimensions
+// without altering spec.clean or exhaustive gap counts.
+const DIMENSION_CHECKLIST = {
+  money: [
+    ['currency', /\b(currency|usd|vnd|eur|gbp|jpy|iso.?4217|fx|exchange.?rate)\b/i, 'Currency / multi-currency handling and mismatch behaviour'],
+    ['rounding', /\b(round|rounding|half.?up|half.?even|scale|precision|decimal|cent|minor.?unit)\b/i, 'Rounding mode and decimal precision'],
+    ['zero_or_negative', /\b(negative|zero|<=?\s*0|refund|credit|reversal)\b/i, 'Zero and negative amount behaviour'],
+    ['idempotency', /\b(idempoten|duplicate|double.?charge|retry|dedup)\b/i, 'Duplicate request / idempotency protection for charges'],
+  ],
+  security: [
+    ['authz_denial', /\b(unauth|forbidden|401|403|denied|permission|role|scope)\b/i, 'Unauthenticated and unauthorized caller behaviour'],
+    ['ownership', /\b(owner|tenant|org|account|cross.?tenant|idor|belong)\b/i, 'Resource ownership / tenant isolation boundary'],
+    ['malformed_input', /\b(malformed|invalid|oversize|limit|sanitiz|inject|escape)\b/i, 'Malformed, oversized, or untrusted input rejection'],
+  ],
+  data: [
+    ['missing_or_empty', /\b(missing|null|empty|not.?found|404|absent|blank)\b/i, 'Null, empty, or missing record behaviour'],
+    ['concurrency', /\b(concurren|lock|version|optimistic|race|conflict|409)\b/i, 'Concurrent update / conflict resolution'],
+    ['partial_failure', /\b(rollback|atomic|transaction|partial|compensat)\b/i, 'Partial failure and rollback semantics'],
+  ],
+  async: [
+    ['duplicate_delivery', /\b(idempoten|duplicate|redeliver|at.?least.?once|dedup)\b/i, 'Duplicate or redelivered event/webhook handling'],
+    ['timeout_or_order', /\b(timeout|out.?of.?order|stale|dead.?letter|dlq|backoff|max.?attempts)\b/i, 'Out-of-order events, retry limit, and timeout handling'],
+  ],
+};
+
+const ASYNC_TRIGGER = /\b(async|queue|kafka|rabbit|sqs|webhook|event|retry|worker|celery|job|cron|background|poll)\b/i;
+
+function checkMissingDimensions(model, requirements) {
+  const reqItems = (requirements && requirements.items) || [];
+  const reqText = reqItems.map((i) => `${i.given || ''} ${i.when || ''} ${i.then || ''}`).join('\n');
+  const activeDomains = new Set(reqItems.map((i) => i.risk).filter((r) => r && r !== 'normal' && DIMENSION_CHECKLIST[r]));
+  if (ASYNC_TRIGGER.test(reqText)) activeDomains.add('async');
+  if (!activeDomains.size) return [];
+
+  const corpus = [
+    reqText,
+    ...(model.features || []).flatMap((f) => [
+      f.name || '',
+      ...(f.variables || []).flatMap((v) => [v.id, v.description, v.unit || '', ...(v.classes || []).map((c) => `${c.id} ${c.label} ${c.special || ''} ${c.value || ''}`)]),
+      ...(f.outcomes || []).map((o) => `${o.id} ${o.description}`),
+      ...(f.rules || []).flatMap((r) => [...(r.results || []).map((x) => x.value), (r.source && r.source.quote) || '']),
+    ]),
+    ...(model.other_acs || []).map((o) => o.reason || ''),
+    model.notes || '',
+  ].join('\n');
+
+  const missing = [];
+  for (const domain of ['money', 'security', 'data', 'async']) {
+    if (!activeDomains.has(domain)) continue;
+    for (const [dimension, re, prompt] of DIMENSION_CHECKLIST[domain]) {
+      if (!re.test(corpus)) missing.push({ domain, dimension, prompt });
+    }
+  }
+  return missing;
 }
 
 // Fallback when no approved spec exists: one item per requirement item.
@@ -586,6 +646,9 @@ function renderSpecMarkdown(spec) {
   out.push(`${s.features} feature(s) · ${s.rules} rules · ${s.combinations} combinations analysed exhaustively · ${s.scenarios} scenarios · ${s.items} review items`);
   out.push(`gaps ${s.gaps} · contradictions ${s.contradictions} · inferred rules ${s.inferred_rules} · ${spec.clean ? 'CLEAN' : 'needs a decision'}`, '');
   if (spec.questions.length) out.push('## Open questions', '', ...spec.questions.map((q) => `- **${q.id}** (${q.kind}) ${q.text}`), '');
+  if (spec.missing_dimensions && spec.missing_dimensions.length) {
+    out.push('## Missing-dimension checklist (advisory)', '', ...spec.missing_dimensions.map((d) => `- [${d.domain}/${d.dimension}] ${d.prompt}`), '');
+  }
   if (spec.warnings.length) out.push('## Warnings', '', ...spec.warnings.map((w) => `- ${w}`), '');
   for (const f of spec.features) {
     out.push(`## ${f.id} — ${f.name} (${f.nature || 'business'})`, '');
@@ -604,4 +667,4 @@ function renderSpecMarkdown(spec) {
   return `${out.join('\n')}\n`;
 }
 
-module.exports = { buildSpec, checkModel, itemsFromRequirements, renderSpecMarkdown, pairwiseRows, compressPatterns, generalizePatterns, rangeOf, representative, EXHAUSTIVE_LIMIT };
+module.exports = { buildSpec, checkModel, checkMissingDimensions, itemsFromRequirements, renderSpecMarkdown, pairwiseRows, compressPatterns, generalizePatterns, rangeOf, representative, EXHAUSTIVE_LIMIT };

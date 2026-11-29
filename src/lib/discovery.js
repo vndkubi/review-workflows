@@ -35,31 +35,10 @@ function javaOfImage(ref) {
 // The build metadata files discovery may read.
 const METADATA = /(^|\/)(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|maven-wrapper\.properties|gradle-wrapper\.properties|Dockerfile[^/]*|Jenkinsfile|\.java-version|\.sdkmanrc|\.tool-versions|\.gitlab-ci\.yml|bitbucket-pipelines\.yml|\.travis\.yml|azure-pipelines\.yml)$|^\.github\/workflows\/[^/]+\.ya?ml$/;
 
-// All of them in one `git cat-file --batch` (one git per file is ~50 ms
-// each on Windows; a large repository has hundreds).
-function readBlobs(checkout, rev, paths) {
-  const out = new Map();
-  if (!paths.length) return out;
-  const { execFileSync } = require('node:child_process');
-  const buf = execFileSync('git', ['cat-file', '--batch'], { cwd: checkout, input: paths.map((p) => `${rev}:${p}`).join('\n') + '\n', maxBuffer: 512 * 1024 * 1024, windowsHide: true });
-  let pos = 0;
-  for (const p of paths) {
-    const nl = buf.indexOf(10, pos);
-    const header = buf.subarray(pos, nl).toString('utf8');
-    pos = nl + 1;
-    const m = /^[0-9a-f]+ (\w+) (\d+)$/.exec(header);
-    if (!m) continue; // "<object> missing"
-    const size = Number(m[2]);
-    if (m[1] === 'blob') out.set(p, buf.subarray(pos, pos + size).toString('utf8'));
-    pos += size + 1;
-  }
-  return out;
-}
-
 function revisionReader(checkout, rev) {
   const files = git.git(checkout, ['ls-tree', '-r', '--name-only', '-z', rev]).split('\0').filter(Boolean);
   const set = new Set(files);
-  const cache = readBlobs(checkout, rev, files.filter((f) => METADATA.test(f)));
+  const cache = git.readBlobs(checkout, rev, files.filter((f) => METADATA.test(f)));
   const read = (p) => {
     if (!set.has(p)) return null;
     if (!cache.has(p)) cache.set(p, git.showFile(checkout, rev, p));

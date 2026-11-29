@@ -26,15 +26,17 @@ function prSize(parsed, reviewable) {
   return size;
 }
 
-function fileRisks(parsed, reviewable, signals) {
+function fileRisks(parsed, reviewable, signals, cochange = null) {
   const stats = new Map(parsed.map((f) => [f.path, f]));
   const signalCount = new Map();
   for (const s of signals || []) signalCount.set(s.path, (signalCount.get(s.path) || 0) + 1);
+  const hotspots = (cochange && cochange.hotspots) || {};
   const out = new Map();
   for (const file of reviewable) {
     const st = stats.get(file);
     const churn = st ? st.added + st.removed : 0;
-    let score = Math.min(churn, 400) + 50 * (signalCount.get(file) || 0);
+    const hotspotBonus = hotspots[file] && hotspots[file].churn_bonus ? 75 * hotspots[file].churn_bonus : 0;
+    let score = Math.min(churn, 400) + 50 * (signalCount.get(file) || 0) + hotspotBonus;
     if (RISKY_PATH.test(file)) score += 300;
     if (LOW_RISK_PATH.test(file)) score = Math.round(score / 4);
     out.set(file, score);

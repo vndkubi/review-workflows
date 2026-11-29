@@ -19,6 +19,7 @@ const { hunkAnchors, renderAnchors } = require('./anchors');
 const { coverageIds } = require('./validate');
 const { LENSES } = require('./plan');
 const { impactLine } = require('./impact-checks');
+const { leadLine } = require('./lead-checks');
 const git = require('./git');
 
 // Head lines around every path:line a text cites, numbered with their real
@@ -307,6 +308,9 @@ The lines above are the reviewed head, numbered with their real line numbers (ne
 - "cannot_determine": the answer depends on code you cannot see; say what is missing.`);
     const sites = renderSites(unit, anchors);
     if (sites) lines.push(sites);
+    if (unit.collusion_pairs && unit.collusion_pairs.length) {
+      lines.push(`TEST-IMPLEMENTATION COLLUSION CHECK: this unit modifies BOTH production code and its paired test(s): ${unit.collusion_pairs.map((p) => `${p.source} <-> ${p.test}`).join(', ')}. When checking CK-TS-4 / CK-TS-1, verify that the test asserts the independent requirement/contract rather than mirroring buggy production logic, copying the same faulty formula, mocking out the unit under test, or weakening assertions to pass.`);
+    }
   } else {
     lines.push('viewpoint_verdicts: [] (no viewpoint checks for this unit and role).');
   }
@@ -339,6 +343,16 @@ ${callers.map((c) => `- ${impactLine(c)}`).join('\n')}
     }
   } else {
     lines.push('impact_verdicts: [] (no impact checks for this unit and role).');
+  }
+  const leads = unit.leads || [];
+  if (leads.length && job.role === checkRole(unit)) {
+    lines.push(`LEAD CHECKS (required): static tools and scanners flagged these added-line leads in this unit. Give exactly one lead_verdicts entry per lead id after inspecting reachability and guards in code:
+${leads.map((l) => `- ${leadLine(l)}`).join('\n')}
+- "confirmed_defect": real reachable issue — record a finding in findings[] quoting the code in that file.
+- "triaged_out": unreachable, properly guarded, or false positive — quote the guarding/context code in evidence and explain why in note (triaged-out leads remain visible in the report).
+- "cannot_determine": missing context to prove or disprove reachability.`);
+  } else {
+    lines.push('lead_verdicts: [] (no static lead checks for this unit and role).');
   }
   const anchorText = anchors.length ? renderAnchors(anchors, unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5))) : '';
   if (anchorText) lines.push(`DIFF ANCHORS (hunks of this unit's files at the reviewed head):\n${anchorText}`);
@@ -562,7 +576,8 @@ function specPrompt({ ticket, requirements, evidenceBlocks, feedback, repair }) 
 - rules: conditions list the variables and classes they apply to (an omitted variable means "any class"); results give a value for EVERY outcome of the feature. Write rules for what the ticket states. You may add the obvious complement rules (e.g. "otherwise no discount") but label them INFERRED.
 - label CONFIRMED only when source.quote is copied verbatim from the ticket evidence and states that rule; otherwise INFERRED with an empty quote. The harness verifies quotes.
 - Do NOT invent rules for invalid or missing inputs the ticket is silent about: leave them uncovered so the harness raises them as questions.
-- every requirement item (AC*) that is not "inferred" must appear in some rule's acs; an AC that is not a decision (logging, performance, wording) goes to other_acs with the reason.`,
+- every requirement item (AC*) that is not "inferred" must appear in some rule's acs; an AC that is not a decision (logging, performance, wording) goes to other_acs with the reason.
+- MISSING-DIMENSION CHECKLIST: when the ticket touches money (currency, rounding, zero/negative, idempotency), security (authz denial, tenant/ownership boundary, malformed input), data (null/empty, concurrency/locking, partial rollback), or async/events (duplicate delivery, timeout/out-of-order), model those dimensions explicitly if stated or leave them uncovered so gaps surface.`,
     `REQUIREMENT ITEMS:\n${JSON.stringify(requirements.items.map(({ id, kind, given, when, then, risk }) => ({ id, kind, given, when, then, risk })), null, 1)}`,
     ...evidenceBlocks.map((b) => wrapUntrusted(b.name, b.text)),
     feedback ? `REVIEWER FEEDBACK on the previous spec (it was rejected; address every point):\n${feedback}` : '',

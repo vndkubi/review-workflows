@@ -1,0 +1,329 @@
+'use strict';
+// Zero-build Callee Contract Cards (~12-15 lines each) for key external or
+// cross-file callees invoked on added/modified lines of a PR.
+// Sources (strict priority & strict total budget to prevent context rot):
+//   1. Same-repo and upstream related-repo FileIndex entries
+//   2. Java ~/.m2 local repository (-sources.jar via built-in zlib ZIP reader,
+//      or `javap -p` fallback) using deterministic Maven coordinates only
+//   3. Workspace .d.ts / .pyi type stub declarations
+//   4. Repo wire schemas (.proto, .graphql, openapi*.yml/json)
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { execFileSync } = require('node:child_process');
+const { envInt } = require('./util');
+const git = require('./git');
+const { scrubbedEnv } = require('./repro');
+
+const MAX_LINES_PER_CARD = 14;
+const MAX_CHARS_PER_CARD = 800;
+const MAX_TOTAL_CHARS = 8000;
+const MAX_EXTERNAL_M2 = 5;
+
+const SKIP_CALLS = new Set([
+  'if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'throw', 'super', 'this', 'assert', 'print', 'println',
+  'format', 'valueOf', 'toString', 'equals', 'hashCode', 'get', 'set', 'add', 'put', 'size', 'length', 'isEmpty',
+  'map', 'filter', 'forEach', 'reduce', 'push', 'pop', 'slice', 'split', 'join', 'trim', 'len', 'str', 'int', 'float',
+  'bool', 'list', 'dict', 'tuple', 'range', 'append', 'extend', 'info', 'debug', 'warn', 'error', 'log',
+]);
+
+// Minimal zero-dependency ZIP entry reader (supports store=0 and deflate=8).
+function readZipEntry(zipPath, targetEntry) {
+  if (!fs.existsSync(zipPath)) return null;
+  let buf;
+  try {
+    buf = fs.readFileSync(zipPath);
+  } catch {
+    return null;
+  }
+  const want = targetEntry.replace(/\\/g, '/').replace(/^\//, '');
+  // Find End of Central Directory (0x06054b50) scanning from end (max 64KB comment).
+  const minPos = Math.max(0, buf.length - 65557);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= minPos; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return null;
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  let pos = cdOffset;
+  const end = Math.min(buf.length, cdOffset + cdSize);
+  while (pos + 46 <= end && buf.readUInt32LE(pos) === 0x02014b50) {
+    const method = buf.readUInt16LE(pos + 10);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localOffset = buf.readUInt32LE(pos + 42);
+    const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    if (name === want) {
+      if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) return null;
+      const lNameLen = buf.readUInt16LE(localOffset + 26);
+      const lExtraLen = buf.readUInt16LE(localOffset + 28);
+      const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+      const data = buf.subarray(dataStart, dataStart + compSize);
+      try {
+        if (method === 0) return data.toString('utf8');
+        if (method === 8) return zlib.inflateRawSync(data).toString('utf8');
+      } catch {
+        return null;
+      }
+      return null;
+    }
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  return null;
+}
+
+function compactSnippet(rawText, startLine, endLine) {
+  const all = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+  const from = Math.max(1, startLine - 2);
+  const to = Math.min(all.length, endLine);
+  const slice = [];
+  // Keep up to 2 lines of leading annotations/doc comment directly above startLine.
+  for (let i = startLine - 2; i >= Math.max(0, startLine - 3); i -= 1) {
+    const l = (all[i] || '').trim();
+    if (/^(@|\/\*|\*|\/\/|#)/.test(l)) slice.unshift(all[i]);
+    else break;
+  }
+  const body = all.slice(startLine - 1, to);
+  if (slice.length + body.length <= MAX_LINES_PER_CARD) {
+    slice.push(...body);
+  } else {
+    // Signature + first 5 lines + guard/throw/return lines within cap.
+    const head = body.slice(0, 6);
+    const guards = body.slice(6).filter((l) => /\b(throw|raise|return|if\s*\(|null|None|Error|Exception|assert|require|check)\b/.test(l));
+    slice.push(...head, ...guards.slice(0, Math.max(0, MAX_LINES_PER_CARD - slice.length - head.length)));
+  }
+  const clipped = slice.slice(0, MAX_LINES_PER_CARD).map((l) => l.slice(0, 140));
+  while (clipped.join('\n').length > MAX_CHARS_PER_CARD && clipped.length > 2) clipped.pop();
+  return clipped;
+}
+
+function extractAddedCalls(parsed) {
+  const calls = [];
+  const seen = new Set();
+  for (const f of parsed || []) {
+    if (!f || f.binary) continue;
+    for (const h of f.hunks || []) {
+      for (const l of h.lines || []) {
+        if (l.type !== '+') continue;
+        // Qualified calls: receiver.method( or Type::method(
+        for (const m of l.text.matchAll(/\b([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)\s*\(/g)) {
+          const recv = m[1];
+          const name = m[2];
+          if (SKIP_CALLS.has(name) || name.length < 3) continue;
+          const k = `${f.path}\0${recv}.${name}`;
+          if (!seen.has(k)) { seen.add(k); calls.push({ file: f.path, line: l.new_line, receiver: recv, name }); }
+        }
+        // Unqualified calls: fn(
+        for (const m of l.text.matchAll(/(^|[^\w$.:])([A-Za-z_$][\w$]*)\s*\(/g)) {
+          const name = m[2];
+          if (SKIP_CALLS.has(name) || name.length < 3 || /^[A-Z]/.test(name)) continue;
+          const k = `${f.path}\0.${name}`;
+          if (!seen.has(k)) { seen.add(k); calls.push({ file: f.path, line: l.new_line, receiver: null, name }); }
+        }
+      }
+    }
+  }
+  return calls;
+}
+
+function extractAddedTypes(parsed) {
+  const names = new Set();
+  for (const f of parsed || []) {
+    if (!f || f.binary) continue;
+    for (const h of f.hunks || []) {
+      for (const l of h.lines || []) {
+        if (l.type !== '+') continue;
+        for (const m of l.text.matchAll(/\b([A-Z][A-Za-z0-9_]{3,})\b/g)) names.add(m[1]);
+      }
+    }
+  }
+  return [...names];
+}
+
+function resolveM2Contract({ fqn, methodName, deps, m2Repo }) {
+  const entry = `${fqn.replace(/\./g, '/')}.java`;
+  const classEntry = `${fqn.replace(/\./g, '/')}.class`;
+  for (const d of deps || []) {
+    if (!d.groupId || !d.artifactId || !d.version) continue;
+    const baseDir = path.join(m2Repo, ...d.groupId.split('.'), d.artifactId, d.version);
+    const srcJar = path.join(baseDir, `${d.artifactId}-${d.version}-sources.jar`);
+    const srcText = readZipEntry(srcJar, entry);
+    if (srcText) {
+      const lines = srcText.replace(/\r\n/g, '\n').split('\n');
+      const idx = lines.findIndex((l) => new RegExp(`\\b${methodName}\\s*\\(`).test(l));
+      if (idx >= 0) {
+        return { source: 'm2-sources', location: `${d.artifactId}-${d.version}-sources.jar!/${entry}:${idx + 1}`, lines: compactSnippet(srcText, idx + 1, Math.min(lines.length, idx + 12)) };
+      }
+    }
+    const binJar = path.join(baseDir, `${d.artifactId}-${d.version}.jar`);
+    if (fs.existsSync(binJar) && readZipEntry(binJar, classEntry) != null) {
+      try {
+        const javapBin = process.env.ARW_JAVA_HOME ? path.join(process.env.ARW_JAVA_HOME, 'bin', 'javap') : 'javap';
+        const out = execFileSync(javapBin, ['-p', '-cp', binJar, fqn], { encoding: 'utf8', env: scrubbedEnv(), timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+        const matched = out.split(/\r?\n/).filter((l) => new RegExp(`\\b${methodName}\\s*\\(`).test(l)).map((l) => l.trim());
+        if (matched.length) {
+          return { source: 'm2-javap', location: `${d.artifactId}-${d.version}.jar!/${fqn}`, lines: matched.slice(0, MAX_LINES_PER_CARD) };
+        }
+      } catch {
+        /* javap unavailable or failed */
+      }
+    }
+  }
+  return null;
+}
+
+function buildCalleeCards({ cwd, head = 'HEAD', parsed = [], indexes = [], upstream = [], discovery = null, m2Repo = null, maxCards = null }) {
+  const cap = maxCards != null ? maxCards : envInt('ARW_MAX_CALLEE_CARDS', 12);
+  if (!cap || cap <= 0) return { cards: [], truncated: false };
+
+  const cards = [];
+  const seenCard = new Set();
+  let totalChars = 0;
+  let truncated = false;
+  const pushCard = (card) => {
+    if (seenCard.has(card.symbol)) return false;
+    const size = card.lines.join('\n').length + card.symbol.length + (card.location || '').length + 32;
+    if (cards.length >= cap || totalChars + size > MAX_TOTAL_CHARS) {
+      truncated = true;
+      return false;
+    }
+    seenCard.add(card.symbol);
+    totalChars += size;
+    cards.push(card);
+    return true;
+  };
+
+  const byPath = new Map((indexes || []).map((i) => [i.path, i]));
+  const addedCalls = extractAddedCalls(parsed);
+  const rawFileCache = new Map();
+  const readLocal = (rel) => {
+    if (!rawFileCache.has(rel)) rawFileCache.set(rel, git.showFile(cwd, head, rel) || (fs.existsSync(path.join(cwd, rel)) ? fs.readFileSync(path.join(cwd, rel), 'utf8') : null));
+    return rawFileCache.get(rel);
+  };
+
+  // Index upstream repos once (batched + cached via impact.indexAll).
+  const upstreamIndexes = [];
+  const impactMod = require('./impact');
+  for (const u of (upstream || []).filter((x) => x && x.dir && fs.existsSync(x.dir))) {
+    const sha = u.sha || git.revParse(u.dir, 'HEAD');
+    const files = require('./related').filesAt(u.dir, sha);
+    const done = impactMod.indexAll(u.dir, process.env, { files, rev: sha });
+    for (const idx of done.indexes) upstreamIndexes.push({ repo: u.name, dir: u.dir, sha, idx });
+  }
+
+  // 1. Same-repo & upstream-repo method lookups.
+  const m2Root = m2Repo || path.join(os.homedir(), '.m2', 'repository');
+  let m2Checks = 0;
+  for (const call of addedCalls) {
+    if (cards.length >= cap) { truncated = true; break; }
+    const callerIdx = byPath.get(call.file);
+    // Resolve declared receiver type when available.
+    const wantedTypes = new Set();
+    if (call.receiver) {
+      if (/^[A-Z]/.test(call.receiver)) wantedTypes.add(call.receiver);
+      else if (callerIdx && callerIdx.vars && callerIdx.vars.get(call.receiver)) {
+        for (const t of callerIdx.vars.get(call.receiver)) wantedTypes.add(t);
+      }
+    }
+
+    // 1a. Same repo (excluding same file, which the reviewer already reads in full).
+    let matched = false;
+    for (const idx of indexes) {
+      if (idx.path === call.file) continue;
+      const m = (idx.methods || []).find((x) => x.name === call.name && (!wantedTypes.size || (x.owner && wantedTypes.has(x.owner))));
+      if (!m) continue;
+      const raw = readLocal(idx.path);
+      if (!raw) continue;
+      const sym = m.owner ? `${m.owner}.${m.name}` : m.name;
+      pushCard({ symbol: sym, source: 'repo', location: `${idx.path}:${m.start}-${m.end}`, lines: compactSnippet(raw, m.start, m.end) });
+      matched = true;
+      break;
+    }
+    if (matched) continue;
+
+    // 1b. Upstream related repos.
+    for (const u of upstreamIndexes) {
+      const m = (u.idx.methods || []).find((x) => x.name === call.name && (!wantedTypes.size || (x.owner && wantedTypes.has(x.owner))));
+      if (!m) continue;
+      const raw = git.showFile(u.dir, u.sha, u.idx.path);
+      if (!raw) continue;
+      const sym = m.owner ? `${m.owner}.${m.name}` : m.name;
+      pushCard({ symbol: sym, source: `upstream:${u.repo}`, location: `[${u.repo} @ ${u.sha.slice(0, 12)}] ${u.idx.path}:${m.start}-${m.end}`, lines: compactSnippet(raw, m.start, m.end) });
+      matched = true;
+      break;
+    }
+    if (matched) continue;
+
+    // 2. Java ~/.m2 local cache (direct deterministic coordinate path only).
+    if (callerIdx && callerIdx.lang === 'java' && wantedTypes.size && discovery && Array.isArray(discovery.dependencies) && m2Checks < MAX_EXTERNAL_M2) {
+      for (const typeName of wantedTypes) {
+        const fqn = (callerIdx.imports || []).find((imp) => imp.endsWith(`.${typeName}`));
+        if (!fqn) continue;
+        m2Checks += 1;
+        const m2Card = resolveM2Contract({ fqn, methodName: call.name, deps: discovery.dependencies, m2Repo: m2Root });
+        if (m2Card) {
+          pushCard({ symbol: `${typeName}.${call.name}`, ...m2Card });
+          matched = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // 3. Workspace .d.ts and .pyi stubs (tracked files only; never walks node_modules).
+  const tracked = String(git.git(cwd, ['ls-tree', '-r', '--name-only', '-z', head], { allowFail: true }) || '').split('\0').filter(Boolean);
+  const stubs = tracked.filter((f) => /\.(d\.ts|pyi)$/i.test(f) && !/(^|\/)node_modules\//.test(f)).slice(0, 40);
+  if (stubs.length && cards.length < cap) {
+    const blobs = git.readBlobs(cwd, head, stubs);
+    const callNames = new Set(addedCalls.map((c) => c.name));
+    for (const [rel, text] of blobs.entries()) {
+      const lines = text.replace(/\r\n/g, '\n').split('\n');
+      for (const name of callNames) {
+        if (seenCard.has(name)) continue;
+        const idx = lines.findIndex((l) => new RegExp(`\\b(?:function|def|const|class|interface)\\s+${name}\\b`).test(l));
+        if (idx >= 0) {
+          pushCard({ symbol: name, source: rel.endsWith('.pyi') ? 'pyi' : 'dts', location: `${rel}:${idx + 1}`, lines: compactSnippet(text, idx + 1, Math.min(lines.length, idx + 8)) });
+        }
+      }
+    }
+  }
+
+  // 4. Wire schemas (.proto, .graphql/.gql, openapi*.yml/json) matching added type names.
+  const wires = tracked.filter((f) => /\.(proto|graphql|gql)$|(openapi|swagger)[^/]*\.(ya?ml|json)$/i.test(f)).slice(0, 30);
+  if (wires.length && cards.length < cap) {
+    const blobs = git.readBlobs(cwd, head, wires);
+    const typeNames = extractAddedTypes(parsed);
+    for (const [rel, text] of blobs.entries()) {
+      const lines = text.replace(/\r\n/g, '\n').split('\n');
+      for (const t of typeNames) {
+        if (seenCard.has(t)) continue;
+        const idx = lines.findIndex((l) => new RegExp(`^\\s*(?:message|enum|service|type|input|interface)\\s+${t}\\b|^\\s*["']?${t}["']?\\s*:`).test(l));
+        if (idx >= 0) {
+          pushCard({ symbol: t, source: 'wire', location: `${rel}:${idx + 1}`, lines: compactSnippet(text, idx + 1, Math.min(lines.length, idx + 12)) });
+        }
+      }
+    }
+  }
+
+  return { cards, truncated };
+}
+
+function renderCalleeCards(res) {
+  if (!res || !res.cards || !res.cards.length) return '';
+  const out = ['', `## Callee contract cards (${res.cards.length}; zero-build signatures, guards & wire contracts)`];
+  for (const c of res.cards) {
+    out.push(`### ${c.symbol} [${c.source}] (${c.location})`);
+    for (const l of c.lines) out.push(`  ${l}`);
+  }
+  if (res.truncated) out.push('(additional callee cards omitted to stay within context budget; ARW_MAX_CALLEE_CARDS)');
+  return `${out.join('\n')}\n`;
+}
+
+module.exports = { buildCalleeCards, renderCalleeCards, readZipEntry, extractAddedCalls };

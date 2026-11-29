@@ -9,6 +9,7 @@ const { SEVERITY_RANK } = require('./cluster');
 const memory = require('./memory');
 const { effectiveAliases } = require('./outcome');
 const { loadRefactor } = require('./refactor');
+const { renderProfileLine } = require('./repo-profile');
 const brief = require('./brief');
 
 const STATE_TEXT = {
@@ -154,6 +155,13 @@ function renderReport(runDir, validation, identity) {
   out.push(`# Code review — ${identity.repo}#${identity.pr}`, '');
   out.push(`${identity.title}`, '');
   out.push(`- head \`${identity.head_sha}\` · context \`${validation.context_id}\``);
+  const profile = readJsonIfExists(path.join(runDir, 'profile.json'));
+  const staticSummary = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
+  const tierLine = staticSummary.impact && staticSummary.impact.tiers ? require('./impact').renderTiers(staticSummary.impact.tiers) : '';
+  if (profile || tierLine) {
+    const bits = [profile ? renderProfileLine(profile) : null, tierLine ? `impact tiers: ${tierLine}` : null].filter(Boolean);
+    out.push(`- repo profile: ${bits.join(' · ')}`);
+  }
   out.push(`- runtime recommendation: **${validation.recommendation}** (${validation.complete ? 'complete' : 'INCOMPLETE'}) — not an approval`);
   if (identity.intent) out.push(`- intent: derived from the PR as ${identity.ticket} — **${identity.intent === 'confirmed' ? 'confirmed at the SPEC gate' : 'NOT confirmed: review items may grade against a misreading; check the spec'}**`);
   out.push(`- human gate REVIEW: **${validation.human_gate.recorded}**${validation.human_gate.bound_to_current_context ? '' : ' (not bound to this context)'}`);
@@ -232,6 +240,17 @@ function renderReport(runDir, validation, identity) {
     out.push('Direct call sites of the changed declarations, from the frozen impact index; each was answered by reading the caller.', '');
     out.push('| Caller | Calls | Unit | Verdict | Note |', '|---|---|---|---|---|');
     for (const c of validation.impacts) out.push(`| ${c.caller} \`${c.from.path}:${c.from.line}\` ${cell(c.from.symbol)} | ${cell(c.to.symbol)} [${c.confidence}] | ${c.unit_id} | ${c.verdict === 'broken' ? '**broken**' : c.verdict} | ${cell(c.note).slice(0, 300)} |`);
+  }
+  if (validation.leads && validation.leads.length) {
+    const tally = {};
+    for (const l of validation.leads) tally[l.verdict] = (tally[l.verdict] || 0) + 1;
+    const cell = (s) => String(s || '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+    out.push('', `## Static leads triage (${Object.entries(tally).map(([k, n]) => `${k} ${n}`).join(' · ')})`, '');
+    out.push('Added-line linter, secret-scanner, and CI leads triaged against code reachability. Triaged-out leads stay visible with their reason.', '');
+    out.push('| Lead | Tool / Rule | Location | Unit | Verdict | Note |', '|---|---|---|---|---|---|');
+    for (const l of validation.leads) {
+      out.push(`| ${l.lead} | ${cell(l.tool)}${l.rule ? ` / \`${cell(l.rule)}\`` : ''} | \`${l.path}:${l.line}\` | ${l.unit_id} | ${l.verdict === 'confirmed_defect' ? '**confirmed_defect**' : l.verdict} | ${cell(l.note).slice(0, 300)} |`);
+    }
   }
   if (synthesis) {
     out.push('', '## Overview', '');

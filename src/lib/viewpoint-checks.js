@@ -7,10 +7,10 @@
 // "not_applicable" row; one never asked is a blind spot), and a viewpoint the
 // team's checklist lacks is never asked.
 
-const SOURCE = /\.(java|kt|scala|groovy|py|js|jsx|ts|tsx|go|cs|rb|php)$/;
-const TEST = /(^|\/)(test|tests|__tests__|spec)\/|Tests?\.(java|kt)$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|\.(test|spec)\.[jt]sx?$/;
-const JAVA = /\.(java|kt)$/;
-const PYTHON = /\.py$/;
+const adapters = require('./adapters');
+
+const SOURCE = /\.(java|kt|scala|groovy|py|js|jsx|ts|tsx|go|cs|rb|php|swift|rs)$/;
+const TEST = /(^|\/)(test|tests|__tests__|spec)\/|Tests?\.(java|kt|swift)$|(^|\/)test_[^/]*\.py$|_test\.(py|go|rs)$|\.(test|spec)\.[jt]sx?$/;
 
 const TX = /@Transactional|transaction\.atomic|select_for_update|with_for_update|\bbegin_nested\b/;
 const WRITE = /\.(save|saveAll|saveAndFlush|merge|persist|update|delete|insert|bulk_update|bulk_create)\(|\b(UPDATE\s+\w+\s+SET|INSERT\s+INTO|DELETE\s+FROM)\b|@Modifying|session\.(add|commit)\b/i;
@@ -64,6 +64,7 @@ const RULES = [
   { id: 'CK-FL-1', source: true, lines: [FLAG] },
   { id: 'CK-PF-1', source: true, lines: [REGEX], site: REGEX },
   { id: 'CK-CP-1', paths: /\.(proto|avsc|graphql|wsdl|xsd)$|openapi|swagger/i, removed: [/\bpublic\s|@\w+Mapping|@JsonProperty|@Column|@Table|\bdef\s+\w+\s*\(/] },
+  { id: 'CK-CP-1', pathFilter: /(^|\/)(pom\.xml|build\.gradle(\.kts)?|package\.json|pyproject\.toml|go\.mod|Cargo\.toml)$/, lines: [/<version>|["'][\w@/-]+["']\s*:\s*["'][\^~>=<]*\d+\.|^\s*[\w./-]+\s+v?\d+\.\d+|version\s*=\s*["']\d+\./] },
   { id: 'CK-CP-2', paths: /(^|\/)(migrations?|flyway|liquibase|changelog|alembic)\/|\.sql$/i, lines: [/\b(ALTER|DROP)\s+TABLE\b|\bADD\s+COLUMN\b|\bRENAME\b/i] },
   { id: 'CK-CP-3', paths: /\.(properties|ya?ml|ini|cfg|toml|env)$/, lines: [/@Value\(|@ConfigurationProperties|getProperty\(|os\.environ|\bgetenv\(/] },
   // A removed or rewritten declaration: do its callers still compile and work?
@@ -75,12 +76,7 @@ const RULES = [
   { id: 'CK-TS-2', test: true, removedAny: true, lines: [/@(Disabled|Ignore)\b|@pytest\.mark\.(skip|xfail)|\.skip\(|\bxit\(|\bxdescribe\(/] },
   { id: 'CK-TS-3', source: true, lines: [COMPARISON] },
   { id: 'CK-TS-4', test: true, lines: [TEST_VALUE] },
-  { id: 'CK-PY-1', lang: PYTHON, lines: [/\bdef\s+\w+\(.*=\s*(\[\]|\{\}|set\(\))|\blambda\b/] },
-  { id: 'CK-PY-2', lang: PYTHON, lines: [/\bdatetime\b|\butcnow\b|\.now\(/] },
-  { id: 'CK-PY-3', lang: PYTHON, lines: [/\.objects\.|session\.query\(|\.query\(|\bselect\(/] },
-  { id: 'CK-JV-1', lang: JAVA, lines: [/\bequals\(|\bhashCode\(|@Entity\b|@Id\b|@EqualsAndHashCode|@Data\b/] },
-  { id: 'CK-JV-2', lang: JAVA, lines: [/BigDecimal/] },
-  { id: 'CK-JV-3', paths: /mapper[^/]*\.xml$/i, lines: [/@Mapper\b|@(Select|Insert|Update|Delete)\(|resultMap|<(select|insert|update|delete)\b/] },
+  ...adapters.allViewpointRules(),
 ];
 
 // No cap by default: quality first, a needless viewpoint costs one
@@ -111,6 +107,7 @@ function applies(rule, file) {
   if (rule.source && (!SOURCE.test(p) || isTest)) return false;
   if (rule.test && !isTest) return false;
   if (rule.lang && !rule.lang.test(p)) return false;
+  if (rule.pathFilter && !rule.pathFilter.test(p)) return false;
   const { added, removed } = changedLines(file);
   const all = [...added, ...removed];
   if (rule.always) return all.length > 0;

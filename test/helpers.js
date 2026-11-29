@@ -172,6 +172,15 @@ function impactVerdicts(prompt, answer = () => null) {
     answer({ caller, symbol, file, line: Number(line) }) || { caller, verdict: 'cannot_determine', evidence: [], note: 'not checked by the scripted reviewer' });
 }
 
+// The lead checks as a scripted reviewer answers them: the `answer` callback,
+// or "cannot_determine" for every static lead the job lists.
+function leadVerdicts(prompt, answer = () => null) {
+  const block = prompt.split('LEAD CHECKS (required)')[1];
+  if (!block) return [];
+  return [...block.split('\n- "confirmed_defect"')[0].matchAll(/^- (L\d+) \[([^\]]+)\] (\S+):(\d+) — /gm)].map(([, lead, tool, file, line]) =>
+    answer({ lead, tool, file, line: Number(line) }) || { lead, verdict: 'cannot_determine', evidence: [], note: 'not checked by the scripted reviewer' });
+}
+
 // Evidence pointing at the first line of `file` at `rev` containing `quote`.
 function evidenceAt(dir, rev, file, quote, extra = {}) {
   const text = sh(dir, ['show', `${rev}:${file}`]);
@@ -181,4 +190,4 @@ function evidenceAt(dir, rev, file, quote, extra = {}) {
   return { kind: 'code', path: file, start_line: i + 1, end_line: i + 1, quote, ...extra };
 }
 
-module.exports = { tmpDir, sh, write, makeRepo, scriptedExecutor, evidenceAt, viewpointVerdicts, impactVerdicts, coverageIdsOf, ORDER_HEAD, FEES_HEAD };
+module.exports = { tmpDir, sh, write, makeRepo, scriptedExecutor, evidenceAt, viewpointVerdicts, impactVerdicts, leadVerdicts, coverageIdsOf, ORDER_HEAD, FEES_HEAD };

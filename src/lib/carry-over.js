@@ -36,10 +36,13 @@ function impactSig(c) {
   ].join('\0');
 }
 
+const { leadSig } = require('./lead-checks');
+
 function unitKey(unit) {
-  const { status, desc, risk, effort_boost, impacts, ...rest } = unit;
+  const { status, desc, risk, effort_boost, impacts, leads, ...rest } = unit;
   const normImpacts = (impacts || []).map(impactSig).sort();
-  return canonicalJson({ ...rest, ...(normImpacts.length ? { impacts: normImpacts } : {}) });
+  const normLeads = (leads || []).map(leadSig).sort();
+  return canonicalJson({ ...rest, ...(normImpacts.length ? { impacts: normImpacts } : {}), ...(normLeads.length ? { leads: normLeads } : {}) });
 }
 
 // Remap C<n> impact verdict ids when an unrelated file added/removed callers
@@ -47,19 +50,36 @@ function unitKey(unit) {
 function remapImpactVerdicts(packet, oldUnit, newUnit) {
   const oldImpacts = (oldUnit && oldUnit.impacts) || [];
   const newImpacts = (newUnit && newUnit.impacts) || [];
-  if (!oldImpacts.length || !Array.isArray(packet.impact_verdicts) || !packet.impact_verdicts.length) return packet;
-  const newBySig = new Map();
-  for (const c of newImpacts) {
-    const sig = impactSig(c);
-    if (!newBySig.has(sig)) newBySig.set(sig, []);
-    newBySig.get(sig).push(c.id);
+  if (oldImpacts.length && Array.isArray(packet.impact_verdicts) && packet.impact_verdicts.length) {
+    const newBySig = new Map();
+    for (const c of newImpacts) {
+      const sig = impactSig(c);
+      if (!newBySig.has(sig)) newBySig.set(sig, []);
+      newBySig.get(sig).push(c.id);
+    }
+    const idMap = new Map();
+    for (const c of oldImpacts) {
+      const list = newBySig.get(impactSig(c));
+      if (list && list.length) idMap.set(c.id, list.shift());
+    }
+    packet.impact_verdicts = packet.impact_verdicts.map((v) => (idMap.has(v.caller) ? { ...v, caller: idMap.get(v.caller) } : v));
   }
-  const idMap = new Map();
-  for (const c of oldImpacts) {
-    const list = newBySig.get(impactSig(c));
-    if (list && list.length) idMap.set(c.id, list.shift());
+  const oldLeads = (oldUnit && oldUnit.leads) || [];
+  const newLeads = (newUnit && newUnit.leads) || [];
+  if (oldLeads.length && Array.isArray(packet.lead_verdicts) && packet.lead_verdicts.length) {
+    const newBySig = new Map();
+    for (const l of newLeads) {
+      const sig = leadSig(l);
+      if (!newBySig.has(sig)) newBySig.set(sig, []);
+      newBySig.get(sig).push(l.id);
+    }
+    const idMap = new Map();
+    for (const l of oldLeads) {
+      const list = newBySig.get(leadSig(l));
+      if (list && list.length) idMap.set(l.id, list.shift());
+    }
+    packet.lead_verdicts = packet.lead_verdicts.map((v) => (idMap.has(v.lead) ? { ...v, lead: idMap.get(v.lead) } : v));
   }
-  packet.impact_verdicts = packet.impact_verdicts.map((v) => (idMap.has(v.caller) ? { ...v, caller: idMap.get(v.caller) } : v));
   return packet;
 }
 

@@ -3,7 +3,10 @@
 // for caller/consumer lookups instead of free filesystem search, which was
 // measured at 3-7.5 minutes per command in the system this one is modelled on.
 const { grepFiles, showFile } = require('./git');
-const { analyzeImpact, renderImpact } = require('./impact');
+const { analyzeImpact, renderImpact, indexAll } = require('./impact');
+const { renderProfileSummary } = require('./repo-profile');
+const { renderCochange } = require('./cochange');
+const { buildCalleeCards, renderCalleeCards } = require('./callees');
 
 const LIMITS = { refsPerSymbol: 50, symbols: 40, signalsPerFile: 10, signals: 200 };
 
@@ -47,6 +50,58 @@ const LANGUAGES = {
       return m && m[1] !== '__init__' ? [m[1]] : [];
     },
   },
+  typescript: {
+    match: /\.(tsx?|jsx?|mjs|cjs)$/i,
+    pathspecs: ['*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs'],
+    declarations(line) {
+      const out = [];
+      const m1 = line.match(/\b(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:class|interface|enum|type|function)\s+([A-Za-z_$]\w*)/);
+      if (m1) out.push(m1[1]);
+      const m2 = line.match(/\bexport\s+(?:const|let|var)\s+([A-Za-z_$]\w*)/);
+      if (m2) out.push(m2[1]);
+      return out;
+    },
+    fileSymbol(path) {
+      const m = path.match(/([A-Za-z_]\w*)\.(?:tsx?|jsx?|mjs|cjs)$/i);
+      return m && m[1] !== 'index' ? [m[1]] : [];
+    },
+  },
+  go: {
+    match: /\.go$/i,
+    pathspecs: ['*.go'],
+    declarations(line) {
+      const m = line.match(/^\s*(?:func\s+(?:\([^)]*\)\s*)?|type\s+)([A-Za-z_]\w*)/);
+      return m ? [m[1]] : [];
+    },
+    fileSymbol(path) {
+      const m = path.match(/([A-Za-z_]\w*)\.go$/i);
+      return m ? [m[1]] : [];
+    },
+  },
+  swift: {
+    match: /\.swift$/i,
+    pathspecs: ['*.swift'],
+    declarations(line) {
+      const m = line.match(/\b(?:class|struct|enum|protocol|actor|func)\s+([A-Za-z_]\w*)/);
+      return m ? [m[1]] : [];
+    },
+    fileSymbol(path) {
+      const m = path.match(/([A-Z]\w*)\.swift$/);
+      return m ? [m[1]] : [];
+    },
+  },
+  rust: {
+    match: /\.rs$/i,
+    pathspecs: ['*.rs'],
+    declarations(line) {
+      const m = line.match(/\b(?:struct|enum|trait|fn)\s+([A-Za-z_]\w*)/);
+      return m ? [m[1]] : [];
+    },
+    fileSymbol(path) {
+      const m = path.match(/([A-Za-z_]\w*)\.rs$/);
+      return m && m[1] !== 'lib' && m[1] !== 'mod' && m[1] !== 'main' ? [m[1]] : [];
+    },
+  },
 };
 
 const JAVA_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'else', 'throw', 'synchronized', 'super', 'this']);
@@ -58,13 +113,9 @@ const STOP_SYMBOLS = new Set([
 ]);
 
 const BOUNDARY_SIGNALS = [
-  ['http', /@(Get|Post|Put|Delete|Patch|Request)Mapping|RestTemplate|WebClient|@FeignClient|HttpClient|\brequests\.(get|post|put|delete)|\bhttpx\.|@app\.(route|get|post)|APIRouter|@router\./],
-  ['messaging', /@KafkaListener|KafkaTemplate|@RabbitListener|RabbitTemplate|JmsTemplate|@JmsListener|@SqsListener|\bcelery\b|@shared_task|\.send_task\(|producer\.send|consumer\.poll/],
-  ['transaction', /@Transactional|TransactionTemplate|transaction\.atomic|session\.commit\(|\.rollback\(|@transaction/],
-  ['resilience', /@Retryable|@CircuitBreaker|@TimeLimiter|\bRetry(Template)?\b|\btimeout\b|tenacity|backoff/i],
-  ['persistence', /@Query|JdbcTemplate|EntityManager|\bexecute(Update|Query)?\(|cursor\.execute|\.objects\.(filter|update|delete)|<(select|insert|update|delete)\b/],
-  ['concurrency', /synchronized|ReentrantLock|Atomic\w+|ConcurrentHashMap|@Async|CompletableFuture|ExecutorService|threading\.|asyncio\.(gather|Lock)|select_for_update/],
-  ['security', /@PreAuthorize|@Secured|@RolesAllowed|SecurityContext|PasswordEncoder|\bjwt\b|permission_classes|login_required|\bcsrf\b/i],
+  ...require('./adapters').allSignals(),
+  ['resilience', /\btimeout\b/i],
+  ['security', /\bjwt\b|\bcsrf\b/i],
 ];
 
 function enclosingDeclaration(lang, lines, lineNo, maxWalk = 200) {
@@ -84,7 +135,7 @@ function languageOf(path) {
 }
 
 // parsed: output of parsePatch; changed: output of git.changedFiles.
-function buildEvidencePack({ cwd, base, head, changed, parsed, related = [] }) {
+function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], profile = null, cochange = null }) {
   const byPath = new Map(parsed.map((f) => [f.path, f]));
   const reviewable = changed.filter((f) => !isSkipped(f.path));
   const skipped = changed.filter((f) => isSkipped(f.path));
@@ -148,6 +199,24 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [] }) {
       impact = { error: err.message, scanned: 0, changed: [], edges: [], truncated: false };
     }
   }
+  let callees = null;
+  if (process.env.ARW_MAX_CALLEE_CARDS !== '0') {
+    try {
+      const idxResult = indexAll(cwd);
+      const upstream = (related || []).filter((r) => r && r.role === 'upstream');
+      let disc = null;
+      if (profile && (profile.build_systems || []).some((b) => b === 'maven' || b === 'gradle')) {
+        try {
+          disc = require('./discovery').discoverRepo({ checkout: cwd, rev: head });
+        } catch {
+          disc = null;
+        }
+      }
+      callees = buildCalleeCards({ cwd, head, parsed, indexes: idxResult.indexes, upstream, discovery: disc });
+    } catch {
+      callees = null;
+    }
+  }
   return {
     reviewable,
     skipped,
@@ -156,7 +225,14 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [] }) {
     signals,
     signals_truncated: signalsTruncated,
     impact,
-    text: renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbolsTruncated: symbols.size > LIMITS.symbols, signals, signalsTruncated, cwd }) + (impact && !impact.error ? renderImpact(impact) : ''),
+    profile,
+    cochange,
+    callees,
+    text: renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbolsTruncated: symbols.size > LIMITS.symbols, signals, signalsTruncated, cwd })
+      + renderProfileSummary(profile)
+      + renderCochange(cochange)
+      + renderCalleeCards(callees)
+      + (impact && !impact.error ? renderImpact(impact) : ''),
   };
 }
 

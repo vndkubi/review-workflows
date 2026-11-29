@@ -694,6 +694,7 @@ function finish(runDir, optOuts = {}) {
     items: outcome.items,
     checks: outcome.checks,
     impacts: outcome.impacts,
+    leads: outcome.leads,
     warnings: injection.map((h) => ({ kind: `prompt-injection:${h.kind}`, where: `${h.where}:${h.line}`, text: h.text })),
     jobs: state.jobs,
     clusters: state.clusters,

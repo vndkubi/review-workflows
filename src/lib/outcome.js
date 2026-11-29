@@ -189,12 +189,46 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new
     return { id: item.id, kind: item.kind, risk: item.risk, result, verdicts: vs };
   });
 
+  const leadRows = leadMatrix(units, packets);
+  for (const u of units || []) {
+    if (u.leads_dropped) gaps.push(`${u.id}: ${u.leads_dropped} static lead(s) beyond ARW_MAX_LEADS_PER_UNIT were not assigned for triage`);
+  }
+  for (const l of leadRows) {
+    if (l.verdict === 'not_answered' && (l.tool === 'secrets' || l.tool === 'semgrep')) {
+      gaps.push(`${l.lead} (${l.tool} at ${l.path}:${l.line}) has no triage verdict`);
+    }
+  }
+
   const blockingOpen = findings.filter((f) => BLOCKING.has(f.severity) && f.state !== 'withdrawn' && !f.pre_existing && f.bucket !== 'question' && !f.suggestion);
   let recommendation = 'no_blocking_findings';
   if (blockingOpen.length) recommendation = 'changes_requested';
   else if (gaps.length) recommendation = 'needs_investigation';
 
-  return { findings, gaps, complete: gaps.length === 0, recommendation, items: itemResults, checks: viewpointMatrix(units, packets), impacts: impactMatrix(units, packets) };
+  return { findings, gaps, complete: gaps.length === 0, recommendation, items: itemResults, checks: viewpointMatrix(units, packets), impacts: impactMatrix(units, packets), leads: leadRows };
+}
+
+// One cell per assigned static lead of each unit (confirmed_defect,
+// triaged_out, cannot_determine, or not_answered).
+function leadMatrix(units, packets) {
+  const cells = [];
+  for (const u of units || []) {
+    for (const l of u.leads || []) {
+      const v = packets.filter((p) => p.unit_id === u.id).flatMap((p) => (p.packet.lead_verdicts || []).filter((x) => x.lead === l.id).map((x) => ({ role: p.role, ...x })))[0];
+      cells.push({
+        unit_id: u.id,
+        lead: l.id,
+        tool: l.tool,
+        rule: l.rule || '',
+        path: l.path,
+        line: l.line,
+        message: l.message || '',
+        verdict: v ? v.verdict : 'not_answered',
+        note: v ? v.note : '',
+        role: v ? v.role : null,
+      });
+    }
+  }
+  return cells;
 }
 
 // One cell per assigned viewpoint of each unit. A cell no valid packet

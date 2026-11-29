@@ -256,9 +256,22 @@ function ciChecks({ repo, head, files, api, log }) {
 }
 
 // Which tests cover each changed source file, by naming convention or by a
-// reference to the class/module name in test code.
+// reference to the class/module name in test code (composed from language packs).
 function isTest(f) {
-  return /(^|\/)src\/test\//.test(f) || /(^|\/)tests?\//.test(f) || /(^|\/)test_[^/]*\.py$/.test(f) || /_test\.py$/.test(f) || /(Test|Tests|IT)\.java$/.test(f);
+  if (/(^|\/)(tests?|__tests__|spec)\//.test(f)) return true;
+  return require('./adapters').allTestMatchers().some((m) => m.isTest(f));
+}
+
+const TEST_IMPACT_SRC_RE = /\.(java|py|tsx?|jsx?|mjs|cjs|go|kts?|swift|rs)$/i;
+
+function testCandidatesByName(src, tests) {
+  const pack = require('./adapters').packForPath(src);
+  return pack && pack.testPatterns ? pack.testPatterns.matchByName(src, tests) : [];
+}
+
+function testGrepGlob(src) {
+  const pack = require('./adapters').packForPath(src);
+  return pack && pack.testPatterns ? pack.testPatterns.grepGlobs : [];
 }
 
 // impact: the call-site analysis of the evidence pack, when available. A test
@@ -267,16 +280,22 @@ function testImpact({ checkout, head, changed, impact = null }) {
   const all = String(git.git(checkout, ['ls-files'], { allowFail: true }) || '').split('\n').filter(Boolean);
   const tests = all.filter(isTest);
   const changedSet = new Set(changed);
-  const sources = changed.filter((f) => !isTest(f) && /\.(java|py)$/.test(f) && !/__init__\.py$/.test(f));
+  const sources = changed.filter((f) => !isTest(f) && TEST_IMPACT_SRC_RE.test(f) && !/__init__\.py$/.test(f));
   const out = [];
   for (const src of sources) {
-    const name = path.basename(src).replace(/\.(java|py)$/, '');
-    const byName = src.endsWith('.java')
-      ? tests.filter((t) => [`${name}Test.java`, `${name}Tests.java`, `${name}IT.java`, `Test${name}.java`].includes(path.basename(t)))
-      : tests.filter((t) => [`test_${name}.py`, `${name}_test.py`].includes(path.basename(t)));
-    const ext = src.endsWith('.java') ? '*.java' : '*.py';
-    const grep = String(git.git(checkout, ['grep', '-l', '-w', '-F', name, head, '--', ext], { allowFail: true }) || '')
-      .split('\n').filter(Boolean).map((l) => l.slice(head.length + 1)).filter((t) => isTest(t) && !byName.includes(t)).slice(0, 10);
+    const ext = path.posix.extname(src);
+    const name = path.posix.basename(src, ext);
+    const byName = testCandidatesByName(src, tests);
+    // Rust inline #[cfg(test)] inside the same file counts as self-coverage.
+    if (ext === '.rs') {
+      const content = git.showFile(checkout, head, src);
+      if (content && /#\[cfg\(test\)\]/.test(content) && !byName.includes(src)) byName.push(src);
+    }
+    const globs = testGrepGlob(src);
+    const grep = globs.length
+      ? String(git.git(checkout, ['grep', '-l', '-w', '-F', name, head, '--', ...globs], { allowFail: true }) || '')
+        .split('\n').filter(Boolean).map((l) => l.slice(head.length + 1)).filter((t) => isTest(t) && !byName.includes(t)).slice(0, 10)
+      : [];
     // Tests that call a changed declaration of this file, directly or through up to two callers.
     const reached = new Set([src]);
     const calls = [];
@@ -347,4 +366,4 @@ function collectStatic({ repo, checkout, base, head, changed: changedFiles, revi
   return s;
 }
 
-module.exports = { collectStatic, testImpact, parseLines, renderMarkdown, isTest, semgrepConfig, scanAddedSecrets, DEFAULT_SEMGREP_RULES, run };
+module.exports = { collectStatic, runLinters, testImpact, parseLines, renderMarkdown, isTest, semgrepConfig, scanAddedSecrets, DEFAULT_SEMGREP_RULES, run };

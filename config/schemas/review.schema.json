@@ -542,6 +542,35 @@
         }
       }
     },
+    "leadVerdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lead",
+        "verdict",
+        "evidence",
+        "note"
+      ],
+      "properties": {
+        "lead": {
+          "type": "string",
+          "pattern": "^L[1-9][0-9]*$"
+        },
+        "verdict": {
+          "enum": [
+            "confirmed_defect",
+            "triaged_out",
+            "cannot_determine"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/verdictEvidenceList"
+        },
+        "note": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
     "packetRef": {
       "type": "object",
       "additionalProperties": false,
@@ -634,6 +663,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/impactVerdict"
+          }
+        },
+        "lead_verdicts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/leadVerdict"
           }
         },
         "findings": {

@@ -211,6 +211,17 @@ function clean({ olderThanDays = 14, worktrees = true, attempts = true, runs = f
       }
     }
   }
+  const indexCache = require('./index-cache');
+  const idxRoot = path.join(RUNS, 'cache', 'index');
+  if (fs.existsSync(idxRoot)) {
+    const keep = indexCache.cacheKey();
+    for (const name of fs.readdirSync(idxRoot)) {
+      if (name === keep) continue;
+      const target = path.join(idxRoot, name);
+      actions.push({ action: 'remove stale index cache', target, bytes: sizeOf(target) });
+      if (apply) fs.rmSync(target, { recursive: true, force: true });
+    }
+  }
   return { applied: Boolean(apply), cutoff: new Date(cutoff).toISOString(), actions, bytes: actions.reduce((n, a) => n + a.bytes, 0) };
 }
 

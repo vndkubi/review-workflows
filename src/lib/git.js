@@ -128,4 +128,72 @@ function grepFiles(cwd, rev, word, pathspecs, cap) {
   return { files: files.slice(0, cap), truncated: files.length > cap };
 }
 
-module.exports = { git, worktreeGit, worktreeGitDir, revParse, mergeBase, isClean, changedFiles, diffPatch, showFile, grepFiles };
+// Read many blobs at `rev` in one `git cat-file --batch` subprocess.
+// Returns Map<path, utf8Text> for existing blobs; missing/non-blob paths are omitted.
+function readBlobs(cwd, rev, paths) {
+  const out = new Map();
+  if (!paths || !paths.length) return out;
+  const CHUNK = 2000;
+  for (let offset = 0; offset < paths.length; offset += CHUNK) {
+    const slice = paths.slice(offset, offset + CHUNK);
+    const buf = execFileSync('git', ['cat-file', '--batch'], {
+      cwd,
+      input: `${slice.map((p) => `${rev}:${p}`).join('\n')}\n`,
+      maxBuffer: 512 * 1024 * 1024,
+      windowsHide: true,
+    });
+    let pos = 0;
+    for (const p of slice) {
+      const nl = buf.indexOf(10, pos);
+      if (nl < 0) break;
+      const header = buf.subarray(pos, nl).toString('utf8');
+      pos = nl + 1;
+      const m = /^[0-9a-f]+ (\w+) (\d+)$/.exec(header);
+      if (!m) continue; // "<object> missing"
+      const size = Number(m[2]);
+      if (m[1] === 'blob') out.set(p, buf.subarray(pos, pos + size).toString('utf8'));
+      pos += size + 1;
+    }
+  }
+  return out;
+}
+
+// Tracked blobs at `rev` with their git blob SHA and byte size in one git call.
+// Returns Map<path, { sha, bytes }>.
+function treeEntries(cwd, rev = 'HEAD') {
+  const out = new Map();
+  const raw = git(cwd, ['ls-tree', '-r', '-l', '-z', rev], { allowFail: true });
+  if (!raw) return out;
+  for (const entry of raw.split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const meta = entry.slice(0, tab).trim().split(/\s+/);
+    const rel = entry.slice(tab + 1);
+    if (meta.length >= 4 && meta[1] === 'blob') {
+      out.set(rel, { sha: meta[2], bytes: Number(meta[3]) || 0 });
+    }
+  }
+  return out;
+}
+
+// Repository-relative paths with staged, unstaged, or untracked edits.
+function dirtyFiles(cwd) {
+  const out = new Set();
+  const raw = git(cwd, ['status', '--porcelain', '-z'], { allowFail: true });
+  if (!raw) return out;
+  const parts = raw.split('\0');
+  for (let i = 0; i < parts.length; i += 1) {
+    const entry = parts[i];
+    if (!entry || entry.length < 4) continue;
+    const status = entry.slice(0, 2);
+    out.add(entry.slice(3));
+    if ((status.includes('R') || status.includes('C')) && parts[i + 1]) {
+      out.add(parts[i + 1]);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+module.exports = { git, worktreeGit, worktreeGitDir, revParse, mergeBase, isClean, changedFiles, diffPatch, showFile, grepFiles, readBlobs, treeEntries, dirtyFiles };

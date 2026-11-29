@@ -14,6 +14,7 @@ const { validateAgainst, outputSchema } = require('./schema');
 const { buildUnits, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, renderPlanMarkdown } = require('./plan');
 const { assignChecks } = require('./viewpoint-checks');
 const { assignImpacts } = require('./impact-checks');
+const { assignLeads } = require('./lead-checks');
 const { markBoost } = require('./effort');
 const { freezeContext, loadContext, verifyContext } = require('./freeze');
 const { loadProject } = require('./project-policy');
@@ -25,6 +26,8 @@ const { runRefactor, enabled: refactorEnabled } = require('./refactor');
 const { carryOver } = require('./carry-over');
 const { collectStatic } = require('./static-evidence');
 const { prSize, fileRisks, scoreUnits, suggestSplit } = require('./pr-size');
+const { buildRepoProfile } = require('./repo-profile');
+const { analyzeCochange } = require('./cochange');
 const { runImpactedTests, renderImpacted, enabled: impactedEnabled } = require('./impacted-tests');
 const { makeSources } = require('./validate');
 const { writeReport } = require('./report');
@@ -229,7 +232,16 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const parsed = parsePatch(patch);
   const repoCfg = run.identity.local ? localRepoConfig(run.identity.local.dir) : github.reposConfig().repos[run.identity.repo] || {};
   const related = relatedRepos(repoCfg, log);
-  const pack = buildEvidencePack({ cwd: checkout, base, head, changed, parsed, related });
+  let profile = null;
+  try {
+    profile = buildRepoProfile({ checkout, rev: head, repo: run.identity.repo });
+    writeJsonAtomic(path.join(runDir, 'profile.json'), profile);
+  } catch {
+    profile = null;
+  }
+  const preliminaryReviewable = changed.filter((f) => f.status !== 'D' && !require('./evidence-pack').isSkipped(f.path)).map((f) => f.path);
+  const cochange = analyzeCochange({ cwd: checkout, head, reviewable: preliminaryReviewable, isSkipped: require('./evidence-pack').isSkipped });
+  const pack = buildEvidencePack({ cwd: checkout, base, head, changed, parsed, related, profile, cochange });
   // CI results, linter hits and test impact: frozen with the pack as leads.
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
@@ -347,9 +359,25 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   assignChecks(built.units, parsed, fs.existsSync(checklistFile) ? fs.readFileSync(checklistFile, 'utf8') : '', project ? project.rules : []);
   // Impact checks: the callers of each unit's changed declarations.
   assignImpacts(built.units, pack.impact);
+  // Static leads triage: added-line linter, secret scanner, and CI leads.
+  assignLeads(built.units, staticRecord);
+  // Test-implementation collusion pairs: units touching both a source file and
+  // its paired changed test file get an explicit prompt check under CK-TS-4.
+  const testSources = (staticRecord.tests && staticRecord.tests.sources) || [];
+  for (const u of built.units) {
+    const fileSet = new Set((u.covers || []).filter((c) => c.startsWith('file:')).map((c) => c.slice(5)));
+    const pairs = [];
+    for (const src of testSources) {
+      if (!fileSet.has(src.source)) continue;
+      for (const t of src.tests || []) {
+        if (t.changed_in_pr && fileSet.has(t.path)) pairs.push({ source: src.source, test: t.path });
+      }
+    }
+    if (pairs.length) u.collusion_pairs = pairs;
+  }
   // Size and risk: riskiest units run first; a large PR gets a split proposal.
   const size = prSize(parsed, reviewable);
-  scoreUnits(built.units, fileRisks(parsed, reviewable, pack.signals));
+  scoreUnits(built.units, fileRisks(parsed, reviewable, pack.signals, cochange));
   // The riskiest unit reasons at a higher effort (effort.js).
   markBoost(built.units);
   if (size.large) log(`large PR: ${size.files} files, ${size.lines} changed lines (limits ${size.limits.files} files / ${size.limits.lines} lines); reviewing riskiest units first`);

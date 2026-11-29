@@ -57,7 +57,7 @@ function resolveRelated(entries, repos = {}) {
 }
 
 // Source files of a related repository at its frozen revision.
-function filesAt(dir, sha, re = /\.(java|py)$/, max = Infinity) {
+function filesAt(dir, sha, re = /\.(java|py|tsx?|jsx?|mjs|cjs|go|kts?|swift|rs)$/i, max = Infinity) {
   const all = String(git.git(dir, ['ls-tree', '-r', '--name-only', sha], { allowFail: true }) || '').split('\n').filter((f) => f && re.test(f));
   return all.slice(0, max);
 }

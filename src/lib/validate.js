@@ -318,6 +318,7 @@ function canonicalizeCandidate(candidate, sources) {
   });
   (candidate.viewpoint_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.viewpoint_verdicts[${i}].evidence`));
   (candidate.impact_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.impact_verdicts[${i}].evidence`));
+  (candidate.lead_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.lead_verdicts[${i}].evidence`));
   (candidate.overview || []).forEach((f, i) => list(f && f.evidence, `$.overview[${i}].evidence`));
   (candidate.findings || []).forEach((f, i) => {
     if (!f || typeof f !== 'object') return;
@@ -633,6 +634,33 @@ function validatePacket(packet, env) {
     });
     for (const [id, n] of seenImp) if (n > 1) errors.push(`$.impact_verdicts: ${id} appears ${n} times`);
     if (role === impactRole) for (const c of callers) if (!seenImp.has(c.id)) errors.push(`$.impact_verdicts: missing a verdict for ${c.id} (${c.from.symbol} at ${c.from.path}:${c.from.line})`);
+  }
+
+  // Static leads triage: every assigned added-line static/secret/CI lead is
+  // explicitly triaged (confirmed_defect, triaged_out with code evidence, or
+  // cannot_determine) so nothing is silently dropped.
+  const leads = unit.leads || [];
+  const leadRole = leads.length && unit.roles ? checkRole(unit) : role;
+  const leadVerdicts = packet.lead_verdicts || [];
+  if (role !== leadRole && leadVerdicts.length) {
+    errors.push(`$.lead_verdicts: must be []; the ${leadRole} reviewer of ${unit.id} answers them`);
+  } else {
+    const seenLead = new Map();
+    leadVerdicts.forEach((v, i) => {
+      const at = `$.lead_verdicts[${i}]`;
+      seenLead.set(v.lead, (seenLead.get(v.lead) || 0) + 1);
+      const l = leads.find((x) => x.id === v.lead);
+      if (!l) {
+        errors.push(`${at}.lead: ${v.lead} is not a lead assigned to unit ${unit.id} (${leads.map((x) => x.id).join(', ') || 'none'})`);
+      } else if (v.verdict === 'triaged_out' && !v.evidence.some((ev) => ev.kind === 'code')) {
+        errors.push(`${at}: "triaged_out" for ${v.lead} needs code evidence showing why the lead is unreachable, guarded, or a false positive`);
+      } else if (v.verdict === 'confirmed_defect' && !packet.findings.some((f) => (f.evidence || []).some((ev) => ev.kind === 'code' && ev.path === l.path))) {
+        errors.push(`${at}: "confirmed_defect" for ${v.lead} needs a finding in findings[] with code evidence in ${l.path}`);
+      }
+      v.evidence.forEach((ev, j) => errors.push(...validateEvidence(ev, sources, `${at}.evidence[${j}]`)));
+    });
+    for (const [id, n] of seenLead) if (n > 1) errors.push(`$.lead_verdicts: ${id} appears ${n} times`);
+    if (role === leadRole) for (const l of leads) if (!seenLead.has(l.id)) errors.push(`$.lead_verdicts: missing a verdict for ${l.id} (${l.tool} at ${l.path}:${l.line})`);
   }
 
   // Findings.
