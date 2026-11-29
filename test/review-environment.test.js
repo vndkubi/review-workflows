@@ -134,3 +134,87 @@ test('ARW_SANDBOX=bootstrap with a blocked environment: impacted tests do not ru
     else process.env.ARW_SANDBOX = saved;
   }
 });
+
+// Incident (enterprise audit, R1): sandbox-env.json was reused whenever it
+// existed, so one transient BLOCKED kept the PR blocked for good, and after
+// a rebase or a new push the environment of the old base/head was used.
+test('the review environment is prepared again when the stored one is not READY or was prepared for another base/head, once per review', async () => {
+  const saved = process.env.ARW_SANDBOX;
+  process.env.ARW_SANDBOX = 'bootstrap';
+  const b = require('../src/lib/bootstrap');
+  const orig = { prepare: b.prepareReviewEnvironment, load: b.loadReviewEnvironment };
+  const prepared = [];
+  b.prepareReviewEnvironment = async ({ runDir, base, head }) => {
+    prepared.push(`${base}..${head}`);
+    const env = { status: 'READY', base, head, digest: `d-${prepared.length}` };
+    fs.writeFileSync(path.join(runDir, 'sandbox-env.json'), JSON.stringify(env));
+    return env;
+  };
+  b.loadReviewEnvironment = (runDir) => JSON.parse(fs.readFileSync(path.join(runDir, 'sandbox-env.json'), 'utf8'));
+  try {
+    const { ensureSandboxEnvironment } = require('../src/lib/pr-review');
+    const identity = { repo: 'acme/bff', checkout: tmpDir('arw-renv-co-'), base_sha: 'b1', head_sha: 'h1' };
+    const runDir = tmpDir('arw-renv-stale-');
+    const store = (env) => fs.writeFileSync(path.join(runDir, 'sandbox-env.json'), JSON.stringify(env));
+
+    store({ status: 'BLOCKED', reason: 'docker daemon not running', base: 'b1', head: 'h1' });
+    assert.equal((await ensureSandboxEnvironment({ runDir, identity })).status, 'READY', 'a stored BLOCKED is retried');
+    assert.deepEqual(prepared, ['b1..h1']);
+    await ensureSandboxEnvironment({ runDir, identity });
+    assert.deepEqual(prepared, ['b1..h1'], 'prepared once per review, then reused');
+
+    const pushed = { ...identity, head_sha: 'h2' };
+    assert.equal((await ensureSandboxEnvironment({ runDir, identity: pushed })).head, 'h2');
+    const rebased = { ...pushed, base_sha: 'b2' };
+    assert.equal((await ensureSandboxEnvironment({ runDir, identity: rebased })).base, 'b2');
+    assert.deepEqual(prepared, ['b1..h1', 'b1..h2', 'b2..h2'], 'a new head or base prepares again');
+
+    // A READY environment of this base/head from an earlier process is reused.
+    const runDir2 = tmpDir('arw-renv-ready-');
+    fs.writeFileSync(path.join(runDir2, 'sandbox-env.json'), JSON.stringify({ status: 'READY', base: 'b9', head: 'h9', digest: 'kept' }));
+    assert.equal((await ensureSandboxEnvironment({ runDir: runDir2, identity: { ...identity, base_sha: 'b9', head_sha: 'h9' } })).digest, 'kept');
+    assert.equal(prepared.length, 3);
+  } finally {
+    b.prepareReviewEnvironment = orig.prepare;
+    b.loadReviewEnvironment = orig.load;
+    if (saved === undefined) delete process.env.ARW_SANDBOX;
+    else process.env.ARW_SANDBOX = saved;
+  }
+});
+
+// A BLOCKED environment must not stay blocked for the life of the process
+// (arw ui, a test run): "once per review" is a set that belongs to one review.
+test('a BLOCKED environment is retried by the next review in the same process, and prepared once within one review', async () => {
+  const saved = process.env.ARW_SANDBOX;
+  process.env.ARW_SANDBOX = 'bootstrap';
+  const b = require('../src/lib/bootstrap');
+  const orig = { prepare: b.prepareReviewEnvironment, load: b.loadReviewEnvironment };
+  const prepared = [];
+  b.prepareReviewEnvironment = async ({ runDir, base, head }) => {
+    prepared.push(`${base}..${head}`);
+    const env = { status: 'BLOCKED', reason: 'docker daemon not running', base, head };
+    fs.writeFileSync(path.join(runDir, 'sandbox-env.json'), JSON.stringify(env));
+    return env;
+  };
+  b.loadReviewEnvironment = (runDir) => JSON.parse(fs.readFileSync(path.join(runDir, 'sandbox-env.json'), 'utf8'));
+  try {
+    const { ensureSandboxEnvironment } = require('../src/lib/pr-review');
+    const identity = { repo: 'acme/bff', checkout: tmpDir('arw-renv-co2-'), base_sha: 'b1', head_sha: 'h1' };
+    const runDir = tmpDir('arw-renv-twice-');
+    await ensureSandboxEnvironment({ runDir, identity });
+    await ensureSandboxEnvironment({ runDir, identity });
+    assert.deepEqual(prepared, ['b1..h1', 'b1..h1'], 'two reviews (no shared set): the stored BLOCKED is retried by the second');
+
+    prepared.length = 0;
+    const preparedEnvs = new Set();
+    const runDir2 = tmpDir('arw-renv-once-');
+    await ensureSandboxEnvironment({ runDir: runDir2, identity, preparedEnvs });
+    await ensureSandboxEnvironment({ runDir: runDir2, identity, preparedEnvs });
+    assert.deepEqual(prepared, ['b1..h1'], 'within one review (shared set) it is prepared at most once, whatever the outcome');
+  } finally {
+    b.prepareReviewEnvironment = orig.prepare;
+    b.loadReviewEnvironment = orig.load;
+    if (saved === undefined) delete process.env.ARW_SANDBOX;
+    else process.env.ARW_SANDBOX = saved;
+  }
+});

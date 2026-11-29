@@ -72,3 +72,78 @@ test('runs at base and head, finds the test this change broke, cleans up', async
   assert.equal(sh(dir, ['status', '--porcelain']), '', 'the checkout is untouched');
   assert.match(renderImpacted(r), /OrderServiceTest\.java: FAILS ON HEAD, passed on base \(broken by this change\)\n {2}- memberDiscount: expected: <10> but was: <0>/);
 });
+
+// Incident (enterprise audit, R1): a test in a submodule ran with the module
+// directory as cwd and no -pl/-am, so a sibling it depends on came from the
+// local repository (stale or missing) and, in docker, only the module was
+// mounted. It runs from the worktree root, scoped to its module and the
+// modules it depends on, like repro does.
+test('a test in a submodule runs from the worktree root, scoped with -pl <module> -am; a module outside the reactor falls back to -f', async () => {
+  const dir = tmpDir('arw-impacted-reactor-');
+  sh(dir, ['init', '-q', '-b', 'main']);
+  write(dir, 'pom.xml', '<project><modules><module>core</module><module>api</module></modules></project>\n');
+  write(dir, 'core/pom.xml', '<project/>\n');
+  write(dir, 'core/src/main/java/com/acme/Pricing.java', 'class Pricing { int round() { return 1; } }\n');
+  write(dir, 'api/pom.xml', '<project/>\n');
+  write(dir, 'api/src/test/java/com/acme/PriceApiTest.java', 'class PriceApiTest { }\n');
+  write(dir, 'tools/pom.xml', '<project/>\n');
+  write(dir, 'tools/src/test/java/com/acme/ToolTest.java', 'class ToolTest { }\n');
+  sh(dir, ['add', '-A']);
+  sh(dir, ['commit', '-q', '-m', 'base']);
+  const base = sh(dir, ['rev-parse', 'HEAD']);
+  write(dir, 'core/src/main/java/com/acme/Pricing.java', 'class Pricing { int round() { return 2; } }\n');
+  sh(dir, ['commit', '-q', '-am', 'change']);
+  const head = sh(dir, ['rev-parse', 'HEAD']);
+  const calls = [];
+  // Stands in for Maven/Gradle: the reactor sees the sibling at this revision
+  // only when it is run from the root with -am.
+  const runner = async ({ argv, cwd, logFile }) => {
+    calls.push({ argv, cwd });
+    const pl = argv.indexOf('-pl');
+    const module = pl >= 0 ? argv[pl + 1] : argv.includes('-f') ? argv[argv.indexOf('-f') + 1].replace(/\/pom\.xml$/, '') : argv.includes('-p') ? argv[argv.indexOf('-p') + 1] : null;
+    if (pl >= 0 && module === 'tools') {
+      fs.writeFileSync(logFile, '[ERROR] Could not find the selected project in the reactor: tools\n');
+      return { exit_code: 1, elapsed_ms: 1 };
+    }
+    fs.writeFileSync(logFile, 'ok\n');
+    const cls = { api: 'PriceApiTest', tools: 'ToolTest', app: 'AppTest' }[module];
+    if (!cls) return { exit_code: 1, elapsed_ms: 1 };
+    const broken = module === 'api' && argv.includes('-am') && fs.readFileSync(path.join(cwd, 'core/src/main/java/com/acme/Pricing.java'), 'utf8').includes('return 2');
+    const reports = argv[0].includes('gradle') ? path.join(cwd, module, 'build', 'test-results', 'test') : path.join(cwd, module, 'target', 'surefire-reports');
+    fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, `TEST-com.acme.${cls}.xml`), `<testsuite><testcase classname="com.acme.${cls}" name="t">${broken ? '<failure message="expected: &lt;1&gt; but was: &lt;2&gt;"/>' : ''}</testcase></testsuite>`);
+    return { exit_code: broken ? 1 : 0, elapsed_ms: 1 };
+  };
+  const impact = { sources: [{ source: 'core/src/main/java/com/acme/Pricing.java', tests: [{ path: 'api/src/test/java/com/acme/PriceApiTest.java' }, { path: 'tools/src/test/java/com/acme/ToolTest.java' }] }], tests_changed: [] };
+  const runDir = tmpDir('arw-impacted-reactor-run-');
+  const r = await runImpactedTests({ runDir, checkout: dir, base, head, impact, repoCfg: { run_impacted_tests: true }, runner });
+  const wt = path.join(runDir, 'tests-wt');
+  assert.ok(calls.every((c) => path.resolve(c.cwd) === path.resolve(wt)), `every build runs from the worktree root: ${calls.map((c) => c.cwd).join(', ')}`);
+  const api = calls.filter((c) => c.argv.includes('-Dtest=com.acme.PriceApiTest'));
+  assert.equal(api.length, 2);
+  for (const c of api) assert.deepEqual(c.argv.slice(c.argv.indexOf('-pl'), c.argv.indexOf('-pl') + 3), ['-pl', 'api', '-am']);
+  const tools = calls.filter((c) => c.argv.includes('-Dtest=com.acme.ToolTest'));
+  assert.ok(tools.some((c) => c.argv.join(' ').includes('-f tools/pom.xml')), 'a module the root reactor does not list runs from its own pom');
+  const verdictOf = (t) => r.results.find((x) => x.test === t).verdict;
+  assert.equal(verdictOf('api/src/test/java/com/acme/PriceApiTest.java'), 'newly_failing', 'the sibling is built at head');
+  assert.equal(verdictOf('tools/src/test/java/com/acme/ToolTest.java'), 'passing');
+  assert.match(r.ran.find((x) => x.module === 'tools').command, /-f tools\/pom\.xml/);
+
+  // Gradle: the wrapper is at the root, the project is chosen with -p.
+  const g = tmpDir('arw-impacted-gradle-');
+  sh(g, ['init', '-q', '-b', 'main']);
+  write(g, 'settings.gradle', "include 'app'\n");
+  write(g, 'app/build.gradle', '\n');
+  write(g, 'app/src/test/java/com/acme/AppTest.java', 'class AppTest { }\n');
+  sh(g, ['add', '-A']);
+  sh(g, ['commit', '-q', '-m', 'base']);
+  const gbase = sh(g, ['rev-parse', 'HEAD']);
+  write(g, 'app/src/test/java/com/acme/AppTest.java', 'class AppTest { int x; }\n');
+  sh(g, ['commit', '-q', '-am', 'change']);
+  calls.length = 0;
+  const gRunDir = tmpDir('arw-impacted-gradle-run-');
+  const gr = await runImpactedTests({ runDir: gRunDir, checkout: g, base: gbase, head: sh(g, ['rev-parse', 'HEAD']), impact: { sources: [], tests_changed: ['app/src/test/java/com/acme/AppTest.java'] }, repoCfg: { run_impacted_tests: true }, runner });
+  assert.deepEqual(calls.map((c) => c.argv.slice(1, 3)), [['-p', 'app'], ['-p', 'app']]);
+  assert.ok(calls.every((c) => path.resolve(c.cwd) === path.resolve(gRunDir, 'tests-wt')), 'gradle runs from the root too');
+  assert.equal(gr.results[0].verdict, 'passing');
+});

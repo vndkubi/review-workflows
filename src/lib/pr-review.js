@@ -185,11 +185,24 @@ function relatedRepos(repoCfg, log = () => {}) {
   return resolved.filter((x) => !x.error);
 }
 
-// Prepares the review's sandbox environment once (ARW_SANDBOX=bootstrap only).
-async function ensureSandboxEnvironment({ runDir, identity, log }) {
+// Prepares the review's sandbox environment (ARW_SANDBOX=bootstrap only).
+// A stored one is reused only when it is READY (and still intact) for this
+// base and head: a BLOCKED one is retried (it is retryable, never final), and
+// a new push or a rebase prepares again (enterprise audit R1). Within one
+// review (the `preparedEnvs` set reviewPr creates and passes down) it is
+// prepared at most once per base/head, whatever the outcome. The set is never
+// module-level: a long-lived process (arw ui) would keep a BLOCKED result for good.
+async function ensureSandboxEnvironment({ runDir, identity, log = () => {}, preparedEnvs = null }) {
   if (require('./sandbox').mode() !== 'bootstrap') return null;
   const b = require('./bootstrap');
-  if (fs.existsSync(path.join(runDir, 'sandbox-env.json'))) return b.loadReviewEnvironment(runDir);
+  const key = `${path.resolve(runDir)}\0${identity.base_sha}\0${identity.head_sha}`;
+  if (fs.existsSync(path.join(runDir, 'sandbox-env.json'))) {
+    const env = b.loadReviewEnvironment(runDir);
+    if (preparedEnvs && preparedEnvs.has(key)) return env;
+    if (env && env.status === 'READY' && env.base === identity.base_sha && env.head === identity.head_sha) return env;
+    log(`sandbox environment prepared again: ${env && env.status !== 'READY' ? `the stored one is ${env.status}${env.reason ? ` (${env.reason})` : ''}` : 'it was prepared for another base or head'}`);
+  }
+  if (preparedEnvs) preparedEnvs.add(key);
   const repo = identity.repo || path.basename(identity.checkout);
   return b.prepareReviewEnvironment({ runDir, repo, checkout: identity.checkout, source: identity.source_checkout || (identity.local ? identity.local.dir : null), base: identity.base_sha, head: identity.head_sha, log });
 }
@@ -198,7 +211,7 @@ function reviewMode({ singleAgent, freeReview }) {
   return singleAgent ? 'single-agent' : freeReview ? 'free-review' : 'multi-agent';
 }
 
-async function planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent = false, freeReview = false, tickets, incremental = false, ciApi = null, impactedRunner }) {
+async function planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent = false, freeReview = false, tickets, incremental = false, ciApi = null, impactedRunner, preparedEnvs = null }) {
   const { checkout, head_sha: head, base_sha: base } = run.identity;
   const changed = git.changedFiles(checkout, base, head);
   const patch = git.diffPatch(checkout, base, head);
@@ -211,7 +224,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const { markdown: staticMarkdown, ...staticRecord } = statics;
   // ARW_SANDBOX=bootstrap: the environment PR code runs in, prepared before
   // the first run (dependencies resolved at base; repositories it needs built).
-  if (!impactedRunner && impactedEnabled(repoCfg)) await ensureSandboxEnvironment({ runDir, identity: run.identity, log });
+  if (!impactedRunner && impactedEnabled(repoCfg)) await ensureSandboxEnvironment({ runDir, identity: run.identity, log, preparedEnvs });
   // Opt-in: the impacted tests, run at base and head (executes PR code).
   staticRecord.impacted_tests = await runImpactedTests({ runDir, checkout, base, head, impact: statics.tests, repoCfg, runner: impactedRunner, log });
   staticRecord.impact = pack.impact; // call graph of the changed declarations, for reachability hints
@@ -351,6 +364,7 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
 async function reviewPr({ repo, pr, ticket, prIntent = true, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, noRepro, reproRunner, refactorRunner, testCommand, log = () => {}, prepared, ciApi = null, impactedRunner }) {
   // The single-agent baseline has no seams, red team or synthesis by definition.
   if (singleAgent) [skipSeams, skipRebuttals, skipSynthesis] = [true, true, true];
+  const preparedEnvs = new Set(); // environments prepared during THIS review
   const { runDir, run, info } = prepare({ repo, pr, prepared });
   log(`run dir ${runDir}; head ${run.identity.head_sha.slice(0, 12)} base ${run.identity.base_sha.slice(0, 12)}`);
   let tickets = ticketInputs(run, { ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
@@ -403,7 +417,7 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, executor, preflight
       if (!pf.ok) throw new Error(`executor preflight failed (${pf.error_class}): ${pf.error_message}`);
       recordPreflight(runDir, pf);
     }
-    const planned = await planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent, freeReview, tickets, incremental: Boolean(previous), ciApi: prepared ? ciApi : github.apiGet, impactedRunner });
+    const planned = await planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent, freeReview, tickets, incremental: Boolean(previous), ciApi: prepared ? ciApi : github.apiGet, impactedRunner, preparedEnvs });
     context = freezePhase({ runDir, run, info, tickets, planned });
     log(`froze context ${context.context_id} (${run.review.units.length} units)`);
     if (previous) {
@@ -430,7 +444,7 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, executor, preflight
     const repoCfg = prepared
       ? (prepared.local && Object.values(github.reposConfig().repos).find((r) => r && r.checkout && samePath(r.checkout, prepared.local.dir))) || {}
       : github.reposConfig().repos[repo] || {};
-    if (!reproRunner) await ensureSandboxEnvironment({ runDir, identity: fresh.identity, log });
+    if (!reproRunner) await ensureSandboxEnvironment({ runDir, identity: fresh.identity, log, preparedEnvs });
     const results = await runRepro({
       runDir,
       executor,
@@ -462,7 +476,7 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, executor, preflight
     let record;
     try {
       // The kept suggestions are run on the tests that cover them (PR code).
-      if (!refactorRunner) await ensureSandboxEnvironment({ runDir, identity: fresh.identity, log });
+      if (!refactorRunner) await ensureSandboxEnvironment({ runDir, identity: fresh.identity, log, preparedEnvs });
       record = await runRefactor({ runDir, executor, models, runner: refactorRunner, log });
     } catch (err) {
       if (err instanceof ContextDrift) throw err;
@@ -500,4 +514,4 @@ function revalidate(runDir) {
   return { validation, report: writeReport(runDir, validation, run.identity) };
 }
 
-module.exports = { reviewPr, reproOnly, revalidate, prepare, planPhase, freezePhase, ticketInputs, ensurePrIntent };
+module.exports = { reviewPr, reproOnly, revalidate, prepare, planPhase, freezePhase, ticketInputs, ensurePrIntent, ensureSandboxEnvironment };

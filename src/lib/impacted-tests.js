@@ -65,12 +65,17 @@ function planRuns(root, testPaths) {
   return [...groups.values()];
 }
 
-// The program and its arguments (run without a shell in the sandbox).
-function argvFor(group, junitFile) {
+// The program and its arguments (run without a shell in the sandbox), from
+// the worktree root: a module's test is scoped to that module and the
+// modules it depends on (-pl <module> -am, or -f <module>/pom.xml for one the
+// root reactor does not list), so siblings are built at this revision rather
+// than taken from a local repository (enterprise audit R1).
+function argvFor(group, junitFile, wt, { standalone = false } = {}) {
   const sel = group.tests.map((t) => t.selector);
   const offline = process.env.REPRO_MAVEN_OFFLINE === '1' ? ['-o'] : [];
-  if (group.toolchain === 'maven') return ['mvn', '-B', '-q', ...offline, 'test', `-Dtest=${sel.join(',')}`, '-DfailIfNoTests=false', '-Dsurefire.failIfNoSpecifiedTests=false'];
-  if (group.toolchain === 'gradle') return [gradleWrapper(), 'test', ...sel.flatMap((s) => ['--tests', s])];
+  const scope = group.module ? require('./host-env').scopeArgs(group.toolchain, wt, group.module, { standalone }) : [];
+  if (group.toolchain === 'maven') return ['mvn', '-B', '-q', ...offline, ...scope, 'test', `-Dtest=${sel.join(',')}`, '-DfailIfNoTests=false', '-Dsurefire.failIfNoSpecifiedTests=false'];
+  if (group.toolchain === 'gradle') return [gradleWrapper(), ...scope, 'test', ...sel.flatMap((s) => ['--tests', s])];
   return [sandboxPython(), '-m', 'pytest', '-q', '-p', 'no:cacheprovider', ...sel, `--junitxml=${junitFile}`];
 }
 
@@ -118,15 +123,23 @@ function prepareWorktree(source, wt, rev) {
 
 // One group at one revision: per test file, the cases that ran.
 async function runGroup({ wt, group, rev, runner, logDir, label, timeoutMs }) {
-  const cwd = path.join(wt, group.module);
+  // Reports are under the module; the build runs from the root.
+  const moduleDir = path.join(wt, group.module);
   const present = group.tests.filter((t) => fs.existsSync(path.join(wt, t.path)));
   if (!present.length) return { ran: false, why: 'no test exists at this revision', byTest: {} };
   const junit = path.join(wt, '.arw-impacted-junit.xml');
-  for (const f of reportFiles(wt, cwd, group, junit)) confine.removeConfined(wt, f);
-  const argv = argvFor({ ...group, tests: present }, junit);
-  const command = argv.join(' ');
-  const res = await runner({ command, argv, cwd, logFile: path.join(logDir, `${label}.log`), timeoutMs, toolchain: group.toolchain });
-  const cases = reportFiles(wt, cwd, group, junit).flatMap((f) => parseCases(confine.readConfined(wt, f) || ''));
+  for (const f of reportFiles(wt, moduleDir, group, junit)) confine.removeConfined(wt, f);
+  const logFile = path.join(logDir, `${label}.log`);
+  let argv = argvFor({ ...group, tests: present }, junit, wt);
+  let command = argv.join(' ');
+  let res = await runner({ command, argv, cwd: wt, logFile, timeoutMs, toolchain: group.toolchain });
+  // A module the root reactor does not list: built from its own pom.
+  if (group.toolchain === 'maven' && group.module && res.exit_code !== 0 && fs.existsSync(logFile) && require('./host-env').notInReactor(fs.readFileSync(logFile, 'utf8'))) {
+    argv = argvFor({ ...group, tests: present }, junit, wt, { standalone: true });
+    command = argv.join(' ');
+    res = await runner({ command, argv, cwd: wt, logFile, timeoutMs, toolchain: group.toolchain });
+  }
+  const cases = reportFiles(wt, moduleDir, group, junit).flatMap((f) => parseCases(confine.readConfined(wt, f) || ''));
   // A case's result and the run's: passing cases count only when the run
   // completed and either succeeded or has a failing case explaining its
   // exit code. A timeout or a failed build step leaves passes unproven.
