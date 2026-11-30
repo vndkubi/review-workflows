@@ -23,11 +23,14 @@ const { redactSecrets, scanInjection, addedLines, textLines } = require('./guard
 const { runBatch, finish, runModelJob, ContextDrift } = require('./driver');
 const { runRepro } = require('./repro');
 const { runRefactor, enabled: refactorEnabled } = require('./refactor');
+const { runSolutionAdvisor, enabled: advisorEnabled } = require('./solution-advisor');
 const { carryOver } = require('./carry-over');
 const { collectStatic } = require('./static-evidence');
-const { prSize, fileRisks, scoreUnits, suggestSplit } = require('./pr-size');
+const { prSize, fileRisks, scoreUnits, suggestSplit, complexityHotspots, attachComplexity } = require('./pr-size');
 const { buildRepoProfile } = require('./repo-profile');
 const { analyzeCochange } = require('./cochange');
+const { renderKbOrientation } = require('./kb');
+const { distillRun, loadKnowledge } = require('./knowledge');
 const { runImpactedTests, renderImpacted, enabled: impactedEnabled } = require('./impacted-tests');
 const { makeSources } = require('./validate');
 const { writeReport } = require('./report');
@@ -399,8 +402,9 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const size = prSize(parsed, reviewable);
   // The riskiest unit reasons at a higher effort (effort.js).
   markBoost(built.units);
-  // Attach fix-churn hotspots & missing co-change partners per unit for deep-read prompt guidance.
+  // Attach fix-churn hotspots, co-change partners & complexity hotspots per unit for deep-read prompt guidance.
   attachHotspots(built.units, cochange);
+  attachComplexity(built.units, complexityHotspots(parsed, reviewable));
   if (size.large) log(`large PR: ${size.files} files, ${size.lines} changed lines (limits ${size.limits.files} files / ${size.limits.lines} lines); reviewing riskiest units first`);
   run.review = { plan_path: 'pr-review-plan.md', mode: reviewMode({ singleAgent, freeReview }), required_coverage: built.required_coverage, units: built.units, single_role: Boolean(singleRole), size, split: size.large ? suggestSplit(built.units, parsed) : null };
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
@@ -420,6 +424,14 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
   if (planned.items) inputs.push({ id: 'review-items', kind, content: `${JSON.stringify(planned.items, null, 2)}\n` });
   if (tickets.specMarkdown) inputs.push({ id: 'spec', kind, content: tickets.specMarkdown });
   if (tickets.evidence) inputs.push({ id: 'ticket-evidence', kind: 'untrusted', content: tickets.evidence });
+  if (process.env.ARW_KNOWLEDGE_BANK !== 'off' && run.identity && run.identity.repo) {
+    const kbText = renderKbOrientation({
+      repo: run.identity.repo,
+      changedFiles: planned.changed,
+      distilled: loadKnowledge(run.identity.repo),
+    });
+    if (kbText) inputs.push({ id: 'knowledge-bank', kind: 'orientation', content: redactSecrets(kbText).text });
+  }
   const context = freezeContext({
     runDir,
     checkout: run.identity.checkout,
@@ -563,7 +575,29 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, executor, preflight
     fresh.phases.refactor = record;
     writeJsonAtomic(path.join(runDir, 'run.json'), fresh);
   }
+  // Solution advisor (ARW_SOLUTION_ADVISOR=on): non-blocking post-review
+  // remediation options beside the verdict; never alters recommendation.
+  if (advisorEnabled() && validation.status !== 'INVALIDATED') {
+    let record;
+    try {
+      record = await runSolutionAdvisor({ runDir, validation, executor, models, log });
+    } catch (err) {
+      if (err instanceof ContextDrift) throw err;
+      log(`solution-advisor: stopped: ${err.message}`);
+      record = { status: 'EXECUTED_FAIL', at: nowIso(), reason: String(err.message).split('\n')[0] };
+    }
+    fresh = readJson(path.join(runDir, 'run.json'));
+    fresh.phases.advisor = record;
+    writeJsonAtomic(path.join(runDir, 'run.json'), fresh);
+  }
   const report = writeReport(runDir, validation, fresh.identity);
+  if (validation.status !== 'INVALIDATED') {
+    try {
+      distillRun({ runDir, validation, identity: fresh.identity });
+    } catch {
+      /* distillation is best-effort and never blocks the review */
+    }
+  }
   return { runDir, validation, report };
 }
 

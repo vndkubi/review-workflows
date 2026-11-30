@@ -17,7 +17,7 @@ const { makeSources, validatePacket, validateRebuttal } = require('./validate');
 const git = require('./git');
 
 // Inputs that change with every push and are re-checked through quotes.
-const VOLATILE = new Set(['evidence-pack', 'plan', 'pr-body', 'ticket-evidence']);
+const VOLATILE = new Set(['evidence-pack', 'plan', 'pr-body', 'ticket-evidence', 'knowledge-bank']);
 
 function stableInputs(context) {
   return Object.fromEntries(context.inputs.filter((i) => !VOLATILE.has(i.id)).map((i) => [i.id, i.sha256]));
@@ -39,7 +39,7 @@ function impactSig(c) {
 const { leadSig } = require('./lead-checks');
 
 function unitKey(unit) {
-  const { status, desc, risk, effort_boost, impacts, leads, ...rest } = unit;
+  const { status, desc, risk, effort_boost, boost, hotspots, complexity, impacts, leads, ...rest } = unit;
   const normImpacts = (impacts || []).map(impactSig).sort();
   const normLeads = (leads || []).map(leadSig).sort();
   return canonicalJson({ ...rest, ...(normImpacts.length ? { impacts: normImpacts } : {}), ...(normLeads.length ? { leads: normLeads } : {}) });

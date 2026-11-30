@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ARW post-review solution advisor",
+  "type": "object",
+  "required": ["schema_version", "context_digest", "clusters"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "context_digest": { "type": "string", "minLength": 16 },
+    "clusters": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "required": ["cluster_id", "finding_ids", "options", "recommended_option_id", "rationale", "plan_steps", "follow_up_pr"],
+        "additionalProperties": false,
+        "properties": {
+          "cluster_id": { "type": "string", "minLength": 1 },
+          "finding_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "options": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "required": ["id", "kind", "summary", "effort", "risk", "tradeoffs"],
+              "additionalProperties": false,
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "kind": { "enum": ["minimal_patch", "refactor", "contract_change", "design_change"] },
+                "summary": { "type": "string", "minLength": 5 },
+                "effort": { "enum": ["low", "medium", "high"] },
+                "risk": { "enum": ["low", "medium", "high"] },
+                "tradeoffs": { "type": "string", "minLength": 3 }
+              }
+            }
+          },
+          "recommended_option_id": { "type": "string", "minLength": 1 },
+          "rationale": { "type": "string", "minLength": 5 },
+          "plan_steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": { "type": "string", "minLength": 3 }
+          },
+          "follow_up_pr": { "type": "string" }
+        }
+      }
+    }
+  }
+}

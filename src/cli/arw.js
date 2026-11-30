@@ -19,7 +19,7 @@ const github = require('../lib/github');
 const USAGE = `arw — evidence-first ticket analysis and PR review (codex CLI workers)
 
 Ticket pipeline (understand the requirement; stops at each human gate):
-  arw ticket <KEY> [--from-file ticket.md] [--extra notes.md ...] [--image screen.png ...] [--repo owner/name | --repo-dir <path>] [--redo intake|requirements|spec|analysis]
+  arw ticket <KEY> [--from-file ticket.md] [--extra notes.md ...] [--image screen.png ...] [--repo owner/name | --repo-dir <path>] [--redo intake|research|requirements|spec|analysis]
   arw ticket [KEY] --from-pr owner/name#N      no ticket: the intent the PR author describes (description,
                                                linked issues, commits; never the diff), confirmed at the SPEC gate
 

@@ -11,6 +11,7 @@ const { ensureDir, envInt } = require('./util');
 const { redactSecrets } = require('./guard');
 const { isUsageLimit } = require('./quota');
 const { workerEnv } = require('./worker-env');
+const { acquireRelay } = require('./proxy-relay');
 
 function resolveCodex() {
   // CODEX_BIN: the npm package's JS entry (run with this node) or a
@@ -25,7 +26,7 @@ function resolveCodex() {
   return { cmd: 'codex', pre: [] };
 }
 
-function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = [] }) {
+function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = [], ephemeral }) {
   // project_doc_max_bytes=0: never auto-load AGENTS.md from the working
   // directory — in a PR checkout that file is author-controlled and would be
   // an instruction channel into the reviewer.
@@ -34,7 +35,8 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
   // skills.include_instructions=false: no skill list in the developer
   // message. codex lists the checkout's .agents/skills and .codex/skills
   // there, and a PR author controls those.
-  const args = ['exec', ...images.flatMap((img) => ['--image', img]), '--json', '--skip-git-repo-check', '--ephemeral', '-s', sandbox, '-C', cwd, '-o', outFile, '-c', 'project_doc_max_bytes=0', '-c', 'skills.include_instructions=false'];
+  const isEphemeral = ephemeral !== undefined ? Boolean(ephemeral) : process.env.ARW_SESSION_RESUME === 'off';
+  const args = ['exec', ...images.flatMap((img) => ['--image', img]), '--json', '--skip-git-repo-check', ...(isEphemeral ? ['--ephemeral'] : []), '-s', sandbox, '-C', cwd, '-o', outFile, '-c', 'project_doc_max_bytes=0', '-c', 'skills.include_instructions=false'];
   if (process.env.CODEX_USE_USER_CONFIG !== '1') {
     args.push('--ignore-user-config');
     // Since codex 0.162 Windows has no default sandbox: without one, every
@@ -50,6 +52,67 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
   if (schemaFile) args.push('--output-schema', schemaFile);
   args.push('-');
   return args;
+}
+
+// Continue an existing codex thread after a timeout, stall, network drop or
+// silent turn. `codex exec resume` has no `-s` flag, so read-only sandbox
+// isolation is enforced explicitly via `-c sandbox_mode="..."` alongside
+// `project_doc_max_bytes=0`, `skills.include_instructions=false`, and
+// `windows.sandbox` on Windows.
+function codexResumeArgs({ threadId, outFile, model, effort, sandbox = 'read-only', schemaFile }) {
+  const args = [
+    'exec',
+    'resume',
+    '--json',
+    '--skip-git-repo-check',
+    '-o',
+    outFile,
+    '-c',
+    'project_doc_max_bytes=0',
+    '-c',
+    'skills.include_instructions=false',
+    '-c',
+    `sandbox_mode="${sandbox}"`,
+  ];
+  if (process.env.CODEX_USE_USER_CONFIG !== '1') {
+    args.push('--ignore-user-config');
+    if (process.platform === 'win32') args.push('-c', `windows.sandbox="${process.env.CODEX_WINDOWS_SANDBOX || 'unelevated'}"`);
+  }
+  if (model) args.push('-m', model);
+  if (effort && effort !== 'managed' && process.env.CODEX_EFFORT !== 'managed') args.push('-c', `model_reasoning_effort="${effort}"`);
+  if (schemaFile) args.push('--output-schema', schemaFile);
+  args.push(threadId, '-');
+  return args;
+}
+
+// Delete temporary session rollout files created for a completed job's thread.
+function cleanupSession(threadId, home = codexHome()) {
+  if (!threadId || !/^[A-Za-z0-9_-]{8,128}$/.test(String(threadId))) return 0;
+  const sessionsRoot = path.join(home, 'sessions');
+  if (!fs.existsSync(sessionsRoot)) return 0;
+  let removed = 0;
+  const walk = (dir) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (e.isFile() && e.name.includes(threadId)) {
+        try {
+          fs.unlinkSync(full);
+          removed += 1;
+        } catch {
+          /* ignore race */
+        }
+      }
+    }
+  };
+  walk(sessionsRoot);
+  return removed;
 }
 
 // Workers run with their own CODEX_HOME. codex reads the global AGENTS.md
@@ -107,6 +170,7 @@ function classifyError(text) {
   if (/\b429\b|rate.?limit|too many requests/i.test(t)) return 'rate_limit';
   if (/\b402\b|insufficient (balance|quota)|billing|payment required/i.test(t)) return 'billing';
   if (/\b401\b|\b403\b|unauthori[sz]ed|forbidden|not logged in|login required|not supported when using/i.test(t)) return 'auth';
+  if (/\b(502|503|504)\b|econnreset|econnrefused|etimedout|enotfound|eai_again|socket hang up|stream disconnected|connection reset|network error|tls handshake|bad gateway|service unavailable|gateway timeout|reconnecting/i.test(t)) return 'network';
   return 'error';
 }
 
@@ -115,6 +179,7 @@ function summarizeEvents(jsonl) {
   const errors = [];
   let turns = 0;
   let commands = 0;
+  let threadId = null;
   for (const line of String(jsonl).split('\n')) {
     if (!line.trim().startsWith('{')) continue;
     let ev;
@@ -123,6 +188,8 @@ function summarizeEvents(jsonl) {
     } catch {
       continue;
     }
+    if (!threadId && typeof ev.thread_id === 'string' && ev.thread_id) threadId = ev.thread_id;
+    else if (!threadId && ev.thread && typeof ev.thread.id === 'string' && ev.thread.id) threadId = ev.thread.id;
     if (ev.type === 'turn.completed' && ev.usage) {
       turns += 1;
       for (const k of Object.keys(usage)) usage[k] += Number(ev.usage[k]) || 0;
@@ -134,7 +201,7 @@ function summarizeEvents(jsonl) {
       commands += 1;
     }
   }
-  return { usage, errors, turns, commands };
+  return { usage, errors, turns, commands, thread_id: threadId };
 }
 
 function killTree(child) {
@@ -168,7 +235,7 @@ function degenerateEvent(line) {
   return /max_output_tokens/.test(String(message));
 }
 
-function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [] }) {
+async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, stallMs = null, ephemeral }) {
   ensureDir(attemptDir);
   const { text: prompt, redactions } = redactSecrets(rawPrompt);
   const outFile = path.join(attemptDir, 'last-message.txt');
@@ -182,88 +249,148 @@ function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox =
     fs.writeFileSync(schemaFile, JSON.stringify(outputSchema));
   }
   const { cmd, pre } = resolveCodex();
-  const args = [...pre, ...codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images })];
+  const cliArgs = resumeThreadId
+    ? codexResumeArgs({ threadId: resumeThreadId, outFile, model, effort, sandbox, schemaFile })
+    : codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images, ephemeral });
+  const args = [...pre, ...cliArgs];
   const limit = timeoutMs || envInt('CODEX_TIMEOUT_MS', 30 * 60 * 1000);
+  const stallLimit = stallMs !== null && stallMs !== undefined ? Number(stallMs) : envInt('ARW_NETWORK_STALL_MS', 300000);
   const started = Date.now();
+  const relay = await acquireRelay();
+  const proxyExtra = relay ? { HTTP_PROXY: relay.url, HTTPS_PROXY: relay.url } : {};
 
-  return new Promise((resolve) => {
-    const events = fs.createWriteStream(eventsFile);
-    const stderr = fs.createWriteStream(stderrFile);
-    let stdoutText = '';
-    let stderrText = '';
-    let timedOut = false;
-    let degenerate = false;
-    const child = spawn(cmd, args, {
-      cwd,
-      env: workerEnv({ home: prepareCodexHome(), homeKey: 'CODEX_HOME', extra: { RUST_LOG: process.env.RUST_LOG || 'warn' } }),
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree(child);
-    }, limit);
-    let pending = '';
-    child.stdout.on('data', (d) => {
-      events.write(d);
-      stdoutText += d;
-      // A response cut at max_output_tokens is degenerate output (seen: endless
-      // whitespace under a strict schema). codex would reconnect and repeat it
-      // until the timeout, so stop now and let the runner fall back. Only
-      // codex's own error events count: the repository's code can contain the
-      // same words (Sentry does), and it reaches stdout inside command output.
-      const lines = (pending + d).split('\n');
-      pending = lines.pop();
-      if (!degenerate && lines.some(degenerateEvent)) {
-        degenerate = true;
-        killTree(child);
-      }
-    });
-    child.stderr.on('data', (d) => {
-      stderr.write(d);
-      if (stderrText.length < 200000) stderrText += d;
-    });
-    const finish = (exitCode, spawnError) => {
-      clearTimeout(timer);
-      events.end();
-      stderr.end();
-      const summary = summarizeEvents(stdoutText);
-      const output = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : null;
-      let errorClass = null;
-      let errorMessage = null;
-      if (degenerate) {
-        errorClass = 'degenerate';
-        errorMessage = 'response hit max_output_tokens (degenerate output); stopped early';
-      } else if (timedOut) {
-        errorClass = 'timeout';
-        errorMessage = `killed after ${limit} ms`;
-      } else if (spawnError) {
-        errorClass = 'spawn';
-        errorMessage = spawnError.message;
-      } else if (exitCode !== 0 || summary.errors.length) {
-        errorMessage = summary.errors.join(' | ') || stderrText.trim().split('\n').slice(-3).join(' | ') || `exit ${exitCode}`;
-        errorClass = classifyError(`${errorMessage}\n${stderrText}`);
-      }
-      resolve({
-        ok: !errorClass && output != null,
-        output,
-        exit_code: exitCode,
-        elapsed_ms: Date.now() - started,
-        usage: summary.usage,
-        turns: summary.turns,
-        commands: summary.commands,
-        error_class: errorClass,
-        error_message: errorMessage,
-        model: model || null,
-        prompt_bytes: Buffer.byteLength(prompt),
-        redactions: redactions.reduce((n, r) => n + r.count, 0),
+  try {
+    return await new Promise((resolve) => {
+      const events = fs.createWriteStream(eventsFile);
+      const stderr = fs.createWriteStream(stderrFile);
+      let stdoutText = '';
+      let stderrText = '';
+      let timedOut = false;
+      let stalled = false;
+      let degenerate = false;
+      let liveThreadId = resumeThreadId || null;
+      let liveCmds = 0;
+      let liveTurns = 0;
+      const child = spawn(cmd, args, {
+        cwd,
+        env: workerEnv({ home: prepareCodexHome(), homeKey: 'CODEX_HOME', extra: { RUST_LOG: process.env.RUST_LOG || 'warn', ...proxyExtra } }),
+        windowsHide: true,
+        detached: process.platform !== 'win32',
       });
-    };
-    child.on('error', (err) => finish(null, err));
-    child.on('close', (code) => finish(code, null));
-    child.stdin.on('error', () => {});
-    child.stdin.end(prompt);
-  });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+      }, limit);
+      let stallTimer = null;
+      const armStall = () => {
+        if (stallTimer) clearTimeout(stallTimer);
+        if (stallLimit > 0) {
+          stallTimer = setTimeout(() => {
+            stalled = true;
+            killTree(child);
+          }, stallLimit);
+        }
+      };
+      armStall();
+      const emitProgress = (ev) => {
+        if (typeof onProgress !== 'function') return;
+        try {
+          onProgress(ev);
+        } catch {
+          /* never fail the job on a progress logger */
+        }
+      };
+      const inspectLine = (line) => {
+        if (!line.trim().startsWith('{')) return;
+        let ev;
+        try {
+          ev = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (!liveThreadId && typeof ev.thread_id === 'string' && ev.thread_id) liveThreadId = ev.thread_id;
+        else if (!liveThreadId && ev.thread && typeof ev.thread.id === 'string' && ev.thread.id) liveThreadId = ev.thread.id;
+        if (ev.type === 'item.completed' && ev.item && ev.item.type === 'command_execution') {
+          liveCmds += 1;
+          emitProgress({ kind: 'command', count: liveCmds, command: String(ev.item.command || '').replace(/\s+/g, ' ').trim() });
+        } else if (ev.type === 'turn.completed') {
+          liveTurns += 1;
+          emitProgress({ kind: 'turn', turns: liveTurns, usage: ev.usage || null });
+        }
+      };
+      let pending = '';
+      child.stdout.on('data', (d) => {
+        armStall();
+        events.write(d);
+        stdoutText += d;
+        // A response cut at max_output_tokens is degenerate output (seen: endless
+        // whitespace under a strict schema). codex would reconnect and repeat it
+        // until the timeout, so stop now and let the runner fall back. Only
+        // codex's own error events count: the repository's code can contain the
+        // same words (Sentry does), and it reaches stdout inside command output.
+        const lines = (pending + d).split('\n');
+        pending = lines.pop();
+        for (const l of lines) inspectLine(l);
+        if (!degenerate && lines.some(degenerateEvent)) {
+          degenerate = true;
+          killTree(child);
+        }
+      });
+      child.stderr.on('data', (d) => {
+        armStall();
+        stderr.write(d);
+        if (stderrText.length < 200000) stderrText += d;
+      });
+      const finish = (exitCode, spawnError) => {
+        clearTimeout(timer);
+        if (stallTimer) clearTimeout(stallTimer);
+        if (pending) inspectLine(pending);
+        events.end();
+        stderr.end();
+        const summary = summarizeEvents(stdoutText);
+        const output = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : null;
+        let errorClass = null;
+        let errorMessage = null;
+        if (degenerate) {
+          errorClass = 'degenerate';
+          errorMessage = 'response hit max_output_tokens (degenerate output); stopped early';
+        } else if (stalled) {
+          errorClass = 'stall';
+          errorMessage = `no output for ${stallLimit} ms (network/provider stall)`;
+        } else if (timedOut) {
+          errorClass = 'timeout';
+          errorMessage = `killed after ${limit} ms`;
+        } else if (spawnError) {
+          errorClass = 'spawn';
+          errorMessage = spawnError.message;
+        } else if (exitCode !== 0 || summary.errors.length) {
+          errorMessage = summary.errors.join(' | ') || stderrText.trim().split('\n').slice(-3).join(' | ') || `exit ${exitCode}`;
+          errorClass = classifyError(`${errorMessage}\n${stderrText}`);
+        }
+        resolve({
+          ok: !errorClass && output != null,
+          output,
+          exit_code: exitCode,
+          elapsed_ms: Date.now() - started,
+          usage: summary.usage,
+          turns: summary.turns,
+          commands: summary.commands,
+          thread_id: summary.thread_id || liveThreadId || null,
+          error_class: errorClass,
+          error_message: errorMessage,
+          model: model || null,
+          prompt_bytes: Buffer.byteLength(prompt),
+          redactions: redactions.reduce((n, r) => n + r.count, 0),
+        });
+      };
+      child.on('error', (err) => finish(null, err));
+      child.on('close', (code) => finish(code, null));
+      child.stdin.on('error', () => {});
+      child.stdin.end(prompt);
+    });
+  } finally {
+    if (relay) await relay.release();
+  }
 }
 
 // Fail fast before any real job is spent: the model must answer AND be able
@@ -282,6 +409,7 @@ async function preflight({ cwd, attemptDir, model }) {
     model,
     effort: process.env.CODEX_EFFORT === 'managed' ? null : 'low',
     timeoutMs: 180000,
+    ephemeral: true,
   });
   if (!res.ok) return { ok: false, error_class: res.error_class, error_message: res.error_message };
   if (!res.output.includes(token)) {
@@ -301,4 +429,4 @@ function executorConfig() {
   };
 }
 
-module.exports = { degenerateEvent, runCodex, preflight, summarizeEvents, classifyError, executorConfig, resolveCodex, codexArgs, codexHome, prepareCodexHome, killTree, DEFAULT_MODEL };
+module.exports = { degenerateEvent, runCodex, preflight, summarizeEvents, classifyError, executorConfig, resolveCodex, codexArgs, codexResumeArgs, cleanupSession, codexHome, prepareCodexHome, killTree, DEFAULT_MODEL };

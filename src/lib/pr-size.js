@@ -83,4 +83,54 @@ function suggestSplit(units, parsed) {
   return merged.sort((a, b) => b.risk - a.risk);
 }
 
-module.exports = { prSize, fileRisks, scoreUnits, suggestSplit, RISKY_PATH };
+// Deterministic complexity hotspots over added lines of reviewable files
+// (0 tokens). Measures branch density and deepest nesting indentation so
+// reviewers focus extra attention on deeply nested / branch-heavy changes.
+function complexityHotspots(parsed, reviewable) {
+  const set = new Set(reviewable || []);
+  const out = {};
+  for (const f of parsed || []) {
+    if (!f || !set.has(f.path) || LOW_RISK_PATH.test(f.path)) continue;
+    const isPy = /\.py$/i.test(f.path);
+    let added = 0;
+    let branches = 0;
+    let maxIndent = 0;
+    for (const h of f.hunks || []) {
+      for (const l of h.lines || []) {
+        if (l.type !== '+') continue;
+        const raw = String(l.text || '');
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        if (isPy ? trimmed.startsWith('#') : trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+        added += 1;
+        const lead = (raw.match(/^\s*/) || [''])[0].replace(/\t/g, '    ').length;
+        const indentLevel = Math.floor(lead / 4);
+        if (indentLevel > maxIndent) maxIndent = indentLevel;
+        const stripped = raw.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, '""');
+        const re = isPy
+          ? /\b(?:if|elif|for|while|except|case|and|or)\b/g
+          : /\b(?:if|for|while|case|catch)\b|&&|\|\||\s\?\s/g;
+        branches += (stripped.match(re) || []).length;
+      }
+    }
+    if (branches >= 12 || (maxIndent >= 7 && branches >= 4) || (added >= 100 && branches >= 8)) {
+      out[f.path] = { added, branches, max_indent: maxIndent, score: branches * 3 + maxIndent * 5 };
+    }
+  }
+  return out;
+}
+
+function attachComplexity(units, hotspots) {
+  if (!hotspots || !Object.keys(hotspots).length || !Array.isArray(units)) return units;
+  for (const u of units) {
+    if (!['business', 'technical', 'orphan'].includes(u.kind)) continue;
+    const list = [];
+    for (const p of unitFiles(u)) {
+      if (hotspots[p]) list.push({ path: p, ...hotspots[p] });
+    }
+    if (list.length) u.complexity = list;
+  }
+  return units;
+}
+
+module.exports = { prSize, fileRisks, scoreUnits, suggestSplit, complexityHotspots, attachComplexity, RISKY_PATH };

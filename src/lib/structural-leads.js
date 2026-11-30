@@ -447,6 +447,65 @@ function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = nul
         }
       }
 
+      // 8. Zero-token security leads on added non-test lines (routed to LLM reachability triage).
+      const trimmedRaw = String(text || '').trim();
+      const isComment = isPy ? trimmedRaw.startsWith('#') : trimmedRaw.startsWith('//') || trimmedRaw.startsWith('*') || trimmedRaw.startsWith('/*');
+      if (!isComment) {
+        const clean = stripStringsAndLineComments(text, isPy);
+        // 8a. SQL query string concatenation or interpolation (f-string / template literal / + / % / .format).
+        const hasSqlVerb = /\b(?:SELECT\s+.+?\s+FROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b/i.test(text);
+        if (hasSqlVerb) {
+          const hasSqlInterp =
+            /\bf["'`][^"'`]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"'`]*\{[^}]+\}/i.test(text) ||
+            /`[^`]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^`]*\$\{[^}]+\}/i.test(text) ||
+            /["'][^"']*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*(?:\+\s*[A-Za-z_]|%\s*[A-Za-z_(]|\.format\s*\()/i.test(text);
+          if (hasSqlInterp) {
+            pushHit({
+              path: f.path,
+              line,
+              rule: 'arw.sec.sql-concat',
+              message: 'SQL query built via string concatenation/interpolation; verify whether user-controlled input reaches it instead of bound parameters',
+            });
+          }
+        }
+
+        // 8b. OS command / shell execution with dynamic input.
+        const pyShellDyn =
+          isPy &&
+          ((/\bsubprocess\.(?:run|Popen|call|check_call|check_output)\s*\([^)]*shell\s*=\s*True/.test(text) &&
+            !/\bsubprocess\.(?:run|Popen|call|check_call|check_output)\s*\(\s*["'][^"'{}]+["']\s*,/.test(text)) ||
+            /\bos\.(?:system|popen)\s*\(\s*(?:f["']|[A-Za-z_]\w*|["'][^"']*["']\s*(?:\+|%|\.format))/.test(text));
+        const jsShellDyn =
+          /\.(?:[jt]sx?|mjs|cjs)$/i.test(f.path) &&
+          /\b(?:child_process\.)?exec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|[^"'`\s)]+\s*(?:\+|,)|["'][^"']*["']\s*\+)/.test(text);
+        const javaShellDyn =
+          /\.(?:java|kt)$/i.test(f.path) &&
+          /\bRuntime\.getRuntime\(\)\.exec\s*\([^)]*(?:\+|String\.format\s*\()/.test(text);
+        if (pyShellDyn || jsShellDyn || javaShellDyn) {
+          pushHit({
+            path: f.path,
+            line,
+            rule: 'arw.sec.cmd-injection',
+            message: 'Shell/OS command execution with dynamic input; check for command injection or use argv array without shell=True',
+          });
+        }
+
+        // 8c. Insecure TLS certificate verification disabled in production code.
+        const tlsDisabled =
+          (isPy && (/\bverify\s*=\s*False\b/.test(clean) || /\bssl\._create_unverified_context\b/.test(clean) || /\bcheck_hostname\s*=\s*False\b/.test(clean) || /\bCERT_NONE\b/.test(clean))) ||
+          (/\.(?:[jt]sx?|mjs|cjs)$/i.test(f.path) && (/\brejectUnauthorized\s*:\s*false\b/.test(clean) || /NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["']0["']/.test(text))) ||
+          (/\.(?:java|kt)$/i.test(f.path) && /\b(?:TrustAllStrategy|NoopHostnameVerifier|ALLOW_ALL_HOSTNAME_VERIFIER)\b/.test(clean)) ||
+          (/\.go$/i.test(f.path) && /\bInsecureSkipVerify\s*:\s*true\b/.test(clean));
+        if (tlsDisabled) {
+          pushHit({
+            path: f.path,
+            line,
+            rule: 'arw.sec.tls-verify-disabled',
+            message: 'TLS certificate/hostname verification appears disabled; verify this cannot run in production traffic',
+          });
+        }
+      }
+
       // Python-specific high-precision detectors.
       if (f.path.endsWith('.py')) {
         // 5. Falsy-zero truthiness check on .get("<numeric_key>").

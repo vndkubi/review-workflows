@@ -14,6 +14,7 @@ const { ROOT, readJson, readJsonIfExists, writeJsonAtomic, writeFileAtomic, nowI
 const { validateAgainst, outputSchema } = require('./schema');
 const { fetchTicketEvidence } = require('./jira');
 const { fetchTicketEvidenceMcp, atlassianConfig } = require('./ticket-mcp');
+const { researchTicket } = require('./ticket-research');
 const { extractRequirements, renderRequirementsMarkdown } = require('./requirements');
 const { buildSpec, renderSpecMarkdown, itemsFromRequirements } = require('./spec');
 const { runLooseJob } = require('./loose-job');
@@ -182,12 +183,13 @@ function rejectionFeedback(dir) {
 }
 
 // Advance the pipeline; returns { dir, state, message }.
-async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles = [], repoDir, executor, models = {}, log = () => {}, redo, stopAtSpec = false }) {
+async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles = [], repoDir, executor, models = {}, log = () => {}, redo, stopAtSpec = false, mcpClientFactory }) {
   const dir = ensureDir(ticketDir(key));
   const run = loadRun(dir, key);
   if (redo && redo !== 'intake') {
-    const order = ['requirements', 'spec', 'analysis'];
-    for (const stage of order.slice(order.indexOf(redo))) delete run.stages[stage];
+    const order = ['research', 'requirements', 'spec', 'analysis'];
+    const idx = order.indexOf(redo);
+    if (idx >= 0) for (const stage of order.slice(idx)) delete run.stages[stage];
   }
 
   if (!run.stages.intake || run.stages.intake.status !== 'EXECUTED_PASS' || fromFile || fromPr || imageFiles.length || redo === 'intake') {
@@ -196,9 +198,32 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
     await intake(dir, run, { key, fromFile, fromPr, extras, imageFiles, log });
     if (evidenceDigest(dir) !== before) {
       // New evidence: everything derived from the old evidence is stale.
-      for (const stage of ['requirements', 'spec', 'analysis', 'ready']) delete run.stages[stage];
+      for (const stage of ['research', 'requirements', 'spec', 'analysis', 'ready']) delete run.stages[stage];
       run.stages.intake.evidence_changed = true;
       saveRun(dir, run);
+    }
+  }
+
+  // Optional prefix-routed MCP knowledge-base research (never for PR-derived
+  // intent; skipped cleanly when no KB sources match the ticket prefix).
+  const isFromPr = Boolean(fromPr || (run.stages.intake && run.stages.intake.intent === 'pr'));
+  if (!isFromPr && (!run.stages.research || redo === 'research')) {
+    const beforeResearch = evidenceDigest(dir);
+    const ticketText = fs.existsSync(path.join(dir, 'ticket-evidence.md')) ? fs.readFileSync(path.join(dir, 'ticket-evidence.md'), 'utf8') : '';
+    const r = await researchTicket({ dir, key, ticketText, executor, models, log, ...(mcpClientFactory ? { mcpClientFactory } : {}) });
+    if (r.status === 'EXECUTED_PASS') {
+      log(`research: fetched ${r.articles.length} KB article(s) from ${r.sources.length} source(s)`);
+      setStage(dir, run, 'research', 'EXECUTED_PASS', { queries: r.queries.length, articles: r.articles.map((a) => ({ file: a.file, source: a.source, title: a.title })), errors: r.errors.slice(0, 10) });
+      if (evidenceDigest(dir) !== beforeResearch) {
+        for (const stage of ['requirements', 'spec', 'analysis', 'ready']) delete run.stages[stage];
+        saveRun(dir, run);
+      }
+    } else if (r.status === 'SKIPPED') {
+      setStage(dir, run, 'research', 'SKIPPED', { reason: r.reason });
+    } else {
+      // Non-fatal: ticket pipeline continues with the evidence already fetched by intake.
+      log(`research: ${r.status} (${r.reason || 'failed'}); continuing with intake evidence`);
+      setStage(dir, run, 'research', r.status, { reason: r.reason, errors: (r.errors || []).slice(0, 10) });
     }
   }
 

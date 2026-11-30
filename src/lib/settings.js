@@ -34,6 +34,9 @@ const ENV_SETTINGS = [
   ['ARW_REFACTOR', 'review', 'enum', 'off', 'Refactor suggestions: after the review, a simplifier proposes simpler code for the lines the PR added. The runtime keeps a proposal only when its replacement measures simpler; none of it reaches the verdict. One more model job per review.', ['off', 'on']],
   ['ARW_REFACTOR_VERIFY', 'review', 'enum', 'on', 'Run the tests that cover a refactor suggestion\'s file on the head and again with the suggestion applied (executes PR code where ARW_SANDBOX says; on the host only with ARW_ALLOW_HOST_CODE=1). off = every kept suggestion stays UNVERIFIED.', ['on', 'off']],
   ['ARW_REFACTOR_LINT_GATE', 'review', 'enum', 'on', 'Re-run static linters and built-in secret scanner after applying refactor suggestions; any new hit marks the suggestion BROKEN.', ['on', 'off']],
+  ['ARW_SOLUTION_ADVISOR', 'review', 'enum', 'off', 'Opt-in post-review solution advisor: proposes structured remediation options (minimal_patch, refactor, contract_change, design_change), plan steps and follow-up PR notes per standing defect cluster. Non-blocking; never changes the verdict.', ['off', 'on']],
+  ['ARW_KNOWLEDGE_BANK', 'review', 'enum', 'on', 'Inject optional curated project knowledge (config/projects/<owner>/<name>/kb/) and 0-token distilled repo memory as non-citable orientation for review workers.', ['on', 'off']],
+  ['ARW_KB_MAX_CHARS', 'review', 'number', '8000', 'Maximum characters of the Product Knowledge Bank orientation block injected into frozen context. 0 = off.', null, [0, 50000]],
   ['ARW_MAX_LEADS_PER_UNIT', 'review', 'number', '15', 'Maximum added-line static/secret/CI leads assigned per unit for explicit LLM reachability triage. 0 = off.', null, [0, 100]],
   ['ARW_STRUCTURAL_LEADS', 'static', 'enum', 'on', 'Zero-token built-in structural/contract lead detectors (nullable callee dereference, falsy-zero .get(), zip(dict.values()), undeclared serializer keys, ReDoS, loop rescan, unused private methods) routed to LLM triage.', ['on', 'off']],
   ['ARW_REDTEAM_STRICT', 'review', 'enum', 'on', 'Require FINDING_STANDS red-team rebuttals to quote code outside the finding\'s own lines (caller, callee, guard, or enclosing context) rather than merely re-quoting the claim.', ['on', 'off']],
@@ -46,6 +49,16 @@ const ENV_SETTINGS = [
   ['ARW_WORKER_ENV', 'executor', 'string', '', 'Comma-separated environment variables model workers also receive. Workers read untrusted PR code: they get system, locale, proxy, toolchain and provider-key variables only (plus env_key names from the copied codex config and COPILOT_GITHUB_TOKEN for copilot), never Jira, GitHub or Confluence credentials. Name a credential here only if you accept that.'],
   ['COPILOT_BIN', 'executor', 'string', '', 'Copilot only. The copilot JS entry or binary. Empty = the npm install.'],
   ['CODEX_TIMEOUT_MS', 'executor', 'number', '1800000', 'Timeout per model call (ms).', null, [60000, 7200000]],
+  ['ARW_SESSION_RESUME', 'executor', 'enum', 'on', 'Resume the same Codex session (codex exec resume <thread_id>) after timeout, stall, network drop or silent turn instead of restarting cold.', ['on', 'off']],
+  ['ARW_MAX_RESUME_ATTEMPTS', 'executor', 'number', '2', 'Maximum same-thread session resumes per attempt before falling back to a fresh retry.', null, [0, 5]],
+  ['ARW_NETWORK_STALL_MS', 'executor', 'number', '300000', 'Kill a codex subprocess that emits zero bytes for this duration (ms) as a resumable stall. 0 = off.', null, [0, 3600000]],
+  ['ARW_MAX_NETWORK_RETRIES', 'executor', 'number', '3', 'Retries with jittered exponential backoff for transient network/5xx transport errors before failing an attempt.', null, [0, 10]],
+  ['ARW_NETWORK_BACKOFF_MS', 'executor', 'number', '5000', 'Base delay (ms) for jittered exponential backoff on network/stall retries.', null, [100, 120000]],
+  ['ARW_PROVIDER_BREAKER', 'executor', 'number', '5', 'Consecutive transport/stall/rate-limit failures before opening the in-process provider circuit breaker. 0 = off.', null, [0, 50]],
+  ['ARW_PROVIDER_BREAKER_COOLDOWN_MS', 'executor', 'number', '60000', 'Cooldown duration (ms) while the provider circuit breaker is open before sending a half-open probe.', null, [1000, 600000]],
+  ['ARW_LIVE_PROGRESS', 'executor', 'enum', 'on', 'Stream concise command and turn progress lines into driver.log while model workers run.', ['on', 'off']],
+  ['ARW_PROXY_ROUTES', 'executor', 'string', '', 'Opt-in comma-separated failover CONNECT routes for LLM worker calls only (e.g. http://corp-proxy:8080,DIRECT). TLS stays end-to-end; never exposed to repro.'],
+  ['ARW_PROXY_ALLOW_HOSTS', 'executor', 'string', '', 'Extra comma-separated provider hostnames (or *.domain patterns) allowed through the ARW_PROXY_ROUTES loopback CONNECT relay.'],
   ['ARW_WORKERS', 'review', 'number', '4', 'Parallel review workers.', null, [1, 8]],
   ['ARW_REVIEW_MODE', 'review', 'enum', 'multi-agent', 'How a review runs unless a flag says otherwise. multi-agent: planner, units, seams, red team, synthesis. single-agent: one reviewer over the whole diff (cheaper, less coverage). free-review: only the whole-PR free reviews (ARW_HUNT_LENSES) and the plain review, no planned units; review items are not graded (an eval baseline).', ['multi-agent', 'single-agent', 'free-review']],
   ['ARW_PRESET', 'review', 'enum', '', 'The preset last applied from Settings or arw setup (informational).', ['', 'fast', 'thorough', 'java-docker']],
@@ -112,6 +125,9 @@ const ENV_SETTINGS = [
   ['CONFLUENCE_API_TOKEN', 'jira', 'secret', '', 'Confluence Cloud API token (defaults to JIRA_API_TOKEN).'],
   ['ARW_CONFLUENCE_SEARCH', 'jira', 'bool', '1', 'Also search Confluence for pages mentioning the ticket key.'],
   ['ATLASSIAN_MCP_TOKEN', 'mcp', 'secret', '', 'Token an HTTP MCP server expects; reference it as ${ATLASSIAN_MCP_TOKEN} in headers.'],
+  ['ARW_TICKET_RESEARCH', 'mcp', 'enum', 'auto', 'Prefix-routed MCP knowledge-base research stage after ticket intake (auto = runs when ticket prefix matches configured KB sources, on, off).', ['auto', 'on', 'off']],
+  ['ARW_KB_PREFIX_SPACES', 'mcp', 'string', '', 'Map Jira ticket prefixes to Confluence spaces for ticket research, e.g. PAY:PAYMENTS|BILLING,AUTH:SEC,*:ENG.'],
+  ['ARW_RESEARCH_MAX_PAGES', 'mcp', 'number', '6', 'Maximum KB articles fetched and saved under evidence/kb-*.md per ticket research run.', null, [1, 20]],
 ].map(([key, group, type, def, help, options, range]) => ({ key, group, type, default: def, help, options: options || null, range: range || null }));
 
 const BY_KEY = new Map(ENV_SETTINGS.map((s) => [s.key, s]));
@@ -327,7 +343,8 @@ function writeMcp(server) {
     }
   }
   if (errors.length) throw Object.assign(new Error(errors.join('; ')), { status: 422 });
-  writeJsonAtomic(MCP_FILE(), { atlassian: out });
+  const prev = readJsonIfExists(MCP_FILE(), {}) || {};
+  writeJsonAtomic(MCP_FILE(), { ...prev, atlassian: out });
   return { atlassian: out };
 }
 

@@ -17,6 +17,19 @@ const prompts = require('./prompts');
 const { loadReproRecords } = require('./repro');
 const { outputSchema, stripNulls } = require('./schema');
 const { validationDigest } = require('./artifacts');
+const { ProviderBreaker } = require('./provider-breaker');
+const { cleanupSession } = require('./codex');
+
+const TIMEOUT_RESUME_PROMPT =
+  'Continue exactly where you left off using the files and evidence you already read. Finish any remaining required check quickly and reply now with ONLY the final valid JSON object matching the schema.';
+const SILENT_RESUME_PROMPT =
+  'Your previous turn finished without a final message. Using what you already read, reply now with ONLY the final valid JSON object matching the schema.';
+
+function jitteredBackoff(baseMs, retryIndex) {
+  const exp = baseMs * Math.pow(2, Math.min(retryIndex, 4));
+  const jitter = 0.75 + Math.random() * 0.5;
+  return Math.max(1, Math.round(exp * jitter));
+}
 
 const STATUS = {
   NOT_RUN: 'NOT_RUN',
@@ -249,114 +262,270 @@ function reserve(env, estimate) {
 }
 
 // One model job with the repair loop: full -> repair x N -> one fresh full.
+// Inside an attempt, timeout/stall/network/silent-turn failures resume the
+// existing Codex thread (when ARW_SESSION_RESUME !== 'off') instead of
+// restarting cold and re-billing the entire prompt.
 async function runModelJob(env, spec) {
   const { runDir, context, executor, log, receipts, flushReceipts } = env;
   const verify = env.verify || verifyContext;
+  const breaker = env.breaker || new ProviderBreaker();
   const dir = revisionDir(runDir, context.context_id);
   const repairs = envInt('ARW_REPAIR_ATTEMPTS', 2);
   const max429 = envInt('ARW_MAX_429_RETRIES', 3);
   const backoffBase = envInt('ARW_429_BACKOFF_MS', 60000);
+  const sessionResumeOn = process.env.ARW_SESSION_RESUME !== 'off';
+  const maxResumes = envInt('ARW_MAX_RESUME_ATTEMPTS', 2);
+  const maxNetRetries = envInt('ARW_MAX_NETWORK_RETRIES', 3);
+  const netBackoffBase = envInt('ARW_NETWORK_BACKOFF_MS', 5000);
+  const liveProgress = process.env.ARW_LIVE_PROGRESS !== 'off';
+  const onProgress = liveProgress
+    ? (ev) => {
+        if (!ev) return;
+        if (ev.kind === 'command') log(`progress ${spec.label} cmd #${ev.count}: ${String(ev.command || '').slice(0, 100)}`);
+        else if (ev.kind === 'turn') log(`progress ${spec.label} turn #${ev.turns}${ev.usage && ev.usage.input_tokens ? ` (${ev.usage.input_tokens} in)` : ''}`);
+      }
+    : null;
   // spec.initialRepair: the job starts as a repair of a previous output the
   // runtime found wrong after the fact (a repro test that did not compile).
   const modes = [spec.initialRepair ? 'repair' : 'full', ...Array(repairs).fill('repair'), 'fresh'];
   let repair = spec.initialRepair || null;
   let useSchema = true; // switched off after a degenerate structured response
   let lastErrors = [];
-  for (let attempt = 0; attempt < modes.length; attempt += 1) {
-    const mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
-    if (mode !== 'repair') repair = null;
-    const prompt = spec.buildPrompt(repair);
-    const attemptDir = ensureDir(path.join(dir, 'attempts', `${spec.label.replace(/[^A-Za-z0-9_-]/g, '_')}-${attempt + 1}`));
-    let res;
-    let release = () => {};
-    const estimate = Math.ceil(prompt.length / 3); // tokens, on the high side
-    for (let tries = 0; ; tries += 1) {
-      // Every call, rate-limit retries included, takes a budget slot first.
-      const over = budgetExceeded(env, estimate);
-      if (over) {
-        log(`stopped ${spec.label}: ${over}`);
-        return { status: STATUS.BUDGET, errors: [over] };
+  const usedThreads = new Set();
+
+  try {
+    for (let attempt = 0; attempt < modes.length; attempt += 1) {
+      const mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
+      if (mode !== 'repair') repair = null;
+      const basePrompt = spec.buildPrompt(repair);
+      let callPrompt = basePrompt;
+      let callMode = mode;
+      let activeThreadId = null;
+      let resumeCount = 0;
+      let netRetries = 0;
+      let rateRetries = 0;
+      let subCall = 0;
+      let res;
+      let attemptDir = ensureDir(path.join(dir, 'attempts', `${spec.label.replace(/[^A-Za-z0-9_-]/g, '_')}-${attempt + 1}`));
+      let release = () => {};
+
+      for (;;) {
+        subCall += 1;
+        attemptDir = ensureDir(
+          path.join(dir, 'attempts', `${spec.label.replace(/[^A-Za-z0-9_-]/g, '_')}-${attempt + 1}${subCall > 1 ? `-r${subCall - 1}` : ''}`),
+        );
+        const slot = await breaker.waitForSlot({ label: spec.label, log, sleep });
+        if (!slot.ok) {
+          log(`blocked ${spec.label}: ${slot.reason}`);
+          return { status: STATUS.BLOCKED, errors: [slot.reason] };
+        }
+        const estimate = Math.ceil(callPrompt.length / 3); // tokens, on the high side
+        // Every call, rate-limit/network/resume retries included, takes a budget slot first.
+        const over = budgetExceeded(env, estimate);
+        if (over) {
+          log(`stopped ${spec.label}: ${over}`);
+          return { status: STATUS.BUDGET, errors: [over] };
+        }
+        release = reserve(env, estimate);
+        const before = verify(runDir, context);
+        if (before.length) {
+          release();
+          throw new ContextDrift(`before ${spec.label}: ${before.join('; ')}`);
+        }
+        const resumeId = callMode === 'resume' ? activeThreadId : null;
+        log(`start ${spec.label} attempt=${attempt + 1} mode=${callMode}${resumeId ? ` thread=${resumeId.slice(0, 12)}` : ''}`);
+        try {
+          res = await executor({
+            prompt: callPrompt,
+            cwd: context.source.checkout,
+            attemptDir,
+            model: spec.model,
+            effort: spec.effort,
+            sandbox: 'read-only',
+            outputSchema: useSchema ? spec.outputSchema : undefined,
+            images: spec.images,
+            ...(resumeId ? { resumeThreadId: resumeId } : {}),
+            ...(onProgress ? { onProgress } : {}),
+          });
+        } catch (err) {
+          release();
+          throw err;
+        }
+        if (res && res.thread_id) {
+          activeThreadId = res.thread_id;
+          usedThreads.add(res.thread_id);
+        }
+        if (res.error_class === 'degenerate') {
+          useSchema = false;
+          log(`${spec.label}: degenerate structured output; retrying without --output-schema`);
+        }
+        const after = verify(runDir, context);
+        if (after.length) {
+          release();
+          writeJsonAtomic(path.join(dir, 'invalidated.json'), { at: nowIso(), job: spec.label, errors: after });
+          throw new ContextDrift(`after ${spec.label}: ${after.join('; ')}`);
+        }
+        if (['network', 'stall', 'rate_limit'].includes(res.error_class)) breaker.recordFailure(res.error_class);
+        else if (res.ok && res.output != null) breaker.recordSuccess();
+        else breaker.recordFailure(null);
+
+        const recordRetryReceipt = (retryMode, waitMs = null) => {
+          (receipts[spec.outRel] = receipts[spec.outRel] || []).push({
+            label: spec.label,
+            attempt: attempt + 1,
+            mode: retryMode,
+            model: res.model,
+            exit_code: res.exit_code,
+            elapsed_ms: res.elapsed_ms,
+            ...(waitMs != null ? { wait_ms: waitMs } : {}),
+            usage: res.usage,
+            turns: res.turns,
+            commands: res.commands,
+            ...(res.thread_id ? { thread_id: res.thread_id } : {}),
+            error_class: res.error_class,
+            error_message: res.error_message,
+            attempt_dir: path.relative(dir, attemptDir).split(path.sep).join('/'),
+            at: nowIso(),
+          });
+          flushReceipts();
+          release();
+        };
+
+        if (res.error_class === 'rate_limit' && rateRetries < max429) {
+          const wait = backoffBase * (rateRetries + 1);
+          rateRetries += 1;
+          recordRetryReceipt('rate_limited', wait);
+          log(`rate limited on ${spec.label}; sleeping ${wait} ms`);
+          await sleep(wait);
+          if (sessionResumeOn && activeThreadId && resumeCount < maxResumes) {
+            resumeCount += 1;
+            callMode = 'resume';
+            callPrompt = TIMEOUT_RESUME_PROMPT;
+          }
+          continue;
+        }
+
+        const isSilentTurn = !res.error_class && res.exit_code === 0 && res.output == null && Boolean(activeThreadId);
+        const isTimeoutOrStall = ['timeout', 'stall'].includes(res.error_class) && Boolean(activeThreadId);
+        const isNetwork = res.error_class === 'network';
+
+        if (sessionResumeOn && (isSilentTurn || isTimeoutOrStall || (isNetwork && activeThreadId)) && resumeCount < maxResumes) {
+          const wait = isNetwork || res.error_class === 'stall' ? jitteredBackoff(netBackoffBase, resumeCount) : 0;
+          recordRetryReceipt(callMode, wait || null);
+          resumeCount += 1;
+          callMode = 'resume';
+          callPrompt = isSilentTurn ? SILENT_RESUME_PROMPT : TIMEOUT_RESUME_PROMPT;
+          log(`resuming ${spec.label} thread=${activeThreadId.slice(0, 12)} (${isSilentTurn ? 'silent turn' : res.error_class}, resume ${resumeCount}/${maxResumes})${wait ? ` after ${wait} ms` : ''}`);
+          if (wait) await sleep(wait);
+          continue;
+        }
+
+        if (isNetwork && netRetries < maxNetRetries) {
+          const wait = jitteredBackoff(netBackoffBase, netRetries);
+          netRetries += 1;
+          recordRetryReceipt('network_retry', wait);
+          log(`network error on ${spec.label} (${res.error_message || 'transport'}); retry ${netRetries}/${maxNetRetries} after ${wait} ms`);
+          await sleep(wait);
+          continue;
+        }
+
+        break;
       }
-      release = reserve(env, estimate);
-      const before = verify(runDir, context);
-      if (before.length) {
-        release();
-        throw new ContextDrift(`before ${spec.label}: ${before.join('; ')}`);
+      const receipt = {
+        label: spec.label,
+        attempt: attempt + 1,
+        mode: callMode,
+        model: res.model,
+        exit_code: res.exit_code,
+        elapsed_ms: res.elapsed_ms,
+        prompt_bytes: res.prompt_bytes,
+        usage: res.usage,
+        turns: res.turns,
+        commands: res.commands,
+        ...(res.thread_id ? { thread_id: res.thread_id } : {}),
+        error_class: res.error_class,
+        error_message: res.error_message,
+        attempt_dir: path.relative(dir, attemptDir).split(path.sep).join('/'),
+        at: nowIso(),
+      };
+      (receipts[spec.outRel] = receipts[spec.outRel] || []).push(receipt);
+      flushReceipts();
+      release(); // the receipt now counts this call; same synchronous step, no gap
+      // integrity: a worker wrote to the checkout or ran a write/exec flag; a
+      // retry would read what it left behind.
+      if (['auth', 'billing', 'quota', 'rate_limit', 'config', 'integrity'].includes(res.error_class)) {
+        log(`blocked ${spec.label}: ${res.error_class} ${res.error_message}`);
+        return { status: STATUS.BLOCKED, errors: [`${res.error_class}: ${res.error_message}`] };
       }
-      log(`start ${spec.label} attempt=${attempt + 1} mode=${mode}`);
-      try {
-        res = await executor({ prompt, cwd: context.source.checkout, attemptDir, model: spec.model, effort: spec.effort, sandbox: 'read-only', outputSchema: useSchema ? spec.outputSchema : undefined, images: spec.images });
-      } catch (err) {
-        release();
-        throw err;
-      }
-      if (res.error_class === 'degenerate') {
-        useSchema = false;
-        log(`${spec.label}: degenerate structured output; retrying without --output-schema`);
-      }
-      const after = verify(runDir, context);
-      if (after.length) {
-        release();
-        writeJsonAtomic(path.join(dir, 'invalidated.json'), { at: nowIso(), job: spec.label, errors: after });
-        throw new ContextDrift(`after ${spec.label}: ${after.join('; ')}`);
-      }
-      if (res.error_class === 'rate_limit' && tries < max429) {
-        // A rate-limited call is still a call: receipted with the wait that
-        // follows it, then the slot is freed.
-        const wait = backoffBase * (tries + 1);
-        (receipts[spec.outRel] = receipts[spec.outRel] || []).push({ label: spec.label, attempt: attempt + 1, mode: 'rate_limited', model: res.model, exit_code: res.exit_code, elapsed_ms: res.elapsed_ms, wait_ms: wait, usage: res.usage, error_class: res.error_class, error_message: res.error_message, at: nowIso() });
-        flushReceipts();
-        release();
-        log(`rate limited on ${spec.label}; sleeping ${wait} ms`);
-        await sleep(wait);
+      if (!res.ok || res.output == null) {
+        lastErrors = [`process failed (${res.error_class || 'no output'}): ${res.error_message || ''}`];
+        log(`process failure ${spec.label}: ${lastErrors[0]}`);
+        repair = null;
         continue;
       }
-      break;
-    }
-    const receipt = {
-      label: spec.label,
-      attempt: attempt + 1,
-      mode,
-      model: res.model,
-      exit_code: res.exit_code,
-      elapsed_ms: res.elapsed_ms,
-      prompt_bytes: res.prompt_bytes,
-      usage: res.usage,
-      turns: res.turns,
-      commands: res.commands,
-      error_class: res.error_class,
-      error_message: res.error_message,
-      attempt_dir: path.relative(dir, attemptDir).split(path.sep).join('/'),
-      at: nowIso(),
-    };
-    (receipts[spec.outRel] = receipts[spec.outRel] || []).push(receipt);
-    flushReceipts();
-    release(); // the receipt now counts this call; same synchronous step, no gap
-    // integrity: a worker wrote to the checkout or ran a write/exec flag; a
-    // retry would read what it left behind.
-    if (['auth', 'billing', 'quota', 'rate_limit', 'config', 'integrity'].includes(res.error_class)) {
-      log(`blocked ${spec.label}: ${res.error_class} ${res.error_message}`);
-      return { status: STATUS.BLOCKED, errors: [`${res.error_class}: ${res.error_message}`] };
-    }
-    if (!res.ok || res.output == null) {
-      lastErrors = [`process failed (${res.error_class || 'no output'}): ${res.error_message || ''}`];
-      log(`process failure ${spec.label}: ${lastErrors[0]}`);
-      repair = null;
-      continue;
-    }
-    fs.writeFileSync(path.join(attemptDir, 'raw-candidate.txt'), res.output);
-    let candidate;
-    // A prose job (the plain review): kept as text, checked by its validator.
-    if (spec.text) {
-      candidate = { text: String(res.output).trim() };
-      const errors = spec.validate(candidate);
+      fs.writeFileSync(path.join(attemptDir, 'raw-candidate.txt'), res.output);
+      let candidate;
+      // A prose job (the plain review): kept as text, checked by its validator.
+      if (spec.text) {
+        candidate = { text: String(res.output).trim() };
+        const errors = spec.validate(candidate);
+        receipt.validation_errors = errors.length;
+        if (errors.length) receipt.errors = errors.slice(0, 5);
+        flushReceipts();
+        if (errors.length) {
+          lastErrors = errors;
+          repair = { errors, previous: res.output };
+          log(`rejected ${spec.label}: ${errors[0]}`);
+          continue;
+        }
+        const out = path.join(dir, spec.outRel);
+        writeJsonAtomic(out, candidate);
+        receipt.output_sha256 = sha256(fs.readFileSync(out));
+        flushReceipts();
+        log(`accepted ${spec.label}`);
+        return { status: STATUS.PASS, value: candidate };
+      }
+      try {
+        candidate = stripNulls(parseModelJson(res.output));
+      } catch (err) {
+        lastErrors = [`output is not one JSON object: ${err.message}`];
+        receipt.errors = [lastErrors[0].slice(0, 300)];
+        flushReceipts();
+        repair = { errors: lastErrors, previous: res.output };
+        log(`invalid JSON ${spec.label}`);
+        continue;
+      }
+      // Values the runtime already knows (refs, hashes) are filled, not copied:
+      // models reliably garble 64-hex strings.
+      const changes = [...(spec.fill ? spec.fill(candidate) : []), ...canonicalizeCandidate(candidate, env.sources, spec.unit || null)];
+      let errors = spec.validate(candidate);
+      // The last attempt still rejected: keep the packet with what is lost
+      // recorded, rather than lose it to one small error.
+      if (errors.length && attempt === modes.length - 1) {
+        const salvaged = salvageCandidate(candidate);
+        if (salvaged.length) {
+          changes.push(...salvaged);
+          errors = spec.validate(candidate);
+        }
+        // A wrong quote in a coverage row or a verdict carries no finding: keep
+        // the packet and report the row as unverified instead of losing all of
+        // its findings (the dominant failure in `arw retro`).
+        if (errors.length && spec.salvage) {
+          const kept = spec.salvage(candidate);
+          if (kept.length) {
+            changes.push(...kept);
+            errors = spec.validate(candidate);
+          }
+        }
+      }
+      if (changes.length) fs.writeFileSync(path.join(attemptDir, 'canonicalized.txt'), `${changes.join('\n')}\n`);
       receipt.validation_errors = errors.length;
-      if (errors.length) receipt.errors = errors.slice(0, 5);
+      if (errors.length) receipt.errors = errors.slice(0, 5).map((e) => e.slice(0, 300));
       flushReceipts();
       if (errors.length) {
         lastErrors = errors;
-        repair = { errors, previous: res.output };
-        log(`rejected ${spec.label}: ${errors[0]}`);
+        repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
+        log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
         continue;
       }
       const out = path.join(dir, spec.outRel);
@@ -366,57 +535,10 @@ async function runModelJob(env, spec) {
       log(`accepted ${spec.label}`);
       return { status: STATUS.PASS, value: candidate };
     }
-    try {
-      candidate = stripNulls(parseModelJson(res.output));
-    } catch (err) {
-      lastErrors = [`output is not one JSON object: ${err.message}`];
-      receipt.errors = [lastErrors[0].slice(0, 300)];
-      flushReceipts();
-      repair = { errors: lastErrors, previous: res.output };
-      log(`invalid JSON ${spec.label}`);
-      continue;
-    }
-    // Values the runtime already knows (refs, hashes) are filled, not copied:
-    // models reliably garble 64-hex strings.
-    const changes = [...(spec.fill ? spec.fill(candidate) : []), ...canonicalizeCandidate(candidate, env.sources, spec.unit || null)];
-    let errors = spec.validate(candidate);
-    // The last attempt still rejected: keep the packet with what is lost
-    // recorded, rather than lose it to one small error.
-    if (errors.length && attempt === modes.length - 1) {
-      const salvaged = salvageCandidate(candidate);
-      if (salvaged.length) {
-        changes.push(...salvaged);
-        errors = spec.validate(candidate);
-      }
-      // A wrong quote in a coverage row or a verdict carries no finding: keep
-      // the packet and report the row as unverified instead of losing all of
-      // its findings (the dominant failure in `arw retro`).
-      if (errors.length && spec.salvage) {
-        const kept = spec.salvage(candidate);
-        if (kept.length) {
-          changes.push(...kept);
-          errors = spec.validate(candidate);
-        }
-      }
-    }
-    if (changes.length) fs.writeFileSync(path.join(attemptDir, 'canonicalized.txt'), `${changes.join('\n')}\n`);
-    receipt.validation_errors = errors.length;
-    if (errors.length) receipt.errors = errors.slice(0, 5).map((e) => e.slice(0, 300));
-    flushReceipts();
-    if (errors.length) {
-      lastErrors = errors;
-      repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
-      log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
-      continue;
-    }
-    const out = path.join(dir, spec.outRel);
-    writeJsonAtomic(out, candidate);
-    receipt.output_sha256 = sha256(fs.readFileSync(out));
-    flushReceipts();
-    log(`accepted ${spec.label}`);
-    return { status: STATUS.PASS, value: candidate };
+    return { status: STATUS.FAIL, errors: lastErrors };
+  } finally {
+    for (const tid of usedThreads) cleanupSession(tid);
   }
-  return { status: STATUS.FAIL, errors: lastErrors };
 }
 
 // Re-validate everything on disk for this context, without any model.
@@ -540,6 +662,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       receipts,
       flushReceipts: () => writeJsonAtomic(receiptsFile, receipts),
       sources: makeSources(runDir, context),
+      breaker: new ProviderBreaker(),
     };
     const setJob = (key, result) => {
       jobsState[key] = { status: result.status, errors: (result.errors || []).slice(0, 20), at: nowIso() };

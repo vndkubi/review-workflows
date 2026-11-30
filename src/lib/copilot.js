@@ -29,6 +29,7 @@ const path = require('node:path');
 const { ensureDir, envInt, writeJsonAtomic, readJsonIfExists } = require('./util');
 const { redactSecrets } = require('./guard');
 const { classifyError, killTree } = require('./codex');
+const { acquireRelay } = require('./proxy-relay');
 
 function resolveCopilot() {
   // COPILOT_BIN: the npm package's JS entry (run with this node) or a
@@ -214,7 +215,7 @@ function checkoutChanges(before, after) {
 }
 
 // Returns the runCodex result shape. Never throws for model-side failures.
-function runCopilot({ prompt: rawPrompt, cwd, attemptDir, model, effort, timeoutMs, images = [] }) {
+async function runCopilot({ prompt: rawPrompt, cwd, attemptDir, model, effort, timeoutMs, images = [] }) {
   ensureDir(attemptDir);
   const { text: prompt, redactions } = redactSecrets(rawPrompt);
   const outFile = path.join(attemptDir, 'last-message.txt');
@@ -229,7 +230,7 @@ function runCopilot({ prompt: rawPrompt, cwd, attemptDir, model, effort, timeout
   try {
     home = prepareHome(cwd);
   } catch (err) {
-    return Promise.resolve({ ...base, ok: false, output: null, error_class: 'config', error_message: err.message });
+    return { ...base, ok: false, output: null, error_class: 'config', error_message: err.message };
   }
   const { cmd, pre } = resolveCopilot();
   const runs = require('./runs').RUNS;
@@ -237,77 +238,83 @@ function runCopilot({ prompt: rawPrompt, cwd, attemptDir, model, effort, timeout
   const args = [...pre, ...copilotArgs({ model, effort, images, usageFile, addDirs })];
   const limit = timeoutMs || envInt('CODEX_TIMEOUT_MS', 30 * 60 * 1000);
   const before = checkoutState(cwd);
+  const relay = await acquireRelay();
+  const proxyExtra = relay ? { HTTP_PROXY: relay.url, HTTPS_PROXY: relay.url } : {};
 
-  return new Promise((resolve) => {
-    const events = fs.createWriteStream(eventsFile);
-    const stderr = fs.createWriteStream(stderrFile);
-    let stdoutText = '';
-    let stderrText = '';
-    let timedOut = false;
-    const child = spawn(cmd, args, {
-      cwd,
-      env: workerEnv({ home, homeKey: 'COPILOT_HOME', extra: { COPILOT_AUTO_UPDATE: 'false', COPILOT_ALLOW_ALL: '' } }),
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree(child);
-    }, limit);
-    child.stdout.on('data', (d) => {
-      events.write(d);
-      stdoutText += d;
-    });
-    child.stderr.on('data', (d) => {
-      stderr.write(d);
-      if (stderrText.length < 200000) stderrText += d;
-    });
-    let done = false;
-    const finish = (exitCode, spawnError) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      events.end();
-      stderr.end();
-      const s = summarizeCopilotEvents(stdoutText);
-      if (s.output != null) fs.writeFileSync(outFile, s.output);
-      const changed = checkoutChanges(before, checkoutState(cwd));
-      let errorClass = null;
-      let errorMessage = null;
-      if (changed.length || s.violations.length) {
-        errorClass = 'integrity';
-        errorMessage = [
-          ...s.violations.map((v) => `forbidden command (${v.rule}): ${v.command}`),
-          ...(changed.length ? [`the worker changed the checkout: ${changed.slice(0, 10).join(', ')}`] : []),
-        ].join(' | ');
-      } else if (timedOut) {
-        errorClass = 'timeout';
-        errorMessage = `killed after ${limit} ms`;
-      } else if (spawnError) {
-        errorClass = 'spawn';
-        errorMessage = spawnError.message;
-      } else if (exitCode !== 0 || s.errors.length) {
-        errorMessage = s.errors.join(' | ') || stderrText.trim().split('\n').slice(-3).join(' | ') || `exit ${exitCode}`;
-        errorClass = classifyCopilot({ errors: s.errors.length ? s.errors : [errorMessage, stderrText], statusCodes: s.statusCodes });
-      }
-      resolve({
-        ...base,
-        ok: !errorClass && s.output != null,
-        output: s.output,
-        exit_code: exitCode,
-        elapsed_ms: Date.now() - started,
-        usage: usageFromFile(readJsonIfExists(usageFile, null)),
-        turns: s.turns,
-        commands: s.commands,
-        error_class: errorClass,
-        error_message: errorMessage,
+  try {
+    return await new Promise((resolve) => {
+      const events = fs.createWriteStream(eventsFile);
+      const stderr = fs.createWriteStream(stderrFile);
+      let stdoutText = '';
+      let stderrText = '';
+      let timedOut = false;
+      const child = spawn(cmd, args, {
+        cwd,
+        env: workerEnv({ home, homeKey: 'COPILOT_HOME', extra: { COPILOT_AUTO_UPDATE: 'false', COPILOT_ALLOW_ALL: '', ...proxyExtra } }),
+        windowsHide: true,
+        detached: process.platform !== 'win32',
       });
-    };
-    child.on('error', (err) => finish(null, err));
-    child.on('close', (code) => finish(code, null));
-    child.stdin.on('error', () => {});
-    child.stdin.end(prompt);
-  });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+      }, limit);
+      child.stdout.on('data', (d) => {
+        events.write(d);
+        stdoutText += d;
+      });
+      child.stderr.on('data', (d) => {
+        stderr.write(d);
+        if (stderrText.length < 200000) stderrText += d;
+      });
+      let done = false;
+      const finish = (exitCode, spawnError) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        events.end();
+        stderr.end();
+        const s = summarizeCopilotEvents(stdoutText);
+        if (s.output != null) fs.writeFileSync(outFile, s.output);
+        const changed = checkoutChanges(before, checkoutState(cwd));
+        let errorClass = null;
+        let errorMessage = null;
+        if (changed.length || s.violations.length) {
+          errorClass = 'integrity';
+          errorMessage = [
+            ...s.violations.map((v) => `forbidden command (${v.rule}): ${v.command}`),
+            ...(changed.length ? [`the worker changed the checkout: ${changed.slice(0, 10).join(', ')}`] : []),
+          ].join(' | ');
+        } else if (timedOut) {
+          errorClass = 'timeout';
+          errorMessage = `killed after ${limit} ms`;
+        } else if (spawnError) {
+          errorClass = 'spawn';
+          errorMessage = spawnError.message;
+        } else if (exitCode !== 0 || s.errors.length) {
+          errorMessage = s.errors.join(' | ') || stderrText.trim().split('\n').slice(-3).join(' | ') || `exit ${exitCode}`;
+          errorClass = classifyCopilot({ errors: s.errors.length ? s.errors : [errorMessage, stderrText], statusCodes: s.statusCodes });
+        }
+        resolve({
+          ...base,
+          ok: !errorClass && s.output != null,
+          output: s.output,
+          exit_code: exitCode,
+          elapsed_ms: Date.now() - started,
+          usage: usageFromFile(readJsonIfExists(usageFile, null)),
+          turns: s.turns,
+          commands: s.commands,
+          error_class: errorClass,
+          error_message: errorMessage,
+        });
+      };
+      child.on('error', (err) => finish(null, err));
+      child.on('close', (code) => finish(code, null));
+      child.stdin.on('error', () => {});
+      child.stdin.end(prompt);
+    });
+  } finally {
+    if (relay) await relay.release();
+  }
 }
 
 // Fail fast before any real job: the worker must read a file with a shell

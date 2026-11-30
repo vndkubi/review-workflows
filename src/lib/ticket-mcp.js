@@ -29,11 +29,26 @@ function configPath() {
   return process.env.ARW_MCP_CONFIG ? path.resolve(process.env.ARW_MCP_CONFIG) : path.join(ROOT, 'config', 'mcp.json');
 }
 
-// { server, tools } for the Atlassian server, or null when not configured.
-function atlassianConfig() {
+function loadMcpConfig() {
   const file = configPath();
   if (!fs.existsSync(file)) return null;
-  const cfg = readJson(file);
+  try {
+    return readJson(file);
+  } catch {
+    return null;
+  }
+}
+
+function serverConfig(name, cfg = loadMcpConfig()) {
+  if (!cfg || !name) return null;
+  const raw = cfg[name] || (cfg.servers && cfg.servers[name]);
+  if (!raw || typeof raw !== 'object' || (!raw.command && !raw.url)) return null;
+  return { name, ...raw };
+}
+
+// { server, tools } for the Atlassian server, or null when not configured.
+function atlassianConfig(cfg = loadMcpConfig()) {
+  if (!cfg) return null;
   const server = cfg.atlassian;
   if (!server || (!server.command && !server.url)) return null;
   const tools = { ...DEFAULT_TOOLS };
@@ -42,7 +57,14 @@ function atlassianConfig() {
 }
 
 function fillArgs(template, vars) {
-  const fill = (v) => (typeof v === 'string' ? v.replace(/\{(key|id|cql|dir)\}/g, (_, k) => vars[k] || '') : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v);
+  const fill = (v) =>
+    typeof v === 'string'
+      ? v.replace(/\{(key|id|cql|dir|query|prefix|space)\}/g, (_, k) => (vars[k] != null ? String(vars[k]) : ''))
+      : Array.isArray(v)
+        ? v.map(fill)
+        : v && typeof v === 'object'
+          ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]))
+          : v;
   return fill(template || {});
 }
 
@@ -204,4 +226,4 @@ async function checkMcp(config = atlassianConfig()) {
   }
 }
 
-module.exports = { linkedKeysIn, fetchTicketEvidenceMcp, checkMcp, atlassianConfig, jsonToMarkdown, issueText, pageFrom, idsFromSearch, fillArgs, DEFAULT_TOOLS };
+module.exports = { linkedKeysIn, fetchTicketEvidenceMcp, checkMcp, loadMcpConfig, serverConfig, atlassianConfig, jsonToMarkdown, issueText, pageFrom, idsFromSearch, fillArgs, DEFAULT_TOOLS };
