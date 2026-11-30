@@ -11,7 +11,7 @@ const { sha256, sha256Value, writeJsonAtomic, readJson, readJsonIfExists, parseM
 const { loadContext, verifyContext, revisionDir, reviewDir, readInput } = require('./freeze');
 const { makeSources, canonicalizeCandidate, salvageCandidate, salvagePacket, validatePacket, validateRebuttal, validateSynthesis, validatePlain } = require('./validate');
 const { findingClusters, SEVERITY_RANK } = require('./cluster');
-const { computeOutcome, BLOCKING, SUGGESTION } = require('./outcome');
+const { computeOutcome, addedLinesByPath, isPreExisting, BLOCKING, SUGGESTION } = require('./outcome');
 const { effortFor } = require('./effort');
 const prompts = require('./prompts');
 const { loadReproRecords } = require('./repro');
@@ -135,6 +135,24 @@ function packetRel(unitId, role) {
   return `packets/${role}/${unitId}.json`;
 }
 
+function rehuntUnitFor(unit) {
+  const files = (unit.covers || []).filter((c) => c.startsWith('file:'));
+  return {
+    id: `${unit.id}_rehunt`,
+    kind: 'viewpoint',
+    hunt: true,
+    rehunt: true,
+    desc: `Focused second-pass hotspot mask-and-rehunt on ${unit.id} with prior findings masked out.`,
+    covers: [`viewpoint:${unit.id}_rehunt`, ...files],
+    depends_on: [],
+    required: false,
+    roles: ['technical'],
+    checks: [],
+    impacts: [],
+    leads: [],
+  };
+}
+
 function jobsFor(review) {
   const jobs = [];
   for (const unit of review.units) for (const role of unit.roles) jobs.push({ unit, role, required: unit.required });
@@ -142,6 +160,45 @@ function jobsFor(review) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Dynamic worker pool bounded to at most `width` concurrent jobs. A worker may
+// call `enqueue(task, { front })` to schedule follow-up work while idle slots
+// exist (used for streaming W1 || W3).
+async function runDynamicPool(initialItems, width, fn) {
+  const queue = [...initialItems];
+  const maxWorkers = Math.max(1, width || 1);
+  let active = 0;
+  let firstErr = null;
+  return new Promise((resolve, reject) => {
+    const pump = () => {
+      if (firstErr && active === 0) return reject(firstErr);
+      while (!firstErr && active < maxWorkers && queue.length > 0) {
+        const item = queue.shift();
+        active += 1;
+        Promise.resolve()
+          .then(() => fn(item, enqueue))
+          .catch((err) => {
+            if (!firstErr) firstErr = err;
+          })
+          .finally(() => {
+            active -= 1;
+            pump();
+          });
+      }
+      if (active === 0 && (firstErr || queue.length === 0)) {
+        if (firstErr) reject(firstErr);
+        else resolve();
+      }
+    };
+    const enqueue = (item, { front = false } = {}) => {
+      if (firstErr) return;
+      if (front) queue.unshift(item);
+      else queue.push(item);
+      pump();
+    };
+    pump();
+  });
+}
 
 // Identity fields the runtime already knows. Overwriting them is not trust in
 // the model; it removes busywork (copying 64-hex strings) that models garble.
@@ -407,6 +464,34 @@ function collectState(runDir, context, review, grading) {
     jobs.push({ unit_id: unit.id, role, required, status, errors: errorsByJob[key] || (jobsState[key] && jobsState[key].errors) || [] });
   }
 
+  // Load any accepted (or attempted) hotspot mask-and-rehunt packets. These
+  // are non-required synthetic viewpoint jobs stored at
+  // packets/technical/<unit>_rehunt.json so all artifact/report/eval consumers
+  // read them via standard packetRel(unit_id, role).
+  for (const unit of review.units) {
+    if (!['business', 'technical', 'orphan'].includes(unit.kind)) continue;
+    const rehuntUnit = rehuntUnitFor(unit);
+    const role = 'technical';
+    const key = `${rehuntUnit.id}/${role}`;
+    const file = path.join(dir, packetRel(rehuntUnit.id, role));
+    if (!fs.existsSync(file) && !jobsState[key]) continue;
+    let status = (jobsState[key] && jobsState[key].status) || STATUS.NOT_RUN;
+    if (fs.existsSync(file)) {
+      const packet = readJson(file);
+      const errors = validatePacket(packet, { sources, unit: rehuntUnit, role, requirements: grading.requirements, items: grading.items, expectedDependencyRefs: [] });
+      if (errors.length) {
+        status = STATUS.FAIL;
+        errorsByJob[key] = errors;
+      } else {
+        status = STATUS.PASS;
+        packets.push({ unit_id: rehuntUnit.id, role, packet, ref: refFor(rehuntUnit.id, role) });
+      }
+    } else if (status === STATUS.PASS) {
+      status = STATUS.NOT_RUN;
+    }
+    jobs.push({ unit_id: rehuntUnit.id, role, required: false, status, errors: errorsByJob[key] || (jobsState[key] && jobsState[key].errors) || [] });
+  }
+
   const entries = packets.flatMap(({ unit_id, role, packet }) => packet.findings.map((finding) => ({ finding, voter: `${unit_id}/${role}` })));
   const clusters = findingClusters(entries);
   const findingById = new Map(entries.map((e) => [e.finding.id, e.finding]));
@@ -478,39 +563,135 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       salvage: (candidate) => salvagePacket(candidate, env.sources),
     });
 
+    // Read frozen patch and static metadata once so streaming W3 and final W3
+    // share the exact same pre-existing and caller-hint inputs.
+    const patchText = readOrNull(path.join(dir, 'review.patch'));
+    const addedMap = addedLinesByPath(patchText);
+    const staticDoc = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
+    const staticLinters = staticDoc.linters || null;
+    const staticImpactEdges = (staticDoc.impact && Array.isArray(staticDoc.impact.edges) ? staticDoc.impact.edges : []);
+    const sevLimit = process.env.ARW_REBUTTAL_SEVERITY === 'P2' ? 'P2' : 'P3';
+    const streamW3 = !skipRebuttals && process.env.ARW_STREAM_W3 !== 'off';
+
+    const runSingleRebuttal = async (finding) => {
+      const id = finding.id;
+      const findingSha256 = sha256Value(finding);
+      const fCode = (finding.evidence || []).find((ev) => ev && ev.kind === 'code');
+      const callers = fCode
+        ? staticImpactEdges.filter((e) => e && e.to && e.to.path === fCode.path && e.from && e.from.path !== fCode.path).slice(0, 5)
+        : [];
+      return runModelJob(env, {
+        label: `rebuttal-${id}`,
+        outRel: `rebuttals/${id}.json`,
+        model: models.judge,
+        effort: effortFor('rebuttal', null, models.effort),
+        outputSchema: outputSchema('review', 'rebuttal'),
+        fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, finding_id: id, finding_sha256: findingSha256, role: 'red-team' }),
+        buildPrompt: (repair) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, repair }),
+        validate: (candidate) => validateRebuttal(candidate, { sources: env.sources, finding }),
+      });
+    };
+
     // W1: independent first passes; viewpoints first (they cover everything).
+    // When ARW_STREAM_W3 !== 'off', newly accepted W1 findings enqueue eligible
+    // blind W3 rebuttals into the same workers-bounded pool so idle workers
+    // run rebuttals during slow W1 straggler tails.
     const order = { viewpoint: 0, business: 1, technical: 1, orphan: 2 };
     const w1 = jobsFor(review)
       .filter(({ unit, role }) => unit.kind !== 'seam' && !passed.has(`${unit.id}/${role}`))
       // Riskiest first inside each kind: a budget stop leaves the least risky undone.
       .sort((a, b) => order[a.unit.kind] - order[b.unit.kind] || (b.unit.risk || 0) - (a.unit.risk || 0));
-    log(`W1 ${w1.length} job(s) (${passed.size} already valid)`);
-    const runW1Job = async ({ unit, role }) => {
-      // The plain review writes its prose first; the packet then converts it.
-      if (unit.plain) {
-        const plainRel = `plain/${unit.id}.json`;
-        const raw = readOrNull(path.join(dir, plainRel));
-        const kept = raw ? JSON.parse(raw) : null;
-        if (!kept || validatePlain(kept).length) {
-          const res = await runModelJob(env, {
-            key: `${unit.id}/plain`,
-            label: `${unit.id}-plain`,
-            outRel: plainRel,
-            text: true,
-            model: modelFor(unit, models),
-            effort: effortFor('packet', unit, models.effort),
-            buildPrompt: (repair) => prompts.plainPrompt(runDir, context, unit, repair),
-            validate: validatePlain,
-          });
-          if (res.status !== STATUS.PASS) {
-            setJob(`${unit.id}/${role}`, { status: res.status, errors: ['plain review: ' + (res.errors || []).join('; ')] });
-            return;
+    log(`W1 ${w1.length} job(s) (${passed.size} already valid)${streamW3 ? ' [streaming W3 enabled]' : ''}`);
+
+    const streamedPackets = [...state.packets];
+    const streamedFindingById = new Map(state.findingById);
+    const queuedRebuttals = new Set(state.rebuttals.keys());
+    const jobOrder = new Map(jobsFor(review).map((j, idx) => [`${j.unit.id}/${j.role}`, idx]));
+    const unitPendingRoles = new Map();
+    for (const { unit } of w1) unitPendingRoles.set(unit.id, (unitPendingRoles.get(unit.id) || 0) + 1);
+    const isChallengeableFinding = (f) =>
+      Boolean(
+        f &&
+        SEVERITY_RANK[f.severity] <= SEVERITY_RANK[sevLimit] &&
+        !SUGGESTION.has(f.category) &&
+        !isPreExisting(f, { addedMap, sources: env.sources }),
+      );
+    const queueStreamedRebuttals = (enqueue) => {
+      if (!streamW3 || !enqueue) return;
+      // Wait until every role of a unit (e.g. business + technical on B*) has
+      // finished before streaming that unit's findings, and sort packets in
+      // canonical jobsFor() order so the business-grounded claim leads the cluster.
+      const readyPackets = streamedPackets
+        .filter((p) => (unitPendingRoles.get(p.unit_id) || 0) === 0)
+        .sort((a, b) => (jobOrder.get(`${a.unit_id}/${a.role}`) ?? 9999) - (jobOrder.get(`${b.unit_id}/${b.role}`) ?? 9999));
+      const entries = readyPackets.flatMap(({ unit_id, role, packet }) =>
+        (packet.findings || []).map((finding) => ({ finding, voter: `${unit_id}/${role}` })),
+      );
+      if (!entries.length) return;
+      const clusters = findingClusters(entries);
+      for (const c of clusters) {
+        // One streamed rebuttal per cluster; multi-member fallback (if
+        // withdrawn/unresolved) is handled by the post-W2 W3 sweep.
+        if (c.members.some((id) => queuedRebuttals.has(id))) continue;
+        const targetId = c.members.find((id) => isChallengeableFinding(streamedFindingById.get(id)));
+        if (!targetId) continue;
+        queuedRebuttals.add(targetId);
+        const finding = streamedFindingById.get(targetId);
+        log(`W3 stream queued rebuttal-${targetId}`);
+        enqueue({ kind: 'w3', finding });
+      }
+    };
+
+    const runW1Job = async ({ unit, role }, enqueue) => {
+      try {
+        // The plain review writes its prose first; the packet then converts it.
+        if (unit.plain) {
+          const plainRel = `plain/${unit.id}.json`;
+          const raw = readOrNull(path.join(dir, plainRel));
+          const kept = raw ? JSON.parse(raw) : null;
+          if (!kept || validatePlain(kept).length) {
+            const res = await runModelJob(env, {
+              key: `${unit.id}/plain`,
+              label: `${unit.id}-plain`,
+              outRel: plainRel,
+              text: true,
+              model: modelFor(unit, models),
+              effort: effortFor('packet', unit, models.effort),
+              buildPrompt: (repair) => prompts.plainPrompt(runDir, context, unit, repair),
+              validate: validatePlain,
+            });
+            if (res.status !== STATUS.PASS) {
+              setJob(`${unit.id}/${role}`, { status: res.status, errors: ['plain review: ' + (res.errors || []).join('; ')] });
+              return;
+            }
           }
         }
+        const spec = packetJob(unit, role);
+        const res = await runModelJob(env, spec);
+        setJob(spec.key, res);
+        if (res.status === STATUS.PASS && res.value) {
+          streamedPackets.push({ unit_id: unit.id, role, packet: res.value });
+          for (const f of res.value.findings || []) streamedFindingById.set(f.id, f);
+        }
+      } finally {
+        unitPendingRoles.set(unit.id, Math.max(0, (unitPendingRoles.get(unit.id) || 1) - 1));
+        if ((unitPendingRoles.get(unit.id) || 0) === 0) queueStreamedRebuttals(enqueue);
       }
-      const spec = packetJob(unit, role);
-      setJob(spec.key, await runModelJob(env, spec));
     };
+    const runUnifiedTask = async (task, enqueue) => {
+      if (task.kind === 'w3') {
+        await runSingleRebuttal(task.finding);
+        return;
+      }
+      await runW1Job(task, enqueue);
+    };
+    // Seed any ready W3 rebuttals from already-accepted packets (e.g. on a
+    // resumed run) so idle workers immediately run pending rebuttals alongside
+    // the remaining W1 jobs instead of waiting for a W1 job to finish first.
+    const initialStreamW3 = [];
+    if (streamW3 && streamedPackets.length) {
+      queueStreamedRebuttals((t) => initialStreamW3.push(t));
+    }
     // Opt-in prefix-cache warming (ARW_CACHE_WARM=on): run one lightweight
     // non-hunt job first before fanning out the rest of W1. Off by default
     // (measured on Luna: staggering V0 added +439s wall time and lowered cache
@@ -519,12 +700,13 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       const idx = w1.findIndex(({ unit }) => !unit.hunt && !unit.plain);
       const leadIdx = idx >= 0 ? idx : 0;
       const lead = w1[leadIdx];
-      const rest = w1.filter((_, i) => i !== leadIdx);
+      const rest = w1.filter((_, i) => i !== leadIdx).map((j) => ({ kind: 'w1', ...j }));
       log(`W1 warming prefix cache with ${lead.unit.id}/${lead.role}`);
-      await runW1Job(lead);
-      await runPool(rest, workers, runW1Job);
+      const postWarm = [...initialStreamW3];
+      await runW1Job(lead, (t) => postWarm.push(t));
+      await runDynamicPool([...rest, ...postWarm], workers, runUnifiedTask);
     } else {
-      await runPool(w1, workers, runW1Job);
+      await runDynamicPool([...w1.map((j) => ({ kind: 'w1', ...j })), ...initialStreamW3], workers, runUnifiedTask);
     }
 
     // W2: seams once every dependency packet is valid.
@@ -549,18 +731,49 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       }
     }
     log(`W2 ${seamJobs.length} seam job(s)`);
-    await runPool(seamJobs, workers, async (spec) => setJob(spec.key, await runModelJob(env, spec)));
+    // Hotspot Mask-and-Rehunt: after W1 finishes on the #1 highest-risk boosted
+    // substantive unit (when it found >= 1 defect), run one focused 2nd-pass
+    // hunter at high effort with prior findings explicitly masked out.
+    const w2Jobs = [...seamJobs];
+    if (process.env.ARW_HOTSPOT_REHUNT !== 'off' && (review.mode || 'multi-agent') === 'multi-agent') {
+      const boosted = review.units.find((u) => u.effort_boost === true && ['business', 'technical', 'orphan'].includes(u.kind));
+      if (boosted) {
+        const rehuntUnit = rehuntUnitFor(boosted);
+        const rehuntKey = `${rehuntUnit.id}/technical`;
+        if (!valid.has(rehuntKey)) {
+          const boostedDefects = state.packets
+            .filter((p) => p.unit_id === boosted.id)
+            .flatMap((p) => (p.packet.findings || []).filter((f) => !SUGGESTION.has(f.category)));
+          if (boostedDefects.length >= 1) {
+            const boostedFiles = new Set((boosted.covers || []).filter((c) => c.startsWith('file:')).map((c) => c.slice(5)));
+            const priorFindings = state.packets
+              .flatMap((p) => p.packet.findings || [])
+              .filter((f) => (f.evidence || []).some((ev) => ev && ev.kind === 'code' && boostedFiles.has(ev.path)));
+            log(`W2 hotspot mask-and-rehunt queued for ${rehuntUnit.id} (masking ${priorFindings.length} prior finding(s))`);
+            w2Jobs.push({
+              unit: rehuntUnit,
+              key: rehuntKey,
+              label: `${rehuntUnit.id}-technical`,
+              outRel: packetRel(rehuntUnit.id, 'technical'),
+              model: modelFor(boosted, models),
+              effort: effortFor('rehunt', rehuntUnit, models.effort),
+              outputSchema: outputSchema('review', 'packet'),
+              fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, unit_id: rehuntUnit.id, role: 'technical', dependency_refs: [] }),
+              buildPrompt: (repair) => prompts.rehuntPrompt(runDir, context, { unit: boosted, rehuntUnit, priorFindings, repair }),
+              validate: (candidate) => validatePacket(candidate, { sources: env.sources, unit: rehuntUnit, role: 'technical', requirements: grading.requirements, items: grading.items, expectedDependencyRefs: [] }),
+              salvage: (candidate) => salvagePacket(candidate, env.sources),
+            });
+          }
+        }
+      }
+    }
+    await runPool(w2Jobs, workers, async (spec) => setJob(spec.key, await runModelJob(env, spec)));
 
     // W3: one blind rebuttal per cluster with challengeable members (P1..P3 by
     // default, configurable via ARW_REBUTTAL_SEVERITY); a withdrawal or an
     // unresolved verdict hands the cluster to its next challengeable member.
     state = collectState(runDir, context, review, grading);
-    const patchText = readOrNull(path.join(dir, 'review.patch'));
-    const staticDoc = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
-    const staticLinters = staticDoc.linters || null;
-    const staticImpactEdges = (staticDoc.impact && Array.isArray(staticDoc.impact.edges) ? staticDoc.impact.edges : []);
     if (!skipRebuttals) {
-      const sevLimit = process.env.ARW_REBUTTAL_SEVERITY === 'P2' ? 'P2' : 'P3';
       const preCheck = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters });
       const metaById = new Map(preCheck.findings.map((m) => [m.id, m]));
       const challengeable = (id) => {
@@ -581,21 +794,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
           if (existing && existing.verdict === 'FINDING_STANDS') return;
           if (existing) continue;
           const finding = state.findingById.get(id);
-          const findingSha256 = sha256Value(finding);
-          const fCode = (finding.evidence || []).find((ev) => ev && ev.kind === 'code');
-          const callers = fCode
-            ? staticImpactEdges.filter((e) => e && e.to && e.to.path === fCode.path && e.from && e.from.path !== fCode.path).slice(0, 5)
-            : [];
-          const res = await runModelJob(env, {
-            label: `rebuttal-${id}`,
-            outRel: `rebuttals/${id}.json`,
-            model: models.judge,
-            effort: effortFor('rebuttal', null, models.effort),
-            outputSchema: outputSchema('review', 'rebuttal'),
-            fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, finding_id: id, finding_sha256: findingSha256, role: 'red-team' }),
-            buildPrompt: (repair) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, repair }),
-            validate: (candidate) => validateRebuttal(candidate, { sources: env.sources, finding }),
-          });
+          const res = await runSingleRebuttal(finding);
           if (res.status === STATUS.PASS && res.value.verdict === 'FINDING_STANDS') return;
           if (res.status === STATUS.BLOCKED) return;
         }

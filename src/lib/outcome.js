@@ -321,4 +321,4 @@ function effectiveAliases(synthesis, metas) {
   });
 }
 
-module.exports = { computeOutcome, reproFields, effectiveAliases, isPreExisting, bucketOf, BLOCKING, SUGGESTION, EVIDENCE_RANK };
+module.exports = { computeOutcome, reproFields, effectiveAliases, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION, EVIDENCE_RANK };

@@ -25,6 +25,10 @@ function effortFor(stage, unit, base, env = process.env) {
     const cap = setting(env, 'ARW_REDTEAM_EFFORT', 'high', base);
     return base && rank(base) < rank(cap) ? base : cap;
   }
+  if (stage === 'rehunt') {
+    const cap = setting(env, 'ARW_REHUNT_EFFORT', 'high', base);
+    return base && rank(base) < rank(cap) ? base : cap;
+  }
   if (stage === 'packet' && unit) {
     if (unit.hunt) return setting(env, 'ARW_HUNT_EFFORT', 'max', base);
     if (unit.effort_boost) return setting(env, 'ARW_BOOST_EFFORT', 'max', base);

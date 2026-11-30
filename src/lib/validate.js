@@ -277,6 +277,24 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
         ev.path = cleaned;
         changes.push(`${at}: normalized path`);
       }
+      // Strip empty/whitespace repo or a self-repo tag that models occasionally
+      // emit for files in the reviewed checkout (not one of the configured
+      // related repositories).
+      if (typeof ev.repo === 'string') {
+        if (!ev.repo.trim()) {
+          delete ev.repo;
+          changes.push(`${at}.repo: dropped empty repo`);
+        } else if (sources && typeof sources.code === 'function') {
+          const relatedNames = typeof sources.relatedNames === 'function'
+            ? sources.relatedNames()
+            : ((sources.context && sources.context.source && sources.context.source.related) || []).map((r) => r.name);
+          if (!relatedNames.includes(ev.repo) && sources.code(ev.path, ev.revision)) {
+            const badRepo = ev.repo;
+            delete ev.repo;
+            changes.push(`${at}.repo: dropped "${badRepo}" (local repository code evidence omits repo)`);
+          }
+        }
+      }
     }
     // A shortened input id ("evidence", "inputs/plan.txt") that names exactly
     // one frozen input. Measured with `arw retro`: the most repeated reason
@@ -314,6 +332,22 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
       return;
     }
     if (match.ok) return;
+    // Local ±40-line unique verbatim snap: when a substantial quote (>=12
+    // alphanumeric chars) occurs more than once in a large file, snap to the
+    // single verbatim occurrence near the cited lines instead of rejecting.
+    const LOCAL_SNAP_WINDOW = 40;
+    const alnumLen = (ev.quote.match(/[\p{L}\p{N}]/gu) || []).length;
+    if (ev.kind === 'code' && Number.isInteger(ev.start_line) && Number.isInteger(ev.end_line) && ev.start_line >= 1 && alnumLen >= 12) {
+      const from = Math.max(1, ev.start_line - LOCAL_SNAP_WINDOW);
+      const to = Math.min(lines.length, Math.max(ev.end_line, ev.start_line) + LOCAL_SNAP_WINDOW);
+      const local = locateWithin(lines, ev.quote, from, to);
+      if (local.hits.length === 1) {
+        changes.push(`${at}: re-anchored ${ev.start_line}-${ev.end_line} -> ${local.hits[0]}-${local.hits[0] + local.height - 1} (local ±${LOCAL_SNAP_WINDOW} canonicalized)`);
+        ev.start_line = local.hits[0];
+        ev.end_line = local.hits[0] + local.height - 1;
+        return;
+      }
+    }
     const { hits, height } = locateQuote(lines, ev.quote);
     // Code must be unambiguous; a frozen input is the same evidence wherever
     // the text repeats, so its first occurrence is as good as any.
@@ -385,6 +419,17 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
     }
     if (f.authority) {
       fixEvidence(f.authority.source, `$.findings[${i}].authority.source`);
+      if (f.authority.kind === 'curated_viewpoint' && typeof f.authority.id === 'string' && f.authority.id.trim()) {
+        const s = f.authority.source;
+        const srcOk = Boolean(s && typeof s === 'object' && s.kind === 'input' && validateEvidence(s, sources, '').length === 0);
+        if (!srcOk) {
+          const policySource = findPolicyViewpointSource(sources, f.authority.id);
+          if (policySource) {
+            f.authority.source = policySource;
+            changes.push(`$.findings[${i}].authority.source: canonicalized from frozen policy for ${f.authority.id}`);
+          }
+        }
+      }
       const m = typeof f.authority.id === 'string' && f.authority.kind === 'requirement' && f.authority.id.match(/\b(?:AC|I)[1-9][0-9]*\b/);
       if (m && m[0] !== f.authority.id) {
         changes.push(`$.findings[${i}].authority.id: "${f.authority.id}" -> "${m[0]}"`);
@@ -422,8 +467,18 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
   // Anti-bug-silencing link: when a viewpoint verdict is "fail" and an
   // overlapping finding already exists under inferred authority, link it to
   // that curated_viewpoint so the repair loop does not pressure the model to
-  // flip "fail" to "pass".
+  // flip "fail" to "pass". Conversely, when a finding already cites a
+  // curated_viewpoint whose verdict was left as pass/cannot_determine, sync
+  // the verdict to "fail".
   if (Array.isArray(candidate.viewpoint_verdicts) && Array.isArray(candidate.findings)) {
+    candidate.viewpoint_verdicts.forEach((v, vi) => {
+      if (!v || !v.viewpoint || v.verdict === 'fail') return;
+      const cited = candidate.findings.some((f) => f && f.authority && f.authority.kind === 'curated_viewpoint' && f.authority.id === v.viewpoint);
+      if (cited) {
+        changes.push(`$.viewpoint_verdicts[${vi}].verdict: ${v.verdict} -> fail (finding cites curated_viewpoint ${v.viewpoint})`);
+        v.verdict = 'fail';
+      }
+    });
     for (const v of candidate.viewpoint_verdicts) {
       if (!v || v.verdict !== 'fail' || !v.viewpoint) continue;
       const alreadyLinked = candidate.findings.some((f) => f && f.authority && f.authority.kind === 'curated_viewpoint' && f.authority.id === v.viewpoint);
@@ -435,6 +490,11 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
       candidate.findings[idx].authority = { kind: 'curated_viewpoint', id: v.viewpoint, source: policySource };
       changes.push(`$.findings[${idx}].authority: inferred -> curated_viewpoint ${v.viewpoint} (linked from failed viewpoint verdict)`);
     }
+  }
+  // Sync recommendation to "findings" whenever a packet reports >= 1 finding.
+  if (Array.isArray(candidate.findings) && candidate.findings.length > 0 && typeof candidate.recommendation === 'string' && candidate.recommendation !== 'findings') {
+    changes.push(`$.recommendation: ${candidate.recommendation} -> findings (packet reports ${candidate.findings.length} finding(s))`);
+    candidate.recommendation = 'findings';
   }
   return changes;
 }
@@ -826,8 +886,9 @@ function validateRebuttal(rebuttal, env) {
         fRanges.some((fr) => ev.path === fr.path && ev.start_line <= fr.end_line && fr.start_line <= ev.end_line);
       const hasIndependent = codeEvs.some((ev) => !overlapsFinding(ev));
       if (!hasIndependent) {
+        const excluded = fRanges.map((fr) => `${fr.path}:${fr.start_line}-${fr.end_line}`).join(', ');
         errors.push(
-          '$.evidence: FINDING_STANDS cannot rely solely on re-quoting the finding\'s own lines; inspect and quote surrounding context outside the finding lines (a caller, callee, guard, config, or enclosing method), or answer UNRESOLVED if you cannot verify reachability',
+          `$.evidence: FINDING_STANDS cannot rely solely on re-quoting the finding's own lines (excluded range(s): ${excluded}); inspect and quote non-overlapping code outside those lines (a caller, callee, guard, config, or enclosing method), or answer UNRESOLVED if you cannot verify reachability`,
         );
       }
     }

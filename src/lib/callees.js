@@ -82,19 +82,36 @@ function readZipEntry(zipPath, targetEntry) {
 
 function extractContractTraits(rawText, startLine, endLine) {
   const all = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
-  const headFrom = Math.max(0, startLine - 4);
+  const bodyStart = Math.max(0, startLine - 1);
   const to = Math.min(all.length, Math.max(startLine, Math.min(endLine || startLine + 40, startLine + 200)));
-  const region = all.slice(headFrom, to).join('\n');
+  const body = all.slice(bodyStart, to).join('\n');
+  // Collect contiguous annotations / doc comments directly above startLine
+  // plus the full function signature (up to 6 lines until `{` or `:`) so a
+  // previous method's `return null;` never bleeds in while multi-line return
+  // type signatures (`-> Optional[...]`, `): T | null {`, `-> Option<T>`) are kept.
+  const annos = [];
+  for (let i = bodyStart - 1; i >= Math.max(0, bodyStart - 3); i -= 1) {
+    const l = (all[i] || '').trim();
+    if (!l || l.startsWith('@') || l.startsWith('*') || l.startsWith('//') || l.startsWith('/*')) annos.unshift(l);
+    else break;
+  }
+  const sigLines = [];
+  for (let i = bodyStart; i < Math.min(to, bodyStart + 6); i += 1) {
+    const l = all[i] || '';
+    sigLines.push(l);
+    if (l.includes('{') || /:\s*(?:#.*)?$/.test(l.trim())) break;
+  }
+  const annoAndSig = `${annos.join('\n')}\n${sigLines.join('\n')}`;
   const returns_null =
-    /\breturn\s+null\s*;/.test(region) ||
-    /\breturn\s+None\b/.test(region) ||
-    /@Nullable\b/.test(region) ||
-    /\bOptional\.empty\s*\(/.test(region) ||
-    /->\s*Optional\[/.test(region) ||
-    /\|\s*(?:null|undefined)\b/.test(region) ||
-    /\bOption<[^>\n]+>/.test(region);
-  const throws = /\bthrow\s+new\b|\bthrows\s+[A-Z]|\braise\s+[A-Z]/.test(region);
-  const empty_fallback = /Collections\.empty|\breturn\s+(?:\[\s*\]|\{\s*\}|List\.of\(\)|Map\.of\(\)|Set\.of\(\))/.test(region);
+    /\breturn\s+null\s*;/.test(body) ||
+    /\breturn\s+None\b/.test(body) ||
+    /@(?:Nullable|CheckForNull)\b/.test(annoAndSig) ||
+    /\bOptional\.empty\s*\(/.test(body) ||
+    /->\s*Optional\[/.test(annoAndSig) ||
+    /\|\s*(?:null|undefined)\b/.test(annoAndSig) ||
+    /\bOption<[^>\n]+>/.test(annoAndSig);
+  const throws = /\bthrow\s+new\b|\bthrows\s+[A-Z]|\braise\s+[A-Z]/.test(body);
+  const empty_fallback = /Collections\.empty|\breturn\s+(?:\[\s*\]|\{\s*\}|List\.of\(\)|Map\.of\(\)|Set\.of\(\))/.test(body);
   return { returns_null, throws, empty_fallback };
 }
 

@@ -83,6 +83,169 @@ function hasNullGuard(varName, nextLines) {
   return re.test(nextLines);
 }
 
+// Safe Optional/Option combinator methods that operate on the wrapper itself
+// rather than dereferencing a nullable reference.
+const SAFE_OPTIONAL_METHODS = new Set([
+  'isPresent', 'isEmpty', 'orElse', 'orElseGet', 'orElseThrow',
+  'map', 'flatMap', 'filter', 'ifPresent', 'ifPresentOrElse', 'stream',
+  'is_some', 'is_none', 'unwrap_or', 'unwrap_or_else', 'unwrap_or_default',
+  'and_then', 'ok_or', 'ok_or_else', 'or_else',
+]);
+
+// Strip string/char literals and trailing line comments from a single source
+// line so braces, `.orElse(null).`, or calls inside strings/comments are ignored.
+function stripStringsAndLineComments(line, isPython = false) {
+  const s = String(line || '');
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+        out += '"';
+      }
+      continue;
+    }
+    if (!isPython && ch === '/' && s[i + 1] === '/') break;
+    if (isPython && ch === '#') break;
+    if (ch === '"' || ch === '`') {
+      quote = ch;
+      out += '"';
+    } else if (ch === "'") {
+      // Only treat `'` as a quote if a closing `'` appears on the line (avoids Rust lifetimes `'a`).
+      let closed = false;
+      for (let j = i + 1; j < s.length; j += 1) {
+        if (s[j] === '\\') { j += 1; continue; }
+        if (s[j] === "'") { closed = true; break; }
+      }
+      if (closed) {
+        quote = "'";
+        out += '"';
+      } else {
+        out += ch;
+      }
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+// Check if `clean` is a single-line braceless `for (...)` / `while (...)` header
+// (handling nested parentheses such as `for (String k : params.keySet())`).
+function isBracelessLoopHeader(clean) {
+  const m = /\b(?:for|while)\s*\(/.exec(clean);
+  if (!m) return false;
+  const openIdx = clean.indexOf('(', m.index);
+  let depth = 0;
+  let closeIdx = -1;
+  for (let i = openIdx; i < clean.length; i += 1) {
+    if (clean[i] === '(') depth += 1;
+    else if (clean[i] === ')') {
+      depth -= 1;
+      if (depth === 0) { closeIdx = i; break; }
+    }
+  }
+  return closeIdx >= 0 && clean.slice(closeIdx + 1).trim() === '';
+}
+
+// Determine whether 1-based `lineNo` lies inside an enclosing for/while loop
+// within the preceding `lookback` lines (ignoring already-closed sibling loops).
+function isInsideEnclosingLoop(srcLines, lineNo, isPython, lookback = 18) {
+  const idx = lineNo - 1;
+  if (idx < 0 || idx >= srcLines.length) return false;
+  // Same-line loop: `for (String k : keys) q = q.replace(k, v);`
+  const curClean = stripStringsAndLineComments(srcLines[idx], isPython);
+  if (/\b(?:for|while)\s*\([^;]*\)\s*[a-zA-Z_$]/.test(curClean)) return true;
+  if (idx === 0) return false;
+  const floor = Math.max(0, idx - lookback);
+  if (isPython) {
+    let curIndent = (/^\s*/.exec(srcLines[idx]) || [''])[0].length;
+    for (let i = idx - 1; i >= floor; i -= 1) {
+      const l = srcLines[i];
+      if (!l.trim() || /^\s*#/.test(l)) continue;
+      const ind = (/^\s*/.exec(l) || [''])[0].length;
+      if (ind < curIndent) {
+        if (/^\s*(?:async\s+)?(?:for|while)\b/.test(l)) return true;
+        curIndent = ind;
+        if (curIndent === 0) break;
+      }
+    }
+    return false;
+  }
+  let depth = 0;
+  for (let i = idx - 1; i >= floor; i -= 1) {
+    const raw = srcLines[i];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+    const clean = stripStringsAndLineComments(raw, false);
+    const hasBrace = clean.includes('{') || clean.includes('}');
+    if (!hasBrace) {
+      if (i === idx - 1 && depth === 0 && isBracelessLoopHeader(clean)) return true;
+      continue;
+    }
+    // Walk right-to-left so `} else {` exits `{` (resetting depth) before entering `}`.
+    for (let j = clean.length - 1; j >= 0; j -= 1) {
+      const ch = clean[j];
+      if (ch === '}') {
+        depth += 1;
+      } else if (ch === '{') {
+        depth -= 1;
+        if (depth < 0) {
+          const before = clean.slice(0, j);
+          const prev = i > 0 ? stripStringsAndLineComments(srcLines[i - 1], false) : '';
+          if (/\b(?:for|while)\s*\(/.test(before) || (before.trim() === '' && /\b(?:for|while)\s*\(/.test(prev))) return true;
+          depth = 0;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// Check whether `callName(...)` on `text` is immediately dereferenced via
+// `.member` (without optional chaining `?.` and excluding safe Optional combinators).
+function hasChainedDerefAfterCall(text, callName, { receiver = null, sameFile = false, isPython = false } = {}) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed || /^(?:\/\/|\/\*|\*|#)/.test(trimmed)) return false;
+  const clean = stripStringsAndLineComments(text, isPython);
+  const re = new RegExp(`(?:^|[^\\w$])(${escapeRe(callName)})\\s*\\(`, 'g');
+  let m;
+  while ((m = re.exec(clean)) !== null) {
+    const nameStart = m.index + m[0].indexOf(m[1]);
+    const prefix = clean.slice(0, nameStart).trimEnd();
+    if (/\b(?:def|function|class|public|protected|private|static|final|void|override|fun)\s*$/.test(prefix)) continue;
+    if (sameFile && /(?:\.|::)$/.test(prefix)) {
+      if (!/(?:^|[^\w$])(?:this|self)\s*(?:\.|::)$/.test(prefix)) continue;
+    } else if (receiver) {
+      const recvMatch = new RegExp(`(?:^|[^\\w$])${escapeRe(receiver)}\\s*(?:\\.|::)$`);
+      if (!recvMatch.test(prefix)) continue;
+    }
+    const openIdx = clean.indexOf('(', nameStart);
+    if (openIdx < 0) continue;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openIdx; i < clean.length; i += 1) {
+      if (clean[i] === '(') depth += 1;
+      else if (clean[i] === ')') {
+        depth -= 1;
+        if (depth === 0) {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    if (closeIdx < 0) continue;
+    const after = clean.slice(closeIdx + 1).trimStart();
+    const member = /^\.(?!\.)\s*([a-zA-Z_$]\w*)/.exec(after);
+    if (member && !SAFE_OPTIONAL_METHODS.has(member[1])) return true;
+  }
+  return false;
+}
+
 function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = null, callees = null, env = process.env }) {
   if (env.ARW_STRUCTURAL_LEADS === 'off') return [];
   const cap = envInt('ARW_MAX_STRUCTURAL_LEADS', 15);
@@ -110,13 +273,19 @@ function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = nul
     return null;
   };
 
-  // Index nullable callees per (file, line) from callees.traitsByCall.
+  // Index nullable callees per (file, line) and per file from callees.traitsByCall
+  // (callees.extractAddedCalls deduplicates per file+receiver+name, so file-level
+  // lookup catches 2nd+ occurrences of the same nullable callee on later lines).
   const nullableAt = new Map();
+  const nullableByFile = new Map();
   for (const t of (callees && callees.traitsByCall) || []) {
     if (!t || !t.traits || !t.traits.returns_null) continue;
     const key = `${t.file}\0${t.line}`;
     if (!nullableAt.has(key)) nullableAt.set(key, []);
     nullableAt.get(key).push(t);
+    if (!nullableByFile.has(t.file)) nullableByFile.set(t.file, new Map());
+    const fkey = `${t.receiver || ''}\0${t.name}`;
+    if (!nullableByFile.get(t.file).has(fkey)) nullableByFile.get(t.file).set(fkey, t);
   }
 
   const hits = [];
@@ -172,7 +341,9 @@ function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = nul
         }
       }
 
-      // 2. Whole-string replace/replaceAll inside a regex matcher loop (O(n^2) rescan).
+      // 2. Whole-string replace/replaceAll inside a loop (O(n^2) rescan).
+      // Fires for any replace*(...) inside while(...find()), or in-place
+      // `<var> = <var>.replace*(...)` inside an enclosing for/while loop.
       if (/\.(?:replace|replaceAll|replaceFirst)\s*\(/.test(text)) {
         const ctx = srcLines.slice(Math.max(0, line - 14), line).join('\n');
         if (/\bwhile\s*\([^)]*\.find\s*\(/.test(ctx)) {
@@ -182,6 +353,16 @@ function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = nul
             rule: 'arw.struct.loop-string-rescan',
             message: 'Whole-string replace() inside while(matcher.find()) rescans the entire input per match (O(n^2) and may mutate unrelated occurrences)',
           });
+        } else {
+          const selfMut = /\b([a-zA-Z_$]\w*)\s*=\s*\1\.(?:replace|replaceAll|replaceFirst)\s*\(/.exec(text);
+          if (selfMut && isInsideEnclosingLoop(srcLines, line, f.path.endsWith('.py'), 18)) {
+            pushHit({
+              path: f.path,
+              line,
+              rule: 'arw.struct.loop-string-rescan',
+              message: `In-place ${selfMut[1]} = ${selfMut[1]}.replace*() inside a loop rescans the entire string each iteration (O(n^2) and may re-substitute replacement values)`,
+            });
+          }
         }
       }
 
@@ -219,6 +400,49 @@ function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = nul
               rule: 'arw.struct.nullable-callee-unchecked',
               message: `${varName} = ${callName}(...) may return null/None (see ${matchedNull.location}) and is used without a null guard`,
             });
+          }
+        }
+      }
+
+      // 8. Chained dereference directly on a [RETURNS_NULL] callee or .orElse(null)
+      // without optional chaining (?.) or an intermediate null check.
+      const isPy = f.path.endsWith('.py');
+      const cleanText = stripStringsAndLineComments(text, isPy);
+      if (/\.orElse\s*\(\s*null\s*\)\s*\.(?!\.)\s*[a-zA-Z_$]\w*/.test(cleanText) && !/^\s*(?:\/\/|\/\*|\*|#)/.test(text)) {
+        pushHit({
+          path: f.path,
+          line,
+          rule: 'arw.struct.chained-nullable-deref',
+          message: 'Immediate dereference chained onto .orElse(null) will throw NullPointerException when the Optional is empty',
+        });
+      } else {
+        const atLine = nullableAt.get(`${f.path}\0${line}`) || [];
+        const fileCands = nullableByFile.has(f.path) ? [...nullableByFile.get(f.path).values()] : [];
+        const seenCand = new Set();
+        const candidates = [];
+        for (const t of [...atLine, ...fileCands]) {
+          const ck = `${t.receiver || ''}\0${t.name}`;
+          if (seenCand.has(ck)) continue;
+          seenCand.add(ck);
+          candidates.push({
+            name: t.name,
+            receiver: t.receiver || null,
+            location: t.location,
+            sameFile: !t.receiver || t.receiver === 'this' || t.receiver === 'self',
+          });
+        }
+        for (const name of sameFileNullable) {
+          candidates.push({ name, receiver: null, location: f.path, sameFile: true });
+        }
+        for (const cand of candidates) {
+          if (hasChainedDerefAfterCall(text, cand.name, { receiver: cand.receiver, sameFile: cand.sameFile, isPython: isPy })) {
+            pushHit({
+              path: f.path,
+              line,
+              rule: 'arw.struct.chained-nullable-deref',
+              message: `Immediate dereference chained onto ${cand.name}(...) which may return null/None (see ${cand.location})`,
+            });
+            break;
           }
         }
       }

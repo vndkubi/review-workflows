@@ -238,6 +238,149 @@ function plainText(runDir, context, unit) {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).text : '(missing)';
 }
 
+// Pre-fetched scoped unit dossier for substantive units (business, technical,
+// orphan) — NEVER for P0-plain or V0-hunt. Renders head-numbered diff hunks,
+// assigned caller snippets, and assigned lead snippets via one batched
+// git.readBlobs call, placed after the shared prefix so prefix caching stays
+// intact while cutting sequential shell reads and line-number errors.
+const DOSSIER_CONTEXT = 6;
+function buildUnitDossier(runDir, context, unit, role, anchors = null) {
+  if (!unit || unit.plain || unit.hunt || !['business', 'technical', 'orphan'].includes(unit.kind)) return '';
+  const rawLimit = process.env.ARW_UNIT_DOSSIER_CHARS;
+  const limit = rawLimit === undefined || rawLimit === '' ? 24000 : Number(rawLimit);
+  if (!Number.isFinite(limit) || limit <= 0) return '';
+  if (!context || !context.source || !context.source.checkout || !context.source.head_sha) return '';
+
+  const unitFiles = (unit.covers || []).filter((c) => c.startsWith('file:')).map((c) => c.slice(5));
+  const unitFileSet = new Set(unitFiles);
+  const answering = role === checkRole(unit);
+  const localCallers = answering ? (unit.impacts || []).filter((c) => c && !c.repo && c.from && c.from.path && Number.isInteger(c.from.line)) : [];
+  const leads = answering ? (unit.leads || []).filter((l) => l && l.path && Number.isInteger(l.line)) : [];
+
+  const allPaths = [...new Set([...unitFiles, ...localCallers.map((c) => c.from.path), ...leads.map((l) => l.path)])];
+  if (!allPaths.length) return '';
+
+  let blobs;
+  try {
+    blobs = git.readBlobs(context.source.checkout, context.source.head_sha, allPaths);
+  } catch {
+    return '';
+  }
+  if (!blobs || !blobs.size) return '';
+
+  let patchAnchors = anchors;
+  if (!patchAnchors) {
+    const patchFile = path.join(revisionDir(runDir, context.context_id), 'review.patch');
+    patchAnchors = fs.existsSync(patchFile) ? hunkAnchors(fs.readFileSync(patchFile, 'utf8')) : [];
+  }
+
+  const linesCache = new Map();
+  const linesOf = (file) => {
+    if (!linesCache.has(file)) {
+      const content = blobs.get(file);
+      linesCache.set(file, content == null ? null : content.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n'));
+    }
+    return linesCache.get(file);
+  };
+
+  const formatBlock = (header, lines, s, e) => {
+    const width = String(e).length;
+    const body = lines.slice(s - 1, e).map((l, i) => `${String(s + i).padStart(width)}| ${l}`).join('\n');
+    return `${header}\n${body}`;
+  };
+
+  const blocks = [];
+  let used = 0;
+  let truncated = false;
+  const coveredRanges = new Map(); // file -> [[s, e], ...]
+  const isCovered = (file, line) => (coveredRanges.get(file) || []).some(([s, e]) => line >= s && line <= e);
+  const recordRange = (file, s, e) => {
+    if (!coveredRanges.has(file)) coveredRanges.set(file, []);
+    coveredRanges.get(file).push([s, e]);
+  };
+  const TRUNC_NOTE = '\n... (truncated to ARW_UNIT_DOSSIER_CHARS budget)';
+  const pushBlock = (header, lines, s, e, file) => {
+    const sep = blocks.length ? 2 : 0;
+    if (used + sep >= limit) {
+      truncated = true;
+      return false;
+    }
+    let block = formatBlock(header, lines, s, e);
+    const rem = limit - used - sep;
+    if (block.length > rem) {
+      if (rem < Math.max(240, header.length + TRUNC_NOTE.length + 20)) {
+        truncated = true;
+        return false;
+      }
+      // Trim cleanly at a newline boundary so line numbers stay accurate and
+      // total rendered dossier body never exceeds ARW_UNIT_DOSSIER_CHARS.
+      const cut = block.slice(0, rem - TRUNC_NOTE.length);
+      const lastNl = cut.lastIndexOf('\n');
+      if (lastNl <= header.length) {
+        truncated = true;
+        return false;
+      }
+      block = `${cut.slice(0, lastNl)}${TRUNC_NOTE}`;
+      truncated = true;
+    }
+    blocks.push(block);
+    used += sep + block.length;
+    recordRange(file, s, e);
+    return !truncated;
+  };
+
+  // 1. Changed diff hunks (±6 lines) for the unit's covered files.
+  const hunksByFile = new Map();
+  for (const a of patchAnchors) {
+    if (a.revision === 'base' || !unitFileSet.has(a.path)) continue;
+    if (!hunksByFile.has(a.path)) hunksByFile.set(a.path, []);
+    hunksByFile.get(a.path).push([a.start, a.end]);
+  }
+  for (const file of unitFiles) {
+    const lines = linesOf(file);
+    const list = hunksByFile.get(file);
+    if (!lines || !list || !list.length) continue;
+    const merged = [];
+    for (const [s, e] of list.map(([s0, e0]) => [Math.max(1, s0 - DOSSIER_CONTEXT), Math.min(lines.length, e0 + DOSSIER_CONTEXT)]).sort((a, b) => a[0] - b[0])) {
+      if (s > lines.length) continue;
+      const last = merged[merged.length - 1];
+      if (last && s <= last[1] + 1) last[1] = Math.max(last[1], e);
+      else merged.push([s, e]);
+    }
+    for (const [s, e] of merged) {
+      if (!pushBlock(`CODE AT HEAD — ${file} lines ${s}-${e}`, lines, s, e, file)) break;
+    }
+    if (truncated) break;
+  }
+
+  // 2. Assigned local caller snippets (±6 lines around call site).
+  if (!truncated) {
+    for (const c of localCallers) {
+      if (isCovered(c.from.path, c.from.line)) continue;
+      const lines = linesOf(c.from.path);
+      if (!lines || c.from.line > lines.length) continue;
+      const s = Math.max(1, c.from.line - DOSSIER_CONTEXT);
+      const e = Math.min(lines.length, c.from.line + DOSSIER_CONTEXT);
+      if (!pushBlock(`CALLER ${c.id} (${c.from.symbol || 'call'}) — ${c.from.path} lines ${s}-${e}`, lines, s, e, c.from.path)) break;
+    }
+  }
+
+  // 3. Assigned lead snippets (±6 lines around flagged line).
+  if (!truncated) {
+    for (const l of leads) {
+      if (isCovered(l.path, l.line)) continue;
+      const lines = linesOf(l.path);
+      if (!lines || l.line > lines.length) continue;
+      const s = Math.max(1, l.line - DOSSIER_CONTEXT);
+      const e = Math.min(lines.length, l.line + DOSSIER_CONTEXT);
+      if (!pushBlock(`LEAD ${l.id} (${l.tool}) — ${l.path} lines ${s}-${e}`, lines, s, e, l.path)) break;
+    }
+  }
+
+  if (!blocks.length) return '';
+  return `${wrapUntrusted('scoped unit dossier', blocks.join('\n\n'))}\nThe lines above are the reviewed head, numbered with their real line numbers (never copy the "N| " prefix into a quote): quote from the code above; run a shell command only for code, callees, or callers it does not show.`;
+}
+
 // job: { type:'packet', unit, role, dependencyRefs, packetPaths, repair }
 function packetPrompt(runDir, context, job) {
   const agentId = job.role === 'business' ? 'business-reviewer' : 'technical-reviewer';
@@ -367,7 +510,52 @@ ${leads.map((l) => `- ${leadLine(l)}`).join('\n')}
   lines.push(`COVERAGE IDS: ${JSON.stringify(coverageIds(unit))}`);
   lines.push(`FINDING IDS: ${unit.id}-${job.role}-F1, ${unit.id}-${job.role}-F2, ...`);
   lines.push('schema_version, context_digest, unit_id, role and dependency_refs are filled in by the runtime; any value is accepted there.');
+  const dossier = buildUnitDossier(runDir, context, unit, job.role, anchors);
+  if (dossier) lines.push(dossier);
   return [globalRules(), runBlock(runDir, context), PACKET_RULES, roleBlock(runDir, context, agentId, 'packet'), lines.join('\n'), repairBlock(job.repair)]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+// Focused second-pass hotspot mask-and-rehunt prompt: runs on the #1
+// highest-risk boosted substantive unit when it found >= 1 defect, with all
+// prior findings on those files explicitly masked out so the model searches
+// strictly for distinct unfound defect classes (countering satisficing bias).
+function rehuntPrompt(runDir, context, job) {
+  const { unit, rehuntUnit, priorFindings = [] } = job;
+  const files = (rehuntUnit.covers || []).filter((c) => c.startsWith('file:')).map((c) => c.slice(5));
+  const patchFile = path.join(revisionDir(runDir, context.context_id), 'review.patch');
+  const anchors = fs.existsSync(patchFile) ? hunkAnchors(fs.readFileSync(patchFile, 'utf8')) : [];
+  const maskedLines = priorFindings.map((f) => {
+    const ev = (f.evidence || []).find((e) => e && e.kind === 'code');
+    const loc = ev ? `${ev.path}:${ev.start_line}-${ev.end_line}` : '(no location)';
+    return `- [${f.severity}] ${loc} — ${f.title}`;
+  });
+  const lines = [
+    `JOB: focused hotspot mask-and-rehunt packet for unit ${rehuntUnit.id}, role technical.`,
+    `UNIT: ${JSON.stringify({ id: rehuntUnit.id, kind: rehuntUnit.kind, desc: rehuntUnit.desc, covers: rehuntUnit.covers, depends_on: [], checks: [] })}`,
+    'INDEPENDENT SECOND PASS: dependency_refs must be [].',
+    `HOTSPOT MASK-AND-REHUNT (${rehuntUnit.id}): the first pass on ${unit.id} already reported the defect(s) listed below. IGNORE THEM COMPLETELY — do NOT re-report, rephrase, or extend any of these already-found issues:\n${maskedLines.join('\n') || '- (none)'}`,
+    `Review ONLY these files (${files.join(', ')}) from scratch to find DISTINCT unfound defect classes that reviewers commonly stop looking for after finding the first bug:
+- algorithmic/quadratic loops, whole-string rescans in loops, or regex catastrophic backtracking (ReDoS)
+- null/None/undefined dereferences, empty collections, or falsy-zero / boundary edge cases
+- authorization, tenant/ownership isolation, or missing input validation
+- ordering assumptions (e.g. dict values vs key sequence), concurrency, race conditions, or transaction scope
+- silent data loss, partial failure, wrong field/key alignment, or stale cache/state
+If you find NO distinct new defect, return "findings": [] and "recommendation": "no_findings" (never invent a weak finding).
+- One coverage row only (viewpoint:${rehuntUnit.id}): "reviewed" with code evidence of what you inspected.`,
+    'item_verdicts: [] (rehunt covers no review items).',
+    'viewpoint_verdicts: [] (rehunt has no viewpoint checks).',
+    'impact_verdicts: [] (rehunt has no impact checks).',
+    'lead_verdicts: [] (rehunt has no static lead checks).',
+  ];
+  const anchorText = anchors.length ? renderAnchors(anchors, files) : '';
+  if (anchorText) lines.push(`DIFF ANCHORS (hunks of these files at the reviewed head):\n${anchorText}`);
+  lines.push('Inspect the full methods and any cross-file callees/callers they rely on (including nullability, authorization, and state contracts outside the diff hunks) directly in the checkout.');
+  lines.push(`COVERAGE IDS: ${JSON.stringify(coverageIds(rehuntUnit))}`);
+  lines.push(`FINDING IDS: ${rehuntUnit.id}-technical-F1, ${rehuntUnit.id}-technical-F2, ...`);
+  lines.push('schema_version, context_digest, unit_id, role and dependency_refs are filled in by the runtime; any value is accepted there.');
+  return [globalRules(), runBlock(runDir, context), PACKET_RULES, roleBlock(runDir, context, 'technical-reviewer', 'packet'), lines.join('\n'), repairBlock(job.repair)]
     .filter(Boolean)
     .join('\n\n');
 }
@@ -607,4 +795,4 @@ function specPrompt({ ticket, requirements, evidenceBlocks, feedback, repair }) 
     .join('\n\n');
 }
 
-module.exports = { packetPrompt, plainPrompt, rebuttalPrompt, synthesisPrompt, refactorPrompt, reproPrompt, planPrompt, requirementsPrompt, auditPrompt, analysisPrompt, specPrompt, wrapUntrusted, globalRules, numbered, codeAtHead, dependencyCheck };
+module.exports = { packetPrompt, rehuntPrompt, plainPrompt, rebuttalPrompt, synthesisPrompt, refactorPrompt, reproPrompt, planPrompt, requirementsPrompt, auditPrompt, analysisPrompt, specPrompt, wrapUntrusted, globalRules, numbered, codeAtHead, buildUnitDossier, dependencyCheck };

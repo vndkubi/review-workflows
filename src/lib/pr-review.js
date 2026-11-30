@@ -267,6 +267,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const requirements = tickets.requirements && tickets.requirements.items.length ? tickets.requirements : null;
   const items = tickets.items && tickets.items.length ? tickets.items : null;
   if (!reviewable.length) throw new Error('the PR changes no reviewable files');
+  const risks = fileRisks(parsed, reviewable, pack.signals, cochange);
 
   const planFile = path.join(runDir, 'plan.json');
   let built;
@@ -278,7 +279,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   if (cached && (cached.head_sha === head || incremental) && cached.items_sha === JSON.stringify(items)) {
     const sameFiles = JSON.stringify([...(cached.reviewable || [])].sort()) === JSON.stringify([...reviewable].sort());
     if (sameFiles || cached.head_sha === head) {
-      built = buildUnits(cached.plan, reviewable, items, { singleRole });
+      built = buildUnits(cached.plan, reviewable, items, { singleRole, risks });
       if (built.errors.length) built = null;
       else {
         plan = cached.plan;
@@ -290,7 +291,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     } else {
       const patched = require('./plan').patchPlan(cached.plan, reviewable, items);
       if (patched) {
-        const candidate = buildUnits(patched, reviewable, items, { singleRole });
+        const candidate = buildUnits(patched, reviewable, items, { singleRole, risks });
         if (!candidate.errors.length) {
           built = candidate;
           plan = patched;
@@ -307,12 +308,12 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     built = one;
   } else if (freeReview) {
     // Baseline for evals: the free reviews alone (ARW_HUNT_LENSES), no planner.
-    const free = freeReviewUnits(reviewable);
+    const free = freeReviewUnits(reviewable, { risks });
     plan = free.plan;
     built = free;
   } else if (!built && isSmallPr(parsed, reviewable)) {
     // A small PR: no planner, one unit and the free review.
-    const small = smallPrUnits(reviewable, items);
+    const small = smallPrUnits(reviewable, items, { risks });
     log(`small PR (${reviewable.length} file(s)): one unit and the free review, no planner`);
     plan = small.plan;
     built = small;
@@ -343,12 +344,12 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
         }),
       validate: (candidate) => {
         const errors = validateAgainst('review', candidate, 'plan');
-        return errors.length ? errors : buildUnits(candidate, reviewable, items, { singleRole }).errors;
+        return errors.length ? errors : buildUnits(candidate, reviewable, items, { singleRole, risks }).errors;
       },
     });
     if (!res.ok) throw new Error(`planning failed: ${res.errors.join('; ')}`);
     plan = res.value;
-    built = buildUnits(plan, reviewable, items, { singleRole });
+    built = buildUnits(plan, reviewable, items, { singleRole, risks });
     writeJsonAtomic(planFile, { head_sha: head, items_sha: JSON.stringify(items), reviewable, plan });
   }
   // The viewpoint matrix: which checklist viewpoints each unit must answer,
@@ -358,7 +359,6 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const checklistText = fs.existsSync(checklistFile) ? fs.readFileSync(checklistFile, 'utf8') : '';
   const project = loadProject(run.identity.repo);
   const projectRules = project ? project.rules : [];
-  const risks = fileRisks(parsed, reviewable, pack.signals, cochange);
   const testSources = (staticRecord.tests && staticRecord.tests.sources) || [];
   const annotateUnits = (units) => {
     for (const u of units) {

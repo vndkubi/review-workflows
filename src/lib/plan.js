@@ -6,15 +6,15 @@ const path = require('node:path');
 
 const ORPHAN_CHUNK = 8;
 
-function viewpointChunkSize() {
-  const n = Number(process.env.ARW_VIEWPOINT_FILES);
+function viewpointChunkSize(env = process.env) {
+  const n = Number(env && env.ARW_VIEWPOINT_FILES);
   return Number.isInteger(n) && n > 0 ? n : 25;
 }
 
 // Files sorted by path, cut into near-equal parts of at most the chunk size,
 // so each part holds neighbouring directories.
-function viewpointChunks(files) {
-  const size = viewpointChunkSize();
+function viewpointChunks(files, env = process.env) {
+  const size = viewpointChunkSize(env);
   if (files.length <= size) return [files];
   const sorted = [...files].sort();
   const parts = Math.ceil(sorted.length / size);
@@ -58,9 +58,23 @@ function lensesFrom(env = process.env) {
 }
 
 // The whole-diff free review units: one per lens (V0, V1, ...), each split
-// into parts on a large PR; models from ARW_HUNT_MODELS are given in turn.
-function huntUnits(reviewableFiles, env = process.env) {
-  const chunks = viewpointChunks(reviewableFiles);
+// into parts on a large PR (or 1 risk-focused top-N unit when P0 plain review
+// covers the whole PR and ARW_HUNT_SCOPE !== 'all'); models from
+// ARW_HUNT_MODELS are given in turn.
+function huntUnits(reviewableFiles, env = process.env, { risks = null } = {}) {
+  const chunkSize = viewpointChunkSize(env);
+  const huntScope = String((env && env.ARW_HUNT_SCOPE) || 'top-risk').trim();
+  const useTopRisk = env.ARW_PLAIN_REVIEW !== 'off' && huntScope !== 'all' && reviewableFiles.length > chunkSize;
+  let chunks;
+  if (useTopRisk) {
+    const score = (f) => (risks && typeof risks.get === 'function' ? Number(risks.get(f)) || 0 : 0);
+    const topFiles = [...reviewableFiles]
+      .sort((a, b) => score(b) - score(a) || a.localeCompare(b))
+      .slice(0, chunkSize);
+    chunks = [topFiles];
+  } else {
+    chunks = viewpointChunks(reviewableFiles, env);
+  }
   const lenses = lensesFrom(env);
   const models = String(env.ARW_HUNT_MODELS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const v = VIEWPOINTS[0];
@@ -69,14 +83,20 @@ function huntUnits(reviewableFiles, env = process.env) {
     const base = `V${li}`;
     chunks.forEach((files, i) => {
       const id = chunks.length === 1 ? base : `${base}_${i + 1}`;
-      const desc = `${v.desc}${lenses.length > 1 ? ` Lens: ${lens.name}.` : ''}`;
+      const baseDesc = `${v.desc}${lenses.length > 1 ? ` Lens: ${lens.name}.` : ''}`;
+      const desc = useTopRisk
+        ? `${baseDesc} Top ${files.length}/${reviewableFiles.length} riskiest files: ${dirSummary(files)}.`
+        : chunks.length === 1
+          ? baseDesc
+          : `${baseDesc} Part ${i + 1}/${chunks.length}: ${dirSummary(files)}.`;
       units.push({
         id,
         kind: 'viewpoint',
         hunt: true,
+        ...(useTopRisk ? { hunt_scope: 'top-risk' } : {}),
         lens: lens.name,
         ...(models.length ? { model: models[li % models.length] } : {}),
-        desc: chunks.length === 1 ? desc : `${desc} Part ${i + 1}/${chunks.length}: ${dirSummary(files)}.`,
+        desc,
         covers: [`viewpoint:${id}`, ...files.map((f) => `file:${f}`)],
         depends_on: [],
         required: true,
@@ -121,7 +141,7 @@ function isSmallPr(parsed, reviewableFiles, env = process.env) {
   return changed <= lines;
 }
 
-function smallPrUnits(reviewableFiles, items) {
+function smallPrUnits(reviewableFiles, items, { risks = null } = {}) {
   const hasItems = Boolean(items && items.length);
   const id = hasItems ? 'B1' : 'T1';
   const unit = {
@@ -134,7 +154,7 @@ function smallPrUnits(reviewableFiles, items) {
     roles: hasItems ? ['business', 'technical'] : ['technical'],
     status: 'NOT_RUN',
   };
-  const units = [unit, ...huntUnits(reviewableFiles)];
+  const units = [unit, ...huntUnits(reviewableFiles, process.env, { risks })];
   const plan = { schema_version: '1.0', hypotheses: [], units: [{ id, kind: unit.kind, desc: unit.desc, files: reviewableFiles, items: hasItems ? items.map((i) => i.id) : [] }], gaps: [], notes: 'small PR (no planner)' };
   return { units, required_coverage: [...new Set(units.flatMap((u) => u.covers))].sort(), errors: [], plan };
 }
@@ -142,7 +162,7 @@ function smallPrUnits(reviewableFiles, items) {
 // Returns { units, required_coverage, errors }. Errors are phrased for the
 // planner's repair prompt.
 // items: review items (spec-derived, or one per requirement item) or null.
-function buildUnits(plan, reviewableFiles, items, { singleRole = false } = {}) {
+function buildUnits(plan, reviewableFiles, items, { singleRole = false, risks = null } = {}) {
   const errors = [];
   const fileSet = new Set(reviewableFiles);
   const reviewItems = Array.isArray(items) ? items : [];
@@ -227,9 +247,9 @@ function buildUnits(plan, reviewableFiles, items, { singleRole = false } = {}) {
     });
   }
 
-  // The free review; on a large PR it is split into parts of related files
-  // (sorted by path), since one read of everything stays shallow.
-  units.push(...huntUnits(reviewableFiles));
+  // The free review; on a large PR it is either 1 risk-focused top-N unit
+  // (when P0 covers all files) or split into parts of related files.
+  units.push(...huntUnits(reviewableFiles, process.env, { risks }));
 
   const required_coverage = [...new Set(units.flatMap((u) => u.covers))].sort();
   return { units, required_coverage, errors };
@@ -259,8 +279,8 @@ function singleAgentUnits(reviewableFiles, items) {
 // to measure what the planned units add over several independent reads.
 // Review items are not graded here, so a spec with risky items leaves the
 // review incomplete.
-function freeReviewUnits(reviewableFiles) {
-  const units = huntUnits(reviewableFiles);
+function freeReviewUnits(reviewableFiles, { risks = null } = {}) {
+  const units = huntUnits(reviewableFiles, process.env, { risks });
   const plan = { schema_version: '1.0', hypotheses: [], units: [], gaps: [], notes: 'free-review baseline (no planner)' };
   return { units, required_coverage: [...new Set(units.flatMap((u) => u.covers))].sort(), errors: [], plan };
 }

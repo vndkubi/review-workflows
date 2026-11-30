@@ -778,6 +778,7 @@ async function runEval({ only, label, config = null, log = () => {}, arw, timeou
     config: config || 'per-case flags',
     prices: pricesNote(measure.loadPrices()),
     repeat,
+    planned_cases: cases.map((c) => c.id),
     stopped: null,
     quota_waits: [],
     cases: [],
@@ -826,6 +827,141 @@ async function runEval({ only, label, config = null, log = () => {}, arw, timeou
   card.finished_at = nowIso();
   save();
   return { outDir, card };
+}
+
+// Resume an existing eval run: re-runs only NO_RESULT cases (and any unrun
+// cases left behind when a run stopped early) into the EXACT same caseDir /
+// runs/ directory, so `arw review` reuses the frozen context and every
+// already-accepted W1/W3 packet on disk.
+async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  const card = loadRun(runId);
+  const outDir = path.join(runsDir(), runId);
+  const configFlags = card.config && CONFIGS[card.config] ? CONFIGS[card.config] : null;
+  const repeat = card.repeat || 1;
+  const onlySet = only && only.length ? new Set(only) : null;
+
+  // Build ordered list of pending tasks: existing NO_RESULT entries + unrun planned cases.
+  const tasks = [];
+  const covered = new Set();
+  (card.cases || []).forEach((s, idx) => {
+    const r = s.repeat || 1;
+    covered.add(`${s.id}\0${r}`);
+    if (s.status === 'NO_RESULT' && (!onlySet || onlySet.has(s.id))) {
+      tasks.push({ caseId: s.id, repeat: r, existingIdx: idx, prevWallMs: s.wall_ms || 0 });
+    }
+  });
+  // Unrun cases from planned_cases (or parsed from legacy `stopped: ...; not run: a, b`).
+  let planned = Array.isArray(card.planned_cases) ? [...card.planned_cases] : [];
+  if (!planned.length) {
+    const existingIds = [...new Set((card.cases || []).map((s) => s.id))];
+    const parsedUnrun = [];
+    if (typeof card.stopped === 'string') {
+      const m = /not run:\s*(.+)$/.exec(card.stopped);
+      if (m) parsedUnrun.push(...m[1].split(',').map((x) => x.trim()).filter((x) => x && !x.startsWith('repeats ')));
+    }
+    planned = [...new Set([...existingIds, ...parsedUnrun])];
+  }
+  if (onlySet) {
+    for (const cid of onlySet) if (!planned.includes(cid)) planned.push(cid);
+  }
+  // Persist backfilled planned_cases so partial --case resumes on legacy
+  // scorecards never lose remaining unrun cases.
+  if (planned.length) card.planned_cases = planned;
+  for (let r = 1; r <= repeat; r += 1) {
+    for (const cid of planned) {
+      if (onlySet && !onlySet.has(cid)) continue;
+      if (!covered.has(`${cid}\0${r}`)) {
+        covered.add(`${cid}\0${r}`);
+        tasks.push({ caseId: cid, repeat: r, existingIdx: -1, prevWallMs: 0 });
+      }
+    }
+  }
+
+  if (!tasks.length) {
+    log(`eval resume ${runId}: no NO_RESULT or unrun cases to resume`);
+    return { outDir, card, resumed: 0 };
+  }
+
+  const neededIds = [...new Set(tasks.map((t) => t.caseId))];
+  const loaded = loadCases({ only: neededIds });
+  const caseById = new Map(loaded.map((c) => [c.id, c]));
+  const missing = neededIds.filter((id) => !caseById.has(id));
+  if (missing.length) throw new Error(`missing eval case definition(s): ${missing.join(', ')}`);
+  const bad = loaded.filter((c) => c.errors.length);
+  if (bad.length) throw new Error(bad.map((c) => `${path.basename(c.file)}: ${c.errors.join('; ')}`).join('\n'));
+
+  const save = () => {
+    finalize(card);
+    writeJsonAtomic(path.join(outDir, 'scorecard.json'), card);
+    writeFileAtomic(path.join(outDir, 'scorecard.md'), renderScorecard(card));
+  };
+
+  const prevStopped = card.stopped;
+  card.stopped = null;
+  card.quota_waits = card.quota_waits || [];
+  const maxWaitMs = Number(process.env.ARW_EVAL_QUOTA_WAIT_HOURS || 6) * 3600000;
+  let resumed = 0;
+  let stoppedByQuotaAny = false;
+
+  for (let ti = 0; ti < tasks.length; ti += 1) {
+    const task = tasks[ti];
+    const c = caseById.get(task.caseId);
+    const dirName = repeat > 1 ? `${c.id}__r${task.repeat}` : c.id;
+    let res;
+    let stoppedByQuota = false;
+    for (let waits = 0; ; waits += 1) {
+      res = await runOne(c, { outDir, arw, timeoutMs, log, configFlags, dirName });
+      const limit = usageLimitOf(res, now());
+      if (!limit) break;
+      const wait = limit.reset ? limit.reset.getTime() - now().getTime() + QUOTA_MARGIN_MS : null;
+      if (wait == null || wait > maxWaitMs || waits >= 2) {
+        const left = tasks.slice(ti).map((x) => x.caseId);
+        card.stopped = `usage limit until ${limit.reset ? limit.reset.toISOString() : 'an unknown time'}${waits >= 2 ? ' (still hit after two waits)' : ''}; not run: ${left.join(', ')}`;
+        log(`stopped: ${card.stopped}`);
+        stoppedByQuota = true;
+        stoppedByQuotaAny = true;
+        break;
+      }
+      const until = new Date(now().getTime() + wait);
+      card.quota_waits.push({ case: c.id, at: now().toISOString(), until: until.toISOString(), message: limit.message });
+      save();
+      log(`usage limit: waiting until ${until.toISOString()} then running ${c.id} again`);
+      await sleep(wait);
+    }
+    if (stoppedByQuota) break;
+    const score = {
+      ...scoreCase(c, res.runDir),
+      repeat: task.repeat,
+      exit_code: res.exit_code,
+      wall_ms: (task.prevWallMs || 0) + res.elapsed_ms,
+      resume_wall_ms: res.elapsed_ms,
+      run_dir: res.runDir ? path.relative(outDir, res.runDir).split(path.sep).join('/') : null,
+    };
+    if (score.status === 'NO_RESULT' || res.exit_code !== 0) score.error = res.tail;
+    if (task.existingIdx >= 0) card.cases[task.existingIdx] = score;
+    else card.cases.push(score);
+    resumed += 1;
+    log(`resumed ${c.id}${repeat > 1 ? ` (repeat ${task.repeat})` : ''}: ${score.status} · recall ${pct(score.recall)} · precision ${pct(score.precision)} · ${score.unlabelled} unlabelled · ${score.cost ? score.cost.calls : 0} calls`);
+    save();
+  }
+
+  if (!stoppedByQuotaAny) {
+    const doneKeys = new Set((card.cases || []).map((s) => `${s.id}\0${s.repeat || 1}`));
+    const stillUnrun = [];
+    for (let r = 1; r <= repeat; r += 1) {
+      for (const cid of planned) {
+        if (!doneKeys.has(`${cid}\0${r}`) && !stillUnrun.includes(cid)) stillUnrun.push(cid);
+      }
+    }
+    if (stillUnrun.length) {
+      const prefix = prevStopped ? prevStopped.replace(/;\s*not run:.*$/, '') : 'partial resume';
+      card.stopped = `${prefix}; not run: ${stillUnrun.join(', ')}`;
+    }
+  }
+  card.resumed_at = nowIso();
+  card.finished_at = nowIso();
+  save();
+  return { outDir, card, resumed };
 }
 
 // Re-score an earlier eval run against the current labels (no model calls):
@@ -1149,6 +1285,7 @@ function labelFinding({ runId, caseId, findingId, as, severity, linkTo, repeat =
 }
 
 function unitPrefixOf(findingId) {
+  if (/_rehunt-/.test(String(findingId || ''))) return 'rehunt';
   const m = /^([A-Z])\d*[^-]*-([a-z]+)-F/.exec(String(findingId || ''));
   return m ? `${m[1]}-${m[2]}` : 'other';
 }
@@ -1271,4 +1408,4 @@ function renderAudit(audit) {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { runMatrix, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, runEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+module.exports = { runMatrix, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, matches, hitsLabel, nearMisses, assignProse, keywordsOf };

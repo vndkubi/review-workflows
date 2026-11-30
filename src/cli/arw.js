@@ -411,6 +411,19 @@ async function cmdEval(argv) {
     console.log(`recall ${pct(t.recall)} (${t.found}/${t.expected}) · precision ${evals.precisionText(t)} (${t.tp} TP, ${t.fp} FP) · ${t.calls} calls\nscorecard: ${path.join(outDir, 'scorecard.md')}`);
     return t.completed === t.cases ? 0 : 1;
   }
+  if (sub === 'resume') {
+    const id = String(args._[0] || '');
+    if (!id) throw new Error('usage: arw eval resume <run> [--case a,b] [--timeout-ms N]');
+    const timeoutMs = args.timeoutMs ? Number(args.timeoutMs) : undefined;
+    const { outDir, card, resumed } = await evals.resumeEval(id, {
+      only: args.case ? String(args.case).split(',') : undefined,
+      timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : undefined,
+      log,
+    });
+    const t = card.totals;
+    console.log(`resumed ${resumed} case(s) · recall ${pct(t.recall)} (${t.found}/${t.expected}) · precision ${evals.precisionText(t)} (${t.tp} TP, ${t.fp} FP) · ${t.calls} calls\nscorecard: ${path.join(outDir, 'scorecard.md')}`);
+    return t.completed === t.cases ? 0 : 1;
+  }
   if (sub === 'list') {
     for (const r of evals.listRuns()) console.log(`${r.id.padEnd(40)} recall ${pct(r.totals.recall).padStart(6)} · precision ${evals.precisionText(r.totals)} · ${r.totals.calls} calls · ${r.model || 'default'}`);
     return 0;
@@ -531,6 +544,8 @@ async function cmdEval(argv) {
   arw eval cases                                  list and check the labelled cases
   arw eval run [--case a,b] [--label name] [--config raw-prompt|single-agent|free-review|multi-agent|multi-agent+repro] [--repeat k]
                                                   review every case (one process and runs dir each), then score
+  arw eval resume <run> [--case a,b] [--timeout-ms N]
+                                                  re-run NO_RESULT and unrun cases in the same case dir, reusing accepted packets
   arw eval list | show <run> | rescore <run> | compare <run A> <run B> | audit <run> [--json]
                                                   compare: McNemar and bootstrap 95% CIs; audit: near misses, unit yield, red-team & repairs
   arw eval yield <run>... [--json]                per stage: calls, tokens, reads per job, findings, TP, labels only it found
