@@ -16,7 +16,7 @@ const { fetchTicketEvidence } = require('./jira');
 const { fetchTicketEvidenceMcp, atlassianConfig } = require('./ticket-mcp');
 const { researchTicket } = require('./ticket-research');
 const { extractRequirements, renderRequirementsMarkdown } = require('./requirements');
-const { buildSpec, renderSpecMarkdown, itemsFromRequirements } = require('./spec');
+const { buildSpec, renderSpecMarkdown, itemsFromRequirements, checkMissingDimensions, shouldUseFormalSpec, renderLightweightSpecMarkdown } = require('./spec');
 const { runLooseJob } = require('./loose-job');
 const { redactSecrets } = require('./guard');
 const prompts = require('./prompts');
@@ -182,8 +182,13 @@ function rejectionFeedback(dir) {
   return g.record.note ? g.record.note : 'The previous spec was rejected without a note; re-read the ticket and model it more carefully.';
 }
 
+function resolveSpecMode(explicit, env = process.env) {
+  const raw = String(explicit || env.ARW_SPEC_MODE || 'lightweight').trim().toLowerCase();
+  return ['lightweight', 'formal', 'auto'].includes(raw) ? raw : 'lightweight';
+}
+
 // Advance the pipeline; returns { dir, state, message }.
-async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles = [], repoDir, executor, models = {}, log = () => {}, redo, stopAtSpec = false, mcpClientFactory }) {
+async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles = [], repoDir, executor, models = {}, log = () => {}, redo, stopAtSpec = false, specMode = null, mcpClientFactory }) {
   const dir = ensureDir(ticketDir(key));
   const run = loadRun(dir, key);
   if (redo && redo !== 'intake') {
@@ -247,6 +252,22 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
     if (req.extraction === 'none') return { dir, state: 'FAILED', message: `no requirement items: ${req.note}` };
   }
   const requirements = readJson(path.join(dir, 'requirements.json'));
+  const mode = resolveSpecMode(specMode);
+  const useFormal = mode === 'formal' || (mode === 'auto' && shouldUseFormalSpec(requirements));
+  if (!useFormal) {
+    const items = itemsFromRequirements(requirements);
+    const missing = checkMissingDimensions({ features: [], other_acs: [], notes: '' }, requirements);
+    const lwFile = path.join(dir, 'spec-lightweight.md');
+    writeFileAtomic(lwFile, renderLightweightSpecMarkdown(key, requirements, items, missing));
+    if (!fs.existsSync(path.join(dir, 'spec.json'))) {
+      setStage(dir, run, 'spec', 'SKIPPED', { mode: 'lightweight', items: items.length, missing_dimensions: missing.length });
+    }
+    return {
+      dir,
+      state: 'LIGHTWEIGHT_READY',
+      message: `Lightweight atomic ACs ready: ${items.length} review item(s)${missing.length ? `, ${missing.length} advisory missing dimension(s)` : ''} (pass --formal-spec for decision tables).`,
+    };
+  }
 
   // Spec: re-built when missing, or when the last one was rejected.
   const specFile = path.join(dir, 'spec.json');
@@ -371,6 +392,9 @@ function approvedTicketInputs(key) {
     out.specMarkdown = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8');
   } else if (out.requirements && out.requirements.items.length) {
     out.items = itemsFromRequirements(out.requirements);
+    out.specMode = 'lightweight';
+    const lwFile = path.join(dir, 'spec-lightweight.md');
+    if (fs.existsSync(lwFile)) out.specMarkdown = fs.readFileSync(lwFile, 'utf8');
   }
   return out;
 }

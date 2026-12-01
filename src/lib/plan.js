@@ -50,9 +50,10 @@ const LENSES = [
 ];
 
 function lensesFrom(env = process.env) {
-  const v = String(env.ARW_HUNT_LENSES || '').trim();
+  const v = String(env.ARW_HUNT_LENSES || '').trim().toLowerCase();
   if (!v) return [LENSES[0]];
-  if (/^\d+$/.test(v)) return LENSES.slice(0, Math.min(LENSES.length, Math.max(1, Number(v))));
+  if (v === '0' || v === 'off') return [];
+  if (/^\d+$/.test(v)) return LENSES.slice(0, Math.min(LENSES.length, Number(v)));
   const picked = v.split(',').map((s) => LENSES.find((l) => l.name === s.trim())).filter(Boolean);
   return picked.length ? picked : [LENSES[0]];
 }
@@ -280,7 +281,8 @@ function singleAgentUnits(reviewableFiles, items) {
 // Review items are not graded here, so a spec with risky items leaves the
 // review incomplete.
 function freeReviewUnits(reviewableFiles, { risks = null } = {}) {
-  const units = huntUnits(reviewableFiles, process.env, { risks });
+  let units = huntUnits(reviewableFiles, process.env, { risks });
+  if (!units.length) units = huntUnits(reviewableFiles, { ...process.env, ARW_HUNT_LENSES: '1' }, { risks });
   const plan = { schema_version: '1.0', hypotheses: [], units: [], gaps: [], notes: 'free-review baseline (no planner)' };
   return { units, required_coverage: [...new Set(units.flatMap((u) => u.covers))].sort(), errors: [], plan };
 }

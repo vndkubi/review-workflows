@@ -121,7 +121,7 @@ function multi(argv, flag) {
 }
 
 async function cmdTicket(argv) {
-  const args = parseArgs(argv);
+  const args = parseArgs(argv, ['formalSpec']);
   // --from-pr owner/name#N: no ticket; the intent its author describes.
   let fromPr = null;
   if (args.fromPr) {
@@ -139,13 +139,14 @@ async function cmdTicket(argv) {
   if (!repoDir && args.repo) repoDir = github.sourceCheckoutFor(args.repo).checkout;
   const images = multi(argv, 'image').map((f) => path.resolve(f));
   for (const f of images) if (!fs.existsSync(f) || !/\.(png|jpe?g|gif|webp)$/i.test(f)) throw new Error(`--image ${f}: not a png, jpg, gif or webp file`);
-  const res = await advanceTicket({ key, fromFile: args.fromFile, fromPr, extras: multi(argv, 'extra'), images, repoDir, executor, models: models(), log, redo: args.redo });
+  const specMode = args.formalSpec ? 'formal' : args.specMode || null;
+  const res = await advanceTicket({ key, fromFile: args.fromFile, fromPr, extras: multi(argv, 'extra'), images, repoDir, executor, models: models(), log, redo: args.redo, specMode });
   console.log(`${res.state}: ${res.message}\nrun: ${res.dir}`);
   return res.state === 'FAILED' ? 1 : 0;
 }
 
 async function cmdReview(argv) {
-  const args = parseArgs(argv, ['singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noRepro', 'noPrIntent']);
+  const args = parseArgs(argv, ['singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noRepro', 'noPrIntent', 'formalSpec']);
   let local = null;
   if (args.local) {
     const { prepareLocal } = require('../lib/local-review');
@@ -189,6 +190,7 @@ async function reviewOne(args, local, pr) {
     pr,
     ticket: args.ticket,
     prIntent: !args.noPrIntent,
+    specMode: args.formalSpec ? 'formal' : args.specMode || null,
     executor,
     preflight: customExecutor ? undefined : () => preflight({ cwd: ROOT, attemptDir: pfDir, model: executorConfig().model }),
     models: models(),
@@ -401,8 +403,10 @@ async function cmdEval(argv) {
   const pct = (x) => (x == null ? '-' : `${Math.round(x * 1000) / 10}%`);
   if (sub === 'cases') {
     const cases = evals.loadCases();
-    for (const c of cases) console.log(`${c.errors.length ? 'INVALID' : 'ok     '} ${c.id.padEnd(30)} ${(c.expected || []).filter((l) => l.excluded === undefined).length} expected · ${(c.not_expected || []).length} not expected${(c.expected || []).some((l) => l.excluded !== undefined) ? ` · ${(c.expected || []).filter((l) => l.excluded !== undefined).length} excluded` : ''}${c.errors.length ? `\n        ${c.errors.join('\n        ')}` : ''}`);
-    console.log(`${cases.length} case(s) in ${path.join(evals.evalDir(), 'cases')}`);
+    for (const c of cases) console.log(`${c.errors.length ? 'INVALID' : 'ok     '} ${c.id.padEnd(30)} ${c.clean ? 'clean (0 expected)' : `${(c.expected || []).filter((l) => l.excluded === undefined).length} expected`} · ${(c.not_expected || []).length} not expected${(c.expected || []).some((l) => l.excluded !== undefined) ? ` · ${(c.expected || []).filter((l) => l.excluded !== undefined).length} excluded` : ''}${c.errors.length ? `\n        ${c.errors.join('\n        ')}` : ''}`);
+    const health = evals.corpusHealth(cases);
+    console.log(`${cases.length} case(s) in ${path.join(evals.evalDir(), 'cases')} (${health.buggy_cases} buggy, ${health.clean_cases} clean · ${health.expected_labels} expected, ${health.not_expected_labels} not_expected · precision ${health.precision_measurable ? 'measurable' : 'NOT measurable'})`);
+    for (const g of health.gaps) console.log(`  gap: ${g}`);
     return cases.some((c) => c.errors.length) ? 1 : 0;
   }
   if (sub === 'run') {
@@ -507,8 +511,22 @@ async function cmdEval(argv) {
     console.log(`added ${label.id}: ${label.path}:${label.lines.join('-')} keywords ${label.keywords.join(', ')} — re-score with: arw eval rescore ${args.run}`);
     return 0;
   }
-  if (sub === 'mine' || sub === 'candidates' || sub === 'confirm' || sub === 'reject' || sub === 'import-martian') {
+  if (sub === 'mine' || sub === 'mine-clean' || sub === 'candidates' || sub === 'confirm' || sub === 'reject' || sub === 'import-martian') {
     const corpus = require('../lib/eval-corpus');
+    if (sub === 'mine-clean') {
+      if (!args.repo) throw new Error('usage: arw eval mine-clean --repo <local clone> [--prefix name] [--limit 15] [--min-age-days 180] [--min-lines 10] [--max-lines 400]');
+      const res = corpus.mineCleanPrs({
+        repo: path.resolve(String(args.repo)),
+        prefix: args.prefix,
+        limit: args.limit ? Number(args.limit) : undefined,
+        minAgeDays: args.minAgeDays ? Number(args.minAgeDays) : undefined,
+        minLines: args.minLines ? Number(args.minLines) : undefined,
+        maxLines: args.maxLines ? Number(args.maxLines) : undefined,
+      });
+      for (const c of res.candidates) console.log(`candidate ${c.id.padEnd(32)} clean ${c.source.range} ${c.base.slice(0, 8)}..${c.head.slice(0, 8)} (${c.evidence.source_lines} lines) — ${c.evidence.subject}`);
+      console.log(`${res.candidates.length} clean candidate(s) (${res.skipped.length} skipped); confirm each with: arw eval confirm <id> [--note "..."]`);
+      return 0;
+    }
     if (sub === 'mine') {
       if (!args.repo) throw new Error('usage: arw eval mine --repo <local clone> [--prefix name] [--limit 20] [--max-lines 4000]');
       const res = corpus.mineFixes({ repo: path.resolve(String(args.repo)), prefix: args.prefix, limit: args.limit ? Number(args.limit) : undefined, maxLines: args['max-lines'] ? Number(args['max-lines']) : undefined });
@@ -518,7 +536,7 @@ async function cmdEval(argv) {
       return 0;
     }
     if (sub === 'candidates') {
-      for (const c of corpus.listCandidates()) console.log(`${c.status.padEnd(9)} ${c.id.padEnd(30)} ${(c.evidence && c.evidence.fix.subject) || ''}`);
+      for (const c of corpus.listCandidates()) console.log(`${c.status.padEnd(9)} ${c.id.padEnd(30)} ${(c.evidence && ((c.evidence.fix && c.evidence.fix.subject) || c.evidence.subject)) || ''}`);
       return 0;
     }
     if (sub === 'confirm' || sub === 'reject') {
@@ -559,6 +577,8 @@ async function cmdEval(argv) {
                                                   a case from a reviewed PR: kept findings expected, dropped/rejected not
   arw eval mine --repo <clone> [--prefix x] [--limit 20]
                                                   fix commits blamed back to the PR that introduced them: candidates
+  arw eval mine-clean --repo <clone> [--prefix x] [--limit 15] [--min-age-days 180]
+                                                  reverse-SZZ clean negative-control PR candidates (expected: [])
   arw eval candidates | confirm <id> [--note ..] | reject <id> [--note ..]
                                                   a person decides each candidate; confirmed ones become cases
   arw eval import-martian --file <golden.json> --repo <clone> [--name x] [--force]

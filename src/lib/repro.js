@@ -593,6 +593,39 @@ function loadReproRecords(runDir, context) {
 // harness never runs the test that could prove it wrong.
 // Findings worth proving: P1 and P2, or down to ARW_REPRO_SEVERITY (P1..P3).
 // Suggestions are never run.
+const NON_UNIT_PATH = /(\.(sql|ya?ml|json|xml|md|txt|rst|adoc|tf|hcl|properties|ini|toml|cfg|conf|lock|gradle|kts)$|(^|\/)(Dockerfile[^/]*|docker-compose[^/]*|Makefile|pom\.xml)$|(^|\/)(migrations?|flyway|liquibase|alembic|helm|k8s|\.github)\/)/i;
+
+function findingCodeEvidence(finding) {
+  return (finding && Array.isArray(finding.evidence) ? finding.evidence : []).filter((e) => e && e.kind === 'code' && e.revision !== 'base' && !e.repo && e.path);
+}
+
+function inferFindingLanguage(codePath) {
+  if (!codePath) return null;
+  if (/\.java$/i.test(codePath)) return 'java';
+  if (/\.py$/i.test(codePath)) return 'python';
+  return null;
+}
+
+// Deterministic pure-unit eligibility gate run before spending LLM tokens on
+// test generation. Non-blocking questions and infra/migration/config files
+// cannot be proven by an isolated JUnit/pytest test. Salvaged code defects
+// whose fix fell back to `not_code` stay eligible (proved via base control).
+function checkReproEligibility(finding, { meta = null, testCommand = null } = {}) {
+  if (meta && meta.bucket === 'question') {
+    return { eligible: false, reason: 'skipped repro pre-flight: non-unit-testable target (question bucket)' };
+  }
+  const code = findingCodeEvidence(finding);
+  if (code.length && code.every((e) => NON_UNIT_PATH.test(e.path))) {
+    return { eligible: false, reason: `skipped repro pre-flight: non-unit-testable target (${code[0].path})` };
+  }
+  const primary = code.find((e) => !NON_UNIT_PATH.test(e.path)) || code[0] || null;
+  const language = inferFindingLanguage(primary && primary.path);
+  if (!language && !testCommand) {
+    return { eligible: false, reason: `skipped repro pre-flight: unsupported repro language for ${primary ? primary.path : 'finding'} and no test_command configured` };
+  }
+  return { eligible: true, language, path: primary ? primary.path : null };
+}
+
 function reproTargets(validation, findingsById, env = process.env) {
   const floor = ['P1', 'P2', 'P3'].includes(env.ARW_REPRO_SEVERITY) ? env.ARW_REPRO_SEVERITY : 'P2';
   const wanted = (m) => !m.suggestion && /^P[1-3]$/.test(m.severity) && m.severity <= floor;
@@ -605,7 +638,7 @@ function reproTargets(validation, findingsById, env = process.env) {
     const finding = findingsById.get(m.id);
     if (!finding) continue;
     done.add(key);
-    targets.push({ finding, cluster_id: m.cluster_id });
+    targets.push({ finding, cluster_id: m.cluster_id, meta: m });
   }
   return targets;
 }
@@ -656,7 +689,26 @@ async function runRepro({ runDir, executor, models = {}, runner = null, log = ()
   if (!targets.length) log('repro: no blocking finding to reproduce');
   let wt = null;
 
-  for (const { finding, cluster_id } of targets) {
+  const preflightOn = process.env.ARW_REPRO_PREFLIGHT !== 'off';
+  const ensureHostReady = async (toolchain, targetPath) => {
+    const module = moduleOf(toolchain, wt, targetPath);
+    const readyKey = `${toolchain}:${module || ''}`;
+    if (!hostReady.has(readyKey)) {
+      const plan = hostEnv.hostPlan({ wt, toolchain });
+      let ready = plan.ok ? null : plan.reason;
+      let standalone = false;
+      if (!ready) {
+        log(`repro: preparing the host (Java ${plan.java}, dependencies at base${module ? ` for ${module}` : ''})`);
+        const deps = await hostEnv.prepareDependencies({ checkout: context.source.checkout, base: context.source.base_sha, toolchain, plan, runner: shellRunner, logDir: outDir, module });
+        if (!deps.ok) ready = deps.reason;
+        standalone = Boolean(deps.standalone);
+      }
+      hostReady.set(readyKey, ready ? { ok: false, reason: ready } : { ok: true, plan, standalone });
+    }
+    return hostReady.get(readyKey);
+  };
+
+  for (const { finding, cluster_id, meta } of targets) {
     const prior = existing.get(finding.id);
     if (reproDone(prior, { retry })) {
       results.push(prior);
@@ -664,6 +716,36 @@ async function runRepro({ runDir, executor, models = {}, runner = null, log = ()
     }
     const recordFile = path.join(outDir, `${finding.id}.json`);
     const base = { schema_version: '1.0', context_digest: context.context_digest, finding_id: finding.id, cluster_id: cluster_id || null, at: nowIso() };
+    if (preflightOn) {
+      const elig = checkReproEligibility(finding, { meta, testCommand });
+      if (!elig.eligible) {
+        log(`repro ${finding.id}: ${elig.reason}`);
+        const rec = { ...base, status: 'INCONCLUSIVE', reason: elig.reason, runs: [] };
+        writeJsonAtomic(recordFile, rec);
+        results.push(rec);
+        continue;
+      }
+      if (!wt) wt = ensureReproWorktree(runDir, context);
+      const preToolchain = elig.language ? detectToolchain(wt, elig.language, elig.path) : null;
+      if (!preToolchain && !testCommand) {
+        const reason = `no ${elig.language || 'supported'} build tool detected (pom.xml, build.gradle) and no test_command configured`;
+        log(`repro ${finding.id}: pre-flight blocked (${reason}); skipping test generation`);
+        const rec = { ...base, status: 'ENVIRONMENT_BLOCKED', reason, runs: [] };
+        writeJsonAtomic(recordFile, rec);
+        results.push(rec);
+        continue;
+      }
+      if (onHost && !testCommand && (preToolchain === 'maven' || preToolchain === 'gradle')) {
+        const preState = await ensureHostReady(preToolchain, elig.path);
+        if (!preState.ok) {
+          log(`repro ${finding.id}: pre-flight host blocked (${preState.reason}); skipping test generation`);
+          const rec = { ...base, status: 'ENVIRONMENT_BLOCKED', reason: `host: ${preState.reason}`, runs: [] };
+          writeJsonAtomic(recordFile, rec);
+          results.push(rec);
+          continue;
+        }
+      }
+    }
     const items = reviewItems.filter((i) => (finding.items || []).includes(i.id));
     log(`repro ${finding.id}: writing a test`);
     const writeTest = (extra = {}) => runModelJob(env, {
@@ -702,21 +784,7 @@ async function runRepro({ runDir, executor, models = {}, runner = null, log = ()
     let target = path.join(wt, test.path);
     let hostRun = null;
     if (onHost && !testCommand && (toolchain === 'maven' || toolchain === 'gradle')) {
-      const module = moduleOf(toolchain, wt, test.path);
-      const readyKey = `${toolchain}:${module || ''}`;
-      if (!hostReady.has(readyKey)) {
-        const plan = hostEnv.hostPlan({ wt, toolchain });
-        let ready = plan.ok ? null : plan.reason;
-        let standalone = false;
-        if (!ready) {
-          log(`repro: preparing the host (Java ${plan.java}, dependencies at base${module ? ` for ${module}` : ''})`);
-          const deps = await hostEnv.prepareDependencies({ checkout: context.source.checkout, base: context.source.base_sha, toolchain, plan, runner: shellRunner, logDir: outDir, module });
-          if (!deps.ok) ready = deps.reason;
-          standalone = Boolean(deps.standalone);
-        }
-        hostReady.set(readyKey, ready ? { ok: false, reason: ready } : { ok: true, plan, standalone });
-      }
-      const state = hostReady.get(readyKey);
+      const state = await ensureHostReady(toolchain, test.path);
       if (!state.ok) {
         const rec = { ...base, status: 'ENVIRONMENT_BLOCKED', reason: `host: ${state.reason}`, runs: [] };
         writeJsonAtomic(recordFile, rec);
@@ -871,4 +939,4 @@ async function runRepro({ runDir, executor, models = {}, runner = null, log = ()
   return results;
 }
 
-module.exports = { reproDone, runRepro, compileErrors, readJunitReport, removeJunitReports, loadReproRecords, validateReproTest, reproTargetNames, applyFix, parseJunit, classify, statusFromRuns, controlOf, trailer, parseTrailer, detectToolchain, commandFor, moduleOf, shellRunner, blockedHostRunner, hostCodeAllowed, HOST_CODE_BLOCKED, scrubbedEnv, reproTargets, pythonCommand, sandboxPython, gradleWrapper, defaultRunner };
+module.exports = { reproDone, runRepro, checkReproEligibility, compileErrors, readJunitReport, removeJunitReports, loadReproRecords, validateReproTest, reproTargetNames, applyFix, parseJunit, classify, statusFromRuns, controlOf, trailer, parseTrailer, detectToolchain, commandFor, moduleOf, shellRunner, blockedHostRunner, hostCodeAllowed, HOST_CODE_BLOCKED, scrubbedEnv, reproTargets, pythonCommand, sandboxPython, gradleWrapper, defaultRunner };

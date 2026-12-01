@@ -96,17 +96,64 @@ function makeSources(runDir, context) {
   };
 }
 
+const MIN_ELLIPSIS_FRAGMENT_ALNUM = 8;
+const MAX_ELLIPSIS_LINE_GAP = 20;
+
 function hasSubstance(quote) {
   return /[\p{L}\p{N}]/u.test(quote);
 }
 
-function fragmentsInOrder(haystack, quote) {
-  const fragments = quote.split(/\.\.\.|…/).map(collapse).filter(Boolean);
+function alnumCount(s) {
+  return (String(s).match(/[\p{L}\p{N}]/gu) || []).length;
+}
+
+function collapseWithLineMap(region) {
+  const chars = [];
+  const lineAt = [];
+  let line = 0;
+  let inSpace = true;
+  for (let i = 0; i < region.length; i += 1) {
+    const ch = region[i];
+    if (ch === '\n') {
+      line += 1;
+      if (!inSpace) {
+        chars.push(' ');
+        lineAt.push(line - 1);
+        inSpace = true;
+      }
+    } else if (/\s/.test(ch)) {
+      if (!inSpace) {
+        chars.push(' ');
+        lineAt.push(line);
+        inSpace = true;
+      }
+    } else {
+      chars.push(ch);
+      lineAt.push(line);
+      inSpace = false;
+    }
+  }
+  while (chars.length && chars[chars.length - 1] === ' ') {
+    chars.pop();
+    lineAt.pop();
+  }
+  return { text: chars.join(''), lineAt };
+}
+
+function fragmentsInOrder(region, quote) {
+  const fragments = String(quote).split(/\.\.\.|…/).map(collapse).filter(Boolean);
   if (fragments.length < 2) return false;
+  if (fragments.some((f) => alnumCount(f) < MIN_ELLIPSIS_FRAGMENT_ALNUM)) return false;
+  const { text, lineAt } = collapseWithLineMap(String(region));
   let from = 0;
+  let prevEndLine = null;
   for (const f of fragments) {
-    const at = haystack.indexOf(f, from);
+    const at = text.indexOf(f, from);
     if (at < 0) return false;
+    const startLine = lineAt[at];
+    const endLine = lineAt[at + f.length - 1];
+    if (prevEndLine != null && startLine - prevEndLine > MAX_ELLIPSIS_LINE_GAP) return false;
+    prevEndLine = endLine;
     from = at + f.length;
   }
   return true;
@@ -156,7 +203,7 @@ function regionMatches(region, quote) {
   const r = collapse(region);
   const q = collapse(quote);
   if (q && r.includes(q)) return 'whitespace';
-  if (fragmentsInOrder(r, quote)) return 'ellipsis';
+  if (fragmentsInOrder(region, quote)) return 'ellipsis';
   if (garbledMatches(r, q)) return 'mojibake';
   if (foldedMatches(r, q)) return 'folded';
   return null;

@@ -470,6 +470,11 @@ function aggregate(scores) {
   const cleanFalseAlarms = cleanScored.reduce((n, s) => n + (s.clean_false_alarms || 0), 0);
   const recallVal = ratio(found, scoredExpected);
   const precisionVal = notExpected ? ratio(tp, tp + fp) : null;
+  const effectiveFp = fp + cleanFalseAlarms;
+  const hasPrecisionSignal = notExpected > 0 || cleanScored.length > 0;
+  const effectivePrecision = hasPrecisionSignal ? ratio(tp, tp + effectiveFp) : null;
+  const fdrVal = hasPrecisionSignal ? ratio(effectiveFp, tp + effectiveFp) : null;
+  const precisionForF = effectivePrecision != null ? effectivePrecision : precisionVal;
   const byArch = {};
   for (const arch of [...new Set(scores.map((s) => s.archetype).filter(Boolean))].sort()) {
     const sub = scores.filter((s) => s.archetype === arch);
@@ -511,13 +516,18 @@ function aggregate(scores) {
     fp,
     unlabelled: sum('unlabelled'),
     not_expected: notExpected,
-    // No not_expected labels means precision has no real denominator. Show
-    // it as null (N/A), not as a perfect score.
+    // No not_expected labels means labelled precision has no real denominator.
+    // When clean negative-control PRs are present, effective_precision and fdr
+    // include clean_false_alarms as known false positives.
     precision: precisionVal,
     precision_ci: notExpected ? stats.wilsonCI(tp, tp + fp) : null,
     precision_denominator: tp + fp,
-    f05: stats.fBeta(precisionVal, recallVal, 0.5),
-    f2: stats.fBeta(precisionVal, recallVal, 2),
+    effective_fp: effectiveFp,
+    effective_precision: effectivePrecision,
+    effective_precision_ci: hasPrecisionSignal ? stats.wilsonCI(tp, tp + effectiveFp) : null,
+    fdr: fdrVal,
+    f05: stats.fBeta(precisionForF, recallVal, 0.5),
+    f2: stats.fBeta(precisionForF, recallVal, 2),
     clean_cases: cleanScored.length,
     clean_alarm_cases: cleanAlarmCases,
     clean_false_alarms: cleanFalseAlarms,
@@ -614,7 +624,7 @@ function renderScorecard(card) {
     `- ${t.completed}/${t.cases} case(s) complete · ${t.calls} model calls · tokens in ${t.input_tokens} (cached ${t.cached_input_tokens || 0}) / out ${t.output_tokens}`,
     `- reads: ${t.reads && t.reads.calls ? `${t.reads.commands} shell commands in ${t.reads.calls} counted call(s), ${t.reads.per_call} per call` : 'not counted (receipts without command counts)'}`,
     `- cost ${t.usd == null ? `USD unknown${t.unpriced && t.unpriced.length ? ` (no price for ${t.unpriced.join(', ')})` : ''}` : `$${t.usd} · $${t.usd_per_tp == null ? '–' : t.usd_per_tp} per true positive`}${card.prices && card.prices.date ? ` · prices of ${card.prices.date}` : ''}`,
-    ...(t.f05 != null || t.f2 != null || t.recall_ci ? [`- F0.5 ${pct(t.f05)} · F2 ${pct(t.f2)}${t.recall_ci ? ` · recall 95% Wilson CI [${pct(t.recall_ci.lo)}, ${pct(t.recall_ci.hi)}]` : ''}${t.precision_ci ? ` · precision 95% Wilson CI [${pct(t.precision_ci.lo)}, ${pct(t.precision_ci.hi)}]` : ''}`] : []),
+    ...(t.f05 != null || t.f2 != null || t.recall_ci || t.fdr != null ? [`- F0.5 ${pct(t.f05)} · F2 ${pct(t.f2)}${t.fdr != null ? ` · FDR ${pct(t.fdr)}` : ''}${t.effective_precision != null && t.precision == null ? ` · effective precision ${pct(t.effective_precision)} (${t.tp} TP, ${t.effective_fp} FP incl. clean alarms)` : ''}${t.recall_ci ? ` · recall 95% Wilson CI [${pct(t.recall_ci.lo)}, ${pct(t.recall_ci.hi)}]` : ''}${t.precision_ci ? ` · precision 95% Wilson CI [${pct(t.precision_ci.lo)}, ${pct(t.precision_ci.hi)}]` : ''}`] : []),
     ...(t.clean_cases ? [`- clean negative-control PRs: ${t.clean_alarm_cases}/${t.clean_cases} triggered false alarms (${pct(t.clean_false_alarm_rate)} false-alarm rate, ${t.clean_false_alarms} finding(s))`] : []),
     `- fabricated quotes: final ${t.evidence ? `${t.evidence.final.fabricated}/${t.evidence.final.quotes} (${t.evidence.final.unchecked || 0} unchecked)` : '–'} · in all model attempts ${t.evidence ? `${t.evidence.attempts.fabricated}/${t.evidence.attempts.quotes} (${t.evidence.attempts.unchecked || 0} unchecked)` : '–'}`,
     `- time per case p50/p95 (s): wall ${secs(t.wall_ms)} · model ${secs(t.model_ms)} · execution ${secs(t.exec_ms)} · rate-limit waiting ${secs(t.wait_ms)}`,
@@ -754,9 +764,21 @@ function usageLimitOf(res, now) {
 // it did not have the calls to find is not a miss.
 const QUOTA_MARGIN_MS = 2 * 60 * 1000;
 
-async function runEval({ only, label, config = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), repeat = 1, shouldStop = null, now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
-  if (!Number.isInteger(repeat) || repeat < 1) throw new Error('--repeat: a positive integer');
+function resolveConfigFlags(config = null, extraFlags = null) {
   if (config && !CONFIGS[config]) throw new Error(`--config: one of ${Object.keys(CONFIGS).join(', ')}`);
+  if (extraFlags != null) {
+    if (typeof extraFlags !== 'object' || Array.isArray(extraFlags)) throw new Error('cell.flags: must be an object');
+    for (const k of Object.keys(extraFlags)) {
+      if (!FLAGS.includes(k)) throw new Error(`unknown flag "${k}" (expected one of ${FLAGS.join(', ')})`);
+    }
+  }
+  if (!config && !extraFlags) return null;
+  return { ...(config ? CONFIGS[config] : {}), ...(extraFlags || {}) };
+}
+
+async function runEval({ only, label, config = null, extraFlags = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), repeat = 1, shouldStop = null, now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  if (!Number.isInteger(repeat) || repeat < 1) throw new Error('--repeat: a positive integer');
+  const configFlags = resolveConfigFlags(config, extraFlags);
   const cases = loadCases({ only });
   if (!cases.length) throw new Error(`no eval cases in ${casesDir()}${only ? ` matching ${only.join(', ')}` : ''}`);
   const bad = cases.filter((c) => c.errors.length);
@@ -776,6 +798,7 @@ async function runEval({ only, label, config = null, log = () => {}, arw, timeou
     effort: process.env.CODEX_EFFORT || null,
     executor: process.env.ARW_EXECUTOR_MODULE ? 'custom' : 'codex',
     config: config || 'per-case flags',
+    ...(extraFlags && Object.keys(extraFlags).length ? { config_flags: extraFlags } : {}),
     prices: pricesNote(measure.loadPrices()),
     repeat,
     planned_cases: cases.map((c) => c.id),
@@ -801,7 +824,7 @@ async function runEval({ only, label, config = null, log = () => {}, arw, timeou
       }
       let res;
       for (let waits = 0; ; waits += 1) {
-        res = await runOne(c, { outDir, arw, timeoutMs, log, configFlags: config ? CONFIGS[config] : null, dirName: repeat > 1 ? `${c.id}__r${r}` : c.id });
+        res = await runOne(c, { outDir, arw, timeoutMs, log, configFlags, dirName: repeat > 1 ? `${c.id}__r${r}` : c.id });
         const limit = usageLimitOf(res, now());
         if (!limit) break;
         const wait = limit.reset ? limit.reset.getTime() - now().getTime() + QUOTA_MARGIN_MS : null;
@@ -836,7 +859,8 @@ async function runEval({ only, label, config = null, log = () => {}, arw, timeou
 async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const card = loadRun(runId);
   const outDir = path.join(runsDir(), runId);
-  const configFlags = card.config && CONFIGS[card.config] ? CONFIGS[card.config] : null;
+  const baseConfig = card.config && CONFIGS[card.config] ? card.config : null;
+  const configFlags = resolveConfigFlags(baseConfig, card.config_flags || null);
   const repeat = card.repeat || 1;
   const onlySet = only && only.length ? new Set(only) : null;
 
@@ -1127,8 +1151,8 @@ async function runMatrix({ cells, label = 'matrix', budget = {}, repeat = 1, onl
       return null;
     };
     try {
-      log(`cell ${cell.name}: ${cell.config} ${JSON.stringify(cell.env || {})}`);
-      const { card } = await runEval({ only, label: `${label}-${cell.name}`, config: cell.config, repeat, shouldStop, log, arw });
+      log(`cell ${cell.name}: ${cell.config} ${JSON.stringify(cell.env || {})}${cell.flags ? ` flags=${JSON.stringify(cell.flags)}` : ''}`);
+      const { card } = await runEval({ only, label: `${label}-${cell.name}`, config: cell.config, extraFlags: cell.flags || null, repeat, shouldStop, log, arw });
       tool = tool || card.tool_sha256;
       done.push({ name: cell.name, card });
       if (card.stopped) stopped = card.stopped;
@@ -1408,4 +1432,26 @@ function renderAudit(audit) {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { runMatrix, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+function corpusHealth(cases, { minClean = 15 } = {}) {
+  const list = Array.isArray(cases) ? cases : [];
+  const cleanCases = list.filter((c) => Boolean(c && c.clean)).length;
+  const buggyCases = list.length - cleanCases;
+  const expectedLabels = list.reduce((n, c) => n + scoredLabels(c && c.expected).length, 0);
+  const notExpectedLabels = list.reduce((n, c) => n + ((c && c.not_expected) || []).length, 0);
+  const precisionMeasurable = cleanCases > 0 || notExpectedLabels > 0;
+  const gaps = [];
+  if (!precisionMeasurable) gaps.push('precision and FDR are not measurable: add clean negative-control PRs (arw eval mine-clean) or blind not_expected labels (arw eval blind)');
+  else if (cleanCases < minClean) gaps.push(`only ${cleanCases}/${minClean} recommended clean negative-control PRs`);
+  return {
+    total: list.length,
+    buggy_cases: buggyCases,
+    clean_cases: cleanCases,
+    expected_labels: expectedLabels,
+    not_expected_labels: notExpectedLabels,
+    precision_measurable: precisionMeasurable,
+    recommended_min_clean: minClean,
+    gaps,
+  };
+}
+
+module.exports = { runMatrix, resolveConfigFlags, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, matches, hitsLabel, nearMisses, assignProse, keywordsOf };

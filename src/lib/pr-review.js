@@ -127,15 +127,15 @@ function ticketInputs(run, { ticket, info, repo = null, pr = null }) {
 // so the review grades against its tables, labelled unconfirmed. Intake
 // comes from the ticket's run when it has one, else from Jira or MCP; when
 // that fails the review goes on as before.
-async function ensureTicketSpec({ run, tickets, named = false, checkout, executor, models = {}, log = () => {} }) {
+async function ensureTicketSpec({ run, tickets, named = false, checkout, executor, models = {}, specMode = null, log = () => {} }) {
   if (!tickets.key || tickets.source === 'pr' || tickets.approved || !executor) return tickets;
   // A key only guessed from the title is fetched only when the user added it.
   if (!named && !fs.existsSync(path.join(ticketDir(tickets.key), 'run.json'))) return tickets;
   if (fs.existsSync(path.join(ticketDir(tickets.key), 'spec.json'))) return tickets;
-  log(`the spec of ${tickets.key} is not built yet: building it now (requirements, spec tables; stops at the SPEC gate)`);
+  log(`the spec of ${tickets.key} is not built yet: building it now (stops at the SPEC gate when formal)`);
   let res;
   try {
-    res = await advanceTicket({ key: tickets.key, repoDir: checkout, executor, models, log, stopAtSpec: true });
+    res = await advanceTicket({ key: tickets.key, repoDir: checkout, executor, models, log, stopAtSpec: true, specMode });
   } catch (err) {
     res = { state: 'FAILED', message: err.message };
   }
@@ -150,7 +150,7 @@ async function ensureTicketSpec({ run, tickets, named = false, checkout, executo
 // build the usual requirement items and spec tables (stops at the SPEC gate;
 // unapproved items are labelled so). Off with ARW_PR_INTENT=off; never for a
 // local review, which has no description.
-async function ensurePrIntent({ run, tickets, repo, pr, info, checkout = null, base = null, head = null, commits = null, fetchIssue, executor, models = {}, log = () => {} }) {
+async function ensurePrIntent({ run, tickets, repo, pr, info, checkout = null, base = null, head = null, commits = null, fetchIssue, executor, models = {}, specMode = null, log = () => {} }) {
   const intent = require('./pr-intent');
   // A run derived from this PR is refreshed too: intake is cheap, and when
   // the author edited what they wrote the spec is rebuilt (and an approval of
@@ -173,7 +173,7 @@ async function ensurePrIntent({ run, tickets, repo, pr, info, checkout = null, b
   log(tickets.source === 'pr' ? `refreshing the intent derived from the PR (${key}) from what its author wrote now` : `${tickets.key ? `no ticket run for ${tickets.key}` : 'no ticket'}: deriving the intent from the PR description as ${key}`);
   let res;
   try {
-    res = await advanceTicket({ key, fromPr: { repo, pr, info, commits: msgs, patch, ...(fetchIssue ? { fetchIssue } : {}) }, repoDir: checkout, executor, models, log, stopAtSpec: true });
+    res = await advanceTicket({ key, fromPr: { repo, pr, info, commits: msgs, patch, ...(fetchIssue ? { fetchIssue } : {}) }, repoDir: checkout, executor, models, log, stopAtSpec: true, specMode });
   } catch (err) {
     res = { state: 'FAILED', message: err.message };
   }
@@ -235,15 +235,26 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const parsed = parsePatch(patch);
   const repoCfg = run.identity.local ? localRepoConfig(run.identity.local.dir) : github.reposConfig().repos[run.identity.repo] || {};
   const related = relatedRepos(repoCfg, log);
-  let profile = null;
-  try {
-    profile = buildRepoProfile({ checkout, rev: head, repo: run.identity.repo });
-    writeJsonAtomic(path.join(runDir, 'profile.json'), profile);
-  } catch {
-    profile = null;
-  }
+  const preprocessingGaps = [];
+  const profile = runOptionalEnrichment(
+    'repo-profile',
+    () => {
+      const p = buildRepoProfile({ checkout, rev: head, repo: run.identity.repo });
+      writeJsonAtomic(path.join(runDir, 'profile.json'), p);
+      return p;
+    },
+    null,
+    preprocessingGaps,
+    log,
+  );
   const preliminaryReviewable = changed.filter((f) => f.status !== 'D' && !require('./evidence-pack').isSkipped(f.path)).map((f) => f.path);
-  const cochange = analyzeCochange({ cwd: checkout, head, reviewable: preliminaryReviewable, isSkipped: require('./evidence-pack').isSkipped });
+  const cochange = runOptionalEnrichment(
+    'cochange',
+    () => analyzeCochange({ cwd: checkout, head, reviewable: preliminaryReviewable, isSkipped: require('./evidence-pack').isSkipped }),
+    { skipped: 'error', hotspots: {}, partners: [] },
+    preprocessingGaps,
+    log,
+  );
   const pack = buildEvidencePack({ cwd: checkout, base, head, changed, parsed, related, profile, cochange });
   // CI results, linter hits and test impact: frozen with the pack as leads.
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, log });
@@ -403,10 +414,15 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   // The riskiest unit reasons at a higher effort (effort.js).
   markBoost(built.units);
   // Attach fix-churn hotspots, co-change partners & complexity hotspots per unit for deep-read prompt guidance.
-  attachHotspots(built.units, cochange);
-  attachComplexity(built.units, complexityHotspots(parsed, reviewable));
+  runOptionalEnrichment('attach-hotspots', () => attachHotspots(built.units, cochange), null, preprocessingGaps, log);
+  runOptionalEnrichment('attach-complexity', () => attachComplexity(built.units, complexityHotspots(parsed, reviewable)), null, preprocessingGaps, log);
+  if (preprocessingGaps.length) {
+    pack.text += `\n## Preprocessing capability gaps (${preprocessingGaps.length})\n${preprocessingGaps.map((g) => `- ${g}`).join('\n')}\n`;
+    staticRecord.preprocessing_gaps = preprocessingGaps;
+    writeJsonAtomic(path.join(runDir, 'static.json'), staticRecord);
+  }
   if (size.large) log(`large PR: ${size.files} files, ${size.lines} changed lines (limits ${size.limits.files} files / ${size.limits.lines} lines); reviewing riskiest units first`);
-  run.review = { plan_path: 'pr-review-plan.md', mode: reviewMode({ singleAgent, freeReview }), required_coverage: built.required_coverage, units: built.units, single_role: Boolean(singleRole), size, split: size.large ? suggestSplit(built.units, parsed) : null };
+  run.review = { plan_path: 'pr-review-plan.md', mode: reviewMode({ singleAgent, freeReview }), required_coverage: built.required_coverage, units: built.units, single_role: Boolean(singleRole), size, split: size.large ? suggestSplit(built.units, parsed) : null, ...(preprocessingGaps.length ? { preprocessing_gaps: preprocessingGaps } : {}) };
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
   writeFileAtomic(path.join(runDir, 'pr-review-plan.md'), planMd);
   phase(run, runDir, 'plan', 'EXECUTED_PASS', { units: built.units.length });
@@ -425,12 +441,19 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
   if (tickets.specMarkdown) inputs.push({ id: 'spec', kind, content: tickets.specMarkdown });
   if (tickets.evidence) inputs.push({ id: 'ticket-evidence', kind: 'untrusted', content: tickets.evidence });
   if (process.env.ARW_KNOWLEDGE_BANK !== 'off' && run.identity && run.identity.repo) {
-    const kbText = renderKbOrientation({
-      repo: run.identity.repo,
-      changedFiles: planned.changed,
-      distilled: loadKnowledge(run.identity.repo),
-    });
+    const kbGaps = [];
+    const kbText = runOptionalEnrichment(
+      'knowledge-bank',
+      () => renderKbOrientation({
+        repo: run.identity.repo,
+        changedFiles: planned.changed,
+        distilled: loadKnowledge(run.identity.repo),
+      }),
+      null,
+      kbGaps,
+    );
     if (kbText) inputs.push({ id: 'knowledge-bank', kind: 'orientation', content: redactSecrets(kbText).text });
+    if (kbGaps.length) run.review.preprocessing_gaps = [...(run.review.preprocessing_gaps || []), ...kbGaps];
   }
   const context = freezeContext({
     runDir,
@@ -449,7 +472,7 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
   return context;
 }
 
-async function reviewPr({ repo, pr, ticket, prIntent = true, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, noRepro, reproRunner, refactorRunner, testCommand, log = () => {}, prepared, ciApi = null, impactedRunner }) {
+async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, noRepro, reproRunner, refactorRunner, testCommand, log = () => {}, prepared, ciApi = null, impactedRunner }) {
   // The single-agent baseline has no seams, red team or synthesis by definition.
   if (singleAgent) [skipSeams, skipRebuttals, skipSynthesis] = [true, true, true];
   const preparedEnvs = new Set(); // environments prepared during THIS review
@@ -458,11 +481,11 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, executor, preflight
   let tickets = ticketInputs(run, { ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
   if (tickets.key && tickets.source !== 'pr' && !tickets.approved && executor) {
     phase(run, runDir, 'ticket', 'RUNNING', { step: `building the spec of ${tickets.key}` });
-    tickets = await ensureTicketSpec({ run, tickets, named: Boolean(ticket), checkout: run.identity.checkout, executor, models, log });
+    tickets = await ensureTicketSpec({ run, tickets, named: Boolean(ticket), checkout: run.identity.checkout, executor, models, specMode, log });
   }
   if (prIntent && !ticket && !run.identity.local) {
     phase(run, runDir, 'ticket', 'RUNNING', { step: 'deriving the intent from the PR' });
-    tickets = await ensurePrIntent({ run, tickets, repo, pr, info, checkout: run.identity.checkout, base: run.identity.base_sha, head: run.identity.head_sha, executor, models, log });
+    tickets = await ensurePrIntent({ run, tickets, repo, pr, info, checkout: run.identity.checkout, base: run.identity.base_sha, head: run.identity.head_sha, executor, models, specMode, log });
     // confirm mode: review only against an understanding a person confirmed.
     if (tickets.source === 'pr' && !tickets.approved && require('./pr-intent').mode() === 'confirm') {
       phase(run, runDir, 'ticket', 'AWAITING_INTENT', { ticket: tickets.key, spec_approved: false, items: tickets.items ? tickets.items.length : 0 });
@@ -666,4 +689,17 @@ function attachHotspots(units, cochange) {
   }
 }
 
-module.exports = { reviewPr, reproOnly, revalidate, prepare, planPhase, freezePhase, ticketInputs, ensurePrIntent, ensureSandboxEnvironment, attachHotspots };
+// Isolate optional preprocessing enrichments so a failure becomes a visible
+// capability gap instead of crashing the review run before W1.
+function runOptionalEnrichment(name, fn, fallback, gaps, log = () => {}) {
+  try {
+    return fn();
+  } catch (err) {
+    const msg = `optional preprocessing "${name}" failed: ${err && err.message ? err.message : String(err)}`;
+    if (Array.isArray(gaps)) gaps.push(msg);
+    log(`WARNING: ${msg}`);
+    return fallback;
+  }
+}
+
+module.exports = { reviewPr, reproOnly, revalidate, prepare, planPhase, freezePhase, ticketInputs, ensurePrIntent, ensureSandboxEnvironment, attachHotspots, runOptionalEnrichment };

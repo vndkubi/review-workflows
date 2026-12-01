@@ -72,17 +72,22 @@ function bucketOf(f, { preExisting = false } = {}) {
   return 'defect';
 }
 
+function redteamAction(env = process.env) {
+  return String(env.ARW_REDTEAM_ACTION || 'flag').trim().toLowerCase() === 'withdraw' ? 'withdraw' : 'flag';
+}
+
 // packets: [{ unit_id, role, packet }] (valid packets only)
 // jobs:    [{ unit_id, role, required, status }]
 // clusters: findingClusters output; rebuttals: Map finding_id -> rebuttal
 // repro: Map finding_id -> validated repro record (repro.loadReproRecords).
 // reviewable: the frozen reviewable files; each needs a "reviewed" row somewhere.
 // units: the review units; their assigned viewpoints form the matrix.
-function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new Map(), reviewable = null, units = [], patch = null, sources = null, staticLinters = null }) {
+function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new Map(), reviewable = null, units = [], patch = null, sources = null, staticLinters = null, env = process.env }) {
   const findings = [];
   const clusterOf = new Map();
   for (const c of clusters) for (const id of c.members) clusterOf.set(id, c);
   const addedMap = addedLinesByPath(patch);
+  const rtAction = redteamAction(env);
 
   for (const { unit_id, role, packet } of packets) {
     for (const f of packet.findings) {
@@ -93,7 +98,8 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new
       let state;
       let rebuttalFrom = null;
       if (own) {
-        state = { FINDING_STANDS: 'stands', FINDING_WITHDRAWN: 'withdrawn', UNRESOLVED: 'unresolved' }[own.verdict];
+        const withdrawState = rtAction === 'withdraw' ? 'withdrawn' : 'disputed';
+        state = { FINDING_STANDS: 'stands', FINDING_WITHDRAWN: withdrawState, UNRESOLVED: 'unresolved' }[own.verdict];
         rebuttalFrom = f.id;
       } else if (!BLOCKING.has(f.severity)) {
         const donor = cluster && cluster.members.find((id) => id !== f.id && rebuttals.get(id) && rebuttals.get(id).verdict === 'FINDING_STANDS');
@@ -116,11 +122,11 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new
       }
       const votes = cluster ? cluster.votes : 1;
       const toolLead = staticCorroborates(f, staticLinters);
-      // Execution beats a model's withdrawal: a test that failed twice on the
-      // reviewed head keeps the finding open.
+      // Execution beats a model's withdrawal/dispute: a test that failed twice
+      // on the reviewed head keeps the finding open as stands/CONFIRMED.
       let repro_ = reproFields(f.id, cluster, repro, state, { votes, toolLead });
       let overruled = false;
-      if (state === 'withdrawn') {
+      if (state === 'withdrawn' || state === 'disputed') {
         const proven = reproFields(f.id, cluster, repro, 'stands', { votes: 1, toolLead: false });
         if (proven.evidence_level !== 'L1') {
           state = 'stands';
@@ -321,4 +327,4 @@ function effectiveAliases(synthesis, metas) {
   });
 }
 
-module.exports = { computeOutcome, reproFields, effectiveAliases, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION, EVIDENCE_RANK };
+module.exports = { computeOutcome, redteamAction, reproFields, effectiveAliases, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION, EVIDENCE_RANK };

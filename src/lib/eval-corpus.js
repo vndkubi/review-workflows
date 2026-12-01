@@ -339,4 +339,120 @@ function importMartian({ file, repoDir, name, prInfo = defaultPrInfo, force = fa
   return { cases, unanchored, skipped };
 }
 
-module.exports = { mineFixes, listCandidates, decideCandidate, importMartian, identifiers, isSource };
+const REVERT_RE = /\brevert\b/i;
+
+function knownHeads() {
+  const seen = new Set();
+  for (const dir of [candidatesDir(), casesDir()]) {
+    if (!fs.existsSync(dir)) continue;
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+      const c = readJson(path.join(dir, f));
+      if (c && c.head) seen.add(c.head);
+    }
+  }
+  return seen;
+}
+
+// Reverse-SZZ clean PR miner: finds source changes older than minAgeDays that
+// were never blamed by any later fix or revert commit in the scanned window.
+// Every result is written as a candidate (clean: true, expected: []) for human
+// confirmation via `arw eval confirm <id>`.
+function mineCleanPrs({ repo, prefix, limit = 15, minAgeDays = 180, minLines = 10, maxLines = 400, maxCommits = 3000, rev = 'HEAD' } = {}) {
+  if (!repo || !path.isAbsolute(repo)) throw new Error('--repo: absolute path of a local clone');
+  const name = String(prefix || path.basename(repo)).replace(/[^A-Za-z0-9._-]/g, '_');
+  const tipTs = Number((git.git(repo, ['show', '-s', '--format=%ct', rev]) || '').trim()) || Math.floor(Date.now() / 1000);
+  const cutoffTs = tipTs - minAgeDays * 86400;
+  const log = git.git(repo, ['log', '--no-merges', `-n${maxCommits}`, '--format=%H%x1f%P%x1f%ct%x1f%s', rev]);
+  const rows = log
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, parents, ct, subject] = line.split('\x1f');
+      return { sha, parent: (parents || '').split(' ')[0] || null, ts: Number(ct) || 0, subject: subject || '' };
+    });
+
+  // Collect every commit blamed by any fix/revert commit in the scanned window.
+  const blamedShas = new Set();
+  for (const r of rows) {
+    if (!r.parent || !(FIX_RE.test(r.subject) || REVERT_RE.test(r.subject))) continue;
+    const ranges = oldRanges(repo, r.parent, r.sha);
+    for (const rng of ranges) {
+      for (const b of blame(repo, r.parent, rng)) {
+        if (b && b.sha) blamedShas.add(b.sha);
+      }
+    }
+  }
+
+  const seen = knownHeads();
+  const candidates = [];
+  const skipped = [];
+  for (const r of rows) {
+    if (candidates.length >= limit) break;
+    if (r.ts > cutoffTs) continue;
+    const skip = (reason) => skipped.push({ sha: r.sha, subject: r.subject, reason });
+    if (!r.parent) {
+      skip('root commit');
+      continue;
+    }
+    if (FIX_RE.test(r.subject) || REVERT_RE.test(r.subject)) {
+      skip('fix or revert commit');
+      continue;
+    }
+    if (blamedShas.has(r.sha)) {
+      skip('blamed by a later fix/revert commit');
+      continue;
+    }
+    let base = r.parent;
+    let head = r.sha;
+    let kind = 'commit';
+    const merge = mergeOf(repo, r.sha, rev);
+    if (merge) {
+      const prHead = git.revParse(repo, `${merge}^2`);
+      const prCommits = (git.git(repo, ['rev-list', `${merge}^1..${prHead}`], { allowFail: true }) || '').split(/\s+/).filter(Boolean);
+      if (prCommits.some((c) => blamedShas.has(c))) {
+        skip('PR merge contains a commit blamed by a later fix/revert');
+        continue;
+      }
+      base = git.mergeBase(repo, `${merge}^1`, prHead);
+      head = prHead;
+      kind = 'merge';
+    }
+    if (seen.has(head)) continue;
+    const numstat = git.git(repo, ['diff', '--numstat', base, head], { allowFail: true }) || '';
+    let sourceLines = 0;
+    const sourceFiles = [];
+    for (const line of numstat.split('\n').filter(Boolean)) {
+      const [add, del, file] = line.split('\t');
+      if (!file || !isSource(file) || add === '-' || del === '-') continue;
+      sourceLines += Number(add) + Number(del);
+      sourceFiles.push(file);
+    }
+    if (sourceLines < minLines || sourceLines > maxLines) {
+      skip(`source diff size ${sourceLines} outside [${minLines}..${maxLines}]`);
+      continue;
+    }
+    const c = {
+      id: `${name}-clean-${head.slice(0, 8)}`,
+      status: 'candidate',
+      clean: true,
+      repo,
+      base,
+      head,
+      source: { kind: 'reverse-szz-clean', range: kind, merge: merge || null, min_age_days: minAgeDays, mined_at: nowIso() },
+      expected: [],
+      not_expected: [],
+      evidence: { subject: r.subject, committed_at: new Date(r.ts * 1000).toISOString(), source_lines: sourceLines, source_files: sourceFiles },
+    };
+    const errors = validateCase(c);
+    if (errors.length) {
+      skip(`invalid case: ${errors.join('; ')}`);
+      continue;
+    }
+    writeJsonAtomic(path.join(ensureDir(candidatesDir()), `${c.id}.json`), c);
+    seen.add(head);
+    candidates.push(c);
+  }
+  return { candidates, skipped };
+}
+
+module.exports = { mineFixes, mineCleanPrs, listCandidates, decideCandidate, importMartian, identifiers, isSource };

@@ -23,15 +23,16 @@ test('schema: reports precise paths and prunes to reachable $defs', () => {
 });
 
 test('quoteMatchesAt: exact, whitespace, ellipsis, end slack, and rejections', () => {
-  const lines = splitLines('a\n    if (x > 1) {\n        y();\n    }\nfoo(bar,\n    baz);\n');
-  assert.equal(quoteMatchesAt(lines, 2, 2, 'if (x > 1) {').how, 'exact');
-  assert.equal(quoteMatchesAt(lines, 2, 3, 'if (x > 1) {\n y();').how, 'whitespace');
-  assert.equal(quoteMatchesAt(lines, 2, 4, 'if (x > 1) { ... }').how, 'ellipsis');
+  const lines = splitLines('a\n    if (orderTotal > 100) {\n        applyDiscount(orderTotal);\n    }\nfoo(bar,\n    baz);\n');
+  assert.equal(quoteMatchesAt(lines, 2, 2, 'if (orderTotal > 100) {').how, 'exact');
+  assert.equal(quoteMatchesAt(lines, 2, 3, 'if (orderTotal > 100) {\n applyDiscount(orderTotal);').how, 'whitespace');
+  assert.equal(quoteMatchesAt(lines, 2, 4, 'if (orderTotal > 100) ... applyDiscount(orderTotal)').how, 'ellipsis');
+  assert.equal(quoteMatchesAt(lines, 2, 4, 'if (orderTotal > 100) { ... }').ok, false, 'ellipsis fragment with <8 alnum chars is rejected');
   assert.match(quoteMatchesAt(lines, 5, 5, 'foo(bar, baz);').how, /end_slack/);
-  assert.equal(quoteMatchesAt(lines, 3, 3, 'if (x > 1)').ok, false);
+  assert.equal(quoteMatchesAt(lines, 3, 3, 'if (orderTotal > 100)').ok, false);
   assert.match(quoteMatchesAt(lines, 9, 9, 'x').error, /past the end/);
   assert.match(quoteMatchesAt(lines, 2, 2, '{').error, /no letters/);
-  assert.deepEqual(locateQuote(lines, 'y();').hits, [3]);
+  assert.deepEqual(locateQuote(lines, 'applyDiscount(orderTotal);').hits, [3]);
 });
 
 // Incident (vndkubi/trading#1, code-graph#1/#2): Windows PowerShell 5.1

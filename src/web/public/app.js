@@ -666,7 +666,7 @@ function refactorView(d) {
   ];
 }
 
-const STATE_TEXT = { preliminary: 'preliminary — not validated yet', stands: 'defense failed — stands', withdrawn: 'withdrawn by red-team', unresolved: 'red-team undecided', unverified: 'no valid rebuttal', not_challenged: 'not challenged (P3/P4)' };
+const STATE_TEXT = { preliminary: 'preliminary — not validated yet', stands: 'defense failed — stands', disputed: 'disputed by red-team', withdrawn: 'withdrawn by red-team', unresolved: 'red-team undecided', unverified: 'no valid rebuttal', not_challenged: 'not challenged (P3/P4)' };
 
 function findingCard(d, meta, dupes) {
   const f = meta.detail;

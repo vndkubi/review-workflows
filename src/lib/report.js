@@ -15,6 +15,7 @@ const brief = require('./brief');
 
 const STATE_TEXT = {
   stands: 'red-team defense failed — finding stands',
+  disputed: 'disputed by red-team (kept open for human review)',
   withdrawn: 'withdrawn by red-team',
   unresolved: 'red-team could not decide',
   unverified: 'no valid rebuttal',
@@ -88,6 +89,9 @@ function renderFinding(f, meta, rebuttal) {
     out.push('', `**Suggested fix** (${code ? code.path : ''}) — ${f.fix.reason}`, '', diffBlock(f.fix.asis, f.fix.tobe));
   } else {
     out.push('', `**Fix**: not a code change — ${f.fix.reason}`);
+  }
+  if (meta.state === 'disputed' && !meta.withdrawal_overruled && rebuttal && rebuttal.reason) {
+    out.push('', `**Red-team challenge (disputed)** — ${rebuttal.reason}`);
   }
   if (meta.repro) {
     const rr = meta.repro;
@@ -202,7 +206,8 @@ function renderReport(runDir, validation, identity) {
   out.push(`- human gate REVIEW: **${validation.human_gate.recorded}**${validation.human_gate.bound_to_current_context ? '' : ' (not bound to this context)'}`);
   const counts = ['P1', 'P2', 'P3', 'P4'].map((s) => `${s}: ${metas.filter((m) => m.severity === s && m.state !== 'withdrawn' && !aliased.has(m.id) && !m.suggestion).length}`);
   counts.push(`suggestions: ${metas.filter((m) => m.suggestion && !aliased.has(m.id)).length}`);
-  out.push(`- open findings — ${counts.join(' · ')} · withdrawn: ${metas.filter((m) => m.state === 'withdrawn').length}`);
+  const disputedCount = metas.filter((m) => m.state === 'disputed' && !aliased.has(m.id)).length;
+  out.push(`- open findings — ${counts.join(' · ')}${disputedCount ? ` · disputed: ${disputedCount}` : ''} · withdrawn: ${metas.filter((m) => m.state === 'withdrawn').length}`);
   const u = validation.usage;
   const p = u.plan || { calls: 0, input_tokens: 0, output_tokens: 0 };
   const co = validation.carried_over;

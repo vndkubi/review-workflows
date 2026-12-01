@@ -186,12 +186,64 @@ function* combinations(lists) {
   }
 }
 
+const NEG_POLARITY = /\b(refus\w*|reject\w*|deni\w*|deny|forbid\w*|fail\w*|error|block\w*|disabl\w*|not|no|none|never|without|cannot|can't|won't|400|401|403|404|409|422|500)\b/i;
+const PROSE_STOPWORDS = new Set(['the', 'a', 'an', 'in', 'of', 'to', 'is', 'are', 'be', 'and', 'or', 'when', 'for', 'that', 'this', 'with', 'on', 'by', 'it', 'its', 'from', 'at', 'as', 'into']);
+
+function normalizeOutcome(v) {
+  return collapse(String(v == null ? '' : v)).toLowerCase().replace(/[.]+$/, '').trim();
+}
+
+function outcomeTokens(normalized) {
+  return (normalized.match(/[a-z0-9]+/g) || []).filter((w) => w.length >= 3 && !PROSE_STOPWORDS.has(w));
+}
+
+function numericTokens(normalized) {
+  return [...new Set(normalized.match(/\d+(?:\.\d+)?%?/g) || [])].sort();
+}
+
+// Two free-text outcome descriptions are treated as prose elaboration (not a
+// contradiction) only when both are multi-word prose (>=4 words), carry the
+// same polarity, agree on every numeric/code token, and share content tokens.
+function valuesAreProseElaboration(a, b) {
+  const na = normalizeOutcome(a);
+  const nb = normalizeOutcome(b);
+  if (na === nb) return true;
+  const numA = numericTokens(na);
+  const numB = numericTokens(nb);
+  if ((numA.length || numB.length) && JSON.stringify(numA) !== JSON.stringify(numB)) return false;
+  const wordsA = na.match(/[a-z0-9]+/g) || [];
+  const wordsB = nb.match(/[a-z0-9]+/g) || [];
+  if (wordsA.length < 4 || wordsB.length < 4) return false;
+  if (NEG_POLARITY.test(na) !== NEG_POLARITY.test(nb)) return false;
+  const tokA = new Set(outcomeTokens(na));
+  const tokB = outcomeTokens(nb);
+  return tokB.some((w) => tokA.has(w));
+}
+
+function rulesProseCompatible(matched) {
+  const byOutcome = new Map();
+  for (const m of matched) {
+    for (const r of m.rule.results || []) {
+      if (!byOutcome.has(r.outcome)) byOutcome.set(r.outcome, []);
+      byOutcome.get(r.outcome).push(r.value);
+    }
+  }
+  for (const vals of byOutcome.values()) {
+    for (let i = 0; i < vals.length; i += 1) {
+      for (let j = i + 1; j < vals.length; j += 1) {
+        if (!valuesAreProseElaboration(vals[i], vals[j])) return false;
+      }
+    }
+  }
+  return true;
+}
+
 function matcher(feature) {
   const varIndex = new Map(feature.variables.map((v, i) => [v.id, i]));
   const rules = feature.rules.map((r) => ({
     rule: r,
     conds: r.conditions.map((c) => [varIndex.get(c.variable), new Set(c.classes)]),
-    key: JSON.stringify([...r.results].sort((a, b) => a.outcome.localeCompare(b.outcome)).map((x) => [x.outcome, x.value])),
+    key: JSON.stringify([...r.results].sort((a, b) => a.outcome.localeCompare(b.outcome)).map((x) => [x.outcome, normalizeOutcome(x.value)])),
   }));
   return (combo) => rules.filter((r) => r.conds.every(([i, set]) => set.has(combo[i])));
 }
@@ -377,7 +429,15 @@ function buildSpec({ model, requirements, ticket, blocks }) {
     const outcomeOf = (matched) => {
       const keys = new Set(matched.map((x) => x.key));
       if (!matched.length) return { kind: 'gap', text: 'UNSPECIFIED' };
-      if (keys.size > 1) return { kind: 'conflict', text: `CONFLICT (${matched.map((x) => x.rule.id).join(' vs ')})` };
+      if (keys.size > 1) {
+        if (rulesProseCompatible(matched)) {
+          const best = [...matched].sort(
+            (a, b) => b.rule.conditions.length - a.rule.conditions.length || (b.rule.label === 'CONFIRMED' ? 1 : 0) - (a.rule.label === 'CONFIRMED' ? 1 : 0),
+          )[0];
+          return { kind: 'rule', prose_overlap: true, rules: matched.map((x) => x.rule.id), text: best.rule.results.map((x) => `${x.outcome}=${x.value}`).join(', '), key: best.key };
+        }
+        return { kind: 'conflict', text: `CONFLICT (${matched.map((x) => x.rule.id).join(' vs ')})` };
+      }
       return { kind: 'rule', rules: matched.map((x) => x.rule.id), text: matched[0].rule.results.map((x) => `${x.outcome}=${x.value}`).join(', '), key: matched[0].key };
     };
 
@@ -394,6 +454,9 @@ function buildSpec({ model, requirements, ticket, blocks }) {
       else if (out.kind === 'conflict') {
         const pair = matched.map((x) => x.rule.id).join('+');
         if (!conflicts.has(pair)) conflicts.set(pair, combo);
+      } else if (out.prose_overlap) {
+        const pair = matched.map((x) => x.rule.id).join('+');
+        if (!warnings.some((w) => w.startsWith(`${pair}:`))) warnings.push(`${pair}: rules overlap with differently worded prose outcomes (advisory)`);
       } else if (matched.length > 1) {
         const pair = matched.map((x) => x.rule.id).join('+');
         if (!warnings.some((w) => w.startsWith(`${pair}:`))) warnings.push(`${pair}: rules overlap with the same result (redundant)`);
@@ -667,4 +730,33 @@ function renderSpecMarkdown(spec) {
   return `${out.join('\n')}\n`;
 }
 
-module.exports = { buildSpec, checkModel, checkMissingDimensions, itemsFromRequirements, renderSpecMarkdown, pairwiseRows, compressPatterns, generalizePatterns, rangeOf, representative, EXHAUSTIVE_LIMIT };
+const FORMAL_DECISION_CUE = /\b(\d+|at least|at most|above|below|over|under|between|tier|limit|threshold|expire|discount|fee|rate|permission|role|approver)\b|<=|>=|<|>/i;
+
+// Heuristic for ARW_SPEC_MODE=auto: only escalate to a formal decision table
+// when the ticket carries >=2 high-risk money/security ACs with explicit
+// threshold/tier/branching language.
+function shouldUseFormalSpec(requirements) {
+  const items = (requirements && requirements.items) || [];
+  const highRisk = items.filter((i) => i && (i.risk === 'money' || i.risk === 'security'));
+  if (highRisk.length < 2) return false;
+  const text = highRisk.map((i) => `${i.given || ''} ${i.when || ''} ${i.then || ''}`).join('\n');
+  return FORMAL_DECISION_CUE.test(text);
+}
+
+function renderLightweightSpecMarkdown(ticket, requirements, items, missingDimensions = []) {
+  const cell = (s) => String(s == null ? '' : s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  const out = [
+    `# Lightweight Spec — ${ticket}`,
+    '',
+    `${items.length} atomic review item(s) · lightweight mode (pass \`--formal-spec\` or set \`ARW_SPEC_MODE=formal\` for full decision tables)`,
+    '',
+  ];
+  if (missingDimensions && missingDimensions.length) {
+    out.push('## Missing-dimension checklist (advisory)', '', ...missingDimensions.map((d) => `- [${d.domain}/${d.dimension}] ${d.prompt}`), '');
+  }
+  out.push('## Review items', '', '| ID | Kind | Risk | Label | Item |', '|---|---|---|---|---|');
+  for (const i of items) out.push(`| ${i.id} | ${i.kind} | ${i.risk} | ${i.label} | ${cell(i.text)} |`);
+  return `${out.join('\n')}\n`;
+}
+
+module.exports = { buildSpec, checkModel, checkMissingDimensions, itemsFromRequirements, shouldUseFormalSpec, renderLightweightSpecMarkdown, renderSpecMarkdown, pairwiseRows, compressPatterns, generalizePatterns, rangeOf, representative, EXHAUSTIVE_LIMIT };

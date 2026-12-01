@@ -21,9 +21,10 @@ function marker(findingId, contextId) {
   return `<!-- arw:finding=${findingId} context=${contextId} -->`;
 }
 
-function commentBody(f, meta, contextId, rejected) {
+function commentBody(f, meta, contextId, rejected, rebuttal = null) {
+  const rtBadge = meta.state === 'stands' ? ' · red-team defense failed' : meta.state === 'disputed' ? ' · disputed by red-team' : '';
   const lines = [
-    `**[${f.severity}] ${f.title}** · ${meta.label} · votes ${meta.votes}${meta.state === 'stands' ? ' · red-team defense failed' : ''}`,
+    `**[${f.severity}] ${f.title}** · ${meta.label} · votes ${meta.votes}${rtBadge}`,
     '',
     `**Current:** ${f.asis}`,
     `**Expected:** ${f.tobe}`,
@@ -32,6 +33,9 @@ function commentBody(f, meta, contextId, rejected) {
     `**Impact:** ${f.impact}`,
     `**Authority:** ${f.authority.kind} \`${f.authority.id}\``,
   ];
+  if (meta.state === 'disputed' && rebuttal && rebuttal.reason) {
+    lines.push('', `_Disputed by red-team: ${rebuttal.reason} (kept open for human review)._`);
+  }
   if (meta.repro && meta.repro.status === 'RED_PROVEN') {
     const control = meta.repro.control === 'fix' ? '; the suggested fix makes it pass' : meta.repro.control === 'base' ? '; it passes on the base commit, so this change broke it' : '; nothing yet shows it fails because of this defect (reproduced, not confirmed)';
     lines.push('', `**Reproduced** by a test that fails twice on this commit${meta.repro.test ? ` (\`${meta.repro.test}\`)` : ''}${control}.`);
@@ -124,7 +128,8 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
       omitted.push({ finding_id: f.id, severity: f.severity, title: f.title, rejected: match });
       continue;
     }
-    const body = commentBody(f, meta, context.context_id, action === 'publish_with_note' ? match : null);
+    const rb = meta.state === 'disputed' ? readJsonIfExists(path.join(dir, 'rebuttals', `${meta.rebuttal_from || meta.id}.json`)) : null;
+    const body = commentBody(f, meta, context.context_id, action === 'publish_with_note' ? match : null, rb);
     const ev = f.evidence.find((e) => e.kind === 'code' && e.revision !== 'base' && files.has(e.path));
     const lines = ev ? files.get(ev.path) : null;
     const line = lines ? [ev.end_line, ev.start_line].find((l) => lines.has(l)) : null;
@@ -271,4 +276,4 @@ function publish(runDir, { minSeverity, dryRun, createPendingReview }) {
   return { record, review };
 }
 
-module.exports = { buildReview, publish, marker, inOneHunk };
+module.exports = { buildReview, publish, marker, inOneHunk, commentBody };
