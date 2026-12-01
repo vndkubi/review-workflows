@@ -354,9 +354,9 @@ function knownHeads() {
 }
 
 // Reverse-SZZ clean PR miner: finds source changes older than minAgeDays that
-// were never blamed by any later fix or revert commit in the scanned window.
-// Every result is written as a candidate (clean: true, expected: []) for human
-// confirmation via `arw eval confirm <id>`.
+// were never blamed by any later fix or revert commit touching those files.
+// Uses file-scoped lazy reverse-SZZ (`git log <head>..<rev> -- <files>`) so it
+// stays fast even on huge monorepos with thousands of commits.
 function mineCleanPrs({ repo, prefix, limit = 15, minAgeDays = 180, minLines = 10, maxLines = 400, maxCommits = 3000, rev = 'HEAD' } = {}) {
   if (!repo || !path.isAbsolute(repo)) throw new Error('--repo: absolute path of a local clone');
   const name = String(prefix || path.basename(repo)).replace(/[^A-Za-z0-9._-]/g, '_');
@@ -371,17 +371,29 @@ function mineCleanPrs({ repo, prefix, limit = 15, minAgeDays = 180, minLines = 1
       return { sha, parent: (parents || '').split(' ')[0] || null, ts: Number(ct) || 0, subject: subject || '' };
     });
 
-  // Collect every commit blamed by any fix/revert commit in the scanned window.
-  const blamedShas = new Set();
-  for (const r of rows) {
-    if (!r.parent || !(FIX_RE.test(r.subject) || REVERT_RE.test(r.subject))) continue;
-    const ranges = oldRanges(repo, r.parent, r.sha);
-    for (const rng of ranges) {
-      for (const b of blame(repo, r.parent, rng)) {
-        if (b && b.sha) blamedShas.add(b.sha);
+  // Cache blame sets per (fix commit, file) so repeated file hits never re-blame.
+  const blamedByFixFile = new Map();
+  const isBlamedByLaterFix = (targetShas, headSha, sourceFiles) => {
+    const later = git.git(repo, ['log', '--no-merges', '--format=%H%x1f%P%x1f%s', `${headSha}..${rev}`, '--', ...sourceFiles], { allowFail: true }) || '';
+    const fileSet = new Set(sourceFiles);
+    for (const line of later.split('\n').filter(Boolean)) {
+      const [fsha, fparents, fsub] = line.split('\x1f');
+      const fparent = (fparents || '').split(' ')[0];
+      if (!fparent || !(FIX_RE.test(fsub || '') || REVERT_RE.test(fsub || ''))) continue;
+      for (const rng of oldRanges(repo, fparent, fsha)) {
+        if (!fileSet.has(rng.path)) continue;
+        const key = `${fsha}\0${rng.path}:${rng.start}:${rng.count}`;
+        if (!blamedByFixFile.has(key)) {
+          const set = new Set();
+          for (const b of blame(repo, fparent, rng)) if (b && b.sha) set.add(b.sha);
+          blamedByFixFile.set(key, set);
+        }
+        const blamed = blamedByFixFile.get(key);
+        for (const t of targetShas) if (blamed.has(t)) return fsha;
       }
     }
-  }
+    return null;
+  };
 
   const seen = knownHeads();
   const candidates = [];
@@ -398,21 +410,14 @@ function mineCleanPrs({ repo, prefix, limit = 15, minAgeDays = 180, minLines = 1
       skip('fix or revert commit');
       continue;
     }
-    if (blamedShas.has(r.sha)) {
-      skip('blamed by a later fix/revert commit');
-      continue;
-    }
     let base = r.parent;
     let head = r.sha;
     let kind = 'commit';
+    let targetShas = [r.sha];
     const merge = mergeOf(repo, r.sha, rev);
     if (merge) {
       const prHead = git.revParse(repo, `${merge}^2`);
-      const prCommits = (git.git(repo, ['rev-list', `${merge}^1..${prHead}`], { allowFail: true }) || '').split(/\s+/).filter(Boolean);
-      if (prCommits.some((c) => blamedShas.has(c))) {
-        skip('PR merge contains a commit blamed by a later fix/revert');
-        continue;
-      }
+      targetShas = (git.git(repo, ['rev-list', `${merge}^1..${prHead}`], { allowFail: true }) || '').split(/\s+/).filter(Boolean);
       base = git.mergeBase(repo, `${merge}^1`, prHead);
       head = prHead;
       kind = 'merge';
@@ -429,6 +434,11 @@ function mineCleanPrs({ repo, prefix, limit = 15, minAgeDays = 180, minLines = 1
     }
     if (sourceLines < minLines || sourceLines > maxLines) {
       skip(`source diff size ${sourceLines} outside [${minLines}..${maxLines}]`);
+      continue;
+    }
+    const blamedBy = isBlamedByLaterFix(targetShas, head, sourceFiles);
+    if (blamedBy) {
+      skip(`blamed by later fix/revert ${blamedBy.slice(0, 8)}`);
       continue;
     }
     const c = {
