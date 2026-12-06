@@ -663,20 +663,33 @@ ${leads.map((l) => `- ${leadLine(l)}`).join('\n')}
     );
   }
   if (Array.isArray(unit.flows) && unit.flows.length && !unit.plain && !unit.hunt) {
+    const isWitness = Boolean(unit.witness || unit.flows.some((fl) => fl && fl.witness));
     const spineSummary = unit.flows.map((fl) => {
       const steps = (fl.chain || []).map((n) => `${n.symbol} (${n.path}:${n.line}${n.tags && n.tags.length ? ` [${n.tags.join(',')}]` : ''}${n.changed ? ' [CHANGED]' : ''})`).join(' -> ');
-      const sinkStr = fl.sinks && fl.sinks.length ? ` | sinks: ${fl.sinks.map((s) => `${s.kind}:${s.symbol}`).join(', ')}` : '';
-      const sibStr = fl.siblings && fl.siblings.length ? ` | siblings: ${fl.siblings.map((s) => s.label).join(', ')}` : '';
-      return `- ${fl.id} [${fl.entrypoint ? fl.entrypoint.label : 'ENTRY'}]: ${steps}${sinkStr}${sibStr}`;
+      const extras = [];
+      if (fl.delta && fl.delta.length) extras.push(`Delta(base->head): ${fl.delta.slice(0, 4).join('; ')}`);
+      const hopContracts = (fl.chain || [])
+        .filter((n) => !n.changed && n.summary)
+        .map((n) => `${n.symbol}[${[n.summary.guards && `g:${n.summary.guards}`, n.summary.effects && `e:${n.summary.effects}`, n.summary.exit && `x:${n.summary.exit}`].filter(Boolean).join(' ')}]`)
+        .slice(0, 4);
+      if (hopContracts.length) extras.push(`Hop contracts: ${hopContracts.join(' | ').slice(0, 320)}`);
+      if (fl.sinks && fl.sinks.length) extras.push(`sinks: ${fl.sinks.map((s) => `${s.kind}:${s.symbol}`).join(', ')}`);
+      if (fl.async_consumers && fl.async_consumers.length) extras.push(`Async consumers: ${fl.async_consumers.map((c) => `${c.via}(${c.topic_or_event})->${c.symbol}`).join(', ')}`);
+      if (fl.siblings && fl.siblings.length) extras.push(`siblings: ${fl.siblings.map((s) => s.label).join(', ')}`);
+      if (fl.entity_siblings && fl.entity_siblings.length) extras.push(`Entity siblings: ${fl.entity_siblings.map((s) => `${s.entity}:${s.symbol}@${s.path}:${s.line}`).join(', ')}`);
+      return `- ${fl.id} [${fl.entrypoint ? fl.entrypoint.label : 'ENTRY'}]: ${steps}${extras.length ? `\n  ${extras.join(' | ')}` : ''}`;
     }).join('\n');
+    const witnessLine = isWitness
+      ? `Contract-Preservation + Top-2 Witness Mode (fan-out capped across ${unit.witness_of || unit.flows[0].witness_of || 'many'} entrypoints): verify caller contract compatibility and walk ONLY these top-2 highest-risk witness flows; do not claim all entrypoints were checked.\n`
+      : '';
     lines.push(`FULL-FLOW REVIEW MANDATE: trace the execution flow(s) below end-to-end (Entrypoint -> Changed Code -> Downstream Sinks) instead of reviewing isolated diff lines:
-${spineSummary}
-Check all 5 end-to-end properties where relevant:
-1. Entry / Auth / Validation: route guards, tenant/ownership checks, and input validation reach changed logic properly.
-2. Transaction / Lock Boundary: @Transactional/transaction scope, propagation/rollback, Spring proxy self-invocation, and lock ordering.
-3. Partial Failure / Retry / Idempotency: DB writes vs event/outbox/external HTTP ordering, duplicate delivery, non-idempotent retries.
-4. Response / Side-Effect Contract: HTTP status, error mapping, serialization, and emitted event payload matching callers/sinks.
-5. Sibling Consistency: sibling endpoints/handlers touching the same service/model apply matching guards and validation.
+${witnessLine}${spineSummary}
+Walk concrete input values across these 5 flow archetypes (Default verdict for each archetype is NO_DEFECT; report a defect only when you can walk concrete input values step-by-step across cited hops):
+1. Happy Path: end-to-end state, computation, response, and emitted events match spec/contract.
+2. Auth / Invalid / Boundary Input: route guards, tenant/ownership checks, and input validation reach changed logic properly.
+3. Mid-Flow Failure & Rollback: @Transactional/transaction scope, propagation/rollback, Spring proxy self-invocation, and lock ordering on exceptions.
+4. Retry / Duplicate / Concurrency: DB writes vs event/outbox/external HTTP ordering, duplicate delivery, non-idempotent retries.
+5. Sibling & Async Parity: sibling endpoints/entity writers and downstream async consumers apply matching guards, contracts, and validation.
 Causal citation rule: for any flow-level defect caused by a mismatch between changed code and an unchanged entrypoint/sink, include code evidence from BOTH ends (a changed line/hunk AND the entrypoint or sink).`);
   }
   const rawUnitFiles = unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5));

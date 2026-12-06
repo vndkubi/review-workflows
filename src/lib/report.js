@@ -288,13 +288,16 @@ function renderReport(runDir, validation, identity) {
   }
   out.push('', '## Findings', '');
   if (!metas.length) out.push('No findings were reported by any valid packet.');
-  const staticImpact = (readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).impact || null;
+  const staticRec = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
+  const staticImpact = staticRec.impact || null;
+  const touchedFlowFiles = new Set(staticRec.touched_flow_files || []);
   const ctxSource = (readJsonIfExists(path.join(revisionDir(runDir, validation.context_id), 'context.json')) || {}).source || null;
   const scope = memory.memoryScope(identity);
   const entries = memory.loadMemory().entries;
   const suggestions = [];
   const questions = [];
   const preExisting = [];
+  const preExistingInFlow = [];
   for (const meta of metas) {
     if (aliased.has(meta.id)) continue;
     const f = findings.get(meta.id);
@@ -308,7 +311,10 @@ function renderReport(runDir, validation, identity) {
       continue;
     }
     if (bucket === 'pre_existing') {
-      preExisting.push(`- \`${meta.id}\` [${meta.severity}] ${f.title} — ${f.asis}`);
+      const inFlow = touchedFlowFiles.size > 0 && (f.evidence || []).some((e) => e && e.kind === 'code' && touchedFlowFiles.has(e.path));
+      const line = `- \`${meta.id}\` [${meta.severity}] ${f.title} — ${f.asis}`;
+      if (inFlow) preExistingInFlow.push(line);
+      else preExisting.push(line);
       continue;
     }
     if (bucket === 'question') {
@@ -324,6 +330,7 @@ function renderReport(runDir, validation, identity) {
     if (dups.length) out.push(`_Duplicates: ${dups.join(', ')}_`, '');
   }
   if (questions.length) out.push('## Questions / decisions needed (not in the verdict)', '', ...questions, '');
+  if (preExistingInFlow.length) out.push('## Advisory: Pre-existing in touched flow (not introduced by this PR — non-blocking)', '', ...preExistingInFlow, '');
   if (preExisting.length) out.push('## Pre-existing (not introduced by this PR)', '', ...preExisting, '');
   if (suggestions.length) {
     out.push('## Suggestions (tests and process, not in the verdict)', '');

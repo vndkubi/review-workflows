@@ -2,7 +2,9 @@
 // Bounded execution-flow spine builder (0 tokens, deterministic).
 // Traces reverse call edges from changed declarations (<=3 hops) back to
 // entrypoints (HTTP routes, MQ/event listeners, scheduled jobs), collects
-// auth/transaction tags, downstream sinks, and sibling entrypoints.
+// auth/transaction tags, hop contract summaries, base->head flow deltas,
+// downstream sinks, async consumers, entity-anchored siblings, and applies a
+// 3-mode fan-out router (no_entrypoint / full / contract_with_witness).
 // Stays a pure leaf module: no require of plan, driver, prompts, or pr-review.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,17 +14,17 @@ const git = require('./git');
 
 const TEST_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|fixtures|testdata|testsuite)\/|(?:Tests?|IT)\.(?:java|kt|swift)$|(^|\/)test_[^/]*\.py$|_test\.(?:py|go|rs)$|\.(?:test|spec)\.[jt]sx?$/i;
 const RELIABLE_CONFIDENCE = new Set(['ast', 'ast-dispatch', 'typed', 'interface', 'resolved']);
-const AUTH_RE = /@(?:PreAuthorize|Secured|RolesAllowed|PermitAll)\b|@login_required\b|@permission_required\b|\bDepends\s*\(/;
+const AUTH_RE = /@(?:PreAuthorize|PostAuthorize|Secured|RolesAllowed|PermitAll)\b|@login_required\b|@permission_required\b|\bDepends\s*\(/;
 const TX_RE = /@Transactional\b|@transaction\.atomic\b|\bsession\.begin\b/;
 const EVENT_ENTRY_RE = /@(KafkaListener|RabbitListener|JmsListener|SqsListener|EventListener|StreamListener|app\.task|shared_task)\b/;
 const SCHEDULED_ENTRY_RE = /@(Scheduled|Cron)\b/;
 
 const HTTP_VERB_RULES = [
-  ['GET', /@(?:GetMapping|Get)\b|\.(?:get|route)\s*\(/],
-  ['POST', /@(?:PostMapping|Post)\b|\.post\s*\(/],
-  ['PUT', /@(?:PutMapping|Put)\b|\.put\s*\(/],
-  ['DELETE', /@(?:DeleteMapping|Delete)\b|\.delete\s*\(/],
-  ['PATCH', /@(?:PatchMapping|Patch)\b|\.patch\s*\(/],
+  ['GET', /@(?:GetMapping|Get|GET)\b|\.(?:get|route)\s*\(/],
+  ['POST', /@(?:PostMapping|Post|POST)\b|\.post\s*\(/],
+  ['PUT', /@(?:PutMapping|Put|PUT)\b|\.put\s*\(/],
+  ['DELETE', /@(?:DeleteMapping|Delete|DELETE)\b|\.delete\s*\(/],
+  ['PATCH', /@(?:PatchMapping|Patch|PATCH)\b|\.patch\s*\(/],
 ];
 
 const SINK_PATTERNS = [
@@ -32,6 +34,18 @@ const SINK_PATTERNS = [
   { kind: 'External-HTTP', re: /\b(?:restTemplate|webClient|httpClient|requests|httpx)\s*\.\s*\w+|\b(?:fetch|axios)\s*\(/g },
 ];
 
+const GENERIC_ENTITIES = new Set([
+  'JpaRepository', 'CrudRepository', 'PagingAndSortingRepository', 'ListCrudRepository',
+  'ReactiveCrudRepository', 'ResponseEntity', 'HttpStatus', 'IllegalState',
+  'IllegalStateException', 'EntityManager', 'ObjectModel', 'ResourceLoader',
+  'ResourceUtils', 'ModelAndView', 'OrderBy', 'HashMap', 'ArrayList',
+]);
+
+const ENTITY_NAME_RE = /\b([A-Z][A-Za-z0-9]*(?:Repository|Repo|Store|Dao|Entity|Model|Representation|Status|State|Ledger|Account|Order|Payment|Resource))\b/g;
+const WRITE_OR_VALID_CALL_RE = /\.(?:save|saveAll|saveAndFlush|saveOrUpdate|delete|deleteBy\w*|update|insert|persist|merge|create|import|remove|validate|setStatus|transition)\s*\(/;
+const NON_GET_ENTRY_RE = /@(?:Post|Put|Delete|Patch|POST|PUT|DELETE|PATCH|KafkaListener|RabbitListener|JmsListener|SqsListener|EventListener|StreamListener|Scheduled|Cron)\b/;
+const RISKY_PATH_RE = /(?:pay|billing|order|ledger|transfer|wallet|auth|user|admin|resource|permission|token|checkout|refund)/i;
+
 function isTestPath(p) {
   return TEST_RE.test(String(p || ''));
 }
@@ -40,6 +54,12 @@ function shortMethod(sym) {
   const s = String(sym || '');
   const dot = s.lastIndexOf('.');
   return dot >= 0 ? s.slice(dot + 1) : s;
+}
+
+function ownerOfSymbol(sym) {
+  const s = String(sym || '');
+  const dot = s.lastIndexOf('.');
+  return dot > 0 ? s.slice(0, dot) : null;
 }
 
 function linesOf(rawText) {
@@ -73,9 +93,17 @@ function extractTags(lines, start, end) {
   return tags;
 }
 
-function detectEntrypoint(rel, rawText, start, end) {
+function detectEntrypoint(rel, rawText, start, end, meta = {}) {
   if (!rawText) return null;
-  const routes = adapters.endpointsFor(rel, rawText, { path: rel, start, end });
+  const target = {
+    path: rel,
+    start,
+    end,
+    ...(meta.symbol ? { symbol: meta.symbol } : {}),
+    ...(meta.owner ? { owner: meta.owner } : {}),
+    ...(meta.name ? { name: meta.name } : {}),
+  };
+  const routes = adapters.endpointsFor(rel, rawText, target);
   const lines = linesOf(rawText);
   const sIdx = Math.max(0, (start || 1) - 1);
   const above = lines.slice(Math.max(0, sIdx - 6), Math.min(lines.length, sIdx + 2)).join('\n');
@@ -126,45 +154,51 @@ function resolveRange(byPath, rel, symbol, hintLine) {
   return [1, 1];
 }
 
-function collectSiblingEntrypoints(rel, rawText, decls, excludeSymbol, reverseEdgesByTarget, chainFileOwners) {
+function collectSiblingEntrypoints(rel, rawText, decls, excludeSymbol, reverseEdgesByTarget, chainFileOwners, readFileText, byPath) {
   const siblings = [];
-  const seen = new Set([excludeSymbol]);
-  const pushSib = (sym, line, entry) => {
-    if (!sym || seen.has(sym) || siblings.length >= 5) return;
-    seen.add(sym);
-    siblings.push({ path: rel, symbol: sym, line, label: entry.label });
+  const seen = new Set([`${rel}\0${excludeSymbol}`]);
+  const pushSib = (sibPath, sym, line, entry) => {
+    const key = `${sibPath}\0${sym}`;
+    if (!sym || seen.has(key) || siblings.length >= 5) return;
+    seen.add(key);
+    siblings.push({ path: sibPath, symbol: sym, line, label: entry.label });
   };
 
   if (rawText && decls && decls.length) {
     for (const d of decls) {
-      if (seen.has(d.symbol)) continue;
-      const entry = detectEntrypoint(rel, rawText, d.start, d.end);
-      if (entry) pushSib(d.symbol, d.start, entry);
+      if (d.owner && d.name === d.owner) continue;
+      if (seen.has(`${rel}\0${d.symbol}`)) continue;
+      const entry = detectEntrypoint(rel, rawText, d.start, d.end, { symbol: d.symbol, owner: d.owner, name: d.name });
+      if (entry) pushSib(rel, d.symbol, d.start, entry);
     }
   } else if (rawText) {
-    // Fallback regex scan for mapping annotations when index declarations are missing.
     const lines = linesOf(rawText);
     for (let i = 0; i < lines.length && siblings.length < 5; i += 1) {
-      if (!/@(?:Get|Post|Put|Delete|Patch|Request|KafkaListener|RabbitListener|Scheduled)Mapping|@(?:KafkaListener|RabbitListener|Scheduled)\b/.test(lines[i])) continue;
+      if (!/@(?:Get|Post|Put|Delete|Patch|Request|Path|GET|POST|PUT|DELETE|PATCH|KafkaListener|RabbitListener|Scheduled)/.test(lines[i])) continue;
       const lineNo = i + 1;
       const sig = lines.slice(i + 1, Math.min(lines.length, i + 5)).join(' ');
       const mm = /\b([a-z][A-Za-z0-9_]*)\s*\(/.exec(sig);
       const sym = mm ? mm[1] : `line_${lineNo}`;
-      const entry = detectEntrypoint(rel, rawText, lineNo + 1, lineNo + 5);
-      if (entry) pushSib(sym, lineNo, entry);
+      const entry = detectEntrypoint(rel, rawText, lineNo + 1, lineNo + 5, { name: sym });
+      if (entry) pushSib(rel, sym, lineNo, entry);
     }
   }
 
-  // Also check other entrypoints already in reverseEdges touching the same changed files/owners.
+  // Also check entrypoints in other controllers/files calling into the changed chain.
   for (const list of reverseEdgesByTarget.values()) {
     for (const edge of list) {
       if (siblings.length >= 5) break;
       const toFile = edge.to && edge.to.path;
       if (!toFile || !chainFileOwners.has(toFile)) continue;
-      if (seen.has(edge.from.symbol)) continue;
-      if (edge.from.path === rel) continue;
-      // Only include callers that themselves look like entrypoints (handled outside when blobs are loaded).
-      seen.add(edge.from.symbol);
+      const fromPath = edge.from && edge.from.path;
+      const fromSym = edge.from && edge.from.symbol;
+      if (!fromPath || !fromSym || fromPath === rel) continue;
+      if (seen.has(`${fromPath}\0${fromSym}`)) continue;
+      const sibRaw = readFileText ? readFileText(fromPath) : null;
+      if (!sibRaw) continue;
+      const [rs, re] = byPath ? resolveRange(byPath, fromPath, fromSym, edge.from.line) : [edge.from.line || 1, (edge.from.line || 1) + 20];
+      const entry = detectEntrypoint(fromPath, sibRaw, rs, re, { symbol: fromSym });
+      if (entry) pushSib(fromPath, fromSym, edge.from.line || rs, entry);
     }
   }
   return siblings;
@@ -197,12 +231,10 @@ function collectSinks({ chainNodes, callees, readFileText, parsed }) {
       kind = 'External-HTTP';
     }
     if (!kind) continue;
-    // Link cards invoked from chain files or defined inside chain files.
     const linked = (cardPath && chainFiles.has(cardPath)) || (callees && (callees.traitsByCall || []).some((t) => chainFiles.has(t.file) && t.location === card.location));
     if (linked) pushSink({ kind, symbol: card.symbol || cardPath, path: cardPath, line: cardLine });
   }
 
-  // Scan chain node method bodies (or changed files' added lines if node is narrow) for concrete sink calls.
   const addedByFile = new Map();
   for (const f of parsed || []) {
     if (!f || !chainFiles.has(f.path)) continue;
@@ -245,21 +277,303 @@ function collectSinks({ chainNodes, callees, readFileText, parsed }) {
   return sinks;
 }
 
-function buildFlowSpines({ cwd, head = 'HEAD', impact, callees = null, indexes = [], parsed = [], maxEntrypoints } = {}) {
+// F2: Entity / Repository / State-Enum Anchored Sibling Discovery.
+// Finds write/validation/mutating-entrypoint sites in unchanged production files
+// that mutate or validate the same domain entities/repositories as the PR.
+function computeEntitySiblings({ parsed, indexes, readFileText, changedFiles }) {
+  if (!Array.isArray(indexes) || !indexes.length) return [];
+  const counts = new Map();
+  const scanText = (text) => {
+    if (!text) return;
+    ENTITY_NAME_RE.lastIndex = 0;
+    for (const m of text.matchAll(ENTITY_NAME_RE)) {
+      const name = m[1];
+      if (GENERIC_ENTITIES.has(name) || name.length < 5) continue;
+      counts.set(name, (counts.get(name) || 0) + 1);
+    }
+  };
+  for (const f of parsed || []) {
+    if (!f || !f.path || isTestPath(f.path)) continue;
+    const raw = readFileText(f.path);
+    if (raw) scanText(raw);
+    for (const h of f.hunks || []) {
+      for (const l of h.lines || []) if (l.type !== ' ') scanText(l.text);
+    }
+  }
+  const topEntities = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 4)
+    .map(([name]) => name);
+  if (!topEntities.length) return [];
+
+  const siblings = [];
+  const seen = new Set();
+  for (const idx of indexes) {
+    if (siblings.length >= 5) break;
+    if (!idx || !idx.path || isTestPath(idx.path) || changedFiles.has(idx.path)) continue;
+    const text = idx.text || '';
+    if (!text) continue;
+    const matchedEntities = topEntities.filter((ent) => text.includes(ent));
+    if (!matchedEntities.length) continue;
+    if (!WRITE_OR_VALID_CALL_RE.test(text) && !NON_GET_ENTRY_RE.test(text)) continue;
+
+    const lines = linesOf(text);
+    const methods = idx.methods || [];
+    for (const ent of matchedEntities) {
+      if (siblings.length >= 5) break;
+      const varHint = ent[0].toLowerCase() + ent.slice(1);
+      // Scan methods (preferring non-GET entrypoints or methods containing a write/validation call on the entity).
+      let found = null;
+      for (const m of methods) {
+        if (m.owner && m.name === m.owner) continue;
+        const body = lines.slice(Math.max(0, m.start - 1), Math.min(lines.length, m.end || m.start)).join('\n');
+        const above = lines.slice(Math.max(0, m.start - 6), m.start).join('\n');
+        const touchesEnt = body.includes(ent) || body.includes(varHint);
+        if (!touchesEnt) continue;
+        // Skip pure read-only queries (findById/get/exists/count under @GET or without write calls).
+        const hasWrite = WRITE_OR_VALID_CALL_RE.test(body);
+        const isGetOnly = /@(?:GetMapping|GET)\b/.test(above) && !hasWrite;
+        if (isGetOnly || !hasWrite) continue;
+        const sym = m.owner ? `${m.owner}.${m.name}` : m.name;
+        const entry = detectEntrypoint(idx.path, text, m.start, m.end, { symbol: sym, owner: m.owner, name: m.name });
+        found = {
+          entity: ent,
+          path: idx.path,
+          symbol: sym,
+          line: m.start,
+          label: entry ? entry.label : 'write/validate site',
+        };
+        break;
+      }
+      if (found) {
+        const key = `${found.path}\0${found.symbol}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          siblings.push(found);
+        }
+      }
+    }
+  }
+  return siblings;
+}
+
+// F5: Async / Event / Topic Stitcher.
+// Links emitted Kafka/Rabbit/Spring/Celery topics & event classes to listener methods across the repo.
+function stitchAsyncConsumers({ chainNodes, indexes, readFileText, cwd = null, head = 'HEAD' }) {
+  if (!Array.isArray(indexes) || !indexes.length) return [];
+  const tokens = []; // { kind, value }
+  const seenTok = new Set();
+  const addTok = (kind, value) => {
+    if (!value || value.length < 3) return;
+    const key = `${kind}\0${value}`;
+    if (!seenTok.has(key)) {
+      seenTok.add(key);
+      tokens.push({ kind, value });
+    }
+  };
+
+  for (const node of chainNodes || []) {
+    const raw = readFileText(node.path);
+    if (!raw) continue;
+    const all = linesOf(raw);
+    const slice = all.slice(Math.max(0, (node.start || 1) - 1), Math.min(all.length, node.end || (node.start || 1) + 40)).join('\n');
+    for (const m of slice.matchAll(/\b(?:kafkaTemplate\.send|rabbitTemplate\.convertAndSend|SendTo)\s*\(\s*"([^"]{3,80})"/g)) {
+      addTok('topic', m[1]);
+    }
+    for (const m of slice.matchAll(/\b(?:publishEvent|emit)\s*\(\s*new\s+([A-Z][A-Za-z0-9_]*Event)\b/g)) {
+      addTok('event', m[1]);
+    }
+    for (const m of slice.matchAll(/\b([a-zA-Z_]\w*)\.(?:delay|apply_async)\s*\(/g)) {
+      addTok('task', m[1]);
+    }
+  }
+  if (!tokens.length) return [];
+
+  // idx.text has string literals blanked by stripJava/stripPython, so first filter
+  // cheaply by EVENT_ENTRY_RE on idx.text, then read raw source only for listener files.
+  const listenerIdxs = indexes.filter((idx) => idx && idx.path && !isTestPath(idx.path) && EVENT_ENTRY_RE.test(idx.text || ''));
+  if (!listenerIdxs.length) return [];
+
+  const needRead = listenerIdxs.map((idx) => idx.path).filter((p) => readFileText(p) === null);
+  const rawBlobs = cwd && needRead.length ? (() => { try { return git.readBlobs(cwd, head, needRead); } catch { return new Map(); } })() : new Map();
+
+  const consumers = [];
+  const seen = new Set();
+  for (const idx of listenerIdxs) {
+    if (consumers.length >= 4) break;
+    const rawText = readFileText(idx.path) || rawBlobs.get(idx.path) || idx.text || '';
+    const matching = tokens.filter((t) => rawText.includes(t.value));
+    if (!matching.length) continue;
+
+    const lines = linesOf(rawText);
+    for (const m of idx.methods || []) {
+      if (consumers.length >= 4) break;
+      const above = lines.slice(Math.max(0, m.start - 7), m.start + 1).join('\n');
+      const sigAndBody = lines.slice(Math.max(0, m.start - 1), Math.min(lines.length, m.end || m.start)).join('\n');
+      const evMatch = EVENT_ENTRY_RE.exec(above);
+      if (!evMatch) continue;
+      const hit = matching.find((t) => above.includes(t.value) || sigAndBody.includes(t.value));
+      if (!hit) continue;
+      const sym = m.owner ? `${m.owner}.${m.name}` : m.name;
+      const key = `${idx.path}\0${sym}\0${hit.value}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      consumers.push({
+        via: `@${evMatch[1]}`,
+        topic_or_event: hit.value,
+        path: idx.path,
+        symbol: sym,
+        line: m.start,
+        tags: extractTags(lines, m.start, m.end),
+      });
+    }
+  }
+  return consumers;
+}
+
+function sliceMethodAtBase(baseRaw, symbol, approxLine) {
+  const lines = linesOf(baseRaw);
+  const name = shortMethod(symbol);
+  if (!name) return '';
+  const re = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`);
+  let bestIdx = -1;
+  let bestDist = Infinity;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!re.test(lines[i])) continue;
+    const dist = Math.abs(i + 1 - (approxLine || 1));
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx < 0) return '';
+  const start = Math.max(0, bestIdx - 6);
+  let depth = 0;
+  let seenBrace = false;
+  let end = Math.min(lines.length, bestIdx + 60);
+  for (let i = bestIdx; i < Math.min(lines.length, bestIdx + 150); i += 1) {
+    for (const ch of lines[i]) {
+      if (ch === '{') {
+        depth += 1;
+        seenBrace = true;
+      } else if (ch === '}') {
+        depth -= 1;
+      }
+    }
+    if (seenBrace && depth <= 0) {
+      end = i + 1;
+      break;
+    }
+  }
+  return lines.slice(start, end).join('\n');
+}
+
+function extractThrows(sliceText) {
+  const out = new Set();
+  for (const m of String(sliceText || '').matchAll(/\b(?:throw\s+new|raise)\s+([A-Z][A-Za-z0-9_]*)\b/g)) {
+    out.add(m[1]);
+  }
+  return out;
+}
+
+function extractSinkKinds(sliceText) {
+  const out = new Set();
+  for (const { kind, re } of SINK_PATTERNS) {
+    re.lastIndex = 0;
+    if (re.test(sliceText || '')) out.add(kind);
+  }
+  return out;
+}
+
+// F3: Differential base -> head flow invariant delta along changed nodes.
+function computeFlowDelta({ chainNodes, readFileText, readBaseFile }) {
+  const deltas = [];
+  for (const node of chainNodes || []) {
+    if (!node.changed) continue;
+    const headRaw = readFileText(node.path);
+    const baseRaw = readBaseFile(node.path);
+    if (!headRaw || !baseRaw) continue;
+    const headLines = linesOf(headRaw);
+    const headSlice = headLines.slice(Math.max(0, (node.start || 1) - 7), Math.min(headLines.length, node.end || (node.start || 1) + 40)).join('\n');
+    const baseSlice = sliceMethodAtBase(baseRaw, node.symbol, node.start);
+    if (!baseSlice) continue;
+
+    const baseTx = TX_RE.test(baseSlice);
+    const headTx = TX_RE.test(headSlice);
+    if (baseTx && !headTx) deltas.push(`tx removed on ${node.symbol}`);
+    else if (!baseTx && headTx) deltas.push(`tx added on ${node.symbol}`);
+
+    const baseAuth = AUTH_RE.test(baseSlice);
+    const headAuth = AUTH_RE.test(headSlice);
+    if (baseAuth && !headAuth) deltas.push(`auth removed on ${node.symbol}`);
+    else if (!baseAuth && headAuth) deltas.push(`auth added on ${node.symbol}`);
+
+    const baseSinks = extractSinkKinds(baseSlice);
+    const headSinks = extractSinkKinds(headSlice);
+    for (const k of headSinks) if (!baseSinks.has(k)) deltas.push(`sink added: ${k} on ${node.symbol}`);
+    for (const k of baseSinks) if (!headSinks.has(k)) deltas.push(`sink removed: ${k} on ${node.symbol}`);
+
+    const baseThrows = extractThrows(baseSlice);
+    const headThrows = extractThrows(headSlice);
+    for (const ex of headThrows) if (!baseThrows.has(ex)) deltas.push(`throws added: ${ex} on ${node.symbol}`);
+    for (const ex of baseThrows) if (!headThrows.has(ex)) deltas.push(`throws removed: ${ex} on ${node.symbol}`);
+
+    if (deltas.length >= 6) break;
+  }
+  return [...new Set(deltas)].slice(0, 6);
+}
+
+// F4: Compact 3-line hop contract summary for unchanged intermediate/entrypoint hops.
+function extractHopSummary(rawText, start, end) {
+  if (!rawText) return null;
+  const all = linesOf(rawText);
+  const sIdx = Math.max(0, (start || 1) - 1);
+  const above = all.slice(Math.max(0, sIdx - 6), sIdx + 1).join('\n');
+  const body = all.slice(sIdx, Math.min(all.length, Math.max(sIdx + 1, Math.min(end || sIdx + 40, sIdx + 120)))).join('\n');
+  const combined = `${above}\n${body}`;
+
+  const guards = [];
+  for (const m of above.matchAll(/@(PreAuthorize|PostAuthorize|Secured|RolesAllowed|Valid|login_required|permission_required)\b/g)) {
+    if (!guards.includes(`@${m[1]}`)) guards.push(`@${m[1]}`);
+  }
+  if (/\brequireNonNull\s*\(/.test(body) && guards.length < 3) guards.push('requireNonNull');
+  if (/\bhasPermission\s*\(|\bcheckPermission\s*\(/.test(body) && guards.length < 3) guards.push('permissionCheck');
+  if (/\bif\s*\([^)]*(?:==\s*null|is\s+None|!\s*\w)[^)]*\)\s*(?:return|throw)/.test(body) && guards.length < 3) guards.push('null/guard');
+
+  const effects = [];
+  if (TX_RE.test(combined)) effects.push('tx');
+  for (const k of extractSinkKinds(body)) {
+    if (effects.length < 3) effects.push(k);
+  }
+
+  const exit = [];
+  if (/\breturn\s+(?:null|None)\b|Optional\.empty\s*\(/.test(body)) exit.push('returns_null');
+  for (const ex of extractThrows(body)) {
+    if (exit.length < 3) exit.push(`throws:${ex}`);
+  }
+
+  if (!guards.length && !effects.length && !exit.length) return null;
+  return {
+    guards: guards.slice(0, 3).join(', '),
+    effects: effects.slice(0, 3).join(', '),
+    exit: exit.slice(0, 3).join(', '),
+  };
+}
+
+function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = null, indexes = [], parsed = [], maxEntrypoints } = {}) {
   const cap = Number.isInteger(maxEntrypoints) ? maxEntrypoints : envInt('ARW_FLOW_MAX_ENTRYPOINTS', 5);
   if (cap <= 0 || !impact || impact.error || !Array.isArray(impact.changed) || !impact.changed.length) {
-    return { flows: [], entrypoints: 0, fanout_capped: false, max_entrypoints: cap };
+    return { flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap };
   }
 
   const changedFiles = new Set((parsed || []).filter((f) => f && f.path).map((f) => f.path));
   const changedNodes = impact.changed.filter((c) => c && c.path && !isTestPath(c.path));
   if (!changedNodes.length) {
-    return { flows: [], entrypoints: 0, fanout_capped: false, max_entrypoints: cap };
+    return { flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap };
   }
 
   const byPath = buildDeclLookup(indexes);
 
-  // Reverse adjacency from impact.edges: keep only reliable, local, non-test edges.
   const revByTarget = new Map();
   const revByShort = new Map();
   const pushRev = (map, key, edge) => {
@@ -274,7 +588,6 @@ function buildFlowSpines({ cwd, head = 'HEAD', impact, callees = null, indexes =
     pushRev(revByShort, `${e.to.path}\0${shortMethod(e.to.symbol)}`, e);
   }
 
-  // Batch-read all candidate files referenced by changed declarations or reliable reverse edges.
   const candidatePaths = new Set();
   for (const c of changedNodes) candidatePaths.add(c.path);
   for (const list of revByTarget.values()) {
@@ -311,8 +624,25 @@ function buildFlowSpines({ cwd, head = 'HEAD', impact, callees = null, indexes =
     return null;
   };
 
+  const baseCache = new Map();
+  let baseLoaded = false;
+  const readBaseFile = (rel) => {
+    if (!rel || !cwd || !base) return null;
+    if (!baseLoaded) {
+      baseLoaded = true;
+      try {
+        const blobs = git.readBlobs(cwd, base, [...changedFiles]);
+        for (const [k, v] of blobs.entries()) baseCache.set(k, v);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (baseCache.has(rel)) return baseCache.get(rel);
+    return null;
+  };
+
   // Reverse BFS (<=3 hops) from each changed declaration back to entrypoints.
-  const chainsByEntry = new Map(); // entryKey -> { entry, chains: [chainNodes] }
+  const chainsByEntry = new Map();
   for (const ch of changedNodes) {
     const start = (ch.lines && ch.lines[0]) || 1;
     const end = (ch.lines && ch.lines[1]) || start;
@@ -322,15 +652,20 @@ function buildFlowSpines({ cwd, head = 'HEAD', impact, callees = null, indexes =
     while (queue.length) {
       const cur = queue.shift();
       const raw = readFileText(cur.node.path);
-      const entry = detectEntrypoint(cur.node.path, raw, cur.node.start, cur.node.end);
+      const entry = detectEntrypoint(cur.node.path, raw, cur.node.start, cur.node.end, {
+        symbol: cur.node.symbol,
+        owner: ownerOfSymbol(cur.node.symbol),
+        name: shortMethod(cur.node.symbol),
+      });
       if (entry) {
         const entryKey = `${cur.node.path}\0${cur.node.symbol}`;
         if (!chainsByEntry.has(entryKey)) {
-          chainsByEntry.set(entryKey, { entrypoint: { ...entry, path: cur.node.path, symbol: cur.node.symbol, line: cur.node.start, start: cur.node.start, end: cur.node.end }, chains: [] });
+          chainsByEntry.set(entryKey, {
+            entrypoint: { ...entry, path: cur.node.path, symbol: cur.node.symbol, line: cur.node.start, start: cur.node.start, end: cur.node.end },
+            chains: [],
+          });
         }
         chainsByEntry.get(entryKey).chains.push([...cur.pathNodes].reverse());
-        // Stop expanding past an entrypoint; continue BFS for other branches only if depth === 0?
-        // If depth === 0 itself is an entrypoint, also check if another controller wraps it (unlikely) — stopping at entrypoint is clean.
         continue;
       }
       if (cur.depth >= 3) continue;
@@ -353,23 +688,21 @@ function buildFlowSpines({ cwd, head = 'HEAD', impact, callees = null, indexes =
 
   const totalEntrypoints = chainsByEntry.size;
   if (!totalEntrypoints) {
-    return { flows: [], entrypoints: 0, fanout_capped: false, max_entrypoints: cap };
-  }
-  if (totalEntrypoints > cap) {
     return {
       flows: [],
-      entrypoints: totalEntrypoints,
-      fanout_capped: true,
+      witness_flows: [],
+      entrypoints: 0,
+      fanout_capped: false,
+      fanout_mode: 'no_entrypoint',
       max_entrypoints: cap,
-      note: `Flow expansion capped: changed declarations fan out to ${totalEntrypoints} entrypoints (limit ARW_FLOW_MAX_ENTRYPOINTS=${cap}); review callers via impact checks.`,
+      note: 'No static HTTP/event/scheduled entrypoint reached within 3 hops (may be internal, CLI, or behind dynamic DI/router).',
     };
   }
 
-  const flows = [];
-  let idx = 0;
-  for (const group of chainsByEntry.values()) {
-    idx += 1;
-    // Prefer the longest chain (or merge unique nodes cleanly in execution order)
+  // Precompute shared entity siblings once per PR (O(indexes) single pass).
+  const sharedEntitySiblings = computeEntitySiblings({ parsed, indexes, readFileText, changedFiles });
+
+  const buildFlowObject = (group, id, extra = {}) => {
     const primaryChain = [...group.chains].sort((a, b) => b.length - a.length)[0];
     const seenNode = new Set();
     const mergedChain = [];
@@ -380,7 +713,17 @@ function buildFlowSpines({ cwd, head = 'HEAD', impact, callees = null, indexes =
         seenNode.add(k);
         const raw = readFileText(n.path);
         const tags = raw ? extractTags(linesOf(raw), n.start, n.end) : [];
-        mergedChain.push({ path: n.path, symbol: n.symbol, line: n.line, start: n.start, end: n.end, changed: Boolean(n.changed), tags });
+        const summary = !n.changed && raw ? extractHopSummary(raw, n.start, n.end) : null;
+        mergedChain.push({
+          path: n.path,
+          symbol: n.symbol,
+          line: n.line,
+          start: n.start,
+          end: n.end,
+          changed: Boolean(n.changed),
+          tags,
+          ...(summary ? { summary } : {}),
+        });
       }
     }
 
@@ -389,37 +732,112 @@ function buildFlowSpines({ cwd, head = 'HEAD', impact, callees = null, indexes =
     const entryTags = entryRaw ? extractTags(linesOf(entryRaw), entry.start, entry.end) : [];
     const sinks = collectSinks({ chainNodes: mergedChain, callees, readFileText, parsed });
     const chainFileSet = new Set(mergedChain.map((n) => n.path));
-    const siblings = collectSiblingEntrypoints(entry.path, entryRaw, byPath.get(entry.path) || [], entry.symbol, revByTarget, chainFileSet);
+    const siblings = collectSiblingEntrypoints(entry.path, entryRaw, byPath.get(entry.path) || [], entry.symbol, revByTarget, chainFileSet, readFileText, byPath);
+    const entitySiblings = sharedEntitySiblings.filter((s) => s.path !== entry.path && !chainFileSet.has(s.path));
+    const asyncConsumers = stitchAsyncConsumers({ chainNodes: mergedChain, indexes, readFileText, cwd, head });
+    const delta = computeFlowDelta({ chainNodes: mergedChain, readFileText, readBaseFile });
 
     const changedInFlow = [...new Set(mergedChain.filter((n) => changedFiles.has(n.path) || n.changed).map((n) => n.path))];
-    const candidateFiles = [entry.path, ...mergedChain.map((n) => n.path), ...sinks.map((s) => s.path).filter(Boolean)];
+    const candidateFiles = [
+      entry.path,
+      ...mergedChain.map((n) => n.path),
+      ...sinks.map((s) => s.path).filter(Boolean),
+      ...asyncConsumers.map((c) => c.path).filter(Boolean),
+    ];
     const existingFiles = [...new Set(candidateFiles)].filter((rel) => readFileText(rel) !== null);
-    const crossesOutsideDiff = Boolean(!changedFiles.has(entry.path) || sinks.some((s) => s.path && !changedFiles.has(s.path)));
+    const crossesOutsideDiff = Boolean(
+      !changedFiles.has(entry.path) ||
+      sinks.some((s) => s.path && !changedFiles.has(s.path)) ||
+      asyncConsumers.some((c) => c.path && !changedFiles.has(c.path)),
+    );
 
-    flows.push({
-      id: `FLOW-${idx}`,
+    return {
+      id,
+      ...extra,
       entrypoint: { kind: entry.kind, label: entry.label, routes: entry.routes, path: entry.path, symbol: entry.symbol, line: entry.line, tags: entryTags },
       chain: mergedChain,
       sinks,
       siblings,
+      entity_siblings: entitySiblings,
+      async_consumers: asyncConsumers,
+      delta,
       changed_files: changedInFlow,
       files: existingFiles,
       crosses_outside_diff: crossesOutsideDiff,
-    });
+    };
+  };
+
+  if (totalEntrypoints > cap) {
+    // Score candidate groups cheaply and materialize only Top-2 highest-risk witness flows.
+    const scored = [];
+    for (const group of chainsByEntry.values()) {
+      const ep = group.entrypoint;
+      const epRaw = readFileText(ep.path);
+      const epTags = epRaw ? extractTags(linesOf(epRaw), ep.start, ep.end) : [];
+      const chain0 = group.chains[0] || [];
+      let score = 0;
+      if (epTags.includes('auth')) score += 3;
+      if (epTags.includes('tx')) score += 3;
+      if (RISKY_PATH_RE.test(`${ep.label} ${ep.path}`)) score += 2;
+      if (chain0.length <= 2) score += 1;
+      for (const n of chain0) {
+        const nr = readFileText(n.path);
+        const nt = nr ? extractTags(linesOf(nr), n.start, n.end) : [];
+        if (nt.includes('auth')) score += 2;
+        if (nt.includes('tx')) score += 2;
+        if (nr && /(?:Repository|Dao|Outbox|KafkaTemplate)\b/.test(nr)) score += 2;
+      }
+      scored.push({ group, score, key: `${ep.path}\0${ep.symbol}` });
+    }
+    scored.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+    const witnessFlows = scored.slice(0, 2).map((s, idx) => buildFlowObject(s.group, `WITNESS-${idx + 1}`, { witness: true, witness_of: totalEntrypoints }));
+
+    return {
+      flows: [],
+      witness_flows: witnessFlows,
+      entrypoints: totalEntrypoints,
+      fanout_capped: true,
+      fanout_mode: 'contract_with_witness',
+      max_entrypoints: cap,
+      note: `Flow expansion capped: changed declarations fan out to ${totalEntrypoints} entrypoints (limit ARW_FLOW_MAX_ENTRYPOINTS=${cap}); kept top ${witnessFlows.length} highest-risk witness flow(s) and review remaining callers via impact checks.`,
+    };
   }
 
-  return { flows, entrypoints: totalEntrypoints, fanout_capped: false, max_entrypoints: cap };
+  const flows = [];
+  let idx = 0;
+  for (const group of chainsByEntry.values()) {
+    idx += 1;
+    flows.push(buildFlowObject(group, `FLOW-${idx}`));
+  }
+
+  return { flows, witness_flows: [], entrypoints: totalEntrypoints, fanout_capped: false, fanout_mode: 'full', max_entrypoints: cap };
 }
 
-function renderFlowSpines(flowData, maxChars = 2500) {
+function formatHopSummary(n) {
+  if (!n || !n.summary) return '';
+  const parts = [];
+  if (n.summary.guards) parts.push(`guards[${n.summary.guards}]`);
+  if (n.summary.effects) parts.push(`effects[${n.summary.effects}]`);
+  if (n.summary.exit) parts.push(`exit[${n.summary.exit}]`);
+  return parts.length ? `${n.symbol}: ${parts.join(' ')}` : '';
+}
+
+function renderFlowSpines(flowData, maxChars = 3500) {
   if (!flowData) return '';
-  if (flowData.fanout_capped) {
-    return `\n## Execution flow spines (entry -> changed -> sink)\n${flowData.note}\n`;
+  const list = flowData.fanout_capped
+    ? (Array.isArray(flowData.witness_flows) ? flowData.witness_flows : [])
+    : (Array.isArray(flowData.flows) ? flowData.flows : []);
+
+  if (!list.length) {
+    if (flowData.fanout_capped && flowData.note) {
+      return `\n## Execution flow spines (entry -> changed -> sink)\n${flowData.note}\n`;
+    }
+    return '';
   }
-  if (!Array.isArray(flowData.flows) || !flowData.flows.length) return '';
 
   const out = ['', '## Execution flow spines (entry -> changed -> sink)'];
-  for (const flow of flowData.flows) {
+  if (flowData.fanout_capped && flowData.note) out.push(flowData.note);
+  for (const flow of list) {
     const ep = flow.entrypoint;
     const epTags = ep.tags && ep.tags.length ? ` [${ep.tags.join(',')}]` : '';
     const steps = flow.chain.map((n) => {
@@ -428,19 +846,32 @@ function renderFlowSpines(flowData, maxChars = 2500) {
       return `${n.symbol} (${n.path}:${n.line})${tags}${chTag}`;
     });
     out.push(`${flow.id} [${ep.label}]${epTags}${flow.crosses_outside_diff ? ' [crosses diff boundary]' : ''}: ${steps.join(' -> ')}`);
+    if (flow.delta && flow.delta.length) {
+      out.push(`  Delta (base -> head): ${flow.delta.join('; ')}`);
+    }
+    const hopContracts = flow.chain.map(formatHopSummary).filter(Boolean);
+    if (hopContracts.length) {
+      out.push(`  Hop contracts: ${hopContracts.join(' | ').slice(0, 360)}`);
+    }
     if (flow.sinks && flow.sinks.length) {
       out.push(`  Sinks: ${flow.sinks.map((s) => `${s.kind}: ${s.symbol}${s.path ? ` (${s.path}${s.line ? `:${s.line}` : ''})` : ''}`).join('; ')}`);
+    }
+    if (flow.async_consumers && flow.async_consumers.length) {
+      out.push(`  Async consumers: ${flow.async_consumers.map((c) => `${c.via}(${c.topic_or_event}) -> ${c.symbol} (${c.path}:${c.line})`).join('; ')}`);
     }
     if (flow.siblings && flow.siblings.length) {
       out.push(`  Sibling entrypoints: ${flow.siblings.map((s) => `${s.label} (${s.symbol} @ ${s.path}:${s.line})`).join('; ')}`);
     }
+    if (flow.entity_siblings && flow.entity_siblings.length) {
+      out.push(`  Entity siblings: ${flow.entity_siblings.map((s) => `${s.entity}: ${s.label} (${s.symbol} @ ${s.path}:${s.line})`).join('; ')}`);
+    }
   }
   const text = `${out.join('\n')}\n`;
   if (text.length <= maxChars) return text;
-  const note = '\n... (flow spines truncated to 2500 chars)';
+  const note = `\n... (flow spines truncated to ${maxChars} chars)`;
   const cut = text.slice(0, Math.max(0, maxChars - note.length));
   const nl = cut.lastIndexOf('\n');
   return `${nl > 0 ? cut.slice(0, nl) : cut}${note}\n`;
 }
 
-module.exports = { buildFlowSpines, renderFlowSpines, isTestPath };
+module.exports = { buildFlowSpines, renderFlowSpines, isTestPath, extractHopSummary };

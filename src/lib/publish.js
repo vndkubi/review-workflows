@@ -183,16 +183,34 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   }
   if (preExisting.length) {
     const preMin = SEVERITY_RANK[process.env.ARW_PREEXISTING_MIN_SEVERITY] ? process.env.ARW_PREEXISTING_MIN_SEVERITY : 'P2';
-    const shownPre = preExisting.filter((m) => SEVERITY_RANK[m.severity] <= SEVERITY_RANK[preMin]);
+    const maxPre = envInt('ARW_PREEXISTING_MAX', 3);
+    const touchedFlowFiles = new Set((readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).touched_flow_files || []);
+    const touchesFlow = (meta) => {
+      const f = byId.get(meta.id);
+      if (!f || !touchedFlowFiles.size) return false;
+      return (f.evidence || []).some((ev) => ev && ev.kind === 'code' && touchedFlowFiles.has(ev.path));
+    };
+    const sevEligible = preExisting
+      .filter((m) => SEVERITY_RANK[m.severity] <= SEVERITY_RANK[preMin])
+      .sort((a, b) => (touchesFlow(b) ? 1 : 0) - (touchesFlow(a) ? 1 : 0) || SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || a.id.localeCompare(b.id));
+    const shownPre = maxPre > 0 ? sevEligible.slice(0, maxPre) : [];
+    const cappedByMax = sevEligible.length - shownPre.length;
     const hiddenPre = preExisting.length - shownPre.length;
+    const anyTouched = shownPre.some(touchesFlow);
     if (shownPre.length || hiddenPre) {
-      header.push('', '## Pre-existing (not introduced by this PR)', '');
+      const heading = anyTouched
+        ? '## Advisory: Pre-existing in touched flow (not introduced by this PR — non-blocking)'
+        : '## Pre-existing (not introduced by this PR)';
+      header.push('', heading, '');
       for (const meta of shownPre) {
         const f = byId.get(meta.id);
         if (!f) continue;
         header.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — ${f.asis} ${marker(f.id, context.context_id)}`);
       }
-      if (hiddenPre > 0) header.push(`_(+${hiddenPre} lower-severity pre-existing item(s) omitted; see report.md)_`);
+      if (hiddenPre > 0) {
+        const reason = cappedByMax > 0 ? 'additional' : 'lower-severity';
+        header.push(`_(+${hiddenPre} ${reason} pre-existing item(s) omitted; see report.md)_`);
+      }
     }
   }
   if (suggestions.length) {

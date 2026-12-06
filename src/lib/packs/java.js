@@ -11,7 +11,7 @@ module.exports = {
   globs: ['*.java'],
   detect: (files) => files.some((f) => /\.java$/i.test(f)),
   signals: [
-    ['http', /@(Get|Post|Put|Delete|Patch|Request)Mapping|RestTemplate|WebClient|@FeignClient|HttpClient/],
+    ['http', /@(Get|Post|Put|Delete|Patch|Request)Mapping|@(?:Path|GET|POST|PUT|DELETE|PATCH)\b|RestTemplate|WebClient|@FeignClient|HttpClient/],
     ['messaging', /@KafkaListener|KafkaTemplate|@RabbitListener|RabbitTemplate|JmsTemplate|@JmsListener|@SqsListener/],
     ['transaction', /@Transactional|TransactionTemplate/],
     ['resilience', /@Retryable|@CircuitBreaker|@TimeLimiter|\bRetry(Template)?\b/],
@@ -34,12 +34,77 @@ module.exports = {
     grepGlobs: ['*.java'],
   },
   endpoints: (rawText, target) => {
-    const lines = String(rawText).split('\n');
-    const above = lines.slice(Math.max(0, target.start - 6), target.start).join('\n');
-    const paths = [];
-    for (const m of above.matchAll(/@(?:Get|Post|Put|Delete|Patch|Request)Mapping\s*\(\s*(?:(?:value|path)\s*=\s*)?\{?\s*"([^"]+)"/g)) paths.push(m[1]);
-    if (!paths.length) return [];
-    const prefix = (/@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?\{?\s*"([^"]+)"[^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*\bclass\s/.exec(rawText) || [])[1] || '';
-    return paths.map((p) => `${prefix.replace(/\/$/, '')}${p.startsWith('/') ? '' : '/'}${p}`.replace(/\/{2,}/g, '/'));
+    if (!rawText || !target) return [];
+    const shortName = target.name || (target.symbol ? String(target.symbol).split('.').pop() : null);
+    const ownerName = target.owner || (target.symbol && String(target.symbol).includes('.') ? String(target.symbol).split('.')[0] : null);
+    if (ownerName && shortName && shortName === ownerName) return [];
+
+    const lines = String(rawText).replace(/\r\n/g, '\n').split('\n');
+    let sigIdx = Math.max(0, (target.start || 1) - 1);
+    const endIdx = Math.min(lines.length - 1, Math.max(sigIdx, (target.end || target.start || 1) - 1));
+    if (shortName && !new RegExp(`\\b${shortName}\\s*\\(`).test(lines[sigIdx] || '')) {
+      const scanLimit = Math.min(endIdx, sigIdx + 8);
+      for (let k = sigIdx + 1; k <= scanLimit; k += 1) {
+        if (new RegExp(`\\b${shortName}\\s*\\(`).test(lines[k] || '')) {
+          sigIdx = k;
+          break;
+        }
+      }
+    }
+    const sigLine = lines[sigIdx] || '';
+    if (ownerName && new RegExp(`\\b${ownerName}\\s*\\(`).test(sigLine) && !/\b(?:class|interface)\b/.test(sigLine)) {
+      return [];
+    }
+
+    // Collect annotations directly attached to the target method, stopping at the enclosing class header or prior statement.
+    const aboveLines = [sigLine];
+    for (let i = sigIdx - 1; i >= 0 && i >= sigIdx - 8; i -= 1) {
+      const l = lines[i];
+      if (/\b(?:class|interface|enum|record)\s+[A-Z]\w*/.test(l) || /[;{}]\s*$/.test(l.trim())) break;
+      aboveLines.unshift(l);
+    }
+    const above = aboveLines.join('\n');
+
+    const methodPaths = [];
+    for (const m of above.matchAll(/@(?:Get|Post|Put|Delete|Patch|Request)Mapping\s*\(\s*(?:(?:value|path)\s*=\s*)?\{?\s*"([^"]*)"/g)) {
+      methodPaths.push(m[1]);
+    }
+    for (const m of above.matchAll(/@Path\s*\(\s*(?:value\s*=\s*)?"([^"]*)"\s*\)/g)) {
+      methodPaths.push(m[1]);
+    }
+    const hasMappingWithoutPath =
+      /@(?:Get|Post|Put|Delete|Patch)Mapping(?:\s*\(\s*\))?(?!\s*\([^)]*")/.test(above) ||
+      /@(?:GET|POST|PUT|DELETE|PATCH)\b/.test(above);
+
+    if (!methodPaths.length && !hasMappingWithoutPath) return [];
+
+    // Locate the enclosing class declaration and read annotations directly above it.
+    let prefix = '';
+    for (let i = sigIdx - 1; i >= 0; i -= 1) {
+      if (/\b(?:class|interface|enum|record)\s+[A-Z]\w*/.test(lines[i])) {
+        const clsAbove = [];
+        for (let j = i - 1; j >= 0 && j >= i - 6; j -= 1) {
+          const jl = lines[j];
+          if (/^\s*(?:package|import)\b|[;{}]\s*$/.test(jl.trim())) break;
+          clsAbove.unshift(jl);
+        }
+        const clsText = clsAbove.join('\n');
+        const clsMatch =
+          /@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?\{?\s*"([^"]*)"/.exec(clsText) ||
+          /@Path\s*\(\s*(?:value\s*=\s*)?"([^"]*)"\s*\)/.exec(clsText);
+        if (clsMatch) prefix = clsMatch[1];
+        break;
+      }
+    }
+
+    const rawPaths = methodPaths.length ? methodPaths : [''];
+    const normPrefix = prefix.replace(/\/$/, '');
+    const joined = rawPaths.map((p) => {
+      const cleanP = String(p || '');
+      if (!cleanP) return normPrefix || '/';
+      const seg = cleanP.startsWith('/') ? cleanP : `/${cleanP}`;
+      return `${normPrefix}${seg}`.replace(/\/{2,}/g, '/') || '/';
+    });
+    return [...new Set(joined)];
   },
 };

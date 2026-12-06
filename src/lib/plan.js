@@ -587,35 +587,74 @@ function coalesceSmallUnits(units, { parsed = [], impact = null, cochange = null
 }
 
 // Attach matching execution flow spines onto substantive units and create up to
-// 2 bounded W2 full-flow units (F1, F2) when flows cross unit or diff bounds.
+// 2 bounded W2 full-flow units (F1, F2) when flows cross unit or diff bounds,
+// or 1 W2 witness flow unit (F1, witness=true) when fan-out is capped.
 function attachAndBuildFlowUnits(units, flowData, { env = process.env } = {}) {
-  if (!Array.isArray(units) || !flowData || !Array.isArray(flowData.flows) || !flowData.flows.length) {
-    return { units, added: 0 };
-  }
+  if (!Array.isArray(units) || !flowData) return { units, added: 0 };
   const mode = String((env && env.ARW_FULL_FLOW) || 'auto').trim().toLowerCase();
   if (mode === 'off') return { units, added: 0 };
 
   const substantive = units.filter((u) => SUBSTANTIVE_KINDS.has(u.kind));
-  const attachedByFlow = new Map();
-
-  for (const flow of flowData.flows) {
-    const flowFiles = new Set(flow.files || []);
-    const changedFiles = new Set(flow.changed_files || []);
-    const depIds = [];
-    for (const u of substantive) {
-      const uFiles = unitFiles(u);
-      const touchesChanged = uFiles.some((p) => changedFiles.has(p));
-      const touchesAny = touchesChanged || uFiles.some((p) => flowFiles.has(p));
-      if (touchesAny) {
-        if (!Array.isArray(u.flows)) u.flows = [];
-        if (!u.flows.some((x) => x.id === flow.id)) u.flows.push(flow);
+  const attachList = (flowList) => {
+    const attachedByFlow = new Map();
+    for (const flow of flowList) {
+      const flowFiles = new Set(flow.files || []);
+      const changedFiles = new Set(flow.changed_files || []);
+      const depIds = [];
+      for (const u of substantive) {
+        const uFiles = unitFiles(u);
+        const touchesChanged = uFiles.some((p) => changedFiles.has(p));
+        const touchesAny = touchesChanged || uFiles.some((p) => flowFiles.has(p));
+        if (touchesAny) {
+          if (!Array.isArray(u.flows)) u.flows = [];
+          if (!u.flows.some((x) => x.id === flow.id)) u.flows.push(flow);
+        }
+        if (touchesChanged) depIds.push(u.id);
       }
-      if (touchesChanged) depIds.push(u.id);
+      attachedByFlow.set(flow.id, [...new Set(depIds)].sort());
     }
-    attachedByFlow.set(flow.id, [...new Set(depIds)].sort());
+    return attachedByFlow;
+  };
+
+  if (flowData.fanout_capped) {
+    const witnesses = Array.isArray(flowData.witness_flows) ? flowData.witness_flows : [];
+    if (!witnesses.length) return { units, added: 0 };
+    const attachedByFlow = attachList(witnesses);
+    const eligibleW = witnesses.filter((wf) => {
+      const depIds = attachedByFlow.get(wf.id) || [];
+      return depIds.length && (mode === 'on' || depIds.length >= 2 || wf.crosses_outside_diff === true);
+    });
+    if (!eligibleW.length) return { units, added: 0 };
+    const files = [...new Set(eligibleW.flatMap((f) => f.files || []).filter(Boolean))];
+    if (!files.length) return { units, added: 0 };
+    const deps = [...new Set(eligibleW.flatMap((f) => attachedByFlow.get(f.id) || []))].sort();
+    const totalEp = flowData.entrypoints || eligibleW[0].witness_of || eligibleW.length;
+    const summary = eligibleW.map((f) => `${f.entrypoint.label} (${f.entrypoint.symbol})`).join('; ');
+    const rawDesc = `Contract-preservation + top-${eligibleW.length} witness full-flow review (of ${totalEp} entrypoints): ${summary}`;
+    const desc = rawDesc.length > 240 ? `${rawDesc.slice(0, 220)}...` : rawDesc;
+    units.push({
+      id: 'F1',
+      kind: 'flow',
+      witness: true,
+      witness_of: totalEp,
+      desc,
+      covers: files.map((p) => `file:${p}`),
+      depends_on: deps,
+      roles: ['technical'],
+      required: true,
+      status: 'NOT_RUN',
+      checks: [],
+      impacts: [],
+      leads: [],
+      flows: eligibleW,
+    });
+    return { units, added: 1 };
   }
 
-  if (flowData.fanout_capped) return { units, added: 0 };
+  if (!Array.isArray(flowData.flows) || !flowData.flows.length) {
+    return { units, added: 0 };
+  }
+  const attachedByFlow = attachList(flowData.flows);
 
   const eligible = [];
   for (const flow of flowData.flows) {

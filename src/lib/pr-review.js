@@ -236,6 +236,19 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
   staticRecord.impact = pack.impact; // call graph of the changed declarations, for reachability hints
+  if (pack.flows) {
+    staticRecord.touched_flow_files = [...new Set([...(pack.flows.flows || []), ...(pack.flows.witness_flows || [])].flatMap((f) => f.files || []).filter(Boolean))];
+    writeJsonAtomic(path.join(runDir, 'flow-graph.json'), {
+      schema_version: '1.0',
+      fanout_mode: pack.flows.fanout_mode || 'no_entrypoint',
+      entrypoints: pack.flows.entrypoints || 0,
+      fanout_capped: Boolean(pack.flows.fanout_capped),
+      max_entrypoints: pack.flows.max_entrypoints || 5,
+      ...(pack.flows.note ? { note: pack.flows.note } : {}),
+      flows: pack.flows.flows || [],
+      witness_flows: pack.flows.witness_flows || [],
+    });
+  }
   writeJsonAtomic(path.join(runDir, 'static.json'), staticRecord);
   pack.text += `\n${staticMarkdown}`;
   // Instruction-like text aimed at an AI reviewer, anywhere in PR content.

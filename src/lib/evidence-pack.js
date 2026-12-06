@@ -223,7 +223,7 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
   if (process.env.ARW_FULL_FLOW !== 'off') {
     try {
       const flowIndexes = sharedIndexes || (impact && !impact.error ? indexAll(cwd).indexes : []);
-      flows = buildFlowSpines({ cwd, head, impact, callees, indexes: flowIndexes, parsed });
+      flows = buildFlowSpines({ cwd, base, head, impact, callees, indexes: flowIndexes, parsed });
     } catch {
       flows = null;
     }
