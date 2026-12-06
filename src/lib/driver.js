@@ -14,7 +14,6 @@ const { findingClusters, SEVERITY_RANK } = require('./cluster');
 const { computeOutcome, addedLinesByPath, isPreExisting, BLOCKING, SUGGESTION } = require('./outcome');
 const { effortFor } = require('./effort');
 const prompts = require('./prompts');
-const { loadReproRecords } = require('./repro');
 const { outputSchema, stripNulls } = require('./schema');
 const { validationDigest } = require('./artifacts');
 const { ProviderBreaker } = require('./provider-breaker');
@@ -83,7 +82,7 @@ function acquireLock(runDir) {
   return acquireLockFile(path.join(ensureDir(reviewDir(runDir)), 'driver.lock'), 'driver');
 }
 
-// The same, for any lock file (bootstrap: a dependency cache, a build key).
+// The same, for any lock file.
 function acquireLockFile(lock, what = 'process') {
   const token = crypto.randomBytes(8).toString('hex');
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -227,7 +226,7 @@ function fillKnown(known) {
   };
 }
 
-// One ceiling per run for planning, review and repro calls together
+// One ceiling per run for planning and review calls together
 // (ARW_MAX_CALLS, ARW_MAX_INPUT_TOKENS; 0 = no limit). A job that would start
 // beyond it stops as BUDGET_EXCEEDED, which leaves the review incomplete.
 //
@@ -285,8 +284,7 @@ async function runModelJob(env, spec) {
         else if (ev.kind === 'turn') log(`progress ${spec.label} turn #${ev.turns}${ev.usage && ev.usage.input_tokens ? ` (${ev.usage.input_tokens} in)` : ''}`);
       }
     : null;
-  // spec.initialRepair: the job starts as a repair of a previous output the
-  // runtime found wrong after the fact (a repro test that did not compile).
+  // spec.initialRepair: the job starts as a repair of a previous output.
   const modes = [spec.initialRepair ? 'repair' : 'full', ...Array(repairs).fill('repair'), 'fresh'];
   let repair = spec.initialRepair || null;
   let useSchema = true; // switched off after a degenerate structured response
@@ -926,9 +924,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
 
     // W4: synthesis over the final packet set.
     state = collectState(runDir, context, review, grading);
-    // With the repro records already on disk: a reproduction can overrule a
-    // withdrawal and so change the recommendation the synthesis copies.
-    let outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, repro: loadReproRecords(runDir, context).records, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters });
+    let outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters });
     const synth = synthesisCheck(runDir, context, state, outcome);
     if (!skipSynthesis && state.packets.length && !synth.valid) {
       const packetRefs = state.packets.map((p) => p.ref);
@@ -987,13 +983,10 @@ function finish(runDir, optOuts = {}) {
   const dir = revisionDir(runDir, context.context_id);
   const drift = verifyContext(runDir, context);
   const state = collectState(runDir, context, run.review, grading);
-  const reproState = loadReproRecords(runDir, context);
   const patchText = readOrNull(path.join(dir, 'review.patch'));
   const staticLinters = (readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).linters || null;
   const sources = makeSources(runDir, context);
-  const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, repro: reproState.records, reviewable: context.source.reviewable, units: run.review.units, patch: patchText, sources, staticLinters });
-  // A repro record whose artifacts changed is not evidence of anything.
-  outcome.gaps.push(...reproState.errors);
+  const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: run.review.units, patch: patchText, sources, staticLinters });
   outcome.complete = outcome.gaps.length === 0;
   const synth = synthesisCheck(runDir, context, state, outcome);
   const injection = readJsonIfExists(path.join(runDir, 'injection.json'), { hits: [] }).hits;

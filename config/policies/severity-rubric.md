@@ -17,7 +17,8 @@ Rules:
 - Not sure whether the path is reachable → lower the severity and say what is unknown.
 - Style and naming preferences are not findings.
 
-Labels (assigned by the runtime, not by workers):
-- SUSPECTED — static evidence validated (L1); not executed.
-- CONFIRMED — reproduced by an executed test that fails on the reviewed head (L3).
-- NOT_A_BUG — withdrawn by the red-team with evidence.
+States (assigned by the runtime, not by workers):
+- `stands` — red-team challenge failed to disprove the finding with independent code evidence.
+- `disputed` — red-team challenged the finding (`ARW_REDTEAM_ACTION=flag`); kept open for human review.
+- `unresolved` — red-team could not confirm or refute reachability from the repository.
+- `withdrawn` — withdrawn by the red-team with evidence (`ARW_REDTEAM_ACTION=withdraw`).

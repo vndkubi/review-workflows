@@ -23,20 +23,19 @@ test('steps of a review that is in W1, with an older batch in the same log', () 
     line('start B1-business attempt=1 mode=full'), line('accepted B1-business'), line('start B1-technical attempt=1 mode=full'), line('rejected B1-technical: $.findings[0]: bad quote'),
   ].join('\n');
   const steps = reviewSteps({ run, driverLog: log, active: true });
-  assert.deepEqual(steps.map((s) => s.id), ['prepare', 'intent', 'plan', 'freeze', 'W1', 'W2', 'W3', 'W4', 'validate', 'repro', 'report']);
-  assert.deepEqual(state(steps), { prepare: 'done', intent: 'warn', plan: 'done', freeze: 'done', W1: 'running', W2: 'pending', W3: 'pending', W4: 'pending', validate: 'pending', repro: 'pending', report: 'pending' }, 'only the latest batch counts');
+  assert.deepEqual(steps.map((s) => s.id), ['prepare', 'intent', 'plan', 'freeze', 'W1', 'W2', 'W3', 'W4', 'validate', 'report']);
+  assert.deepEqual(state(steps), { prepare: 'done', intent: 'warn', plan: 'done', freeze: 'done', W1: 'running', W2: 'pending', W3: 'pending', W4: 'pending', validate: 'pending', report: 'pending' }, 'only the latest batch counts');
   const w1 = steps.find((s) => s.id === 'W1');
   assert.match(w1.detail, /6 job\(s\)/);
   assert.match(w1.detail, /1 accepted · 1 being repaired/);
   assert.match(steps.find((s) => s.id === 'intent').detail, /PRSHOP-7 · not confirmed · 9 items/);
 });
 
-test('steps of a finished review: skipped waves and repro, a report', () => {
-  const run = { phases: { prepare: { status: 'EXECUTED_PASS' }, ticket: { status: 'SKIPPED' }, plan: { status: 'EXECUTED_PASS' }, freeze: { status: 'EXECUTED_PASS' }, batch: { status: 'EXECUTED_PASS' }, repro: { status: 'SKIPPED', reason: 'disabled (--no-repro)' } } };
+test('steps of a finished review: skipped waves, a report', () => {
+  const run = { phases: { prepare: { status: 'EXECUTED_PASS' }, ticket: { status: 'SKIPPED' }, plan: { status: 'EXECUTED_PASS' }, freeze: { status: 'EXECUTED_PASS' }, batch: { status: 'EXECUTED_PASS' } } };
   const log = [line('batch start context=c workers=4'), line('W1 4 job(s) (0 already valid)'), line('W2 0 seam job(s)'), line('batch done')].join('\n');
   const steps = reviewSteps({ run, driverLog: log, active: false, hasReport: true });
-  assert.deepEqual(state(steps), { prepare: 'done', intent: 'skipped', plan: 'done', freeze: 'done', W1: 'done', W2: 'skipped', W3: 'skipped', W4: 'skipped', validate: 'done', repro: 'skipped', report: 'done' });
-  assert.match(steps.find((s) => s.id === 'repro').detail, /--no-repro/);
+  assert.deepEqual(state(steps), { prepare: 'done', intent: 'skipped', plan: 'done', freeze: 'done', W1: 'done', W2: 'skipped', W3: 'skipped', W4: 'skipped', validate: 'done', report: 'done' });
 });
 
 test('a job that died marks the step it was in as failed; a review waiting for its intent says so', () => {

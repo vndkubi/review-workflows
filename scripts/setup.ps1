@@ -6,9 +6,8 @@
   Checks what arw needs and offers to install what is missing:
     required  Node 20+ (npm comes with it), git, codex CLI (+ codex login)
     for PRs   GitHub CLI (+ gh auth login): GitHub PR reviews and publishing
-    optional  JDK 17 (-WithJava): precise Java impact analysis, repro of Java PRs on this machine
-              Docker Desktop (-WithDocker): sandboxed repro; then no Java or Maven is needed here
-  Then runs `arw setup` (project files, -Preset fast|thorough|java-docker) and `arw doctor`.
+    optional  JDK 17 (-WithJava): precise Java impact analysis (javac)
+  Then runs `arw setup` (project files, -Preset fast|thorough) and `arw doctor`.
   It asks before every install (unless -Yes) and is safe to run again.
 
 .EXAMPLE
@@ -20,11 +19,10 @@ param(
   [switch]$CheckOnly,   # report only: install and change nothing
   [switch]$Yes,         # install without asking
   [switch]$WithJava,    # also offer Temurin JDK 17
-  [switch]$WithDocker,  # also offer Docker Desktop
   [switch]$SkipLogin,   # do not run gh auth login / codex login
   [switch]$SkipDoctor,  # do not run arw doctor (it makes one tiny codex call)
-  [ValidateSet('', 'fast', 'thorough', 'java-docker')]
-  [string]$Preset = ''  # apply a preset: fast | thorough | java-docker (see arw setup)
+  [ValidateSet('', 'fast', 'thorough')]
+  [string]$Preset = ''  # apply a preset: fast | thorough (see arw setup)
 )
 
 $ErrorActionPreference = 'Continue'
@@ -119,13 +117,6 @@ if (-not $hasJdk -and $WithJava) {
 }
 if ($hasJdk) { Ok 'jdk' ((& javac -version 2>$null) | Select-Object -First 1) } else { Say '  --    jdk            optional (-WithJava): without it Java impact uses the structural index; set ARW_JAVA_AST=off to silence doctor' }
 
-# Optional: Docker Desktop
-$hasDocker = Has 'docker'
-if (-not $hasDocker -and $WithDocker) {
-  if (Ask 'Install Docker Desktop with winget?') { [void](Install-Winget 'Docker.DockerDesktop' 'Docker Desktop'); $hasDocker = Has 'docker' }
-}
-if ($hasDocker) { Ok 'docker' ((& docker --version) | Select-Object -First 1) } else { Say '  --    docker         optional (-WithDocker): runs PR code in containers (then set ARW_SANDBOX=docker)' }
-
 if (-not $SkipLogin) {
   Say ''
   Say 'Sign-in'
@@ -166,7 +157,7 @@ if ($missing.Count) {
 } else {
   Say 'Ready. Next:'
 }
-Say '  add a repository   node src\cli\arw.js sandbox setup <folder> --register   (or edit config\repos.json)'
+Say '  add a repository   node src\cli\arw.js project onboard <folder>   (or edit config\repos.json)'
 Say '  open the dashboard npm start'
 Say '  review a PR        node src\cli\arw.js review --repo owner/name --pr <n>'
 if ($missing.Count) { exit 1 } else { exit 0 }

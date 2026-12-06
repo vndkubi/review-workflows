@@ -69,9 +69,9 @@ function inputs(over = {}) {
         ] },
       ],
       findings: [
-        { id: 'B1-business-F1', severity: 'P2', state: 'stands', label: 'SUSPECTED' },
-        { id: 'B1-technical-F2', severity: 'P4', state: 'not_challenged', label: 'SUSPECTED', suggestion: true },
-        { id: 'B1-technical-F3', severity: 'P1', state: 'withdrawn', label: 'SUSPECTED' },
+        { id: 'B1-business-F1', severity: 'P2', state: 'stands' },
+        { id: 'B1-technical-F2', severity: 'P4', state: 'not_challenged', suggestion: true },
+        { id: 'B1-technical-F3', severity: 'P1', state: 'withdrawn' },
       ],
       impacts: [
         { caller: 'C1', verdict: 'compatible', from: { path: 'bot/run.py', line: 3, symbol: 'main' }, to: { symbol: 'deploy' }, unit_id: 'B1', note: 'passes the config through' },

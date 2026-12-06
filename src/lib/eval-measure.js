@@ -2,9 +2,9 @@
 // Measurements of an eval run read from what it left on disk, no model:
 //   quoteStats      how many code quotes are not at their cited lines
 //   attemptFindings every finding a model wrote, before any rejection
-//   receiptsOf      the calls of a run (planning, jobs, repro; or raw-prompt)
+//   receiptsOf      the calls of a run (planning, jobs; or raw-prompt)
 //   costOf          USD from evals/prices.json, per serving model
-//   timeOf          model, execution and rate-limit waiting time
+//   timeOf          model and rate-limit waiting time
 const fs = require('node:fs');
 const path = require('node:path');
 const { readJsonIfExists, parseModelJson } = require('./util');
@@ -115,23 +115,10 @@ function costOf(receipts, prices) {
   return { usd, by_model: byModel, unpriced: [...unpriced], price_date: prices ? prices.date || null : null };
 }
 
-function timeOf(runDir, receipts) {
+function timeOf(_runDir, receipts) {
   const model = receipts.reduce((n, r) => n + (r.elapsed_ms || 0), 0);
   const wait = receipts.reduce((n, r) => n + (r.wait_ms || 0), 0);
-  let exec = 0;
-  const pointer = readJsonIfExists(path.join(runDir, 'review', 'context.json'));
-  if (pointer) {
-    const rdir = path.join(revisionDir(runDir, pointer.context_id), 'repro');
-    if (fs.existsSync(rdir)) {
-      for (const f of fs.readdirSync(rdir).filter((x) => x.endsWith('.json') && !x.endsWith('.test.json'))) {
-        const rec = readJsonIfExists(path.join(rdir, f));
-        for (const run of (rec && rec.runs) || []) exec += run.elapsed_ms || 0;
-      }
-    }
-  }
-  const st = readJsonIfExists(path.join(runDir, 'static.json'));
-  for (const run of (st && st.impacted_tests && st.impacted_tests.ran) || []) exec += run.elapsed_ms || 0;
-  return { model_ms: model, exec_ms: exec, wait_ms: wait };
+  return { model_ms: model, exec_ms: 0, wait_ms: wait };
 }
 
 // Shell commands per call, over the calls whose receipt counted them (older

@@ -14,7 +14,7 @@ const zlib = require('node:zlib');
 const { execFileSync } = require('node:child_process');
 const { envInt } = require('./util');
 const git = require('./git');
-const { scrubbedEnv } = require('./repro');
+const { scrubbedEnv } = require('./worker-env');
 
 const MAX_LINES_PER_CARD = 14;
 const MAX_CHARS_PER_CARD = 800;

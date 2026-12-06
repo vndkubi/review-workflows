@@ -25,17 +25,16 @@ const { lastUsageLimit } = require('./quota');
 
 const LINE_SLACK = 3;
 const ARCHETYPES = ['bff-lib', 'polyglot-monorepo', 'event-microservice', 'core-sdk'];
-const FLAGS = ['singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'noRepro'];
+const FLAGS = ['singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis'];
 // Named configurations, to compare on the same cases (same model and inputs):
-// what the multi-agent waves add over one reviewer, and what execution adds.
+// what the multi-agent waves add over one reviewer.
 const CONFIGS = {
   // The traditional baseline: one prompt, one call (config/baselines).
   'raw-prompt': { raw: true },
-  'single-agent': { singleAgent: true, noRepro: true },
+  'single-agent': { singleAgent: true },
   // Only the whole-PR free reviews: set ARW_HUNT_LENSES in the matrix cell.
-  'free-review': { freeReview: true, noRepro: true },
-  'multi-agent': { singleAgent: false, noRepro: true },
-  'multi-agent+repro': { singleAgent: false, noRepro: false },
+  'free-review': { freeReview: true },
+  'multi-agent': { singleAgent: false },
 };
 
 function evalDir() {
@@ -693,7 +692,7 @@ function spawnStep(args, { env, timeoutMs, logFile }) {
 async function runOne(c, { outDir, arw = path.join(ROOT, 'src', 'cli', 'arw.js'), timeoutMs, log, configFlags = null, dirName = c.id }) {
   const caseDir = ensureDir(path.join(outDir, 'cases', dirName));
   const rawPrompt = Boolean(configFlags && configFlags.raw);
-  const flags = { noRepro: true, ...(c.flags || {}), ...(configFlags || {}) };
+  const flags = { ...(c.flags || {}), ...(configFlags || {}) };
   // Worktrees go to a short path: git on Windows refuses long worktree paths.
   const wtDir = path.join(worktreeRoot(), `ev-${sha256(caseDir).slice(0, 10)}`);
   const env = { ...process.env, ARW_RUNS_DIR: path.join(caseDir, 'runs'), ARW_WT_DIR: wtDir };

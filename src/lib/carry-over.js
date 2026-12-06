@@ -7,8 +7,8 @@
 //     hunks are identical), and no file a finding cites changed.
 // The carried packet then goes through the same validator as model output,
 // against the new frozen sources; anything that fails is simply re-run.
-// Rebuttals of carried findings are carried the same way. Synthesis and
-// reproductions always run again.
+// Rebuttals of carried findings are carried the same way. Synthesis always
+// runs again.
 const fs = require('node:fs');
 const path = require('node:path');
 const { readJson, readJsonIfExists, writeJsonAtomic, sha256, sha256Value, canonicalJson, nowIso } = require('./util');

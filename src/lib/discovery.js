@@ -1,14 +1,12 @@
 'use strict';
 // Environment discovery for a repository at one revision: build systems,
-// the Java version it compiles for and the JDK it builds with, the Maven
-// coordinates it produces and depends on, and a proposed sandbox (image and
-// commands). Read from git objects (`git show <rev>:<path>`), never the
+// the Java version it compiles for and the JDK it builds with, and the Maven
+// coordinates it produces and depends on. Read from git objects (`git show <rev>:<path>`), never the
 // working tree; nothing is executed. Every signal carries evidence
 // (path, line, the line's text) that can be checked against the revision.
 //
 // What it says is DECLARED (explicit metadata), INFERRED (a default or a
-// weaker hint) or UNKNOWN. Whether the proposal actually builds is for a
-// bootstrap run to show, not for discovery.
+// weaker hint) or UNKNOWN.
 const fs = require('node:fs');
 const path = require('node:path');
 const git = require('./git');

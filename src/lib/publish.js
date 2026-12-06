@@ -11,7 +11,7 @@ const { parsePatch, commentableLines } = require('./patch');
 const { packetRel } = require('./driver');
 const { diffBlock } = require('./report');
 const { SEVERITY_RANK } = require('./cluster');
-const { effectiveAliases, EVIDENCE_RANK } = require('./outcome');
+const { effectiveAliases } = require('./outcome');
 const { verifyArtifacts } = require('./artifacts');
 const memory = require('./memory');
 const { bodyHash } = require('./feedback');
@@ -23,8 +23,9 @@ function marker(findingId, contextId) {
 
 function commentBody(f, meta, contextId, rejected, rebuttal = null) {
   const rtBadge = meta.state === 'stands' ? ' · red-team defense failed' : meta.state === 'disputed' ? ' · disputed by red-team' : '';
+  const corBadge = meta.corroborated ? ' · corroborated' : '';
   const lines = [
-    `**[${f.severity}] ${f.title}** · ${meta.label} · votes ${meta.votes}${rtBadge}`,
+    `**[${f.severity}] ${f.title}** · votes ${meta.votes}${corBadge}${rtBadge}`,
     '',
     `**Current:** ${f.asis}`,
     `**Expected:** ${f.tobe}`,
@@ -35,10 +36,6 @@ function commentBody(f, meta, contextId, rejected, rebuttal = null) {
   ];
   if (meta.state === 'disputed' && rebuttal && rebuttal.reason) {
     lines.push('', `_Disputed by red-team: ${rebuttal.reason} (kept open for human review)._`);
-  }
-  if (meta.repro && meta.repro.status === 'RED_PROVEN') {
-    const control = meta.repro.control === 'fix' ? '; the suggested fix makes it pass' : meta.repro.control === 'base' ? '; it passes on the base commit, so this change broke it' : '; nothing yet shows it fails because of this defect (reproduced, not confirmed)';
-    lines.push('', `**Reproduced** by a test that fails twice on this commit${meta.repro.test ? ` (\`${meta.repro.test}\`)` : ''}${control}.`);
   }
   if (rejected) lines.push('', `_A similar finding was rejected earlier (${rejected.reason}); it is kept because of its severity._`);
   if (f.fix.kind === 'code_change') lines.push('', `**Suggested fix** — ${f.fix.reason}`, '', diffBlock(f.fix.asis, f.fix.tobe));
@@ -104,7 +101,6 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   const preExisting = open.filter((m) => bucketOfMeta(m) === 'pre_existing');
   const questions = open.filter((m) => bucketOfMeta(m) === 'question' && SEVERITY_RANK[m.severity] <= SEVERITY_RANK[minSeverity]);
   const rankMeta = (a, b) =>
-    (EVIDENCE_RANK[a.evidence_level] || 3) - (EVIDENCE_RANK[b.evidence_level] || 3) ||
     (b.corroborated ? 1 : 0) - (a.corroborated ? 1 : 0) ||
     SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
     (b.votes || 1) - (a.votes || 1) ||
@@ -151,7 +147,7 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   const notInline = all.filter((m) => !inlineIds.has(m.id)).length;
   const header = [
     `Automated review draft for \`${run.identity.head_sha.slice(0, 12)}\` — ${comments.length} finding(s) inline; ${notInline} not posted inline; runtime recommendation **${validation.recommendation}**${validation.complete ? '' : ' (review incomplete)'}.`,
-    'Findings are SUSPECTED (static evidence, quotes machine-verified) unless marked otherwise. A person reviewed and submitted this draft.',
+    'Findings are based on static code analysis with machine-verified quotes. A person reviewed and submitted this draft.',
   ];
   if (validation.warnings && validation.warnings.length) {
     header.push('', `**Instruction-like text aimed at automated reviewers** was found in this PR (${validation.warnings.length}); it was treated as data:`, ...validation.warnings.map((w) => `- \`${w.where}\` ${w.text}`));
@@ -173,7 +169,7 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
       const f = byId.get(meta.id);
       if (!f) continue;
       const r = readJsonIfExists(path.join(dir, 'rebuttals', `${meta.rebuttal_from || meta.id}.json`));
-      header.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — withdrawn by the red team${r && r.reason ? `: ${r.reason}` : '.'} No executed reproduction overruled it.`);
+      header.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — withdrawn by the red team${r && r.reason ? `: ${r.reason}` : '.'}`);
     }
   }
   if (questions.length) {
@@ -216,24 +212,23 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     for (const o of overflow) header.push(o.body, '', '---', '');
     header.push('</details>');
   }
-  // Refactor suggestions (ARW_REFACTOR): only what tests verified goes inline,
-  // as a suggestion block; unverified ones are listed; broken ones stay home.
+  // Refactor suggestions (ARW_REFACTOR): non-broken suggestions are listed in
+  // the review body with complexity metrics and static lint-gate status; broken
+  // ones stay home.
   const refactor = loadRefactor(runDir, context);
   const refactorComments = [];
   const refactorListed = [];
   for (const s of refactor ? refactor.suggestions : []) {
     if (s.status === 'BROKEN') continue;
-    if (s.status === 'VERIFIED' && inOneHunk(parsed.find((f) => f.path === s.span.path), s.span)) {
-      refactorComments.push({ path: s.span.path, ...(s.span.end > s.span.start ? { start_line: s.span.start, start_side: 'RIGHT' } : {}), line: s.span.end, side: 'RIGHT', body: refactorBody(s, context.context_id), finding_id: s.id, title: s.title });
-    } else {
-      refactorListed.push(s);
-    }
+    refactorListed.push(s);
   }
-  if (refactorComments.length || refactorListed.length) {
-    header.push('', '## Refactor suggestions (not in the verdict)', '', `${refactorComments.length} inline as a GitHub suggestion (the tests that cover the file passed before and after applying it); ${refactorListed.length} listed here.`);
+  if (refactorListed.length) {
+    header.push('', '## Refactor suggestions (not in the verdict)', '', `${refactorListed.length} listed here (static complexity and lint check only; no tests executed).`);
     for (const s of refactorListed) {
-      const why = s.status === 'VERIFIED' ? 'its lines are not in one hunk of the diff, so it cannot be a GitHub suggestion' : s.verification.reason;
-      header.push(`- \`${s.id}\` [${s.kind}] ${s.title} — \`${s.span.path}:${s.span.start}-${s.span.end}\` · ${s.status} (${why}) ${marker(s.id, context.context_id)}`);
+      const m = s.metrics;
+      const metricsText = m ? `code lines ${m.before.lines} → ${m.after.lines}, nesting ${m.before.nesting} → ${m.after.nesting}, branches ${m.before.branches} → ${m.after.branches}` : '';
+      const why = (s.verification && s.verification.reason) || 'static review only';
+      header.push(`- \`${s.id}\` [${s.kind}] ${s.title} — \`${s.span.path}:${s.span.start}-${s.span.end}\`${metricsText ? ` · ${metricsText}` : ''} (${why}) ${marker(s.id, context.context_id)}`);
     }
   }
   if (omitted.length) header.push('', `${omitted.length} finding(s) were left out because a person rejected them or similar ones before.`);

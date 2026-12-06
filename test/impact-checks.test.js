@@ -149,7 +149,7 @@ test('impact verdicts: only the answering role gives them', () => {
 test('computeOutcome: every assigned caller is a cell, answered or not', () => {
   const units = [unit, { id: 'T2', kind: 'technical', covers: [], roles: ['technical'], impacts: [{ ...C1, id: 'C2' }] }];
   const packets = [{ unit_id: 'T1', role: 'technical', packet: { findings: [], item_verdicts: [], impact_verdicts: packet().impact_verdicts } }];
-  const outcome = computeOutcome({ packets, jobs: [], clusters: [], rebuttals: new Map(), items: [], repro: new Map(), units });
+  const outcome = computeOutcome({ packets, jobs: [], clusters: [], rebuttals: new Map(), items: [], units });
   assert.deepEqual(outcome.impacts.map((c) => [c.unit_id, c.caller, c.verdict, c.from.symbol]), [
     ['T1', 'C1', 'compatible', 'CheckoutController.quote'],
     ['T2', 'C2', 'not_answered', 'CheckoutController.quote'],

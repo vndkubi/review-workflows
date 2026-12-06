@@ -43,7 +43,7 @@ function summary({ identity, validation, link }) {
     complete: validation.complete,
     recommendation: validation.recommendation,
     counts: Object.fromEntries(counts),
-    findings: shown.slice(0, 10).map((f) => ({ id: f.id, severity: f.severity, label: f.label, title: f.title })),
+    findings: shown.slice(0, 10).map((f) => ({ id: f.id, severity: f.severity, title: f.title })),
     link: link || null,
   };
 }
@@ -52,7 +52,7 @@ function slackText(s) {
   const head = `*${s.repo}#${s.pr}* ${s.title || ''}${s.url ? ` <${s.url}|open PR>` : ''}`;
   const counts = Object.entries(s.counts).map(([k, n]) => `${k}: ${n}`).join(' · ') || 'no findings';
   const lines = [head, `${s.status}${s.complete ? '' : ' (incomplete)'} · recommendation *${s.recommendation}* · ${counts}`];
-  for (const f of s.findings.slice(0, 5)) lines.push(`• [${f.severity}] ${f.title}${f.label === 'CONFIRMED' ? ' _(reproduced)_' : ''}`);
+  for (const f of s.findings.slice(0, 5)) lines.push(`• [${f.severity}] ${f.title}`);
   if (s.link) lines.push(s.link);
   lines.push('_Draft by the review runtime; a person decides._');
   return lines.join('\n');

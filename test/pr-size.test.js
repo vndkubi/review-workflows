@@ -98,7 +98,7 @@ test('a large PR is reviewed with split viewpoints, riskiest first, and a split 
     return fake(opts);
   };
   const prepared = { info: { title: 'big change', body: '', headRefName: 'big', baseRefName: 'main', url: null }, checkout: dir, head, base };
-  const { validation, report } = await reviewPr({ repo: 'acme/big', pr: 1, executor, prepared, workers: 1, noRepro: true, skipSynthesis: true });
+  const { validation, report } = await reviewPr({ repo: 'acme/big', pr: 1, executor, prepared, workers: 1, skipSynthesis: true });
   delete process.env.ARW_VIEWPOINT_FILES;
   delete process.env.ARW_LARGE_PR_FILES;
   assert.equal(validation.status, 'EXECUTED_PASS', JSON.stringify(validation.jobs.filter((j) => j.errors.length), null, 1));

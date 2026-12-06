@@ -115,7 +115,6 @@ test('validatePacket, computeOutcome and renderReport enforce and display lead_v
     rebuttals: new Map(),
     clusters: [],
     items: [],
-    repro: new Map(),
   });
   assert.equal(outcome.leads.length, 1);
   assert.equal(outcome.leads[0].verdict, 'triaged_out');

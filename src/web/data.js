@@ -98,7 +98,6 @@ function prSummary(pdir, id) {
     unverified: verification.unverified,
     cannot_determine: verification.cannot_determine,
     gaps: verification.gaps,
-    confirmed: v ? v.findings.filter((f) => f.label === 'CONFIRMED').length : 0,
     usage: v && v.usage ? { calls: v.usage.calls + ((v.usage.plan && v.usage.plan.calls) || 0), tokens_in: v.usage.input_tokens + ((v.usage.plan && v.usage.plan.input_tokens) || 0), tokens_out: v.usage.output_tokens + ((v.usage.plan && v.usage.plan.output_tokens) || 0), elapsed_ms: v.usage.elapsed_ms } : null,
     updated_at: latest(Object.values(run.phases || {}).map((p) => p.at)) || run.created_at,
   };
@@ -299,8 +298,8 @@ function impactView(impact, cells, packets) {
 }
 
 // While a review runs: the findings of packets already accepted for the
-// current context. Each passed the packet validator; none is clustered,
-// red-teamed or reproduced yet, so they are shown apart from the verdict.
+// current context. Each passed the packet validator; none is clustered or
+// red-teamed yet, so they are shown apart from the verdict.
 const SEV_RANK = { P1: 1, P2: 2, P3: 3, P4: 4 };
 function preliminaryFindings(dir) {
   const pointer = readJsonIfExists(path.join(dir, 'review', 'context.json'));
@@ -317,7 +316,7 @@ function preliminaryFindings(dir) {
       if (!packet || !Array.isArray(packet.findings)) continue;
       packets += 1;
       const unit = file.replace(/\.json$/, '');
-      for (const f of packet.findings) findings.push({ id: f.id, severity: f.severity, title: f.title, unit_id: unit, role, state: 'preliminary', votes: 1, label: 'CANDIDATE', evidence_level: '', canonical: true, detail: f });
+      for (const f of packet.findings) findings.push({ id: f.id, severity: f.severity, title: f.title, unit_id: unit, role, state: 'preliminary', votes: 1, canonical: true, detail: f });
     }
   }
   findings.sort((a, b) => (SEV_RANK[a.severity] || 9) - (SEV_RANK[b.severity] || 9) || a.id.localeCompare(b.id));
@@ -326,7 +325,7 @@ function preliminaryFindings(dir) {
 
 // Compact live provisional findings feed while a review is still running
 // (or before validation). Always marked provisional so UI keeps them distinct
-// from clustered, red-teamed, and reproduced findings.
+// from clustered and red-teamed findings.
 function prLiveFindings(id) {
   const { dir } = prDirFromId(id);
   const pre = preliminaryFindings(dir);

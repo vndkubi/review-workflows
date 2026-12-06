@@ -16,7 +16,7 @@ Origin checks, the per-start token, CSP, `httpError`, `v`-flag patterns).
 
 ## 2. Tests
 - `node scripts/test.js test/web.test.js`, plus the `test/web-*.test.js` file of the area
-  (`web-progress`, `web-sandbox`, `web-viewpoints`, `web-preliminary`).
+  (`web-progress`, `web-viewpoints`, `web-preliminary`, `web-phase4`, `web-perf`).
 - A new input with `pattern` is covered by the `v`-flag test in `test/web.test.js` automatically.
 
 ## 3. Browser pass on real data, never on the real runs

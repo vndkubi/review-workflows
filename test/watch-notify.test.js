@@ -44,7 +44,7 @@ test('watcher: new PRs and new pushes are queued once; drafts and arw:skip are n
 });
 
 const validation = (findings, status = 'EXECUTED_PASS') => ({ status, complete: true, recommendation: findings.length ? 'changes_requested' : 'no_findings', findings });
-const P = (id, severity, extra = {}) => ({ id, severity, title: `${severity} problem`, state: 'stands', canonical: true, label: 'SUSPECTED', ...extra });
+const P = (id, severity, extra = {}) => ({ id, severity, title: `${severity} problem`, state: 'stands', canonical: true, ...extra });
 
 test('notify: when to send, and what', () => {
   assert.equal(shouldNotify(validation([]), 'findings'), false);
@@ -53,10 +53,10 @@ test('notify: when to send, and what', () => {
   assert.equal(shouldNotify(validation([P('a', 'P2')]), 'blocking'), true);
   assert.equal(shouldNotify(validation([], 'EXECUTED_FAIL'), 'blocking'), true, 'a failed review is worth knowing about');
   assert.equal(shouldNotify(validation([P('a', 'P2', { state: 'withdrawn' })]), 'findings'), false, 'withdrawn findings do not count');
-  const s = summary({ identity: { repo: 'acme/shop', pr: 7, title: 'Pricing', url: 'https://github.com/acme/shop/pull/7', head_sha: 'f'.repeat(40) }, validation: validation([P('b', 'P3'), P('a', 'P1', { label: 'CONFIRMED' }), P('c', 'P3', { canonical: false })]) });
+  const s = summary({ identity: { repo: 'acme/shop', pr: 7, title: 'Pricing', url: 'https://github.com/acme/shop/pull/7', head_sha: 'f'.repeat(40) }, validation: validation([P('b', 'P3'), P('a', 'P1'), P('c', 'P3', { canonical: false })]) });
   assert.deepEqual(s.counts, { P1: 1, P3: 1 });
   assert.deepEqual(s.findings.map((f) => f.id), ['a', 'b'], 'most severe first, duplicates folded');
-  assert.match(slackText(s), /\*acme\/shop#7\* Pricing <https:\/\/github\.com\/acme\/shop\/pull\/7\|open PR>[\s\S]*• \[P1\] P1 problem _\(reproduced\)_/);
+  assert.match(slackText(s), /\*acme\/shop#7\* Pricing <https:\/\/github\.com\/acme\/shop\/pull\/7\|open PR>[\s\S]*• \[P1\] P1 problem/);
   assert.throws(() => checkUrl('http://hooks.example.com/x'), /https/);
   assert.ok(checkUrl('http://127.0.0.1:9/x'));
 });

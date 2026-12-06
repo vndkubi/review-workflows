@@ -20,8 +20,7 @@ const { freezeContext, loadContext, verifyContext } = require('./freeze');
 const { loadProject } = require('./project-policy');
 const { runLooseJob } = require('./loose-job');
 const { redactSecrets, scanInjection, addedLines, textLines } = require('./guard');
-const { runBatch, finish, runModelJob, ContextDrift } = require('./driver');
-const { runRepro } = require('./repro');
+const { runBatch, finish, ContextDrift } = require('./driver');
 const { runRefactor, enabled: refactorEnabled } = require('./refactor');
 const { runSolutionAdvisor, enabled: advisorEnabled } = require('./solution-advisor');
 const { carryOver } = require('./carry-over');
@@ -31,7 +30,6 @@ const { buildRepoProfile } = require('./repo-profile');
 const { analyzeCochange } = require('./cochange');
 const { renderKbOrientation } = require('./kb');
 const { distillRun, loadKnowledge } = require('./knowledge');
-const { runImpactedTests, renderImpacted, enabled: impactedEnabled } = require('./impacted-tests');
 const { makeSources } = require('./validate');
 const { writeReport } = require('./report');
 const { extractTicketKey } = require('./jira');
@@ -202,33 +200,11 @@ function relatedRepos(repoCfg, log = () => {}) {
   return resolved.filter((x) => !x.error);
 }
 
-// Prepares the review's sandbox environment (ARW_SANDBOX=bootstrap only).
-// A stored one is reused only when it is READY (and still intact) for this
-// base and head: a BLOCKED one is retried (it is retryable, never final), and
-// a new push or a rebase prepares again (enterprise audit R1). Within one
-// review (the `preparedEnvs` set reviewPr creates and passes down) it is
-// prepared at most once per base/head, whatever the outcome. The set is never
-// module-level: a long-lived process (arw ui) would keep a BLOCKED result for good.
-async function ensureSandboxEnvironment({ runDir, identity, log = () => {}, preparedEnvs = null }) {
-  if (require('./sandbox').mode() !== 'bootstrap') return null;
-  const b = require('./bootstrap');
-  const key = `${path.resolve(runDir)}\0${identity.base_sha}\0${identity.head_sha}`;
-  if (fs.existsSync(path.join(runDir, 'sandbox-env.json'))) {
-    const env = b.loadReviewEnvironment(runDir);
-    if (preparedEnvs && preparedEnvs.has(key)) return env;
-    if (env && env.status === 'READY' && env.base === identity.base_sha && env.head === identity.head_sha) return env;
-    log(`sandbox environment prepared again: ${env && env.status !== 'READY' ? `the stored one is ${env.status}${env.reason ? ` (${env.reason})` : ''}` : 'it was prepared for another base or head'}`);
-  }
-  if (preparedEnvs) preparedEnvs.add(key);
-  const repo = identity.repo || path.basename(identity.checkout);
-  return b.prepareReviewEnvironment({ runDir, repo, checkout: identity.checkout, source: identity.source_checkout || (identity.local ? identity.local.dir : null), base: identity.base_sha, head: identity.head_sha, log });
-}
-
 function reviewMode({ singleAgent, freeReview }) {
   return singleAgent ? 'single-agent' : freeReview ? 'free-review' : 'multi-agent';
 }
 
-async function planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent = false, freeReview = false, tickets, incremental = false, ciApi = null, impactedRunner, preparedEnvs = null }) {
+async function planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent = false, freeReview = false, tickets, incremental = false, ciApi = null }) {
   const { checkout, head_sha: head, base_sha: base } = run.identity;
   const changed = git.changedFiles(checkout, base, head);
   const patch = git.diffPatch(checkout, base, head);
@@ -259,14 +235,9 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   // CI results, linter hits and test impact: frozen with the pack as leads.
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
-  // ARW_SANDBOX=bootstrap: the environment PR code runs in, prepared before
-  // the first run (dependencies resolved at base; repositories it needs built).
-  if (!impactedRunner && impactedEnabled(repoCfg)) await ensureSandboxEnvironment({ runDir, identity: run.identity, log, preparedEnvs });
-  // Opt-in: the impacted tests, run at base and head (executes PR code).
-  staticRecord.impacted_tests = await runImpactedTests({ runDir, checkout, base, head, impact: statics.tests, repoCfg, runner: impactedRunner, log });
   staticRecord.impact = pack.impact; // call graph of the changed declarations, for reachability hints
   writeJsonAtomic(path.join(runDir, 'static.json'), staticRecord);
-  pack.text += `\n${staticMarkdown}${renderImpacted(staticRecord.impacted_tests)}`;
+  pack.text += `\n${staticMarkdown}`;
   // Instruction-like text aimed at an AI reviewer, anywhere in PR content.
   const injection = scanInjection([...addedLines(parsed), { where: 'PR description', lines: textLines(info.body) }, { where: 'ticket', lines: textLines(tickets.evidence) }]);
   writeJsonAtomic(path.join(runDir, 'injection.json'), { scanned_at: nowIso(), hits: injection });
@@ -472,10 +443,9 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
   return context;
 }
 
-async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, noRepro, reproRunner, refactorRunner, testCommand, log = () => {}, prepared, ciApi = null, impactedRunner }) {
+async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, log = () => {}, prepared, ciApi = null }) {
   // The single-agent baseline has no seams, red team or synthesis by definition.
   if (singleAgent) [skipSeams, skipRebuttals, skipSynthesis] = [true, true, true];
-  const preparedEnvs = new Set(); // environments prepared during THIS review
   const { runDir, run, info } = prepare({ repo, pr, prepared });
   log(`run dir ${runDir}; head ${run.identity.head_sha.slice(0, 12)} base ${run.identity.base_sha.slice(0, 12)}`);
   let tickets = ticketInputs(run, { ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
@@ -528,7 +498,7 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
       if (!pf.ok) throw new Error(`executor preflight failed (${pf.error_class}): ${pf.error_message}`);
       recordPreflight(runDir, pf);
     }
-    const planned = await planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent, freeReview, tickets, incremental: Boolean(previous), ciApi: prepared ? ciApi : github.apiGet, impactedRunner, preparedEnvs });
+    const planned = await planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent, freeReview, tickets, incremental: Boolean(previous), ciApi: prepared ? ciApi : github.apiGet });
     context = freezePhase({ runDir, run, info, tickets, planned });
     log(`froze context ${context.context_id} (${run.review.units.length} units)`);
     if (previous) {
@@ -542,53 +512,20 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
   }
 
   phase(run, runDir, 'batch', 'RUNNING');
-  // With a reproduction to come, the synthesis waits for it: a reproduction
-  // can overrule a withdrawal and so change the recommendation the synthesis
-  // copies (vnstock#1: it was written, invalidated and written again).
-  let validation = await runBatch({ runDir, executor, workers, skipSeams, skipRebuttals, skipSynthesis: skipSynthesis || !noRepro, models });
+  const validation = await runBatch({ runDir, executor, workers, skipSeams, skipRebuttals, skipSynthesis, models });
   let fresh = readJson(path.join(runDir, 'run.json'));
   fresh.phases.batch = { status: validation.status, at: nowIso() };
-  writeJsonAtomic(path.join(runDir, 'run.json'), fresh);
-  // Phase 3.5: executed reproduction of blocking findings (CONFIRMED = L3).
-  if (!noRepro && validation.status !== 'INVALIDATED') {
-    // Local reviews take the test command of the configured repo at that path.
-    const repoCfg = prepared
-      ? (prepared.local && Object.values(github.reposConfig().repos).find((r) => r && r.checkout && samePath(r.checkout, prepared.local.dir))) || {}
-      : github.reposConfig().repos[repo] || {};
-    if (!reproRunner) await ensureSandboxEnvironment({ runDir, identity: fresh.identity, log, preparedEnvs });
-    const results = await runRepro({
-      runDir,
-      executor,
-      models,
-      runner: reproRunner,
-      testCommand: testCommand || repoCfg.test_command || null,
-      log,
-      prompts,
-      runModelJob,
-      makeSources,
-    });
-    // The synthesis, once, over the packets and the reproduction records
-    // (every other job is reused).
-    validation = skipSynthesis ? finish(runDir, { skipSeams, skipRebuttals, skipSynthesis }) : await runBatch({ runDir, executor, workers, skipSeams, skipRebuttals, skipSynthesis, models });
-    // finish/runBatch writes run.json with the validation binding and the
-    // unit statuses: read it again instead of writing the stale pre-repro copy
-    // over it (a changed CONFIRMED state would otherwise lose its hash).
-    fresh = readJson(path.join(runDir, 'run.json'));
-    fresh.phases.batch = { status: validation.status, at: nowIso() };
-    fresh.phases.repro = { status: 'EXECUTED_PASS', at: nowIso(), results: results.map((r) => ({ finding: r.finding_id, status: r.status, fix_verified: r.fix ? r.fix.verified : null })) };
-  } else {
-    fresh.phases.repro = { status: 'SKIPPED', at: nowIso(), reason: noRepro ? 'disabled (--no-repro)' : 'context invalidated' };
-  }
   writeJsonAtomic(path.join(runDir, 'run.json'), fresh);
   // Refactor suggestions (ARW_REFACTOR=on): after everything the review
   // decides, and beside it. A simplifier that fails leaves the review as it
   // is; only a drifted context aborts, as it does for every model job.
   if (refactorEnabled() && validation.status !== 'INVALIDATED') {
+    const repoCfg = prepared
+      ? (prepared.local && localRepoConfig(prepared.local.dir)) || {}
+      : github.reposConfig().repos[repo] || {};
     let record;
     try {
-      // The kept suggestions are run on the tests that cover them (PR code).
-      if (!refactorRunner) await ensureSandboxEnvironment({ runDir, identity: fresh.identity, log, preparedEnvs });
-      record = await runRefactor({ runDir, executor, models, runner: refactorRunner, log });
+      record = await runRefactor({ runDir, executor, models, repoCfg, log });
     } catch (err) {
       if (err instanceof ContextDrift) throw err;
       log(`refactor: stopped: ${err.message}`);
@@ -622,22 +559,6 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
     }
   }
   return { runDir, validation, report };
-}
-
-// Reproduction only, on an existing review: no review model call; the
-// tests already written are reused, and with retry the ones that never ran
-// (no build environment then) run again.
-async function reproOnly({ runDir, executor, models = {}, testCommand = null, log = () => {}, retry = true }) {
-  const run = readJson(path.join(runDir, 'run.json'));
-  const repoCfg = github.reposConfig().repos[run.identity.repo] || {};
-  const results = await runRepro({ runDir, executor, models, testCommand: testCommand || repoCfg.test_command || null, log, prompts, runModelJob, makeSources, retry });
-  const validation = finish(runDir, {});
-  // finish wrote run.json with the new validation binding: update that copy.
-  const after = readJson(path.join(runDir, 'run.json'));
-  after.phases.repro = { status: 'EXECUTED_PASS', at: nowIso(), results: results.map((r) => ({ finding: r.finding_id, status: r.status, fix_verified: r.fix ? r.fix.verified : null })) };
-  writeJsonAtomic(path.join(runDir, 'run.json'), after);
-  const report = writeReport(runDir, validation, after.identity);
-  return { runDir, validation, report, results };
 }
 
 // Re-validate on disk and re-render, with no model calls.
@@ -702,4 +623,4 @@ function runOptionalEnrichment(name, fn, fallback, gaps, log = () => {}) {
   }
 }
 
-module.exports = { reviewPr, reproOnly, revalidate, prepare, planPhase, freezePhase, ticketInputs, ensurePrIntent, ensureSandboxEnvironment, attachHotspots, runOptionalEnrichment };
+module.exports = { reviewPr, revalidate, prepare, planPhase, freezePhase, ticketInputs, ensurePrIntent, attachHotspots, runOptionalEnrichment };

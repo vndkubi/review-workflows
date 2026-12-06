@@ -81,7 +81,6 @@ test('driver runs P0 prose at max, P0 conversion at medium, and staggers a non-h
       prepared,
       models: { effort: 'high' },
       workers: 4,
-      noRepro: true,
       skipSeams: true,
       skipRebuttals: true,
       skipSynthesis: true,

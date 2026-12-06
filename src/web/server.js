@@ -45,7 +45,6 @@ function systemInfo() {
       language: flag('ARW_OUTPUT_LANGUAGE', 'English'),
       auto_approve_spec: flag('ARW_AUTO_APPROVE_SPEC', '0') === '1',
     },
-    repro: { timeout_ms: Number(flag('REPRO_TIMEOUT_MS', 900000)), maven_offline: flag('REPRO_MAVEN_OFFLINE', '0') === '1' },
     ticket_source: mcp ? { kind: 'mcp', transport: mcp.server.url ? 'http' : 'stdio', target: mcp.server.url || mcp.server.command, tools: Object.fromEntries(Object.entries(mcp.tools).map(([k, v]) => [k, v ? v.name : null])) } : process.env.JIRA_URL ? { kind: 'rest', url: process.env.JIRA_URL, confluence: process.env.CONFLUENCE_URL || null } : { kind: 'file' },
     repos: reposConfig().repos,
     runs_dir: RUNS,
@@ -132,7 +131,7 @@ function reviewJob(repo, pr, body) {
   const args = ['review', '--repo', repo, '--pr', String(pr)];
   if (body.ticket) args.push('--ticket', checkKey(body.ticket));
   if (body.workers) args.push('--workers', String(Math.max(1, Math.min(8, Number(body.workers) || 4))));
-  for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'noRepro', 'refresh']) {
+  for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh']) {
     if (body[flag]) args.push(`--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
   }
   return { kind: 'review', title: `${repo}#${pr}`, args, target: { type: 'pr', id: `${repo.replace('/', '__')}__${pr}` } };
@@ -231,7 +230,6 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         workers: Number(process.env.ARW_WORKERS) || 4,
         // Review defaults from Settings (a preset); flags add to them.
         review_mode: process.env.ARW_REVIEW_MODE || 'multi-agent',
-        repro: process.env.ARW_REPRO || 'on',
         preset: process.env.ARW_PRESET || null,
       };
     }],
@@ -278,7 +276,6 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/prs\/([^/]+)\/live-findings$/, (m) => data.prLiveFindings(m[1])],
     ['GET', /^\/api\/prs\/([^/]+)\/log$/, (m) => data.prDriverLog(m[1])],
     ['GET', /^\/api\/prs\/([^/]+)\/calls$/, (m) => insights.prCalls(m[1])],
-    ['GET', /^\/api\/prs\/([^/]+)\/repro$/, (m) => insights.prRepro(m[1])],
     ['GET', /^\/api\/prs\/([^/]+)\/file$/, (m, q) => insights.prFile(m[1], q.get('path'))],
     ['GET', /^\/api\/tickets\/([^/]+)\/calls$/, (m) => insights.ticketCalls(m[1])],
     ['GET', /^\/api\/tickets\/([^/]+)\/intake$/, (m) => insights.ticketIntake(m[1])],
@@ -352,7 +349,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       }
       const args = ['review', '--local', dir, '--base', base, '--mode', mode];
       if (body.workers) args.push('--workers', String(Math.max(1, Math.min(8, Number(body.workers) || 4))));
-      for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'noRepro']) {
+      for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis']) {
         if (body[flag]) args.push(`--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
       }
       return queue.enqueue({ kind: 'review', title: `local ${path.basename(dir)} (${mode})`, args, target: { type: 'pr', id } });
@@ -495,7 +492,6 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       if (decision === 'rejected' && !String(body.note || '').trim()) throw data.httpError(400, 'say what is wrong: the note is fed back to the next spec attempt');
       return recordGate(dir, 'SPEC', decision, { by: who, note: String(body.note || '') });
     }],
-    ...require('./sandbox-api').routes({ queue }),
     // Onboarding sessions: the engine's questions answered from the page.
     ...require('./onboard-api').routes({ executor, onboardFn }),
   ];

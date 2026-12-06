@@ -12,7 +12,7 @@ const { execFileSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..', '..');
 const FROZEN = /^(src\/lib|src\/cli|agents|config\/policies|config\/schemas|config\/projects)\//;
 // arw subcommands that freeze a context or run model jobs against it.
-const RUNNING = /arw\.js["']?\s+(review|raw-review|repro|validate|ticket|watch|eval\s+(run|matrix))\b/;
+const RUNNING = /arw\.js["']?\s+(review|raw-review|validate|ticket|watch|eval\s+(run|matrix))\b/;
 
 function readStdin() {
   try {

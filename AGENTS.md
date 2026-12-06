@@ -55,8 +55,8 @@ skill from the checkout they review or from the user's setup (how: `src/lib/AGEN
   model behaviour.
 
 ## Commands
-- `npm test`: ~2-3 min, no network, no model calls. A few tests skip unless `ARW_DOCKER_TESTS=1`
-  with Docker running (real containers) and `ruff` installed. javac tests need a JDK 11+ on PATH.
+- `npm test`: ~2-3 min, no network, no model calls. A few tests skip unless `ruff` is installed;
+  javac tests need a JDK 11+ on PATH.
 - One file: `node scripts/test.js test/<name>.test.js`. `scripts/test.js` builds the file list because
   Node 20 and cmd.exe do not expand globs, and sets `ARW_SMALL_PR=off` and `ARW_PLAIN_REVIEW=off`:
   a test that needs either turns it on itself.
@@ -73,17 +73,15 @@ skill from the checkout they review or from the user's setup (how: `src/lib/AGEN
 - The frozen context is verified before and after every model subprocess; drift aborts without adopting results.
 - Frozen hashes cover the tool (`src/lib/**`, `src/cli/**`: `.js` and `.java`) and the policy
   (`agents/*.md`, `config/policies/*.md`, `config/policies/semgrep/*.yml`, `config/schemas/*.json`, the reviewed repo's
-  `config/projects/<owner>/<name>/`), plus the execution manifest (executor, models, effort, sandbox).
+  `config/projects/<owner>/<name>/`), plus the execution manifest (executor, models, effort).
   Changing them makes older contexts stale, and that is intended: say so in the commit body.
 - Gates are human decisions bound to artifact hashes (`recordGate`): `arw gate` or the dashboard's gate
   buttons. The only policy that approves is opt-in `ARW_AUTO_APPROVE_SPEC=1` for a clean SPEC; nothing
   approves REVIEW.
-- Model output never decides what is hidden, proven or approved: a red-team withdrawal is still
-  reproduced, a synthesis alias hides a P1/P2 only inside a runtime duplicate cluster, an unknown
-  `ARW_SANDBOX` value blocks instead of running on the host.
+- Model output never decides what is hidden, proven or approved: a synthesis alias hides a P1/P2
+  only inside a runtime duplicate cluster.
 - Honest status: `INCONCLUSIVE` and `ENVIRONMENT_BLOCKED` are retryable and never shown as a pass.
-  Work dropped by a cap or limit is a gap in the report, not silence. Impacted tests never fall back to
-  the host; only repro may, after preparing it.
+  Work dropped by a cap or limit is a gap in the report, not silence.
 - Each incident becomes a test (`test/`): add the failing case first.
 
 ## Change recipes (from the history)
@@ -95,10 +93,6 @@ skill from the checkout they review or from the user's setup (how: `src/lib/AGEN
   `user.name`/`user.email` (CI sets them).
 - Setting: add it to `ENV_SETTINGS`; the dashboard (`src/web/public/app.js`) and README usually follow.
 - Dashboard: see `src/web/AGENTS.md`.
-- Repro on real Java repos: check the module layout (reactor membership, nested poms, `*.gradle` module
-  markers, shortened Gradle report names) before blaming the model. `arw repro --repo o/n --pr N`
-  re-runs reproductions without review model calls, but only for a review frozen by the current tool:
-  an older context is refused as drift (exit 2), so refresh the review first.
 
 ## Windows pitfalls seen here
 - PowerShell 5.1 `Get-Content` reads BOM-less UTF-8 as ANSI: pass `-Encoding utf8`, or use the Read tool.

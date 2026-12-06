@@ -271,24 +271,12 @@ test('outcome: a synthesis alias hides a P3 defect only inside its runtime dupli
   );
 });
 
-// Incident: a quote-valid FINDING_WITHDRAWN from the red-team removed a P1
-// before reproduction, so no execution could ever contradict the model.
-test('outcome: a withdrawn blocking finding is still reproduced, and a reproduced one stays open', () => {
-  const { reproTargets } = require('../src/lib/repro');
+test('outcome: a withdrawn blocking finding stays withdrawn', () => {
   const f = { id: 'T1-technical-F1', severity: 'P1', confidence: 'LIKELY', title: 'overflow' };
   const packets = [{ unit_id: 'T1', role: 'technical', packet: { findings: [f], item_verdicts: [] } }];
   const jobs = [{ unit_id: 'T1', role: 'technical', required: true, status: 'EXECUTED_PASS' }];
   const rebuttals = new Map([[f.id, { verdict: 'FINDING_WITHDRAWN' }]]);
-  const before = computeOutcome({ packets, jobs, clusters: [], rebuttals, items: [] });
-  assert.equal(before.findings[0].state, 'withdrawn');
-  assert.deepEqual(reproTargets(before, new Map([[f.id, f]])).map((t) => t.finding.id), [f.id], 'withdrawal does not skip reproduction');
-  const repro = new Map([[f.id, { finding_id: f.id, status: 'RED_PROVEN', control: 'base', test: { selector: 'T#t' }, runs: [] }]]);
-  const after = computeOutcome({ packets, jobs, clusters: [], rebuttals, items: [], repro });
-  assert.deepEqual([after.findings[0].state, after.findings[0].label, after.findings[0].withdrawal_overruled], ['stands', 'CONFIRMED', true]);
-  assert.equal(after.recommendation, 'changes_requested');
-  // Without execution evidence the withdrawal holds.
-  const failed = new Map([[f.id, { finding_id: f.id, status: 'GREEN_NOT_PROVEN', control: null, runs: [] }]]);
-  const held = computeOutcome({ packets, jobs, clusters: [], rebuttals, items: [], repro: failed });
-  assert.deepEqual([held.findings[0].state, held.findings[0].label, held.findings[0].withdrawal_overruled], ['withdrawn', 'NOT_A_BUG', false]);
-  assert.equal(held.recommendation, 'no_blocking_findings');
+  const outcome = computeOutcome({ packets, jobs, clusters: [], rebuttals, items: [] });
+  assert.equal(outcome.findings[0].state, 'withdrawn');
+  assert.equal(outcome.recommendation, 'no_blocking_findings');
 });

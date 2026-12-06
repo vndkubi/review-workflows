@@ -96,13 +96,11 @@ test('computeOutcome classifies pre_existing (non-blocking), question, suggestio
   assert.equal(byId.get('T1-technical-F3').bucket, 'suggestion');
   assert.equal(byId.get('T1-technical-F4').bucket, 'defect');
   assert.equal(byId.get('T1-technical-F4').state, 'stands', 'P3 rebuttal verdict is adopted');
-  assert.equal(byId.get('T1-technical-F4').evidence_level, 'L1', 'static evidence stays L1 until executed');
-  assert.equal(byId.get('T1-technical-F4').label, 'SUSPECTED');
   assert.equal(byId.get('T1-technical-F4').corroborated, true, 'tool-corroborated standing finding is flagged corroborated for ranking');
   assert.equal(out.recommendation, 'no_blocking_findings', 'pre_existing P1 and P3/P4 do not block PR');
 });
 
-test('publish enforces ARW_MAX_INLINE_COMMENTS ranked by EvidenceLevel x Severity x Votes and renders 4 buckets', () => {
+test('publish enforces ARW_MAX_INLINE_COMMENTS ranked by Corroboration x Severity x Votes and renders 4 buckets', () => {
   const runDir = tmpDir('arw-cap-');
   const contextId = 'fedcba9876543210';
   const head = 'a'.repeat(40);
@@ -134,11 +132,11 @@ test('publish enforces ARW_MAX_INLINE_COMMENTS ranked by EvidenceLevel x Severit
     context_id: contextId, context_digest: contextDigest, status: 'EXECUTED_PASS', complete: true, recommendation: 'changes_requested',
     human_gate: { recorded: 'NOT_RECORDED', bound_to_current_context: false },
     findings: [
-      { ...d1, bucket: 'defect', state: 'stands', label: 'CONFIRMED', evidence_level: 'L3', votes: 1, canonical: true, suggestion: false },
-      { ...d2, bucket: 'defect', state: 'stands', label: 'SUSPECTED', evidence_level: 'L1', votes: 2, canonical: true, suggestion: false },
-      { ...d3, bucket: 'defect', state: 'stands', label: 'SUSPECTED', evidence_level: 'L1', votes: 1, canonical: true, suggestion: false },
-      { ...q1, bucket: 'question', state: 'not_challenged', label: 'SUSPECTED', evidence_level: 'L1', votes: 1, canonical: true, suggestion: false },
-      { ...pre1, bucket: 'pre_existing', pre_existing: true, state: 'not_challenged', label: 'SUSPECTED', evidence_level: 'L1', votes: 1, canonical: true, suggestion: false },
+      { ...d1, bucket: 'defect', state: 'stands', votes: 1, corroborated: true, canonical: true, suggestion: false },
+      { ...d2, bucket: 'defect', state: 'stands', votes: 2, canonical: true, suggestion: false },
+      { ...d3, bucket: 'defect', state: 'stands', votes: 1, canonical: true, suggestion: false },
+      { ...q1, bucket: 'question', state: 'not_challenged', votes: 1, canonical: true, suggestion: false },
+      { ...pre1, bucket: 'pre_existing', pre_existing: true, state: 'not_challenged', votes: 1, canonical: true, suggestion: false },
     ],
     jobs, gaps: [], items: [], checks: [], impacts: [], warnings: [], size: null, opt_outs: [], carried_over: null,
     synthesis: { present: true, valid: true, errors: [] },
@@ -153,7 +151,7 @@ test('publish enforces ARW_MAX_INLINE_COMMENTS ranked by EvidenceLevel x Severit
   process.env.ARW_MAX_INLINE_COMMENTS = '2';
   try {
     const rev = buildReview(runDir);
-    assert.deepEqual(rev.comments.map((c) => c.finding_id), ['T1-technical-F1', 'T1-technical-F2'], 'L3 ranks first, then P1; capped at 2');
+    assert.deepEqual(rev.comments.map((c) => c.finding_id), ['T1-technical-F1', 'T1-technical-F2'], 'corroborated ranks first, then P1; capped at 2');
     assert.deepEqual(rev.overflow.map((o) => o.finding_id), ['T1-technical-F3']);
     assert.match(rev.body, /Additional defects not posted inline \(1, inline limit 2\)/);
     assert.match(rev.body, /## Questions \/ decisions needed/);
@@ -208,7 +206,6 @@ test('regression (martian-sentry-5): isPreExisting works with real makeSources (
     clusters: [],
     rebuttals: new Map(),
     items: [],
-    repro: new Map(),
     reviewable: ['src/main/java/com/acme/OrderService.java'],
     units: [],
     patch,

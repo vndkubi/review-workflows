@@ -1,6 +1,6 @@
 'use strict';
-// Detail read models for the dashboard: live progress, model calls, repro
-// records, intake details, and safe reads of run files. All from disk.
+// Detail read models for the dashboard: live progress, model calls,
+// intake details, and safe reads of run files. All from disk.
 const fs = require('node:fs');
 const path = require('node:path');
 const { readJsonIfExists } = require('../lib/util');
@@ -63,7 +63,7 @@ function parseDriverLog(text) {
 const STEPS = [
   ['prepare', 'Prepare'], ['intent', 'Ticket / intent'], ['plan', 'Plan'], ['freeze', 'Freeze'],
   ['W1', 'W1 first pass'], ['W2', 'W2 seams'], ['W3', 'W3 red team'], ['W4', 'W4 synthesis'],
-  ['validate', 'Validate'], ['repro', 'Repro'], ['report', 'Report'],
+  ['validate', 'Validate'], ['report', 'Report'],
 ];
 const PASS = /PASS|READY/;
 const FAIL = /FAIL|BLOCK|INVALID/;
@@ -101,7 +101,7 @@ function reviewSteps({ run, driverLog = '', active = false, jobStatus = null, ha
   fromPhase('freeze', phases.freeze, phases.freeze && phases.freeze.context_id ? `context ${String(phases.freeze.context_id).slice(0, 8)}` : '');
 
   // Waves: a wave is done once the next one (or the end of the batch) shows.
-  const unitJobs = jobs.filter((j) => !/^(rebuttal-|synthesis|repro-|refactor$)/.test(j.label));
+  const unitJobs = jobs.filter((j) => !/^(rebuttal-|synthesis|refactor$)/.test(j.label));
   const counts = (list) => {
     const n = (s) => list.filter((j) => j.state === s).length;
     return [n('accepted') && `${n('accepted')} accepted`, n('running') && `${n('running')} running`, n('rejected') && `${n('rejected')} being repaired`, n('failed') && `${n('failed')} failed`].filter(Boolean).join(' · ');
@@ -124,8 +124,6 @@ function reviewSteps({ run, driverLog = '', active = false, jobStatus = null, ha
 
   if (phases.batch && phases.batch.status !== 'RUNNING') fromPhase('validate', phases.batch, phases.batch.status);
   else if (batchDone) set('validate', 'running');
-  fromPhase('repro', phases.repro, phases.repro && phases.repro.results ? `${phases.repro.results.length} finding(s) reproduced` : '');
-  if (!phases.repro && phases.batch && PASS.test(phases.batch.status) && active) set('repro', 'running');
   if (hasReport) set('report', 'done');
 
   const steps = [...out.values()];
@@ -134,7 +132,7 @@ function reviewSteps({ run, driverLog = '', active = false, jobStatus = null, ha
   if (phases.refactor) {
     const r = phases.refactor;
     const done = PASS.test(r.status);
-    const detail = done ? `${r.verified || 0} verified · ${r.unverified || 0} unverified · ${r.broken || 0} broken · ${r.dropped || 0} dropped` : r.status === 'SKIPPED' ? r.reason || '' : `no valid suggestions: ${r.reason || r.status}`;
+    const detail = done ? `${r.unverified || 0} unverified · ${r.broken || 0} broken · ${r.dropped || 0} dropped` : r.status === 'SKIPPED' ? r.reason || '' : `no valid suggestions: ${r.reason || r.status}`;
     steps.splice(steps.findIndex((s) => s.id === 'report'), 0, { id: 'refactor', label: 'Refactor', state: done ? 'done' : r.status === 'SKIPPED' ? 'skipped' : 'warn', detail });
   }
   // A job that ended without finishing: the step it was in failed.
@@ -157,7 +155,6 @@ function prProgress(id, { active = false, jobStatus = null } = {}) {
     calls: 0,
     tokens_in: 0,
     tokens_out: 0,
-    repro: [],
     done_units: 0,
     total_units: 0,
     elapsed_ms: 0,
@@ -179,7 +176,7 @@ function prProgress(id, { active = false, jobStatus = null } = {}) {
       out.units.push({ unit: unit.id, kind: unit.kind, role, status: st ? st.status : 'NOT_RUN', live: l ? l.state : null, attempt: l ? l.attempt : null, mode: l ? l.mode : null, error: (l && l.error) || (st && st.errors && st.errors[0]) || null });
     }
   }
-  out.other = parsed.jobs.filter((j) => /^(rebuttal-|synthesis|repro-)/.test(j.label));
+  out.other = parsed.jobs.filter((j) => /^(rebuttal-|synthesis)/.test(j.label));
   const unitElapsed = [];
   if (rev) {
     const receipts = readJsonIfExists(path.join(rev.dir, 'receipts.json'), {});
@@ -191,13 +188,6 @@ function prProgress(id, { active = false, jobStatus = null } = {}) {
         if (/^packets\//.test(output) && typeof r.elapsed_ms === 'number' && r.elapsed_ms > 0) {
           unitElapsed.push(r.elapsed_ms);
         }
-      }
-    }
-    const rdir = path.join(rev.dir, 'repro');
-    if (fs.existsSync(rdir)) {
-      for (const name of fs.readdirSync(rdir).filter((n) => /^[^.]+\.json$/.test(n) && !n.endsWith('.test.json'))) {
-        const rec = readJsonIfExists(path.join(rdir, name));
-        if (rec && rec.finding_id) out.repro.push({ finding: rec.finding_id, status: rec.status, runs: (rec.runs || []).map((r) => `${r.phase}:${r.status}`), fix: rec.fix ? rec.fix.verified : null });
       }
     }
   }
@@ -278,26 +268,6 @@ function ticketCalls(key) {
   return rows.sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 
-// Full repro records for the current revision, with the test source.
-function prRepro(id) {
-  const { dir } = prDirFromId(id);
-  const rev = currentRevision(dir);
-  if (!rev) return [];
-  const rdir = path.join(rev.dir, 'repro');
-  if (!fs.existsSync(rdir)) return [];
-  const prefix = `review/revisions/${rev.id}/`;
-  return fs
-    .readdirSync(rdir)
-    .filter((n) => /^[^.]+\.json$/.test(n))
-    .map((n) => readJsonIfExists(path.join(rdir, n)))
-    .filter((r) => r && r.finding_id)
-    .map((r) => ({
-      ...r,
-      test: r.test ? { ...r.test, source: r.test.artifact ? safeRead(rev.dir, r.test.artifact.path).text : null } : null,
-      runs: (r.runs || []).map((x) => ({ ...x, log_path: x.log ? `${prefix}${x.log.path}` : null })),
-    }));
-}
-
 function ticketIntake(key) {
   const dir = ticketDirFromKey(key);
   const run = readJsonIfExists(path.join(dir, 'run.json'), {});
@@ -308,4 +278,4 @@ function ticketIntake(key) {
   return { source: intake.source || null, confluence_pages: intake.confluence_pages || [], extras: intake.extras || [], evidence, spec_history: history, docs };
 }
 
-module.exports = { safeRead, prFile, ticketFile, prProgress, prCalls, ticketCalls, prRepro, ticketIntake, parseDriverLog, reviewSteps };
+module.exports = { safeRead, prFile, ticketFile, prProgress, prCalls, ticketCalls, ticketIntake, parseDriverLog, reviewSteps };

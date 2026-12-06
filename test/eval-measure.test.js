@@ -71,11 +71,9 @@ test('receipts and time of a harness run: model time, execution time and rate-li
       { model: 'luna', mode: 'full', elapsed_ms: 2000, usage: { input_tokens: 20, output_tokens: 2 } },
     ],
   }));
-  write(runDir, 'review/revisions/c1/repro/T1-technical-F1.json', JSON.stringify({ runs: [{ elapsed_ms: 300 }, { elapsed_ms: 200 }] }));
-  write(runDir, 'static.json', JSON.stringify({ impacted_tests: { ran: [{ elapsed_ms: 1000 }] } }));
   const rs = m.receiptsOf(runDir);
   assert.equal(rs.length, 3);
-  assert.deepEqual(m.timeOf(runDir, rs), { model_ms: 3050, exec_ms: 1500, wait_ms: 60000 });
+  assert.deepEqual(m.timeOf(runDir, rs), { model_ms: 3050, exec_ms: 0, wait_ms: 60000 });
   // A raw-prompt run keeps its receipts in raw-review.json.
   const rawDir = tmpDir('arw-measure-raw-');
   write(rawDir, 'raw-review.json', JSON.stringify({ receipts: [{ model: 'sol', elapsed_ms: 900, usage: { input_tokens: 5, output_tokens: 1 } }], findings: [] }));

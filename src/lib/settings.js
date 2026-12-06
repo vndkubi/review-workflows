@@ -14,12 +14,12 @@ const MCP_FILE = () => (process.env.ARW_MCP_CONFIG ? path.resolve(process.env.AR
 
 // key, group, type, default, help. type: string | number | bool | enum | secret | url
 const ENV_SETTINGS = [
-  ['CODEX_MODEL', 'executor', 'string', 'gpt-6-luna', 'Model for planning, review and repro tests (codex exec -m).'],
+  ['CODEX_MODEL', 'executor', 'string', 'gpt-6-luna', 'Model for planning and review jobs (codex exec -m).'],
   ['CODEX_JUDGE_MODEL', 'executor', 'string', '', 'Model for red-team rebuttals and synthesis. Empty = same as CODEX_MODEL.'],
   ['CODEX_EFFORT', 'executor', 'enum', '', 'Reasoning effort. Empty = codex default; managed = never sent (the provider or company fixes it).', ['', 'managed', 'low', 'medium', 'high', 'xhigh', 'max']],
   ['CODEX_REVIEW_MODEL', 'executor', 'string', '', 'Model for the unit reviewers. Empty = CODEX_MODEL.'],
   ['CODEX_HUNT_MODEL', 'executor', 'string', '', 'Model for the free review of the whole PR. Empty = the review model.'],
-  ['ARW_PLAIN_REVIEW', 'review', 'enum', 'on', 'Plain review P0: one free prompt over the whole PR answered in prose, then turned into quoted findings that are checked, red-teamed and reproduced like the rest. off = pipeline units only.', ['on', 'off']],
+  ['ARW_PLAIN_REVIEW', 'review', 'enum', 'on', 'Plain review P0: one free prompt over the whole PR answered in prose, then turned into quoted findings that are checked and red-teamed like the rest. off = pipeline units only.', ['on', 'off']],
   ['ARW_PLAIN_CONVERT_EFFORT', 'review', 'enum', 'medium', 'Reasoning effort for P0 prose-to-JSON conversion (prose review still uses hunt effort).', ['inherit', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']],
   ['ARW_HUNT_SCOPE', 'review', 'enum', 'top-risk', 'Scope of V0 free review on large PRs (>ARW_VIEWPOINT_FILES) when P0 plain review is on: top-risk = 1 risk-focused V0 over the top-N riskiest files; all = split V0_1..V0_k over every file.', ['top-risk', 'all']],
   ['ARW_STREAM_W3', 'review', 'enum', 'on', 'Stream eligible W3 blind red-team rebuttals inside the shared workers-bounded pool as soon as W1 packets pass, eliminating idle worker waits during slow W1 tails.', ['on', 'off']],
@@ -28,11 +28,10 @@ const ENV_SETTINGS = [
   ['ARW_EVAL_TIMEOUT_MS', 'executor', 'number', '3600000', 'Timeout per eval case subprocess in arw eval run / resume (ms).', null, [60000, 14400000]],
   ['ARW_CACHE_WARM', 'review', 'enum', 'off', 'Opt-in: run one lightweight non-hunt W1 job alone before fanning out parallel workers to prime the provider prefix cache.', ['off', 'on']],
   ['ARW_REBUTTAL_SEVERITY', 'review', 'enum', 'P3', 'Lowest severity challenged by blind red-team in W3 (excluding suggestions and pre-existing findings).', ['P2', 'P3']],
-  ['ARW_MAX_INLINE_COMMENTS', 'review', 'number', '7', 'Maximum defect comments posted inline on GitHub (ranked by evidence level, severity and votes; overflow goes to a collapsible summary). 0 = unlimited.', null, [0, 100]],
+  ['ARW_MAX_INLINE_COMMENTS', 'review', 'number', '7', 'Maximum defect comments posted inline on GitHub (ranked by corroboration, severity and votes; overflow goes to a collapsible summary). 0 = unlimited.', null, [0, 100]],
   ['ARW_HUNT_LENSES', 'review', 'string', '1', 'Free reviews of the whole PR: 0/off (no V0 lenses), a number (1-4), or lenses by name (general, business, adversarial, maintainer). More lenses stand in for effort a provider will not raise.'],
   ['ARW_HUNT_MODELS', 'review', 'string', '', 'Comma-separated models given to the free reviews in turn (for example two self-hosted models). Empty = CODEX_HUNT_MODEL.'],
   ['ARW_REFACTOR', 'review', 'enum', 'off', 'Refactor suggestions: after the review, a simplifier proposes simpler code for the lines the PR added. The runtime keeps a proposal only when its replacement measures simpler; none of it reaches the verdict. One more model job per review.', ['off', 'on']],
-  ['ARW_REFACTOR_VERIFY', 'review', 'enum', 'on', 'Run the tests that cover a refactor suggestion\'s file on the head and again with the suggestion applied (executes PR code where ARW_SANDBOX says; on the host only with ARW_ALLOW_HOST_CODE=1). off = every kept suggestion stays UNVERIFIED.', ['on', 'off']],
   ['ARW_REFACTOR_LINT_GATE', 'review', 'enum', 'on', 'Re-run static linters and built-in secret scanner after applying refactor suggestions; any new hit marks the suggestion BROKEN.', ['on', 'off']],
   ['ARW_SOLUTION_ADVISOR', 'review', 'enum', 'off', 'Opt-in post-review solution advisor: proposes structured remediation options (minimal_patch, refactor, contract_change, design_change), plan steps and follow-up PR notes per standing defect cluster. Non-blocking; never changes the verdict.', ['off', 'on']],
   ['ARW_KNOWLEDGE_BANK', 'review', 'enum', 'on', 'Inject optional curated project knowledge (config/projects/<owner>/<name>/kb/) and 0-token distilled repo memory as non-citable orientation for review workers.', ['on', 'off']],
@@ -40,7 +39,7 @@ const ENV_SETTINGS = [
   ['ARW_MAX_LEADS_PER_UNIT', 'review', 'number', '15', 'Maximum added-line static/secret/CI leads assigned per unit for explicit LLM reachability triage. 0 = off.', null, [0, 100]],
   ['ARW_STRUCTURAL_LEADS', 'static', 'enum', 'on', 'Zero-token built-in structural/contract lead detectors (nullable callee dereference, falsy-zero .get(), zip(dict.values()), undeclared serializer keys, ReDoS, loop rescan, unused private methods) routed to LLM triage.', ['on', 'off']],
   ['ARW_REDTEAM_STRICT', 'review', 'enum', 'on', 'Require FINDING_STANDS red-team rebuttals to quote code outside the finding\'s own lines (caller, callee, guard, or enclosing context) rather than merely re-quoting the claim.', ['on', 'off']],
-  ['ARW_REDTEAM_ACTION', 'review', 'enum', 'flag', 'How a red-team FINDING_WITHDRAWN verdict affects a finding: flag = keep visible and open as disputed until human review (repro still overrides); withdraw = move to Withdrawn section.', ['flag', 'withdraw']],
+  ['ARW_REDTEAM_ACTION', 'review', 'enum', 'flag', 'How a red-team FINDING_WITHDRAWN verdict affects a finding: flag = keep visible and open as disputed until human review; withdraw = move to Withdrawn section.', ['flag', 'withdraw']],
   ['ARW_SPEC_MODE', 'review', 'enum', 'lightweight', 'Ticket/PR requirement mode: lightweight = atomic AC checklist + zero-token missing-dimension check (no decision table LLM call); formal = full decision table + SPEC gate; auto = formal only for high-risk multi-rule money/security specs.', ['lightweight', 'formal', 'auto']],
   ['CODEX_OUTPUT_SCHEMA', 'executor', 'bool', '1', 'Enforce JSON output with --output-schema (falls back automatically if output degenerates).'],
   ['CODEX_USE_USER_CONFIG', 'executor', 'bool', '0', 'Load ~/.codex/*.toml (plugins, MCP servers, profiles) into the workers\' private CODEX_HOME. Off = lean workers. Never the global AGENTS.md or skills.'],
@@ -59,16 +58,16 @@ const ENV_SETTINGS = [
   ['ARW_PROVIDER_BREAKER', 'executor', 'number', '5', 'Consecutive transport/stall/rate-limit failures before opening the in-process provider circuit breaker. 0 = off.', null, [0, 50]],
   ['ARW_PROVIDER_BREAKER_COOLDOWN_MS', 'executor', 'number', '60000', 'Cooldown duration (ms) while the provider circuit breaker is open before sending a half-open probe.', null, [1000, 600000]],
   ['ARW_LIVE_PROGRESS', 'executor', 'enum', 'on', 'Stream concise command and turn progress lines into driver.log while model workers run.', ['on', 'off']],
-  ['ARW_PROXY_ROUTES', 'executor', 'string', '', 'Opt-in comma-separated failover CONNECT routes for LLM worker calls only (e.g. http://corp-proxy:8080,DIRECT). TLS stays end-to-end; never exposed to repro.'],
+  ['ARW_PROXY_ROUTES', 'executor', 'string', '', 'Opt-in comma-separated failover CONNECT routes for LLM worker calls only (e.g. http://corp-proxy:8080,DIRECT). TLS stays end-to-end.'],
   ['ARW_PROXY_ALLOW_HOSTS', 'executor', 'string', '', 'Extra comma-separated provider hostnames (or *.domain patterns) allowed through the ARW_PROXY_ROUTES loopback CONNECT relay.'],
   ['ARW_WORKERS', 'review', 'number', '4', 'Parallel review workers.', null, [1, 8]],
   ['ARW_REVIEW_MODE', 'review', 'enum', 'multi-agent', 'How a review runs unless a flag says otherwise. multi-agent: planner, units, seams, red team, synthesis. single-agent: one reviewer over the whole diff (cheaper, less coverage). free-review: only the whole-PR free reviews (ARW_HUNT_LENSES) and the plain review, no planned units; review items are not graded (an eval baseline).', ['multi-agent', 'single-agent', 'free-review']],
-  ['ARW_PRESET', 'review', 'enum', '', 'The preset last applied from Settings or arw setup (informational).', ['', 'fast', 'thorough', 'java-docker']],
+  ['ARW_PRESET', 'review', 'enum', '', 'The preset last applied from Settings or arw setup (informational).', ['', 'fast', 'thorough']],
   ['ARW_REPAIR_ATTEMPTS', 'review', 'number', '2', 'Repairs of an invalid model answer before one fresh retry.', null, [0, 5]],
   ['ARW_OUTPUT_LANGUAGE', 'review', 'string', 'English', 'Language of titles, explanations and given/when/then. Quotes stay verbatim.'],
   ['ARW_PR_INTENT', 'review', 'enum', 'review', 'A PR review without a ticket run derives the intent (business or technical) from the PR description, linked issues, commit messages and the comments and test names its author added (never the code) and builds the usual spec tables. review: reviews right away against that spec, labelled unconfirmed until a person approves it. confirm: the review waits until a person approves it. off: no intent.', ['review', 'confirm', 'off']],
   ['ARW_AUTO_APPROVE_SPEC', 'review', 'bool', '0', 'Let a deterministic policy approve clean specs (no gaps, contradictions or inferred rules).'],
-  ['ARW_MAX_CALLS', 'review', 'number', '0', 'Budget: most model calls per review run (planning + review + repro). 0 = no limit.', null, [0, 1000]],
+  ['ARW_MAX_CALLS', 'review', 'number', '0', 'Budget: most model calls per review run (planning + review). 0 = no limit.', null, [0, 1000]],
   ['ARW_MAX_INPUT_TOKENS', 'review', 'number', '0', 'Budget: most input tokens per review run. 0 = no limit.', null, [0, 100000000]],
   ['ARW_LARGE_PR_FILES', 'review', 'number', '60', 'A PR with more reviewable files is flagged as large (split proposal).', null, [1, 10000]],
   ['ARW_LARGE_PR_LINES', 'review', 'number', '2000', 'A PR with more changed lines is flagged as large.', null, [1, 1000000]],
@@ -85,10 +84,9 @@ const ENV_SETTINGS = [
   ['ARW_JAVA_HOME', 'static', 'string', '', 'JDK for the Java indexer (its bin/java is used). Empty = java on PATH. Use a JDK at least as new as the Java your projects build with.'],
   ['ARW_JAVA_CLASSPATH', 'static', 'string', '', 'Extra classpath for javac (library jars), so more calls resolve.'],
   ['ARW_STATIC', 'static', 'enum', 'on', 'Run linters on the changed files before planning.', ['on', 'off']],
-  ['ARW_RUN_IMPACTED_TESTS', 'static', 'enum', 'off', 'Run the existing tests that cover changed files at base and head (executes PR code, like repro).', ['off', 'on']],
   ['ARW_IMPACT_MAX_FILES', 'static', 'number', '0', 'Most Java/Python files impact analysis indexes. 0 = all; files left out are named in the report as not searched.', null, [0, 1000000]],
   ['ARW_IMPACT_MAX_EDGES', 'static', 'number', '40', 'Call sites impact lists per level, surest first (resolved calls before name-only matches). 0 = all; the sites left out are counted in the report.', null, [0, 100000]],
-  ['ARW_IMPACTED_TESTS_MAX', 'static', 'number', '10', 'Most impacted test files to run; the others are named in the report as not run.', null, [1, 100]],
+  ['ARW_PYTHON', 'static', 'string', '', 'Python interpreter used to inspect installed package sources for third-party dependency checks. Empty = first of python, python3, py.'],
   ['ARW_RUFF_BIN', 'static', 'string', '', 'Path to ruff when it is not on PATH (e.g. ...\\Python312\\Scripts\\ruff.exe).'],
   ['ARW_SEMGREP_BIN', 'static', 'string', '', 'Path to semgrep when it is not on PATH.'],
   ['ARW_SEMGREP_CONFIG', 'static', 'string', '', 'semgrep rules (file or directory). Empty = ARW pinned baseline rules in config/policies/semgrep/baseline.yml.'],
@@ -101,23 +99,6 @@ const ENV_SETTINGS = [
   ['ARW_NOTIFY_WEBHOOK', 'automation', 'secret', '', 'Any URL that accepts a JSON POST when a review finishes.'],
   ['ARW_NOTIFY_ON', 'automation', 'enum', 'findings', 'Notify for every review, only with findings, or only with P1/P2 (or a failed review).', ['all', 'findings', 'blocking']],
   ['ARW_DASHBOARD_URL', 'automation', 'url', '', 'Base URL of this dashboard, for links in notifications.'],
-  ['ARW_REPRO', 'repro', 'enum', 'on', 'Reproduce blocking findings with a test after the review unless a flag says otherwise (executes PR code).', ['on', 'off']],
-  ['ARW_REPRO_PREFLIGHT', 'repro', 'enum', 'on', 'Verify build toolchain, host readiness, and pure-unit eligibility before calling the model to write repro tests (avoids wasting LLM calls on ENVIRONMENT_BLOCKED repositories).', ['on', 'off']],
-  ['ARW_ALLOW_HOST_CODE', 'repro', 'bool', '0', 'Explicit consent for repro to execute PR code on the host when ARW_SANDBOX=off or the sandbox falls back. Set 1 only for repositories you trust; without it host repro is ENVIRONMENT_BLOCKED.', null, null],
-  ['REPRO_TIMEOUT_MS', 'repro', 'number', '900000', 'Timeout per repro test run (ms).', null, [30000, 3600000]],
-  ['ARW_HOST_PREP', 'repro', 'enum', 'on', 'On the host (no sandbox): pick a JDK the project needs and resolve its dependencies once at the trusted base, then run the PR test offline. off = run as configured.', ['on', 'off']],
-  ['ARW_HOST_PREP_TIMEOUT_MS', 'repro', 'number', '2700000', 'Budget for resolving dependencies at base on the host, per test module (ms).', null, [60000, 14400000]],
-  ['ARW_REPRO_SEVERITY', 'repro', 'enum', 'P2', 'Lowest severity of defects a reproduction is written and run for. P3 proves minor defects too; suggestions never run.', ['P1', 'P2', 'P3']],
-  ['ARW_SANDBOX_FALLBACK', 'repro', 'enum', 'host', 'When the docker sandbox is configured but its daemon is unreachable: host = run on the prepared host, off = refuse.', ['host', 'off']],
-  ['ARW_SANDBOX', 'repro', 'enum', 'off', 'Where repro and impacted tests run. docker: a container with the images below. bootstrap: offline in an environment set up per review (image found from the source, dependencies resolved at base, in-house libraries built; see the Sandbox page).', ['off', 'docker', 'bootstrap']],
-  ['ARW_SANDBOX_RESOLVE_NETWORK', 'repro', 'string', '', 'Docker network for the dependency resolution step of bootstrap (the only step with network). Empty = bridge.'],
-  ['ARW_SANDBOX_IMAGE_MAVEN', 'repro', 'string', '', 'Image for Maven runs. Empty = maven:3.9-eclipse-temurin-17.'],
-  ['ARW_SANDBOX_IMAGE_GRADLE', 'repro', 'string', '', 'Image for Gradle runs. Empty = gradle:8-jdk17.'],
-  ['ARW_SANDBOX_IMAGE_PYTEST', 'repro', 'string', '', 'Image with Python and pytest installed (required for Python in the sandbox).'],
-  ['ARW_SANDBOX_M2', 'repro', 'string', '', 'Host Maven repository mounted read-only, so builds work without network.'],
-  ['ARW_SANDBOX_NETWORK', 'repro', 'string', '', 'Docker network for the sandbox. Empty = none (no network).'],
-  ['ARW_PYTHON', 'repro', 'string', '', 'Python with pytest for repro and impacted tests. Empty = first of python, python3, py that can import pytest.'],
-  ['REPRO_MAVEN_OFFLINE', 'repro', 'bool', '0', 'Run Maven with -o (local repository only).'],
   ['JIRA_URL', 'jira', 'url', '', 'Jira base URL (REST source).'],
   ['JIRA_PAT', 'jira', 'secret', '', 'Jira personal access token (Server/DC).'],
   ['JIRA_EMAIL', 'jira', 'string', '', 'Jira Cloud account email.'],
@@ -137,7 +118,7 @@ const BY_KEY = new Map(ENV_SETTINGS.map((s) => [s.key, s]));
 
 // What a new user needs to look at (with the repositories); the rest is
 // Advanced and fine at its default.
-const ESSENTIAL_KEYS = ['CODEX_MODEL', 'CODEX_EFFORT', 'ARW_OUTPUT_LANGUAGE', 'ARW_WORKERS', 'ARW_MAX_CALLS', 'ARW_PR_INTENT', 'ARW_SANDBOX'];
+const ESSENTIAL_KEYS = ['CODEX_MODEL', 'CODEX_EFFORT', 'ARW_OUTPUT_LANGUAGE', 'ARW_WORKERS', 'ARW_MAX_CALLS', 'ARW_PR_INTENT'];
 
 // ---------- .env ----------
 function parseEnvFile(text) {
@@ -269,7 +250,7 @@ function writeRepos(list) {
   const repos = {};
   // Fields the editor does not show (static_commands, ...) are kept as they are.
   const previous = readJsonIfExists(REPOS_FILE(), { repos: {} }).repos || {};
-  const MANAGED = ['checkout', 'remote', 'test_command', 'watch'];
+  const MANAGED = ['checkout', 'remote', 'watch'];
   list.forEach((r, i) => {
     const at = `repo ${i + 1}`;
     const name = String((r && r.name) || '').trim();
@@ -284,11 +265,6 @@ function writeRepos(list) {
     if (remote && remote !== 'origin') {
       if (!/^[A-Za-z0-9._-]+$/.test(remote)) return errors.push(`${name}: bad remote name`);
       entry.remote = remote;
-    }
-    const cmd = String(r.test_command || '').trim();
-    if (cmd) {
-      if (/[\r\n]/.test(cmd)) return errors.push(`${name}: test command must be one line`);
-      entry.test_command = cmd;
     }
     if (r.watch === true) {
       entry.watch = true;
@@ -355,7 +331,7 @@ function readAll() {
   return { env: readEnvSettings(), repos: readRepos(), mcp: readMcp(), models: modelSuggestions(), files: { env: ENV_FILE(), repos: REPOS_FILE(), mcp: MCP_FILE() } };
 }
 
-// Adds one repository (sandbox setup from a source folder), keeping the
+// Adds one repository, keeping the
 // others as they are. The same name at the same checkout is a no-op.
 function addRepo(name, checkout) {
   const current = readJsonIfExists(REPOS_FILE(), { repos: {} }).repos || {};

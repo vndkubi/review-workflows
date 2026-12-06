@@ -144,7 +144,7 @@ test('payment-lib: Java 8 from the compiler properties, the build JDK from CI, i
   assert.deepEqual(r.produces.map((p) => `${p.groupId}:${p.artifactId}:${p.version}`), ['com.company:payment-lib:1.2.0-SNAPSHOT']);
   assert.deepEqual(r.dependencies.map((d) => [`${d.groupId}:${d.artifactId}:${d.version}`, d.scope]), [['junit:junit:4.13.2', 'test']]);
   assert.equal(r.proposal.image, 'maven:3.9-eclipse-temurin-8');
-  assert.equal(r.proposal.verified, false, 'a proposal until a bootstrap run proves it');
+  assert.equal(r.proposal.verified, false);
   assertEvidence(r);
 });
 

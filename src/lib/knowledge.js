@@ -47,8 +47,8 @@ function loadStandingFindings(runDir, validation, identity) {
   const rejectedEntries = memory.loadMemory().entries || [];
   const kept = [];
   for (const meta of validation.findings || []) {
-    // Exclude withdrawn findings (unless overruled by executed reproduction).
-    if (meta.state === 'withdrawn' && !meta.withdrawal_overruled) continue;
+    // Exclude withdrawn findings.
+    if (meta.state === 'withdrawn') continue;
     // Exclude non-defect buckets (suggestions, pre_existing, questions).
     const bucket = meta.bucket || (meta.suggestion ? 'suggestion' : 'defect');
     if (bucket !== 'defect') continue;

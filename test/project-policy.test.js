@@ -169,7 +169,7 @@ test('a PR review asks the project viewpoints, shows the profile, and accepts a 
   process.env.ARW_PLAIN_REVIEW = 'off';
   let out;
   try {
-    out = await reviewPr({ repo: 'acme/proj', pr: 3, executor, prepared, workers: 2, noRepro: true, skipRebuttals: true, skipSynthesis: true, prIntent: false });
+    out = await reviewPr({ repo: 'acme/proj', pr: 3, executor, prepared, workers: 2, skipRebuttals: true, skipSynthesis: true, prIntent: false });
   } finally {
     delete process.env.ARW_PLAIN_REVIEW;
   }

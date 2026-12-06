@@ -28,7 +28,7 @@ PR review (plan -> freeze -> waves -> validate -> report):
                                                self-review before a PR (--head: one commit range)
   arw review --repo owner/name --pr <n>[,<n>...] [--ticket KEY] [--workers 4] [--single-role]
                                                several PRs: reviewed one after another
-             [--skip-seams] [--skip-rebuttals] [--skip-synthesis] [--refresh] [--no-repro] [--no-pr-intent]
+             [--skip-seams] [--skip-rebuttals] [--skip-synthesis] [--refresh] [--no-pr-intent]
              [--single-agent]   baseline: one reviewer over the whole diff, no planner/seams/red team/synthesis
              [--free-review]    baseline: only the free reviews (ARW_HUNT_LENSES) and the plain review, no planned units
   arw validate --repo owner/name --pr <n>      re-validate on disk, no model calls
@@ -60,30 +60,14 @@ Automation:
   arw watch [--once] [--interval 300]   review new PRs and new pushes of repos with "watch": true
   (notifications: ARW_SLACK_WEBHOOK / ARW_NOTIFY_WEBHOOK, sent when a review finishes)
 
-Sandbox (PR code in containers):
-  arw sandbox discover <owner/name | dir>... [--rev <rev>] [--json]
-                    build system, Java version, coordinates, dependencies, proposed image;
-                    read from git objects, nothing executed
-  arw sandbox graph [<owner/name | dir>...] [--json]
-                    which repository builds an artifact another one needs, build order,
-                    cycles and conflicts (default: all configured repositories)
-  arw sandbox bootstrap <owner/name | dir>[@rev]... [--force] [--keep] [--allow-test-failures]
-                    build and test in dependency order in containers (resolve with network,
-                    build offline), keep verified artifacts and reuse them; trusted revisions only
-  arw sandbox setup <owner/name | dir> [--register] [--name owner/name] [--no-pull]
-                    one step from a source folder: detect, pull the images, build and test it
-                    and what it depends on; --register adds the folder to the repositories
-  arw sandbox records [<repo>...] [--json]     verification records
-
 Other:
   arw ui [--port 8787] [--no-open]   local dashboard (loopback only)
   arw clean [--older-than 14] [--runs] [--no-worktrees] [--no-attempts] [--apply]
                     disk usage and cleanup of old runs (preview unless --apply)
   arw status        list runs
-  arw setup [--preset fast|thorough|java-docker] [--force] [--check]
+  arw setup [--preset fast|thorough] [--force] [--check]
                     what this machine has (and how to fix what is missing), the project files,
                     and a preset for the settings that matter; --check changes nothing
-  arw repro --repo owner/name --pr <n> [--no-retry]  re-run reproductions of an existing review (no review model calls)
   arw doctor [--provider]  check git, gh, codex, config; --provider probes each model (tools, structured output, effort)`;
 
 function models() {
@@ -146,7 +130,7 @@ async function cmdTicket(argv) {
 }
 
 async function cmdReview(argv) {
-  const args = parseArgs(argv, ['singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noRepro', 'noPrIntent', 'formalSpec']);
+  const args = parseArgs(argv, ['singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noPrIntent', 'formalSpec']);
   let local = null;
   if (args.local) {
     const { prepareLocal } = require('../lib/local-review');
@@ -183,7 +167,7 @@ async function cmdReview(argv) {
 
 async function reviewOne(args, local, pr) {
   const pfDir = path.join(RUNS, '.preflight');
-  // ARW_REVIEW_MODE / ARW_REPRO (a preset) unless a flag says so.
+  // ARW_REVIEW_MODE (a preset) unless a flag says so.
   const defaults = require('../lib/setup').reviewDefaults(args);
   const res = await reviewPr({
     repo: args.repo,
@@ -202,7 +186,6 @@ async function reviewOne(args, local, pr) {
     skipRebuttals: args.skipRebuttals,
     skipSynthesis: args.skipSynthesis,
     refresh: args.refresh,
-    noRepro: defaults.noRepro,
     prepared: local ? local.prepared : undefined,
     log,
   });
@@ -560,7 +543,7 @@ async function cmdEval(argv) {
   }
   console.log(`usage:
   arw eval cases                                  list and check the labelled cases
-  arw eval run [--case a,b] [--label name] [--config raw-prompt|single-agent|free-review|multi-agent|multi-agent+repro] [--repeat k]
+  arw eval run [--case a,b] [--label name] [--config raw-prompt|single-agent|free-review|multi-agent] [--repeat k]
                                                   review every case (one process and runs dir each), then score
   arw eval resume <run> [--case a,b] [--timeout-ms N]
                                                   re-run NO_RESULT and unrun cases in the same case dir, reusing accepted packets
@@ -649,25 +632,9 @@ function cmdSetup(argv) {
     console.log(`  ${p.id.padEnd(12)} ${p.name}${state.preset === p.id ? ' (current)' : ''}: ${p.summary}`);
     if (p.needs.length) console.log(`  ${''.padEnd(12)} needs: ${p.needs.join(', ')}`);
   }
-  console.log(`\nRepositories: ${state.repos || 'none yet'}${state.repos ? '' : ' (add one: node src/cli/arw.js sandbox setup <folder> --register, or Settings > Repositories)'}`);
+  console.log(`\nRepositories: ${state.repos || 'none yet'}${state.repos ? '' : ' (add one: node src/cli/arw.js project onboard <folder>, or Settings > Repositories)'}`);
   console.log('Dashboard: npm start');
   return env.ready ? 0 : 1;
-}
-
-async function cmdRepro(argv) {
-  const args = parseArgs(argv, ['noRetry']);
-  if (!args.repo || !args.pr) {
-    console.log('usage: arw repro --repo owner/name --pr <n> [--no-retry]');
-    return 1;
-  }
-  const { reproOnly } = require('../lib/pr-review');
-  const { prDir } = require('../lib/runs');
-  const runDir = prDir(args.repo, Number(args.pr));
-  if (!fs.existsSync(path.join(runDir, 'run.json'))) throw new Error(`no review of ${args.repo}#${args.pr} in ${runDir}`);
-  const res = await reproOnly({ runDir, executor, models: models(), log: (m) => console.log(m), retry: !args.noRetry });
-  for (const r of res.results) console.log(`${r.finding_id}: ${r.status}${r.reason ? ` (${r.reason})` : ''}`);
-  console.log(`report: ${res.report}`);
-  return 0;
 }
 
 async function cmdDoctor(argv) {
@@ -754,78 +721,6 @@ function cmdClean(argv) {
   return 0;
 }
 
-async function cmdSandbox(argv) {
-  const args = parseArgs(argv, ['json', 'force', 'keep', 'allowTestFailures', 'pull', 'noPull', 'register']);
-  const [action, ...targets] = args._;
-  const { discoverRepo, renderDiscovery, checkoutOf } = require('../lib/discovery');
-  if (action === 'graph') {
-    // Default: every configured repository with a checkout.
-    const all = targets.length ? targets : Object.entries(github.reposConfig().repos).filter(([, r]) => r.checkout && fs.existsSync(r.checkout)).map(([name]) => name);
-    if (!all.length) throw new Error('usage: arw sandbox graph [<owner/name | dir>...] [--json]  (no repositories configured)');
-    const { buildGraph, renderGraph } = require('../lib/build-graph');
-    const g = buildGraph(all.map((t) => discoverRepo(checkoutOf(t))));
-    console.log(args.json ? JSON.stringify(g, null, 2) : renderGraph(g));
-    return g.problems.length ? 2 : 0;
-  }
-  // setup: one source (configured or a folder): detect, pull the images it
-  // needs, then bootstrap it with what it depends on. --register adds a
-  // folder to config/repos.json (as --name, or owner/name from its remote).
-  if (action === 'setup') {
-    if (targets.length !== 1) throw new Error('usage: arw sandbox setup <owner/name | dir> [--register] [--name owner/name] [--no-pull] [--force] [--json]');
-    const configured = github.reposConfig().repos || {};
-    if (!configured[targets[0]] && args.register) {
-      const dir = path.resolve(targets[0]);
-      const name = typeof args.name === 'string' ? args.name : require('../lib/discovery').suggestName(dir);
-      const res = require('../lib/settings').addRepo(name, dir);
-      log(res.added ? `registered ${name} -> ${dir}` : `${name} is already registered`);
-      targets[0] = name;
-    }
-    const disc = discoverRepo(checkoutOf(targets[0]));
-    if (!args.json) console.log(`${renderDiscovery(disc)}\n`);
-    args.pull = !args.noPull;
-  }
-  if (action === 'bootstrap' || action === 'setup') {
-    if (!targets.length) throw new Error('usage: arw sandbox bootstrap <owner/name | dir>[@rev]... [--pull] [--force] [--keep] [--allow-test-failures] [--image <image>] [--json]');
-    const { bootstrapGraph, renderBootstrap } = require('../lib/bootstrap');
-    // owner/name@rev or dir@rev pins a revision (default: HEAD of the checkout).
-    const discoveries = targets.map((t) => {
-      const at = t.lastIndexOf('@');
-      const [name, rev] = at > 1 ? [t.slice(0, at), t.slice(at + 1)] : [t, 'HEAD'];
-      return discoverRepo({ ...checkoutOf(name), rev });
-    });
-    const images = args.image && discoveries.length === 1 ? { [discoveries[0].repo]: args.image } : {};
-    // The configured repositories they need built first come along (at their checkout's HEAD).
-    const { buildGraph, dependencyClosure } = require('../lib/build-graph');
-    const named = new Set(discoveries.map((d) => d.repo));
-    const others = [];
-    for (const [name, r] of Object.entries(github.reposConfig().repos || {})) {
-      if (named.has(name) || !r.checkout || !fs.existsSync(r.checkout) || discoveries.some((d) => path.resolve(d.checkout).toLowerCase() === path.resolve(r.checkout).toLowerCase())) continue;
-      try {
-        others.push(discoverRepo({ checkout: r.checkout, repo: name }));
-      } catch (err) {
-        log(`${name}: not discovered (${err.message})`);
-      }
-    }
-    const needed = dependencyClosure(buildGraph([...discoveries, ...others]), [...named]);
-    if (needed.size) log(`also bootstrapping what they need: ${[...needed].join(', ')}`);
-    discoveries.push(...others.filter((d) => needed.has(d.repo)));
-    // --force rebuilds the repositories named, not what they need.
-    const out = await bootstrapGraph({ discoveries, images, force: args.force ? [...named] : false, keep: Boolean(args.keep), allowTestFailures: Boolean(args.allowTestFailures), pull: Boolean(args.pull), log });
-    console.log(args.json ? JSON.stringify(out, null, 2) : renderBootstrap(out));
-    return out.status === 'READY' ? 0 : 2;
-  }
-  if (action === 'records') {
-    const { listRecords } = require('../lib/bootstrap');
-    const recs = listRecords().filter((r) => !targets.length || targets.includes(r.repo));
-    console.log(args.json ? JSON.stringify(recs, null, 2) : recs.map((r) => `${r.at}  ${r.fingerprint}  ${r.repo} @ ${String(r.revision).slice(0, 12)}  ${r.status}  ${r.image}`).join('\n') || 'no records');
-    return 0;
-  }
-  if (action !== 'discover' || !targets.length) throw new Error('usage: arw sandbox discover <owner/name | dir>... [--rev <rev>] [--json]  |  arw sandbox graph [<owner/name | dir>...] [--json]');
-  const results = targets.map((t) => discoverRepo({ ...checkoutOf(t), rev: args.rev || 'HEAD' }));
-  console.log(args.json ? JSON.stringify(results.length === 1 ? results[0] : results, null, 2) : results.map(renderDiscovery).join('\n\n'));
-  return 0;
-}
-
 // The traditional baseline for evals: one prompt, one call (raw-review.js).
 async function cmdRawReview(argv) {
   const args = parseArgs(argv);
@@ -892,14 +787,10 @@ async function main(argv) {
       return cmdStatus();
     case 'setup':
       return cmdSetup(rest);
-    case 'repro':
-      return cmdRepro(rest);
     case 'doctor':
       return cmdDoctor(rest);
     case 'ui':
       return cmdUi(rest);
-    case 'sandbox':
-      return cmdSandbox(rest);
     case 'clean':
       return cmdClean(rest);
     default:

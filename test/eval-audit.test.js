@@ -54,8 +54,8 @@ test('auditEvalRun summarizes near_found with link commands, unit yield, red-tea
         details: {
           expected: [{ id: 'M1', found: false, by: [], near: ['B1-business-F1'] }],
           findings: [
-            { id: 'B1-business-F1', severity: 'P2', label: 'SUSPECTED', title: 'age=0 and timestamp=0 accepted together', path: 'src/v.py', lines: [10, 14], verdict: 'unlabelled', labels: [] },
-            { id: 'B1-technical-F1', severity: 'P3', label: 'SUSPECTED', title: 'Minor nit', path: 'src/v.py', lines: [20, 22], verdict: 'unlabelled', labels: [] },
+            { id: 'B1-business-F1', severity: 'P2', title: 'age=0 and timestamp=0 accepted together', path: 'src/v.py', lines: [10, 14], verdict: 'unlabelled', labels: [] },
+            { id: 'B1-technical-F1', severity: 'P3', title: 'Minor nit', path: 'src/v.py', lines: [20, 22], verdict: 'unlabelled', labels: [] },
           ],
         },
       },

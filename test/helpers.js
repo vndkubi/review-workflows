@@ -76,8 +76,7 @@ const FEES_HEAD = `def late_fee(days, rate=0.5):
     return 0
 `;
 
-// A buildable Maven project (JUnit 5) using plugin versions that are usually
-// in a local repository already; used by live repro smoke runs.
+// A buildable Maven project (JUnit 5).
 const POM = `<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.acme</groupId>

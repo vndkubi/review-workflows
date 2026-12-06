@@ -8,7 +8,7 @@
 // that measures simpler. Nothing here is read by computeOutcome.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readJsonIfExists, writeJsonAtomic, ensureDir, nowIso, sha256, envInt } = require('./util');
+const { readJsonIfExists, writeJsonAtomic, ensureDir, nowIso, sha256 } = require('./util');
 const git = require('./git');
 const confine = require('./confine');
 const { validateAgainst, outputSchema } = require('./schema');
@@ -215,10 +215,10 @@ function triage(candidate, { sources, scope }) {
   });
 }
 
-// ---------- verification by execution ----------
+// ---------- static verification (lint gate) ----------
 // Replaces lines span.start..span.end of a file in a worktree with `tobe`,
-// re-indented to the block it replaces ("" removes the lines). The file is
-// PR code in a worktree PR code has run in: read and written through confine.
+// re-indented to the block it replaces ("" removes the lines).
+// Read and written through confine so symlinks cannot escape the worktree.
 function applyAt(wt, span, tobe) {
   const file = path.join(wt, span.path);
   if (!confine.isConfinedFile(wt, file)) return { applied: false, reason: `${span.path} is not a regular file inside the worktree` };
@@ -246,7 +246,13 @@ function replacementLines(lines, span, tobe) {
 }
 
 function lintGateEnabled(env = process.env) {
-  return env.ARW_REFACTOR_LINT_GATE !== 'off' && env.ARW_REFACTOR_VERIFY !== 'off';
+  return env.ARW_REFACTOR_LINT_GATE !== 'off';
+}
+
+function prepareWorktree(checkout, wt, rev) {
+  git.git(checkout, ['worktree', 'remove', '--force', wt], { allowFail: true });
+  if (fs.existsSync(wt)) fs.rmSync(wt, { recursive: true, force: true });
+  git.git(checkout, ['worktree', 'add', '--detach', '--force', wt, rev]);
 }
 
 // Run configured static linters & built-in secret scanner on `files` in `wt`,
@@ -285,81 +291,24 @@ function newLintHits(before, after, file) {
   return added;
 }
 
-// Runs the tests that cover each candidate's file on the head as it is and
-// with the candidates applied, plus the linter re-run gate ("0 new hits").
-// Returns { verdicts: Map id -> { status, reason, tests }, logs }.
-// VERIFIED: its tests passed before and after AND 0 new linter hits.
-// BROKEN: a test that passed fails, or no longer builds, OR a new linter hit
-// is introduced with it applied. UNVERIFIED: nothing could show either.
-async function verifySuggestions({ runDir, context, doc, records, runner = null, repoCfg = null, log = () => {} }) {
+// Runs static linters and built-in secret scanner before and after applying
+// candidates in a scratch worktree ("0 new hits"). Never executes PR tests.
+// Returns { verdicts: Map id -> { status, reason, tests, lint_gate }, logs }.
+// BROKEN: introduces a new linter or secret hit with it applied.
+// UNVERIFIED: clean (lint_gate: 'pass') or gate disabled (lint_gate: 'skipped').
+async function verifySuggestions({ runDir, context, doc, records, repoCfg = null, log = () => {} }) {
   const verdicts = new Map();
   const logs = [];
   const candidates = records.filter((x) => x.status === 'CANDIDATE');
-  const unverified = (c, reason, tests = []) => verdicts.set(c.id, { status: 'UNVERIFIED', reason, tests });
+  const unverified = (c, reason, lintGate = null) => verdicts.set(c.id, { status: 'UNVERIFIED', reason, tests: [], ...(lintGate ? { lint_gate: lintGate } : {}) });
   if (!candidates.length) return { verdicts, logs };
-  if (process.env.ARW_REFACTOR_VERIFY === 'off') {
-    for (const c of candidates) unverified(c, 'verification is off (ARW_REFACTOR_VERIFY=off)');
+  if (!lintGateEnabled()) {
+    for (const c of candidates) unverified(c, 'static lint gate is off (ARW_REFACTOR_LINT_GATE=off)', 'skipped');
     return { verdicts, logs };
   }
-  // Required here: impacted-tests and repro sit in the prompts/driver cycle.
-  const { planRuns, runGroup, prepareWorktree } = require('./impacted-tests');
-  const { defaultRunner } = require('./repro');
   const { checkout, head_sha: head } = context.source;
-  const doLint = lintGateEnabled();
-  // Which tests cover a file: the frozen test impact; a changed test covers itself.
-  const impact = (readJsonIfExists(path.join(runDir, 'static.json')) || {}).tests || { sources: [], tests_changed: [] };
-  const testsOf = (file) => {
-    const src = (impact.sources || []).find((s) => s.source === file);
-    return src ? src.tests.map((t) => t.path) : (impact.tests_changed || []).includes(file) ? [file] : [];
-  };
-  const groups = planRuns(checkout, [...new Set(candidates.flatMap((c) => testsOf(c.span.path)))]);
-  const runnable = new Set(groups.flatMap((g) => g.tests.map((t) => t.path)));
-  const want = new Map();
-  for (const c of candidates) {
-    const tests = testsOf(c.span.path).filter((t) => runnable.has(t));
-    if (tests.length) want.set(c.id, tests);
-    else if (!doLint) unverified(c, `no test covers ${c.span.path}`);
-  }
-  const todo = candidates.filter((c) => want.has(c.id));
-  if (!todo.length && !doLint) return { verdicts, logs };
-
-  const exec = todo.length ? (runner || defaultRunner(runDir, () => {}, { fallback: false, requireHostConsent: true })) : null;
-  const logDir = ensureDir(path.join(revisionDir(runDir, context.context_id), 'refactor', 'logs'));
-  const timeoutMs = envInt('ARW_IMPACTED_TESTS_TIMEOUT_MS', 900000);
   const wt = path.join(runDir, 'refactor-wt');
   const byId = new Map(doc.suggestions.map((s) => [s.id, s]));
-  // One pass over the groups that hold `only` (all of them when null).
-  const run = async (label, only = null) => {
-    const byTest = {};
-    let problem = null;
-    for (const [i, group] of groups.entries()) {
-      const tests = only ? group.tests.filter((t) => only.has(t.path)) : group.tests;
-      if (!tests.length) continue;
-      const name = `${label}-${i + 1}`;
-      log(`refactor: ${group.toolchain}${group.module ? ` in ${group.module}` : ''} ${label} (${tests.length} test file(s))`);
-      const res = await runGroup({ wt, group: { ...group, tests }, rev: label, runner: exec, logDir, label: name, timeoutMs });
-      const file = path.join(logDir, `${name}.log`);
-      if (fs.existsSync(file)) logs.push({ label: name, path: `refactor/logs/${name}.log`, sha256: sha256(fs.readFileSync(file)) });
-      Object.assign(byTest, res.byTest);
-      problem = problem || res.spawn_error || (res.timed_out ? 'the test run timed out' : null);
-    }
-    return { byTest, problem };
-  };
-  const statusOf = (res, t) => (res.byTest[t] ? res.byTest[t].status : 'no_result');
-  const judge = (c, usable, after, addedLint = []) => {
-    const tests = usable.map((t) => ({ path: t, baseline: 'pass', after: statusOf(after, t) }));
-    if (addedLint.length) {
-      const first = addedLint[0];
-      const total = addedLint.reduce((n, x) => n + x.delta, 0);
-      return { status: 'BROKEN', reason: `introduces ${total} new ${first.tool} hit(s): ${first.rule || first.message} at ${first.path}:${first.line}`, tests };
-    }
-    const bad = tests.filter((t) => t.after === 'fail' || t.after === 'command_failed');
-    const names = (list) => list.map((t) => t.path).join(', ');
-    if (bad.length) return { status: 'BROKEN', reason: `${names(bad)} ${bad.some((t) => t.after === 'command_failed') ? 'no longer builds or runs' : bad.length === 1 ? 'fails' : 'fail'} with it applied`, tests };
-    const open = tests.filter((t) => t.after !== 'pass');
-    if (open.length) return { status: 'UNVERIFIED', reason: after.problem ? `the tests could not run: ${after.problem}` : `no result with it applied (${open.map((t) => `${t.path}: ${t.after}`).join(', ')})`, tests };
-    return { status: 'VERIFIED', reason: `${names(tests)} ${tests.length === 1 ? 'passes' : 'pass'} before and after`, tests };
-  };
   const reset = () => git.worktreeGit(checkout, wt, ['checkout', '--', '.'], { allowFail: true });
   // Bottom-up inside a file, so the spans of the lines above stay true.
   const apply = (list) => {
@@ -370,73 +319,43 @@ async function verifySuggestions({ runDir, context, doc, records, runner = null,
     }
     return failed;
   };
+  const judgeLint = (c, addedLint) => {
+    if (addedLint.length) {
+      const first = addedLint[0];
+      const total = addedLint.reduce((n, x) => n + x.delta, 0);
+      return { status: 'BROKEN', reason: `introduces ${total} new ${first.tool} hit(s): ${first.rule || first.message} at ${first.path}:${first.line}`, tests: [], lint_gate: 'fail' };
+    }
+    return { status: 'UNVERIFIED', reason: 'static lint gate passed (0 new hits); no tests executed', tests: [], lint_gate: 'pass' };
+  };
   try {
     prepareWorktree(checkout, wt, head);
     const candFiles = [...new Set(candidates.map((c) => c.span.path))];
-    const lintBefore = doLint ? lintSnapshot(wt, candFiles, repoCfg) : null;
-
-    // Untested candidates still pass through the linter re-run gate ("0 new hits").
-    const untested = candidates.filter((c) => !want.has(c.id));
-    if (doLint && untested.length) {
-      for (const c of untested) {
+    const lintBefore = lintSnapshot(wt, candFiles, repoCfg);
+    const failedAll = apply(candidates);
+    for (const c of candidates) if (failedAll.has(c.id)) unverified(c, `could not apply for lint check: ${failedAll.get(c.id)}`);
+    const ready = candidates.filter((c) => !failedAll.has(c.id));
+    if (ready.length) {
+      const lintAfterAll = lintSnapshot(wt, [...new Set(ready.map((c) => c.span.path))], repoCfg);
+      const dirty = [];
+      for (const c of ready) {
+        const added = newLintHits(lintBefore, lintAfterAll, c.span.path);
+        if (!added.length) verdicts.set(c.id, judgeLint(c, []));
+        else if (ready.length === 1) verdicts.set(c.id, judgeLint(c, added));
+        else dirty.push(c);
+      }
+      for (const c of dirty) {
         reset();
         const failed = apply([c]);
-        if (failed.has(c.id)) {
-          unverified(c, `no test covers ${c.span.path}; could not apply for lint check: ${failed.get(c.id)}`);
-          continue;
-        }
-        const addedLint = newLintHits(lintBefore, lintSnapshot(wt, [c.span.path], repoCfg), c.span.path);
-        if (addedLint.length) {
-          const first = addedLint[0];
-          const total = addedLint.reduce((n, x) => n + x.delta, 0);
-          verdicts.set(c.id, { status: 'BROKEN', reason: `introduces ${total} new ${first.tool} hit(s): ${first.rule || first.message} at ${first.path}:${first.line}`, tests: [], lint_gate: 'fail' });
-        } else {
-          verdicts.set(c.id, { status: 'UNVERIFIED', reason: `no test covers ${c.span.path}`, tests: [], lint_gate: 'pass' });
-        }
-      }
-      reset();
-    }
-
-    if (todo.length) {
-      const before = await run('baseline');
-      const usable = new Map();
-      for (const c of todo) {
-        const tests = want.get(c.id);
-        const green = tests.filter((t) => statusOf(before, t) === 'pass');
-        if (green.length) usable.set(c.id, green);
-        else unverified(c, before.problem ? `the tests could not run: ${before.problem}` : `its tests do not pass on the head as it is (${tests.map((t) => `${t}: ${statusOf(before, t)}`).join(', ')})`, tests.map((t) => ({ path: t, baseline: statusOf(before, t), after: null })));
-      }
-      let ready = todo.filter((c) => usable.has(c.id));
-      if (ready.length) {
-        const failed = apply(ready);
-        for (const c of ready) if (failed.has(c.id)) unverified(c, `could not be applied: ${failed.get(c.id)}`);
-        ready = ready.filter((c) => !failed.has(c.id));
-      }
-      if (ready.length) {
-        const lintAfterAll = doLint ? lintSnapshot(wt, [...new Set(ready.map((c) => c.span.path))], repoCfg) : null;
-        const together = await run('all', new Set(ready.flatMap((c) => usable.get(c.id))));
-        const first = ready.map((c) => [c, judge(c, usable.get(c.id), together, lintAfterAll ? newLintHits(lintBefore, lintAfterAll, c.span.path) : [])]);
-        const suspects = first.filter(([, v]) => v.status !== 'VERIFIED');
-        for (const [c, v] of first) if (v.status === 'VERIFIED' || ready.length === 1) verdicts.set(c.id, v);
-        // A candidate whose tests or lint were not green with all applied is tried
-        // alone: the failure may belong to another suggestion on the same file/tests.
-        if (ready.length > 1) {
-          for (const [c] of suspects) {
-            reset();
-            const failed = apply([c]);
-            if (failed.has(c.id)) unverified(c, `could not be applied: ${failed.get(c.id)}`);
-            else {
-              const lintSolo = doLint ? newLintHits(lintBefore, lintSnapshot(wt, [c.span.path], repoCfg), c.span.path) : [];
-              verdicts.set(c.id, judge(c, usable.get(c.id), await run(c.id, new Set(usable.get(c.id))), lintSolo));
-            }
-          }
-        }
+        if (failed.has(c.id)) unverified(c, `could not apply for lint check: ${failed.get(c.id)}`);
+        else verdicts.set(c.id, judgeLint(c, newLintHits(lintBefore, lintSnapshot(wt, [c.span.path], repoCfg), c.span.path)));
       }
     }
+    log(`refactor: static lint gate checked ${candidates.length} candidate(s)`);
   } catch (err) {
     for (const c of candidates) if (!verdicts.has(c.id)) unverified(c, `verification stopped: ${String(err.message).split('\n')[0]}`);
   } finally {
     git.git(checkout, ['worktree', 'remove', '--force', wt], { allowFail: true });
+    if (fs.existsSync(wt)) fs.rmSync(wt, { recursive: true, force: true });
   }
   return { verdicts, logs };
 }
@@ -505,7 +424,7 @@ function salvageSuggestions(candidate, sources, lost) {
 // One simplifier job over the frozen context, then the triage. Returns the
 // phase record ({ status, ... }); it never throws for a job that failed, and
 // nothing it writes is read by the validation of the review.
-async function runRefactor({ runDir, executor, models = {}, runner = null, log = () => {} }) {
+async function runRefactor({ runDir, executor, models = {}, repoCfg = null, log = () => {} }) {
   // Required here, not at the top: driver and prompts sit in a require cycle.
   const { runModelJob, STATUS } = require('./driver');
   const prompts = require('./prompts');
@@ -558,14 +477,18 @@ async function runRefactor({ runDir, executor, models = {}, runner = null, log =
     doc = res.value;
   }
   const triaged = triage(doc, { sources, scope });
-  const { verdicts, logs } = await verifySuggestions({ runDir, context, doc, records: triaged, runner, log });
-  const records = triaged.map((x) => (x.status === 'CANDIDATE' ? { ...x, status: verdicts.get(x.id).status, verification: { reason: verdicts.get(x.id).reason, tests: verdicts.get(x.id).tests } } : x));
+  const { verdicts, logs } = await verifySuggestions({ runDir, context, doc, records: triaged, repoCfg, log });
+  const records = triaged.map((x) => {
+    if (x.status !== 'CANDIDATE') return x;
+    const v = verdicts.get(x.id);
+    return { ...x, status: v.status, verification: { reason: v.reason, tests: v.tests || [], ...(v.lint_gate ? { lint_gate: v.lint_gate } : {}) } };
+  });
   writeJsonAtomic(recordFile, { schema_version: '1.0', context_digest: context.context_digest, at: nowIso(), suggestions_sha256: sha256(fs.readFileSync(file)), invalid_dropped: lost, records, logs });
   const count = (status) => records.filter((x) => x.status === status).length;
   const dropped = count('DROPPED');
-  log(`refactor: ${records.length} suggestion(s): ${count('VERIFIED')} verified, ${count('UNVERIFIED')} unverified, ${count('BROKEN')} broken, ${dropped} dropped by the runtime`);
+  log(`refactor: ${records.length} suggestion(s): ${count('UNVERIFIED')} kept, ${count('BROKEN')} broken, ${dropped} dropped by the runtime`);
   // The hash goes to run.json: an edit of the record after the run is seen.
-  return done(STATUS.PASS, { suggestions: records.length, kept: records.length - dropped, dropped, verified: count('VERIFIED'), broken: count('BROKEN'), unverified: count('UNVERIFIED'), record_sha256: sha256(fs.readFileSync(recordFile)) });
+  return done(STATUS.PASS, { suggestions: records.length, kept: records.length - dropped, dropped, broken: count('BROKEN'), unverified: count('UNVERIFIED'), record_sha256: sha256(fs.readFileSync(recordFile)) });
 }
 
 // The stored verdicts, or the reason they prove nothing: the record must be
@@ -573,7 +496,7 @@ async function runRefactor({ runDir, executor, models = {}, runner = null, log =
 // with every log as it was written.
 function storedVerdicts(runDir, dir) {
   const file = path.join(dir, 'verification.json');
-  if (!fs.existsSync(file)) return { reason: 'no test was run for it' };
+  if (!fs.existsSync(file)) return { reason: 'no verification record stored' };
   const phase = ((readJsonIfExists(path.join(runDir, 'run.json')) || {}).phases || {}).refactor || {};
   const changed = { reason: 'the verification record changed after the run' };
   if (!phase.record_sha256 || phase.record_sha256 !== sha256(fs.readFileSync(file))) return changed;
@@ -614,7 +537,7 @@ function loadRefactor(runDir, context) {
     // A verdict counts only for the place it was run on.
     const was = stored.records ? stored.records.get(rec.id) : null;
     const same = was && was.verification && JSON.stringify(was.span) === JSON.stringify(rec.span) && ['VERIFIED', 'BROKEN', 'UNVERIFIED'].includes(was.status);
-    out.suggestions.push({ ...byId.get(rec.id), span: rec.span, metrics: rec.metrics, replacement: replacementLines(sources.code(rec.span.path) || [], rec.span, byId.get(rec.id).fix.tobe).join('\n'), status: same ? was.status : 'UNVERIFIED', verification: same ? was.verification : { reason: stored.reason || 'no test was run for it', tests: [] } });
+    out.suggestions.push({ ...byId.get(rec.id), span: rec.span, metrics: rec.metrics, replacement: replacementLines(sources.code(rec.span.path) || [], rec.span, byId.get(rec.id).fix.tobe).join('\n'), status: same ? (was.status === 'VERIFIED' ? 'UNVERIFIED' : was.status) : 'UNVERIFIED', verification: same ? was.verification : { reason: stored.reason || 'static review only', tests: [] } });
   }
   return out;
 }

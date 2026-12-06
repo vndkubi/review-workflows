@@ -1,10 +1,10 @@
 'use strict';
-// Fail the Docker/ruff isolation job when node:test marked one of those tests
-// as skipped. The normal matrix may skip them; the isolation job exists to run
-// them, so a skip there is a failed check, not a green run.
+// Fail the ruff static check job when node:test marked that test as skipped.
+// The normal matrix may skip it; the isolation job exists to run it, so a
+// skip there is a failed check, not a green run.
 const fs = require('node:fs');
 
-const ISOLATION = /docker|real containers|ruff|ARW_DOCKER_TESTS/i;
+const ISOLATION = /ruff/i;
 
 function skippedIsolation(text) {
   return String(text || '')
@@ -17,10 +17,10 @@ function main(argv = process.argv) {
   const text = file ? fs.readFileSync(file, 'utf8') : fs.readFileSync(0, 'utf8');
   const skipped = skippedIsolation(text);
   if (!skipped.length) {
-    console.log('isolation tests ran: no Docker or ruff test was skipped');
+    console.log('isolation tests ran: no ruff test was skipped');
     return 0;
   }
-  console.error('Docker and ruff tests must run in this job; these were skipped:');
+  console.error('ruff tests must run in this job; these were skipped:');
   for (const line of skipped) console.error(`  ${line.trim()}`);
   return 1;
 }

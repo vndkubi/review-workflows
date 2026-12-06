@@ -76,7 +76,6 @@ test('multi-push review with a newly added file patches the plan and carries ove
     executor,
     prepared: { info, checkout: repo.dir, head: push1Head, base: repo.base },
     workers: 2,
-    noRepro: true,
     skipRebuttals: true,
     skipSynthesis: true,
   });
@@ -90,7 +89,6 @@ test('multi-push review with a newly added file patches the plan and carries ove
     executor,
     prepared: { info, checkout: repo.dir, head: push2Head, base: repo.base },
     workers: 2,
-    noRepro: true,
     skipRebuttals: true,
     skipSynthesis: true,
   });

@@ -2,7 +2,7 @@
 // Incident (user report): while a review was running, the PR page showed no
 // findings at all until the whole run was validated, although accepted
 // packets already held them. They are shown as preliminary: validated as
-// packets, not yet clustered, red-teamed or reproduced.
+// packets, not yet clustered or red-teamed.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

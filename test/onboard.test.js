@@ -433,7 +433,7 @@ test('onboarding builds an upstream repository first, then verifies, and approva
   assert.deepEqual(shop.build_deps, ['acme/common']);
   assert.equal(shop.onboard.verification, 'VERIFIED');
   assert.equal(shop.onboard.verified_command, 'mvn -B -q test');
-  assert.equal(shop.test_command, undefined, 'test_command is a repro template ({selector}, {junit}); a concrete command would replace the toolchain default');
+  assert.equal(shop.test_command, undefined, 'onboard records the verified command in onboard.verified_command, not test_command');
   assert.equal(repos['acme/common'].onboard.verification, 'VERIFIED');
 
   const resolved = resolveRelated(shop.related, repos);

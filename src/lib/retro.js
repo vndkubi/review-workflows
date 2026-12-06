@@ -23,11 +23,10 @@ function errorPattern(msg) {
     .slice(0, 160);
 }
 
-// plan, rebuttal, synthesis, repro or packet:<unit kind>/<role>.
+// plan, rebuttal, synthesis or packet:<unit kind>/<role>.
 function jobKind(label) {
   if (label === 'plan' || label === 'synthesis') return label;
   if (label.startsWith('rebuttal-')) return 'rebuttal';
-  if (label.startsWith('repro')) return 'repro';
   const m = /^([A-Z])[A-Za-z0-9_]*-(business|technical)$/.exec(label);
   if (m) return `packet:${{ B: 'business', T: 'technical', O: 'orphan', S: 'seam', V: 'viewpoint' }[m[1]] || m[1]}/${m[2]}`;
   return 'other';
@@ -62,7 +61,7 @@ function retrospective({ sinceDays } = {}) {
   const kinds = {};
   const patterns = new Map();
   const blocked = {};
-  const totals = { runs: runs.length, calls: 0, repairs: 0, input_tokens: 0, output_tokens: 0, elapsed_ms: 0, budget_stops: 0, findings: 0, withdrawn: 0, confirmed: 0 };
+  const totals = { runs: runs.length, calls: 0, repairs: 0, input_tokens: 0, output_tokens: 0, elapsed_ms: 0, budget_stops: 0, findings: 0, withdrawn: 0 };
   const perRun = [];
   const producers = {};
   const kindOf = (k) => (kinds[k] = kinds[k] || { jobs: 0, calls: 0, repairs: 0, first_try: 0, failed: 0, input_tokens: 0 });
@@ -132,7 +131,6 @@ function retrospective({ sinceDays } = {}) {
       for (const f of v.findings) {
         totals.findings += 1;
         if (f.state === 'withdrawn') totals.withdrawn += 1;
-        if (f.label === 'CONFIRMED') totals.confirmed += 1;
         const m = /^([A-Z])[A-Za-z0-9_]*-(business|technical)-F\d+$/.exec(f.id);
         const who = m ? `${UNIT_KIND[m[1]] || m[1]}/${m[2]}` : 'other';
         const p = (producers[who] = producers[who] || { findings: 0, withdrawn: 0, canonical: 0, kept: 0, dropped: 0 });
@@ -218,7 +216,7 @@ function renderRetro(r) {
     `# Retrospective (${r.since_days ? `last ${r.since_days} days` : 'all runs'}, ${r.at})`,
     '',
     `- ${t.runs} run(s) · ${t.calls} model calls (${t.repairs} repairs) · tokens in ${t.input_tokens} / out ${t.output_tokens}`,
-    `- ${t.findings} finding(s): ${t.withdrawn} withdrawn by the red team, ${t.confirmed} CONFIRMED by reproduction · ${t.budget_stops} budget stop(s)`,
+    `- ${t.findings} finding(s): ${t.withdrawn} withdrawn by the red team · ${t.budget_stops} budget stop(s)`,
     `- ${r.rejections.count} remembered rejection(s)`,
     '',
     '## Suggestions',

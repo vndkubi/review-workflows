@@ -15,7 +15,6 @@ const ARW_READS = [
   (a) => a[0] === 'gate' && a[1] === 'status',
   (a) => a[0] === 'retro' && !a.includes('--save'),
   (a) => a[0] === 'setup' && a.includes('--check'),
-  (a) => a[0] === 'sandbox' && ['discover', 'graph', 'records'].includes(a[1]),
 ];
 
 // Splits a command line into segments of words, honouring quotes. Returns

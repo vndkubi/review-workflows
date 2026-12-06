@@ -175,8 +175,12 @@ test('dashboard server', async (t) => {
         return { text: text.slice(from), next: text.length, size: text.length };
       },
     };
-    const srv = createServer({ port: port + 1, token: TOKEN, queue: streamQueue });
-    await new Promise((r) => srv.listen(port + 1, '127.0.0.1', r));
+    const probe = createServer({ port: 0, token: TOKEN, queue: streamQueue });
+    await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+    const ssePort = probe.address().port;
+    probe.close();
+    const srv = createServer({ port: ssePort, token: TOKEN, queue: streamQueue });
+    await new Promise((r) => srv.listen(ssePort, '127.0.0.1', r));
     const timer = setInterval(() => {
       step += 1;
       if (step >= lines.length) {
@@ -186,7 +190,7 @@ test('dashboard server', async (t) => {
       }
     }, 150);
     try {
-      const res = await fetch(`http://127.0.0.1:${port + 1}/api/jobs/j1/stream`);
+      const res = await fetch(`http://127.0.0.1:${ssePort}/api/jobs/j1/stream`);
       assert.equal(res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
       const body = await res.text(); // the server closes the stream after "end"
       const events = body.split('\n\n').filter((b) => b.startsWith('event:')).map((b) => [b.match(/^event: (\w+)/)[1], JSON.parse(b.split('\ndata: ')[1])]);
@@ -241,11 +245,11 @@ test('dashboard server', async (t) => {
   await t.test('first-run setup: environment, project files, presets; applying one needs the token', async () => {
     const s = await call(port, 'GET', '/api/setup');
     assert.equal(s.status, 200);
-    assert.deepEqual(s.json.presets.map((p) => p.id), ['fast', 'thorough', 'java-docker']);
+    assert.deepEqual(s.json.presets.map((p) => p.id), ['fast', 'thorough']);
     assert.ok(s.json.environment.items.some((i) => i.id === 'codex'));
     assert.equal(typeof s.json.environment.ready, 'boolean');
     assert.deepEqual(Object.keys(s.json.state).sort(), ['env', 'preset', 'repos']);
-    assert.deepEqual(s.json.essentials, ['CODEX_MODEL', 'CODEX_EFFORT', 'ARW_OUTPUT_LANGUAGE', 'ARW_WORKERS', 'ARW_MAX_CALLS', 'ARW_PR_INTENT', 'ARW_SANDBOX']);
+    assert.deepEqual(s.json.essentials, ['CODEX_MODEL', 'CODEX_EFFORT', 'ARW_OUTPUT_LANGUAGE', 'ARW_WORKERS', 'ARW_MAX_CALLS', 'ARW_PR_INTENT']);
     assert.equal((await call(port, 'POST', '/api/setup/preset', { body: { id: 'fast' } })).status, 403, 'writes need the token');
     assert.equal((await call(port, 'POST', '/api/setup/preset', { body: { id: 'nope' }, headers: auth })).status, 400);
     const applied = await call(port, 'POST', '/api/setup/preset', { body: { id: 'fast' }, headers: auth });
@@ -256,16 +260,16 @@ test('dashboard server', async (t) => {
     const init = await call(port, 'POST', '/api/setup/init', { body: {}, headers: auth });
     assert.equal(init.status, 200);
     assert.ok(Array.isArray(init.json.created));
-    await call(port, 'PUT', '/api/settings/env', { body: { changes: { ARW_PRESET: null, CODEX_EFFORT: null, ARW_REVIEW_MODE: null, ARW_REPRO: null, ARW_MAX_CALLS: null, ARW_SANDBOX: null, ARW_RUN_IMPACTED_TESTS: null } }, headers: auth });
+    await call(port, 'PUT', '/api/settings/env', { body: { changes: { ARW_PRESET: null, CODEX_EFFORT: null, ARW_REVIEW_MODE: null, ARW_MAX_CALLS: null } }, headers: auth });
   });
 
   await t.test('several PRs of a repository are queued in one request, one review job each', async () => {
     fs.writeFileSync(process.env.ARW_REPOS_FILE, JSON.stringify({ repos: { 'acme/shop': { checkout: tmpDir() } } }));
     try {
-      const r = await call(port, 'POST', '/api/reviews/batch', { body: { repo: 'acme/shop', prs: [3, '5', 7, 3], noRepro: true, workers: 2 }, headers: auth });
+      const r = await call(port, 'POST', '/api/reviews/batch', { body: { repo: 'acme/shop', prs: [3, '5', 7, 3], workers: 2 }, headers: auth });
       assert.equal(r.status, 200);
       assert.deepEqual(r.json.jobs.map((j) => j.title), ['acme/shop#3', 'acme/shop#5', 'acme/shop#7'], 'in order, each PR once');
-      assert.deepEqual(r.json.jobs[1].args, ['review', '--repo', 'acme/shop', '--pr', '5', '--workers', '2', '--no-repro']);
+      assert.deepEqual(r.json.jobs[1].args, ['review', '--repo', 'acme/shop', '--pr', '5', '--workers', '2']);
       assert.deepEqual(r.json.jobs.map((j) => j.target.id), ['acme__shop__3', 'acme__shop__5', 'acme__shop__7']);
       const one = await call(port, 'POST', '/api/reviews', { body: { repo: 'acme/shop', pr: 9, ticket: 'SHOP-1' }, headers: auth });
       assert.deepEqual([one.status, one.json.args], [200, ['review', '--repo', 'acme/shop', '--pr', '9', '--ticket', 'SHOP-1']]);
@@ -302,9 +306,9 @@ test('dashboard server', async (t) => {
 
   await t.test('local reviews: a git directory becomes a queued job; bad input is refused', async () => {
     const repo = makeRepo();
-    const ok = await call(port, 'POST', '/api/reviews/local', { body: { dir: repo.dir, base: 'main', mode: 'staged', noRepro: true }, headers: auth });
+    const ok = await call(port, 'POST', '/api/reviews/local', { body: { dir: repo.dir, base: 'main', mode: 'staged' }, headers: auth });
     assert.equal(ok.status, 200);
-    assert.deepEqual(ok.json.args, ['review', '--local', repo.dir, '--base', 'main', '--mode', 'staged', '--no-repro']);
+    assert.deepEqual(ok.json.args, ['review', '--local', repo.dir, '--base', 'main', '--mode', 'staged']);
     assert.match(ok.json.target.id, /^local__arw-repo-\w+__\d{6}$/);
     for (const body of [{ dir: 'relative/path' }, { dir: repo.dir, base: '--upload-pack=x' }, { dir: repo.dir, mode: 'everything' }, { dir: tmpDir() }]) {
       assert.equal((await call(port, 'POST', '/api/reviews/local', { body, headers: auth })).status, 400, JSON.stringify(body));
@@ -340,4 +344,54 @@ test('every input pattern of the dashboard is a valid v-flag regular expression'
   const patterns = [...src.matchAll(/pattern: ('(?:[^'\\]|\\.)*')/g)].map((m) => new Function(`return ${m[1]};`)());
   assert.ok(patterns.length >= 4);
   for (const p of patterns) assert.doesNotThrow(() => new RegExp(`^(?:${p})$`, 'v'), p);
+});
+
+test('dashboard reads historical PR runs containing legacy repro/impacted_tests artifacts cleanly', async (t) => {
+  const { prDir } = require('../src/lib/runs');
+  const legacyDir = prDir('acme/legacy', 42);
+  const revDir = path.join(legacyDir, 'review', 'revisions', 'c_legacy');
+  fs.mkdirSync(path.join(revDir, 'repro'), { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, 'run.json'), JSON.stringify({
+    identity: { repo: 'acme/legacy', pr: 42, title: 'Legacy PR', head_sha: 'a'.repeat(40), base_sha: 'b'.repeat(40) },
+    phases: {
+      prepare: { status: 'EXECUTED_PASS', at: '2026-10-01T10:00:00Z' },
+      batch: { status: 'EXECUTED_PASS', at: '2026-10-01T10:05:00Z' },
+      repro: { status: 'EXECUTED_PASS', at: '2026-10-01T10:06:00Z', counts: { confirmed: 1 } },
+    },
+  }));
+  fs.writeFileSync(path.join(legacyDir, 'static.json'), JSON.stringify({
+    impacted_tests: { status: 'EXECUTED_PASS', ran: [{ path: 'tests/test_x.py', verdict: 'passing', elapsed_ms: 120 }] },
+  }));
+  fs.writeFileSync(path.join(legacyDir, 'review', 'context.json'), JSON.stringify({ context_id: 'c_legacy' }));
+  fs.writeFileSync(path.join(revDir, 'validation.json'), JSON.stringify({
+    context_id: 'c_legacy',
+    status: 'EXECUTED_PASS',
+    complete: true,
+    recommendation: 'changes_requested',
+    jobs: [],
+    findings: [
+      { id: 'B1-business-F1', severity: 'P1', label: 'CONFIRMED', evidence_level: 'L3', state: 'stands', votes: 2, suggestion: false },
+    ],
+    gaps: [],
+  }));
+  fs.writeFileSync(path.join(revDir, 'repro', 'B1-business-F1.json'), JSON.stringify({ finding_id: 'B1-business-F1', status: 'RED_PROVEN', runs: [{ elapsed_ms: 300 }] }));
+  fs.writeFileSync(path.join(revDir, 'receipts.json'), JSON.stringify({}));
+
+  const probe = createServer({ port: 0, token: TOKEN, queue: fakeQueue });
+  await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+  const port = probe.address().port;
+  probe.close();
+  const server = createServer({ port, token: TOKEN, queue: fakeQueue });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  t.after(() => server.close());
+
+  for (const url of ['/api/runs', '/api/prs/acme__legacy__42', '/api/prs/acme__legacy__42/progress', '/api/prs/acme__legacy__42/calls']) {
+    const r = await call(port, 'GET', url);
+    assert.equal(r.status, 200, `${url} should return 200`);
+    assert.ok(r.json !== null, `${url} should return JSON`);
+  }
+  const runs = await call(port, 'GET', '/api/runs');
+  assert.ok(runs.json.prs.some((p) => p.id === 'acme__legacy__42'));
+  const detail = await call(port, 'GET', '/api/prs/acme__legacy__42');
+  assert.equal(detail.json.findings.length, 1);
 });

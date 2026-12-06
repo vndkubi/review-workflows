@@ -79,7 +79,7 @@ function fmtMs(ms) {
 // pending: work is still unverified, so a green badge turns yellow. A red one
 // stays red: unverified work never makes a failure look milder.
 function statusBadge(status, pending = false) {
-  const cls = /PASS|READY|CONFIRMED|succeeded|approved|no_blocking/.test(status) ? 'ok' : /FAIL|BLOCKED|INVALID|EXCEEDED|failed|rejected|changes_requested/.test(status) ? 'bad' : 'warn';
+  const cls = /PASS|READY|succeeded|approved|no_blocking/.test(status) ? 'ok' : /FAIL|BLOCKED|INVALID|EXCEEDED|failed|rejected|changes_requested/.test(status) ? 'bad' : 'warn';
   return h('span', { class: `badge ${pending && cls === 'ok' ? 'warn' : cls}` }, status || '–');
 }
 
@@ -177,7 +177,7 @@ async function refreshJobs() {
 }
 
 function targetHash(t) {
-  return t.type === 'pr' ? `#/pr/${t.id}` : t.type === 'ticket' ? `#/ticket/${t.key}` : t.type === 'eval' ? '#/evals' : t.type === 'sandbox' ? '#/sandbox' : '#/settings';
+  return t.type === 'pr' ? `#/pr/${t.id}` : t.type === 'ticket' ? `#/ticket/${t.key}` : t.type === 'eval' ? '#/evals' : '#/settings';
 }
 
 // Several PRs: one job each; the Jobs page shows the queue.
@@ -222,7 +222,6 @@ async function render() {
     else if (view === 'new-ticket') renderNewTicket();
     else if (view === 'insights') await renderInsights();
     else if (view === 'evals') await renderEvals(arg ? decodeURIComponent(arg) : null);
-    else if (view === 'sandbox') await renderSandbox(arg ? decodeURIComponent(arg) : null);
     else if (view === 'jobs') renderJobs();
     else if (view === 'job') renderJob(arg);
     else if (view === 'settings' || view === 'system') await renderSettings();
@@ -276,7 +275,7 @@ function stat(n, label) {
 
 function prTable(prs) {
   return h('table', {},
-    h('thead', {}, h('tr', {}, ['PR', 'Title', 'Status', 'Verification', 'Recommendation', 'Open', 'Confirmed', 'Calls', 'Tokens in / out', 'Updated'].map((c) => h('th', {}, c)))),
+    h('thead', {}, h('tr', {}, ['PR', 'Title', 'Status', 'Verification', 'Recommendation', 'Open', 'Calls', 'Tokens in / out', 'Updated'].map((c) => h('th', {}, c)))),
     h('tbody', {}, prs.map((p) => {
       const pending = p.validated === false || verificationIssues(p) > 0;
       return h('tr', {},
@@ -286,7 +285,6 @@ function prTable(prs) {
         h('td', {}, verificationBadge(p)),
         h('td', {}, p.recommendation ? statusBadge(p.recommendation, pending) : '–'),
         h('td', {}, sevCounts(p.counts) || '–'),
-        h('td', {}, p.confirmed ? h('span', { class: `badge ${pending ? 'warn' : 'ok'}` }, `${p.confirmed} CONFIRMED`) : '–'),
         h('td', {}, p.usage ? fmtNum(p.usage.calls) : '–'),
         h('td', { class: 'small' }, p.usage ? `${fmtNum(p.usage.tokens_in)} / ${fmtNum(p.usage.tokens_out)}` : '–'),
         h('td', { class: 'muted small' }, fmtTime(p.updated_at)));
@@ -326,10 +324,9 @@ function resolvePrView(raw) {
 
 async function renderPr(id) {
   let d;
-  let repro;
   let progress;
   try {
-    [d, repro, progress] = await Promise.all([api('GET', `/api/prs/${encodeURIComponent(id)}`), api('GET', `/api/prs/${encodeURIComponent(id)}/repro`).catch(() => []), api('GET', `/api/prs/${encodeURIComponent(id)}/progress`).catch(() => null)]);
+    [d, progress] = await Promise.all([api('GET', `/api/prs/${encodeURIComponent(id)}`), api('GET', `/api/prs/${encodeURIComponent(id)}/progress`).catch(() => null)]);
   } catch (err) {
     // A review that has just been queued has no run yet: show its live panel
     // (steps appear as soon as the run exists) instead of an error.
@@ -337,7 +334,6 @@ async function renderPr(id) {
     if (pending) return put($main, h('h1', {}, pending.title), livePanel(pending, () => prProgressView(id)));
     throw err;
   }
-  d.reproRecords = new Map(repro.map((r) => [r.finding_id, r]));
   const v = d.validation;
   const idn = d.identity;
   const job = activeJobFor('pr', id);
@@ -570,7 +566,7 @@ function prActions(d) {
 }
 
 // While the run goes on: the findings of packets already accepted. Checked
-// as packets only; not de-duplicated, red-teamed or reproduced yet.
+// as packets only; not de-duplicated or red-teamed yet.
 function preliminaryView(d, id, live) {
   const box = h('div', {});
   const draw = (pre) => {
@@ -579,7 +575,7 @@ function preliminaryView(d, id, live) {
       return put(box, h('p', { class: 'muted' }, live ? `No findings yet${accepted}. They appear here as each reviewer's packet is accepted.` : 'Results appear here once the run is validated.'));
     }
     return put(box,
-      h('div', { class: 'notice' }, `Preliminary: ${pre.findings.length} finding(s) from ${pre.packets} accepted packet(s). Each passed the packet validator; none is de-duplicated, red-teamed or reproduced yet, so severities may change and some may be withdrawn.`),
+      h('div', { class: 'notice' }, `Preliminary: ${pre.findings.length} finding(s) from ${pre.packets} accepted packet(s). Each passed the packet validator; none is de-duplicated or red-teamed yet, so severities may change and some may be withdrawn.`),
       pre.findings.map((x) => findingCard(d, x, [])));
   };
   draw(d.preliminary);
@@ -676,7 +672,7 @@ function findingCard(d, meta, dupes) {
       h('span', { class: 'title' }, meta.title),
       h('span', { class: `badge ${meta.state === 'stands' ? 'bad' : meta.state === 'withdrawn' ? 'ok' : 'warn'}` }, STATE_TEXT[meta.state] || meta.state),
       h('span', { class: 'badge' }, `votes ${meta.votes}`),
-      h('span', { class: 'badge', title: 'SUSPECTED = static evidence validated (L1); REPRODUCED = a test fails twice (L2); CONFIRMED = it fails and a control (the fix, or the base commit) passes it (L3)' }, `${meta.label} ${meta.evidence_level}`),
+      meta.corroborated ? h('span', { class: 'badge ok' }, 'corroborated') : null,
       meta.rejected ? h('span', { class: 'badge warn', title: meta.rejected.reason }, meta.rejected.same ? 'rejected' : 'rejected before') : null,
       threadBadge(d.feedback && d.feedback.findings.find((x) => x.id === meta.id)),
       h('span', { class: 'muted small mono' }, meta.id)));
@@ -690,12 +686,6 @@ function findingCard(d, meta, dupes) {
     f.fix.kind === 'code_change'
       ? [h('div', { class: 'label' }, 'Suggested fix'), h('p', { class: 'small' }, f.fix.reason), diffView(f.fix.asis, f.fix.tobe)]
       : h('p', {}, h('span', { class: 'label' }, 'Decision needed '), f.fix.reason),
-    meta.repro
-      ? [
-        meta.repro.from !== meta.id ? h('p', { class: 'small muted' }, `Reproduction shared with ${meta.repro.from} (same defect):`) : null,
-        reproDetail(d, d.reproRecords && d.reproRecords.get(meta.repro.from)) || h('p', {}, h('span', { class: 'label' }, 'Reproduction '), statusBadge(meta.repro.status)),
-      ]
-      : null,
     meta.rebuttal ? h('p', {}, h('span', { class: 'label' }, `Rebuttal ${meta.rebuttal.verdict}${meta.rebuttal_from && meta.rebuttal_from !== meta.id ? ` (from ${meta.rebuttal_from})` : ''} `), `Tried: ${meta.rebuttal.defense_attempted} ${meta.rebuttal.reason}`) : null,
     h('div', { class: 'label' }, 'Evidence'),
     h('ul', {}, f.evidence.map((ev) => evidenceItem(d, ev))),
@@ -808,18 +798,6 @@ function staticView(s) {
       h('p', {}, h('strong', {}, l.tool), l.error ? h('span', { class: 'muted small' }, ` not run: ${l.error}`) : ` ${l.total} hit(s), ${l.hits.filter((x) => x.on_added_line).length} on added lines`),
       l.hits.length ? h('ul', {}, l.hits.map((x) => h('li', { class: 'small' }, h('span', { class: 'mono' }, `${x.path}:${x.line}`), x.rule ? ` [${x.rule}]` : '', ` ${x.message}`, x.on_added_line ? h('span', { class: 'badge warn' }, 'added line') : null))) : null))));
   }
-  const it = s.impacted_tests;
-  if (it && it.results && it.results.length) {
-    const cls = { newly_failing: 'bad', new_test_failing: 'bad', still_failing: 'warn', failing: 'bad', fixed: 'ok', passing: 'ok', new_test_passing: 'ok' };
-    const env = it.environment;
-    const envNode = !env ? null : env.status === 'READY'
-      ? h('p', { class: 'small' }, 'Ran offline in sandbox environment ', h('span', { class: 'mono' }, env.digest), ` (${env.image}; dependencies resolved at base${env.producers.length ? `; built from source: ${env.producers.map((x) => `${x.repo}@${String(x.revision).slice(0, 12)}`).join(', ')}` : ''})`)
-      : h('div', { class: 'notice' }, `Sandbox environment BLOCKED: ${env.reason} — no test ran on the host.`);
-    out.push(...section('Impacted tests at base → head', envNode, table(['Test', 'Base', 'Head', 'Verdict', 'Failures on head'], it.results.map((r) => [
-      h('span', { class: 'mono small' }, r.test), r.base ? r.base.status : 'absent', r.head ? r.head.status : 'absent',
-      h('span', { class: `badge ${cls[r.verdict] || 'warn'}` }, r.verdict.replace(/_/g, ' ')),
-      h('div', { class: 'small' }, ((r.head && r.head.failing) || []).map((f) => h('div', {}, h('strong', {}, f.name), ` ${f.message || ''}`)))]))));
-  }
   out.push(...section('Test impact', table(['Changed source', 'Tests found'], s.tests.sources.map((t) => [
     h('span', { class: 'mono small' }, t.source),
     t.tests.length ? h('div', {}, t.tests.map((x) => h('div', { class: 'small' }, h('span', { class: 'mono' }, x.path), ` (${x.how})`, x.changed_in_pr ? h('span', { class: 'badge ok' }, 'changed in PR') : h('span', { class: 'badge' }, 'not changed')))) : h('span', { class: 'badge warn' }, 'no test found'),
@@ -850,15 +828,8 @@ function inlineSourceToggle(prId, { path: filePath, start_line: startLine, end_l
   return { btn, holder };
 }
 
-function evidenceBadge(label, level) {
-  const lvl = level || '';
-  const cls = lvl === 'L3' || label === 'CONFIRMED' ? 'ok' : lvl === 'L2' || label === 'REPRODUCED' ? 'warn' : '';
-  const text = [lvl, label].filter(Boolean).join(' ') || 'L1 SUSPECTED';
-  return h('span', { class: `badge ${cls}`, title: 'L1 SUSPECTED = static evidence; L2 REPRODUCED = test fails twice; L3 CONFIRMED = test fails and control passes' }, text);
-}
-
 // The review brief (src/lib/brief.js): action-first layout leading with Verdict
-// & Blocking Findings (with evidence-level badges and inline source preview),
+// & Blocking Findings (with corroboration badges and inline source preview),
 // then Decisions & Gaps, then What this PR does & Before/After spec situations,
 // then Affected callers & Reading order. Every line shows its source id.
 function briefView(b, d = null, onJumpFinding = null) {
@@ -877,8 +848,7 @@ function briefView(b, d = null, onJumpFinding = null) {
       return h('div', { class: 'brief-blocking-item' },
         h('div', { class: 'row' },
           h('span', { class: `badge ${f.severity}` }, f.severity),
-          evidenceBadge(f.label, f.evidence_level),
-          f.votes && f.votes >= 2 ? h('span', { class: 'badge ok' }, `corroborated · ${f.votes} votes`) : null,
+          f.corroborated || (f.votes && f.votes >= 2) ? h('span', { class: 'badge ok' }, `corroborated · ${f.votes || 1} votes`) : null,
           h('strong', {}, f.text),
           h('span', { class: 'spacer' }),
           h('span', { class: 'mono small muted' }, f.source)),
@@ -1256,16 +1226,14 @@ function renderNewReview() {
   const ticket = h('input', { type: 'text', placeholder: 'optional, e.g. ACME-7 (taken from title/branch otherwise)' });
   const workers = h('input', { type: 'number', min: '1', max: '8', value: String(state.config.workers) });
   const prList = h('div', {});
-  const flags = { singleRole: 'Single role (business units: business pass only)', skipSeams: 'Skip seams', skipRebuttals: 'Skip red-team', skipSynthesis: 'Skip synthesis', noRepro: 'Skip repro tests', refresh: 'Refresh (re-plan, re-freeze)' };
-  // A preset's defaults show as ticked: the CLI applies them anyway.
-  const presetOn = { noRepro: state.config.repro === 'off' };
-  const boxes = Object.fromEntries(Object.keys(flags).map((k) => [k, h('input', { type: 'checkbox', checked: Boolean(presetOn[k]) })]));
+  const flags = { singleRole: 'Single role (business units: business pass only)', skipSeams: 'Skip seams', skipRebuttals: 'Skip red-team', skipSynthesis: 'Skip synthesis', refresh: 'Refresh (re-plan, re-freeze)' };
+  const boxes = Object.fromEntries(Object.keys(flags).map((k) => [k, h('input', { type: 'checkbox', checked: false })]));
   let depth = state.config.review_mode === 'free-review' ? 'quick' : 'deep';
   const deepRadio = h('input', { type: 'radio', name: 'arw-depth', value: 'deep', checked: depth === 'deep' });
   const quickRadio = h('input', { type: 'radio', name: 'arw-depth', value: 'quick', checked: depth === 'quick' });
   const deepCard = h('label', { class: `mode-card${depth === 'deep' ? ' active' : ''}` },
     h('span', {}, deepRadio, h('strong', {}, 'Deep Audit (recommended)')),
-    h('span', { class: 'small muted' }, 'Full multi-agent pipeline: planner, cohesive units, callers, viewpoints, blind red-team, synthesis, and optional repro.'));
+    h('span', { class: 'small muted' }, 'Full multi-agent pipeline: planner, cohesive units, callers, viewpoints, blind red-team, and synthesis.'));
   const quickCard = h('label', { class: `mode-card${depth === 'quick' ? ' active' : ''}` },
     h('span', {}, quickRadio, h('strong', {}, 'Quick Triage (~3–5m)')),
     h('span', { class: 'small muted' }, 'Whole-PR free review (--free-review): skips planner and unit splits for fast early signal. Review items are not graded.'));
@@ -1275,8 +1243,6 @@ function renderNewReview() {
     quickRadio.checked = next === 'quick';
     deepCard.classList.toggle('active', next === 'deep');
     quickCard.classList.toggle('active', next === 'quick');
-    if (next === 'quick') boxes.noRepro.checked = true;
-    else boxes.noRepro.checked = Boolean(presetOn.noRepro);
   };
   deepRadio.addEventListener('change', () => syncDepth('deep'));
   quickRadio.addEventListener('change', () => syncDepth('quick'));
@@ -1350,7 +1316,7 @@ function renderNewReview() {
       h('div', { class: 'field' }, 'Depth', h('div', { class: 'mode-grid' }, deepCard, quickCard)),
       h('label', { class: 'field' }, 'Parallel workers', workers),
       h('div', { class: 'checks' }, Object.entries(flags).map(([k, label]) => h('label', {}, boxes[k], ` ${label}`))),
-      h('p', { class: 'small muted' }, `Defaults from Settings${state.config.preset ? ` (preset ${state.config.preset})` : ''}: ${state.config.review_mode === 'single-agent' ? 'one reviewer over the whole diff' : 'multi-agent review'} · reproduction ${state.config.repro === 'off' ? 'off' : 'on'}. Opt-outs are recorded in validation.json and shown in the report.`),
+      h('p', { class: 'small muted' }, `Defaults from Settings${state.config.preset ? ` (preset ${state.config.preset})` : ''}: ${state.config.review_mode === 'single-agent' ? 'one reviewer over the whole diff' : 'multi-agent review'}. Opt-outs are recorded in validation.json and shown in the report.`),
       h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Start review'))),
   );
   loadPrs();
@@ -1454,7 +1420,7 @@ function closeStreams() {
 const LOG_CLASSES = [
   // Stack traces (dashboard jobs run with ARW_DEBUG) belong with their error.
   [/^\s+at \S|could not |spawn error/, 'log-bad'],
-  [/\b(accepted|-> green|READY|EXECUTED_PASS|RED_PROVEN|fix -> green|succeeded)\b/, 'log-ok'],
+  [/\b(accepted|READY|EXECUTED_PASS|succeeded)\b/, 'log-ok'],
   [/\b(rejected|blocked|process failure|invalid JSON|FAIL|failed|error:|Error:|degenerate|-> red|INVALIDATED)\b/, 'log-bad'],
   [/\bW\d\b|batch (start|done)|froze context|^\$ /, 'log-wave'],
   [/\bstart \S+ attempt=/, 'log-dim'],
@@ -1597,11 +1563,10 @@ async function prProgressView(id) {
         h('span', { class: 'small err' }, (u.error || '').slice(0, 160))]))
       : h('p', { class: 'muted small' }, 'Planning — units appear after the context is frozen.'),
     p.other.length ? h('div', { class: 'row small mt8' }, p.other.map((o) => h('span', { class: `badge ${LIVE_CLS[o.state] || ''}` }, `${o.label}: ${o.state}`))) : null,
-    p.repro.length ? h('div', { class: 'row small mt8' }, p.repro.map((r) => h('span', { class: `badge ${r.status === 'RED_PROVEN' ? 'ok' : 'warn'}` }, `repro ${r.finding}: ${r.status} (${r.runs.join(', ')})${r.fix ? ' · fix verified' : ''}`))) : null,
   ];
 }
 
-const PHASE_ORDER = ['prepare', 'ticket', 'plan', 'freeze', 'batch', 'repro', 'refactor'];
+const PHASE_ORDER = ['prepare', 'ticket', 'plan', 'freeze', 'batch', 'refactor'];
 
 function timelineChips(phases) {
   return h('span', { class: 'row' }, PHASE_ORDER.filter((n) => phases[n]).map((n) => h('span', { class: `badge ${/PASS|READY/.test(phases[n].status) ? 'ok' : /FAIL|BLOCK|INVALID/.test(phases[n].status) ? 'bad' : 'warn'}` }, `${n}: ${phases[n].status}`)));
@@ -1656,24 +1621,6 @@ async function callsView(id) {
   return callsTable(await api('GET', `/api/prs/${encodeURIComponent(id)}/calls`), `/api/prs/${encodeURIComponent(id)}/file`);
 }
 
-// Reproduction detail inside a finding card.
-function reproDetail(d, rec) {
-  if (!rec) return null;
-  const fileUrl = (p) => `/api/prs/${encodeURIComponent(d.id)}/file?path=${encodeURIComponent(p)}`;
-  return h('div', { class: 'repro' },
-    h('div', { class: 'row' }, h('span', { class: 'label' }, 'Reproduction'), statusBadge(rec.status),
-      rec.fix && rec.fix.verified === true ? h('span', { class: 'badge ok' }, 'fix verified') : rec.fix && rec.fix.verified === false ? h('span', { class: 'badge bad' }, 'fix does not pass') : null,
-      rec.toolchain ? h('span', { class: 'small muted' }, rec.toolchain) : null,
-      rec.reason ? h('span', { class: 'small muted' }, rec.reason) : null,
-      (rec.runs || []).some((r) => r.environment) ? h('span', { class: 'small muted' }, 'sandbox environment ', h('span', { class: 'mono' }, rec.runs.find((r) => r.environment).environment)) : null),
-    rec.test ? h('p', { class: 'small' }, h('code', {}, rec.test.selector), ` — ${rec.test.fails_because}`) : null,
-    (rec.runs || []).length ? table(['Run', 'Result', 'JUnit', 'Time', 'Log'], rec.runs.map((r) => [
-      r.phase, statusBadge(r.status === 'red' ? 'RED' : r.status === 'green' ? 'GREEN' : r.status),
-      h('span', { class: 'small' }, r.junit ? `${r.junit.tests} tests, ${r.junit.failures} failures, ${r.junit.errors} errors${r.junit.message ? ` — ${r.junit.message}` : ''}` : 'no report'),
-      fmtMs(r.elapsed_ms), r.log_path ? fileToggle(fileUrl(r.log_path), 'log') : '—'])) : null,
-    rec.test && rec.test.source ? h('details', {}, h('summary', { class: 'small' }, `Test written by the model: ${rec.test.path}`), h('pre', { class: 'code' }, rec.test.source)) : null);
-}
-
 // ---------- ticket extras ----------
 async function ticketExtras(key) {
   const [intake, calls] = await Promise.all([api('GET', `/api/tickets/${encodeURIComponent(key)}/intake`), api('GET', `/api/tickets/${encodeURIComponent(key)}/calls`)]);
@@ -1700,10 +1647,9 @@ const FRIENDLY = {
   ARW_WORKERS: 'Reviewers working in parallel',
   ARW_MAX_CALLS: 'Budget: model calls per review (0 = no limit)',
   ARW_PR_INTENT: 'A PR without a ticket',
-  ARW_SANDBOX: 'Where PR code runs (repro, tests)',
 };
 
-const GROUP_TITLES = { executor: 'Executor (codex)', review: 'Review', static: 'Machine evidence (linters)', repro: 'Reproduction tests', automation: 'Automation (watch and notifications)' };
+const GROUP_TITLES = { executor: 'Executor (codex)', review: 'Review', static: 'Machine evidence (linters)', automation: 'Automation (watch and notifications)' };
 
 // One input per setting; returns { row, read } where read() yields the
 // change to send (undefined = unchanged, null = reset to default).
@@ -1857,19 +1803,19 @@ function mcpEditor(saved, mcpSecret) {
 }
 
 function reposEditor(repos) {
-  const rows = Object.entries(repos).map(([name, r]) => ({ name, checkout: r.checkout, remote: r.remote || '', test_command: r.test_command || '', watch: Boolean(r.watch) }));
+  const rows = Object.entries(repos).map(([name, r]) => ({ name, checkout: r.checkout, remote: r.remote || '', watch: Boolean(r.watch) }));
   const body = h('tbody', {});
   const msg = h('div', {});
   const draw = () => put(body, rows.map((r, i) => h('tr', {},
-    ...['name', 'checkout', 'remote', 'test_command'].map((k) => h('td', {}, h('input', { type: 'text', class: 'wide', value: r[k], placeholder: { name: 'owner/repository', checkout: 'D:/src/repo', remote: 'origin', test_command: 'auto (Maven/Gradle/pytest)' }[k], oninput: (e) => { r[k] = e.target.value; } }))),
+    ...['name', 'checkout', 'remote'].map((k) => h('td', {}, h('input', { type: 'text', class: 'wide', value: r[k], placeholder: { name: 'owner/repository', checkout: 'D:/src/repo', remote: 'origin' }[k], oninput: (e) => { r[k] = e.target.value; } }))),
     h('td', {}, h('input', { type: 'checkbox', checked: r.watch, 'aria-label': `watch ${r.name}`, onchange: (e) => { r.watch = e.target.checked; } })),
     h('td', {}, h('button', { type: 'button', class: 'linkbtn', onclick: () => { rows.splice(i, 1); draw(); } }, 'remove')))));
   draw();
   return h('div', {},
-    h('table', {}, h('thead', {}, h('tr', {}, ['Repository', 'Local checkout', 'Remote', 'Test command', 'Watch', ''].map((c) => h('th', {}, c)))), body),
-    h('p', { class: 'small muted' }, 'Test command placeholders: {selector} {class} {path} {junit}. Leave empty to detect Maven, Gradle or pytest. Watch: with ARW_WATCH on (Automation below), new PRs and new pushes are reviewed automatically; drafts and PRs labelled arw:skip are left alone.'),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Repository', 'Local checkout', 'Remote', 'Watch', ''].map((c) => h('th', {}, c)))), body),
+    h('p', { class: 'small muted' }, 'Watch: with ARW_WATCH on (Automation below), new PRs and new pushes are reviewed automatically; drafts and PRs labelled arw:skip are left alone.'),
     h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn', onclick: () => { rows.push({ name: '', checkout: '', remote: '', test_command: '' }); draw(); } }, 'Add repository'),
+      h('button', { type: 'button', class: 'btn', onclick: () => { rows.push({ name: '', checkout: '', remote: '' }); draw(); } }, 'Add repository'),
       h('button', { class: 'btn primary', onclick: async () => {
         try {
           await api('PUT', '/api/settings/repos', { repos: rows.filter((r) => r.name || r.checkout) });
@@ -1940,7 +1886,7 @@ async function renderInsights() {
   api('GET', `/api/retro${since === 'all' ? '' : `?since=${since}`}`).then((r) => {
     const t = r.totals;
     put(retroTop,
-      h('div', { class: 'stats' }, stat(t.runs, 'runs'), stat(t.calls, 'model calls'), stat(t.repairs, 'repairs'), stat(t.input_tokens, 'input tokens'), stat(t.findings, 'findings'), stat(t.withdrawn, 'withdrawn'), stat(t.confirmed, 'CONFIRMED')),
+      h('div', { class: 'stats' }, stat(t.runs, 'runs'), stat(t.calls, 'model calls'), stat(t.repairs, 'repairs'), stat(t.input_tokens, 'input tokens'), stat(t.findings, 'findings'), stat(t.withdrawn, 'withdrawn')),
       ...section('Suggestions', h('ul', {}, r.suggestions.map((s) => h('li', {}, h('span', { class: 'badge' }, s.area), ` ${s.text}`)))));
     put(retroBottom,
       ...section('Jobs', table(['Kind', 'Jobs', 'Calls', 'Repairs', 'First try', 'Ended invalid', 'Input tokens'],
@@ -2008,8 +1954,7 @@ async function renderEvals(runId) {
   const config = h('select', { 'aria-label': 'configuration' },
     h('option', { value: '' }, 'flags of each case'),
     h('option', { value: 'single-agent' }, 'single-agent (baseline: one reviewer)'),
-    h('option', { value: 'multi-agent' }, 'multi-agent (planner, waves, red team)'),
-    h('option', { value: 'multi-agent+repro' }, 'multi-agent + reproduction'));
+    h('option', { value: 'multi-agent' }, 'multi-agent (planner, waves, red team)'));
   const start = () => startJob(api('POST', '/api/evals/run', { cases: Object.entries(picks).filter(([, b]) => b.checked).map(([id]) => id), label: label.value.trim() || undefined, config: config.value || undefined }), 'Eval');
   put($main,
     h('h1', {}, 'Evals'),
@@ -2021,7 +1966,7 @@ async function renderEvals(runId) {
         c.errors.length ? h('span', { class: 'err small' }, c.errors.join('; ')) : h('span', { class: 'badge ok' }, 'ok')]))
         : h('p', { class: 'muted small' }, `No cases yet. Write JSON files in ${e.dir}/cases (see the README), or build one from a reviewed PR: arw eval add --repo owner/name --pr N.`),
       e.cases.length ? h('div', { class: 'row mt8' }, config, label, h('button', { class: 'btn primary', disabled: Boolean(running) || !Object.keys(picks).length, onclick: start }, 'Run selected cases')) : null,
-      h('p', { class: 'small muted' }, 'Each case runs as a full review (real model calls, repro off unless the case enables it).')),
+      h('p', { class: 'small muted' }, 'Each case runs as a full review (real model calls).')),
     ...section('Runs', e.runs.length ? [
       table(['Run', 'Config', 'Recall', 'Precision', 'TP / FP / unlabelled', 'Cases', 'Calls', 'Model', 'Started'], e.runs.map((r) => [
         h('a', { href: `#/evals/${encodeURIComponent(r.id)}` }, r.id), r.config || '–', pctText(r.totals.recall), precisionCell(r.totals),
@@ -2219,7 +2164,7 @@ async function renderSettings() {
       diag),
     h('details', { class: 'advanced', open: advancedOpen, ontoggle: (e) => { try { localStorage.setItem('settings-advanced', e.target.open ? '1' : '0'); } catch { /* storage blocked */ } if (e.target.open) loadAdvanced(); } },
       h('summary', {}, h('strong', {}, 'Advanced'), h('span', { class: 'small muted' }, ` — ${s.env.length - essentials.length - 1} more settings, tickets (Jira/MCP), the watcher, rejected findings and disk usage. Their defaults are fine to start.`)),
-      ['executor', 'review', 'static', 'repro', 'automation'].map((g) => settingsSection(GROUP_TITLES[g], by(g), s.models)),
+      ['executor', 'review', 'static', 'automation'].map((g) => settingsSection(GROUP_TITLES[g], by(g), s.models)),
       h('section', { class: 'panel' },
         h('h2', {}, 'Ticket source'),
         h('p', {}, 'Active: ', h('strong', {}, active), h('span', { class: 'small muted' }, ' — an MCP server wins, then Jira REST, then files.')),
@@ -2486,211 +2431,16 @@ async function renderSetup() {
         env.ready ? h('span', { class: 'small' }, 'Everything required is here.') : h('span', { class: 'small err' }, 'Install what is missing (or run scripts/setup), then check again.'))),
     h('section', { class: 'panel' },
       h('h2', {}, '2. How to review'),
-      h('p', { class: 'small muted' }, 'A preset sets effort, review depth, reproduction, where PR code runs and a budget. You can change any of them later in Settings.'),
+      h('p', { class: 'small muted' }, 'A preset sets effort, review depth and a budget. You can change any of them later in Settings.'),
       h('div', { class: 'preset-grid' }, s.presets.map(presetCard))),
     h('section', { class: 'panel' },
       h('h2', {}, '3. A repository'),
-      h('p', { class: 'small muted' }, 'Map owner/name to a local clone. To also build it in a sandbox, use Sandbox → Set up from a source folder.'),
+      h('p', { class: 'small muted' }, 'Map owner/name to a local clone, or run guided onboarding to build a project profile and checklist.'),
       h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/onboard' }, 'Onboard a repository'), h('span', { class: 'small muted' }, 'guided: reads it, builds and tests it here, drafts its profile and checklist, adds it after you approve')),
       reposEditor(cfg.repos)),
     h('section', { class: 'panel' },
       h('h2', {}, 'Then'),
       h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/new-review' }, 'Review a PR or local changes'), h('a', { class: 'btn', href: '#/new-ticket' }, 'Analyse a ticket'), h('a', { class: 'btn', href: '#/settings' }, 'Settings'))),
-  );
-}
-
-// ---------- sandbox ----------
-// Discovery, build graph, verification records and bootstrap jobs. Discovery
-// and the graph read git objects only; bootstrap runs the CLI as a job.
-const SANDBOX_MODES = {
-  host: 'PR code runs on this machine (in a worktree, secrets removed from the environment).',
-  docker: 'PR code runs in containers with the configured images (ARW_SANDBOX=docker).',
-  bootstrap: 'PR code runs offline in a per-review environment: discovered image, dependencies resolved at base, repositories it needs built (ARW_SANDBOX=bootstrap).',
-};
-
-function cite(e) {
-  return e ? h('span', { class: 'mono small' }, `${e.path}:${e.line}`, e.quote ? h('span', { class: 'muted' }, `  ${e.quote}`) : null) : null;
-}
-
-function bootstrapButton(repos, label, { force = false, primary = false } = {}) {
-  return h('button', { class: `btn${primary ? ' primary' : ''}`, onclick: () => startJob(api('POST', '/api/sandbox/bootstrap', { repos, force }), `Bootstrap ${repos.join(', ')}`) }, label);
-}
-
-function discoveryView(r) {
-  const j = r.java;
-  return h('div', { class: 'panel' },
-    h('div', { class: 'row' }, h('strong', {}, r.repo), h('span', { class: 'mono small muted' }, `@ ${r.revision.slice(0, 12)}`), h('span', { class: 'badge' }, r.build_systems.join(', ') || 'no build'),
-      j.jdk == null ? statusBadge('UNKNOWN') : h('span', { class: `badge ${j.label === 'DECLARED' ? 'ok' : 'warn'}` }, `JDK ${j.jdk} · ${j.label}`),
-      j.target ? h('span', { class: 'small muted' }, `compiles for ${j.target}, decided by ${j.decided_by}`) : null),
-    j.conflicts.map((c) => h('div', { class: 'notice bad small' }, c)),
-    j.notes.map((n) => h('div', { class: 'notice small' }, n)),
-    r.signals.length ? h('details', {}, h('summary', { class: 'small' }, `${r.signals.length} Java signal(s)`),
-      table(['Kind', 'Java', 'From', 'Module', 'Evidence'], r.signals.slice(0, 60).map((s) => [s.kind, String(s.version), s.from, s.module || '', h('div', {}, s.evidence.map((e) => h('div', {}, cite(e))))]))) : null,
-    h('details', {}, h('summary', { class: 'small' }, `produces ${r.produces.length} · depends on ${r.dependencies.length}`),
-      table(['Produces', 'Module'], r.produces.slice(0, 50).map((p) => [h('span', { class: 'mono small' }, `${p.groupId}:${p.artifactId}:${p.version}`), p.module || '(root)'])),
-      table(['Depends on', 'Scope', 'Note', 'Evidence'], r.dependencies.slice(0, 80).map((d) => [h('span', { class: 'mono small' }, `${d.groupId}:${d.artifactId}:${d.version || '?'}`), d.scope, d.version_note || '', cite(d.evidence)]))),
-    r.proposal ? h('p', { class: 'small' }, 'Proposed sandbox (not verified until bootstrapped): ', h('code', {}, r.proposal.image), ' · test ', h('code', {}, r.proposal.commands.test.join(' '))) : null,
-    r.unknowns.length ? h('ul', { class: 'small muted' }, r.unknowns.map((u) => h('li', {}, `unknown: ${u}`))) : null);
-}
-
-function graphView(g) {
-  return [
-    g.problems.map((p) => h('div', { class: 'notice bad small' }, `${p.kind}: ${p.detail}`)),
-    g.levels ? h('ol', {}, g.levels.map((l) => h('li', {}, l.map((repo) => h('span', { class: 'chip' }, repo)), l.length > 1 ? h('span', { class: 'small muted' }, ' (in parallel)') : null))) : h('p', { class: 'muted' }, 'No build order: see the problems above.'),
-    g.edges.length ? table(['Built first', 'Used by', 'Artifact', 'Evidence'], g.edges.map((e) => [e.dependency, e.consumer, h('span', { class: 'mono small' }, `${e.artifact}:${e.wanted}`), cite(e.evidence)])) : h('p', { class: 'small muted' }, 'No configured repository builds an artifact another one needs at the version it produces.'),
-    g.notes.length ? h('details', {}, h('summary', { class: 'small' }, `${g.notes.length} note(s)`), h('ul', { class: 'small' }, g.notes.map((n) => h('li', {}, n)))) : null,
-    (g.skipped || []).map((s) => h('div', { class: 'notice small' }, `${s.repo} not discovered: ${s.error}`)),
-  ];
-}
-
-function testsText(t) {
-  return t ? `${t.total - t.failed - t.errors - t.skipped}/${t.total} passed` : '';
-}
-
-function recordsTable(recs) {
-  return table(['When', 'Repository', 'Revision', 'Status', 'Tests', 'Image', 'Record'], recs.map((r) => [
-    h('span', { class: 'small muted' }, fmtTime(r.at)), r.repo, h('span', { class: 'mono small' }, String(r.revision).slice(0, 12)), statusBadge(r.status),
-    h('span', { class: 'small' }, testsText(r.tests)), h('span', { class: 'mono small' }, r.image || ''), h('a', { href: `#/sandbox/${r.fingerprint}` }, r.fingerprint.slice(0, 12))]));
-}
-
-// The libraries a detected folder depends on, by where they would come
-// from; in-house ones no configured repository builds get a field for their
-// source folder (added to the repositories, then detected again).
-function librariesView(d, redetect) {
-  const libs = d.libraries || [];
-  const by = (k) => libs.filter((l) => l.kind === k);
-  const addLibrary = (input, artifact) => async () => {
-    try {
-      const res = await api('POST', '/api/sandbox/libraries', { dir: input.value, artifact });
-      toast(res.added ? `Added ${res.name}` : `${res.name} was already added`);
-      redetect();
-    } catch (err) {
-      toast(err.message);
-    }
-  };
-  const folderInput = (ph) => h('input', { type: 'text', class: 'wide', placeholder: ph, 'aria-label': ph });
-  const rows = [
-    ...by('configured').map((l) => [h('span', { class: 'mono small' }, l.artifact), l.version || '?', h('span', {}, h('span', { class: 'badge ok' }, 'built from source'), ` ${l.repo}`), '']),
-    ...by('missing').map((l) => {
-      const input = folderInput(`source folder of ${l.artifact.split(':')[1]}`);
-      return [h('span', { class: 'mono small' }, l.artifact), l.version || '?', h('span', { class: 'badge bad' }, 'no source: in-house?'), h('div', { class: 'row' }, input, h('button', { class: 'btn', onclick: addLibrary(input, l.artifact) }, 'Add library'))];
-    }),
-    ...by('other_version').map((l) => [h('span', { class: 'mono small' }, l.artifact), l.version || '?', h('span', { class: 'small' }, `Maven repository (${l.repo} builds ${l.produced})`), '']),
-  ];
-  const other = folderInput('another library\'s source folder');
-  const external = by('external');
-  return h('div', { class: 'panel' },
-    h('h3', {}, 'Libraries it depends on'),
-    by('missing').length ? h('div', { class: 'notice' }, `${by('missing').length} look in-house (same group, or a SNAPSHOT) and no repository here builds them. Give their source folder; otherwise the setup tries to download them and will most likely fail.`) : null,
-    rows.length ? table(['Library', 'Version', 'Comes from', ''], rows) : h('p', { class: 'small muted' }, 'No in-house library detected.'),
-    external.length ? h('details', {}, h('summary', { class: 'small' }, `${external.length} from Maven repositories`), h('ul', { class: 'small mono' }, external.map((l) => h('li', {}, `${l.artifact}:${l.version || '?'} (${l.scope})`)))) : null,
-    h('div', { class: 'row mt' }, other, h('button', { class: 'btn', onclick: addLibrary(other, null) }, 'Add library')));
-}
-
-// One step from a source folder: detect what it needs, show it, then set
-// up the sandbox (pull images, resolve, build and test, keep the record).
-function setupPanel(s) {
-  const dir = h('input', { type: 'text', class: 'wide', placeholder: 'D:/src/payment-server (a git checkout)', 'aria-label': 'Source folder' });
-  const out = h('div', {});
-  const detect = async () => {
-    put(out, h('p', { class: 'muted small' }, 'Detecting…'));
-    try {
-      const d = await api('POST', '/api/sandbox/detect', { dir: dir.value });
-      const name = h('input', { type: 'text', value: d.suggested_name, disabled: Boolean(d.configured_as), 'aria-label': 'Repository name' });
-      const register = h('input', { type: 'checkbox', checked: true, disabled: Boolean(d.configured_as) });
-      const p = d.discovery.proposal;
-      put(out,
-        discoveryView(d.discovery),
-        librariesView(d, detect),
-        h('div', { class: 'row mt' },
-          d.configured_as ? h('span', { class: 'small' }, 'Configured as ', h('strong', {}, d.configured_as)) : [h('label', { class: 'small' }, 'Name ', name), h('label', { class: 'small' }, register, ' add to repositories (reviews of it use the sandbox)')],
-          h('span', { class: 'spacer' }),
-          p ? h('button', { class: 'btn primary', onclick: () => startJob(api('POST', '/api/sandbox/setup', d.configured_as ? { repo: d.configured_as } : { dir: d.dir, register: register.checked, name: name.value }), `Set up ${d.configured_as || name.value}`) }, `Set up sandbox (${p.image})`)
-            : h('span', { class: 'badge bad' }, 'nothing to set up: build or Java version not detected')),
-        h('p', { class: 'small muted' }, 'Set up pulls the image if it is missing, resolves dependencies with network, then builds and runs the tests offline in a container — for code you trust. Repositories it depends on are set up first.'));
-    } catch (err) {
-      put(out, h('div', { class: 'notice bad' }, err.message));
-    }
-  };
-  return h('section', { class: 'panel' },
-    h('h2', {}, 'Set up from a source folder'),
-    h('div', { class: 'row' }, dir, h('button', { class: 'btn primary', onclick: detect }, 'Detect')),
-    out);
-}
-
-async function renderSandbox(arg) {
-  if (arg) return renderSandboxRecord(arg);
-  const s = await api('GET', '/api/sandbox');
-  const job = activeJobFor('sandbox', 'sandbox');
-  const discovered = h('div', {});
-  const graph = h('div', {});
-  const ready = s.repos.filter((r) => r.exists).map((r) => r.name);
-  put($main,
-    h('h1', {}, 'Sandbox'),
-    s.mode_error ? h('div', { class: 'notice' }, s.mode_error) : h('p', { class: 'muted' }, SANDBOX_MODES[s.mode] || s.mode),
-    h('div', { class: 'stats' }, stat(s.mode, 'mode'), stat(s.docker ? 'unavailable' : 'ok', 'docker'), stat(s.repos.length, 'repositories')),
-    s.docker ? h('div', { class: 'notice' }, s.docker) : null,
-    s.mode !== 'bootstrap' ? h('div', { class: 'notice' }, 'Reviews do not use these environments yet: in ', h('a', { href: '#/settings' }, 'Settings'), ' set ARW_SANDBOX to bootstrap (and ARW_RUN_IMPACTED_TESTS to on to run the impacted tests), then restart the dashboard.') : null,
-    job ? livePanel(job) : null,
-    setupPanel(s),
-    ...section('Repositories',
-      s.repos.length ? table(['Repository', 'Checkout', 'Latest record', '', ''], s.repos.map((r) => [
-        r.name, h('span', { class: 'mono small', title: r.checkout || '' }, r.checkout ? r.checkout.replace(/\\/g, '/').split('/').slice(-2).join('/') : '—'),
-        r.latest ? h('span', {}, statusBadge(r.latest.status), ' ', h('a', { href: `#/sandbox/${r.latest.fingerprint}`, class: 'small' }, `${String(r.latest.revision).slice(0, 12)} · ${fmtTime(r.latest.at)}`)) : h('span', { class: 'small muted' }, 'never bootstrapped'),
-        r.exists ? h('button', { class: 'btn', onclick: async () => {
-          put(discovered, h('p', { class: 'muted small' }, `Discovering ${r.name}…`));
-          try {
-            put(discovered, discoveryView(await api('GET', `/api/sandbox/discover?repo=${encodeURIComponent(r.name)}`)));
-          } catch (err) {
-            put(discovered, h('div', { class: 'notice bad' }, err.message));
-          }
-        } }, 'Discover') : h('span', { class: 'badge bad' }, 'checkout missing'),
-        r.exists ? h('button', { class: 'btn', title: 'Detect, pull the images, build and test it and what it needs', onclick: () => startJob(api('POST', '/api/sandbox/setup', { repo: r.name }), `Set up ${r.name}`) }, 'Set up') : null,
-      ])) : h('div', { class: 'notice' }, 'No repositories configured (Settings → Repositories).'),
-      discovered),
-    ...section('Build graph',
-      h('div', { class: 'row' },
-        h('button', { class: 'btn', onclick: async () => {
-          put(graph, h('p', { class: 'muted small' }, 'Discovering every configured repository…'));
-          try {
-            put(graph, graphView(await api('GET', '/api/sandbox/graph')));
-          } catch (err) {
-            put(graph, h('div', { class: 'notice bad' }, err.message));
-          }
-        } }, 'Show graph'),
-        ready.length ? bootstrapButton(ready, 'Bootstrap all in order', { primary: true }) : null,
-        h('span', { class: 'small muted' }, 'Bootstrap resolves dependencies with network and runs the repositories\' builds: for revisions you trust.')),
-      graph),
-    ...section('Verification records', h('div', { id: 'sandbox-records' }, h('p', { class: 'muted small' }, 'Loading…'))),
-  );
-  const recs = await api('GET', '/api/sandbox/records');
-  put(document.getElementById('sandbox-records'), recs.length ? recordsTable(recs.slice(0, 50)) : h('p', { class: 'muted small' }, 'No records yet.'));
-}
-
-async function renderSandboxRecord(fp) {
-  const r = await api('GET', `/api/sandbox/records/${encodeURIComponent(fp)}`);
-  const fileUrl = (p) => `/api/sandbox/records/${encodeURIComponent(fp)}/file?path=${encodeURIComponent(p)}`;
-  const job = activeJobFor('sandbox', 'sandbox');
-  put($main,
-    h('a', { href: '#/sandbox' }, '← sandbox'),
-    h('h1', {}, `${r.repo} @ ${String(r.revision).slice(0, 12)}`),
-    h('div', { class: 'row' }, statusBadge(r.status), r.intact ? h('span', { class: 'badge ok' }, 'files intact') : h('span', { class: 'badge bad' }, 'files changed: will not be reused'),
-      h('span', { class: 'small muted' }, `${fmtTime(r.at)} · ${fmtMs(r.elapsed_ms)}`), h('span', { class: 'spacer' }),
-      bootstrapButton([`${r.repo}@${r.revision}`], 'Verify again', { force: true })),
-    job ? livePanel(job) : null,
-    r.reason ? h('div', { class: 'notice' }, r.reason) : null,
-    h('dl', { class: 'kv mt' },
-      h('dt', {}, 'Fingerprint'), h('dd', { class: 'mono' }, r.fingerprint),
-      h('dt', {}, 'Image'), h('dd', { class: 'mono' }, `${r.image} ${String(r.image_id || '').slice(0, 19)}`),
-      h('dt', {}, 'Source tree'), h('dd', { class: 'mono' }, r.tree || '—'),
-      h('dt', {}, 'Resolve'), h('dd', {}, r.resolve || '—'),
-      h('dt', {}, 'Tests'), h('dd', {}, testsText(r.tests) || '—')),
-    (r.tests && r.tests.failing.length) ? section('Failing tests', h('ul', { class: 'small' }, r.tests.failing.map((f) => h('li', {}, f)))) : null,
-    r.inputs.length ? section('Built on', table(['Repository', 'Status', 'Record'], r.inputs.map((i) => [i.repo, statusBadge(i.status), h('a', { href: `#/sandbox/${i.fingerprint}` }, i.fingerprint.slice(0, 12))]))) : null,
-    section('Commands', h('div', { class: 'small' }, h('div', {}, 'resolve (network): ', h('code', {}, (r.recipe && r.recipe.resolve || []).join(' '))), h('div', {}, 'build (no network): ', h('code', {}, (r.recipe && r.recipe.build || []).join(' '))))),
-    r.artifacts.length ? section('Artifacts', table(['File', 'SHA-256', 'Size'], r.artifacts.map((a) => [h('span', { class: 'mono small' }, a.path.replace(/^artifacts\//, '')), h('span', { class: 'mono small' }, a.sha256.slice(0, 16)), fmtNum(a.size)]))) : null,
-    section('Evidence', table(['File', 'SHA-256', ''], r.evidence.map((e) => [h('span', { class: 'mono small' }, e.path), h('span', { class: 'mono small' }, e.sha256.slice(0, 16)), fileToggle(fileUrl(e.path), 'view')]))),
-    (r.notes || []).length ? h('ul', { class: 'small muted' }, r.notes.map((n) => h('li', {}, n))) : null,
   );
 }
 

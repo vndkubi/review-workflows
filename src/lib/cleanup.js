@@ -1,8 +1,9 @@
 'use strict';
 // Disk usage and cleanup of old runs. Always reports what it would remove;
 // removes only when apply is true. Kinds:
-//   worktrees: PR review and repro worktrees (the run becomes read-only:
-//              re-validation and the source view need its checkout)
+//   worktrees: PR review worktrees (and legacy repro-wt/tests-wt if present;
+//              the run becomes read-only: re-validation and the source view
+//              need its checkout)
 //   attempts:  per-call prompt/output files (receipts, packets, reports stay)
 //   runs:      whole run directories
 const fs = require('node:fs');
@@ -117,9 +118,9 @@ function attemptDirs(runDir) {
 
 // What a run's size is made of, found without measuring anything: the review
 // worktree (outside the run directory), and the subtrees inside it that are
-// reported on their own (repro-wt, tests-wt, attempt files). Each is measured
-// once, and the run directory is measured without them: no byte is counted
-// twice.
+// reported on their own (legacy repro-wt/tests-wt, attempt files). Each is
+// measured once, and the run directory is measured without them: no byte is
+// counted twice.
 function plan() {
   const out = [];
   for (const kind of ['prs', 'tickets']) {
@@ -133,11 +134,11 @@ function plan() {
       if (kind === 'prs') {
         const source = run.identity && run.identity.source_checkout;
         const review = run.identity && run.identity.checkout;
-        // Only worktrees this tool created: under the worktree root or the run's repro-wt.
+        // Only worktrees this tool created: under the worktree root or legacy scratch worktrees.
         if (review && path.resolve(review).startsWith(path.resolve(worktreeRoot()) + path.sep) && fs.existsSync(review)) worktrees.push({ path: review, source, inside: false });
-        const repro = path.join(dir, 'repro-wt');
+        const repro = path.join(dir, 'repro-wt'); // legacy repro worktree
         if (fs.existsSync(repro)) worktrees.push({ path: repro, source: review || source, inside: true });
-        const testsWt = path.join(dir, 'tests-wt'); // left behind by an interrupted impacted-test run
+        const testsWt = path.join(dir, 'tests-wt'); // legacy impacted-test worktree
         if (fs.existsSync(testsWt)) worktrees.push({ path: testsWt, source: review || source, inside: true });
       }
       out.push({ kind: kind === 'prs' ? 'pr' : 'ticket', id, dir, last: new Date(lastTouched(dir)).toISOString(), worktrees, attempts: attemptDirs(dir) });

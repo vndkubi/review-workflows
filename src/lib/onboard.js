@@ -16,8 +16,6 @@
 //   5. gate        a preview, then a person approves before anything is written.
 // Nothing here decides validity or approval; the CLI (or, later, the dashboard)
 // supplies `io` ({ ask, confirm, print }), so the flow is testable and reusable.
-// No require of prompts/repro/bootstrap/driver at the top: they form a cycle
-// (src/lib/AGENTS.md); repro is read inside a function.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
@@ -348,10 +346,10 @@ function mergeEnv(base, extra) {
 }
 
 // The complete environment a host command gets: the process environment with
-// secrets removed (repro's rule), the JDK the host plan picked, and the
+// secrets removed, the JDK the host plan picked, and the
 // non-secret variables the user named.
 function hostCommandEnv({ checkout, ctx = {}, recon = {} }) {
-  const base = require('./repro').scrubbedEnv();
+  const base = require('./worker-env').scrubbedEnv();
   let env = Object.fromEntries(Object.entries(base).filter(([k]) => !SECRET_NAME.test(k)));
   const toolchain = (recon.build_systems || []).find((b) => b === 'maven' || b === 'gradle');
   if (toolchain && ctx.host && ctx.host.ok) {

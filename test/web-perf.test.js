@@ -1,7 +1,7 @@
 'use strict';
 // The dashboard on large runs/ and wt/ directories: read models are cached by
-// cheap file signatures (no big JSON read, no git process), a slow docker or a
-// slow disk scan never blocks the event loop, and a change shows at once.
+// cheap file signatures (no big JSON read, no git process), a slow disk scan
+// never blocks the event loop, and a change shows at once.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const cp = require('node:child_process');
@@ -14,7 +14,6 @@ process.env.ARW_WT_DIR = tmpDir('arw-perf-wt-');
 process.env.ARW_ENV_FILE = path.join(tmpDir('arw-perf-env-'), '.env');
 process.env.ARW_REPOS_FILE = path.join(tmpDir('arw-perf-repos-'), 'repos.json');
 process.env.ARW_EVAL_DIR = tmpDir('arw-perf-evals-');
-process.env.ARW_SANDBOX_HOME = tmpDir('arw-perf-sandbox-');
 
 const cache = require('../src/web/cache');
 const data = require('../src/web/data');
@@ -372,154 +371,6 @@ test('/api/github/prs and /api/setup run asynchronously without blocking the eve
     cp.execFile = origExecFile;
     cp.execFileSync = origExecFileSync;
     setup.checkEnvironmentAsync = origCheckAsync;
-  }
-});
-
-// ---------- sandbox ----------
-test('/api/sandbox asks docker without blocking the event loop, and remembers the answer', async (t) => {
-  cache._clear();
-  const sandbox = require('../src/lib/sandbox');
-  sandbox._resetDaemon();
-  const origFile = cp.execFile;
-  const origSync = cp.execFileSync;
-  let asked = 0;
-  let syncDocker = 0;
-  // a docker that answers after 700 ms (a real one can take 30 s when its daemon hangs)
-  cp.execFile = (file, args, opts, cb) => {
-    if (typeof opts === 'function') [opts, cb] = [{}, opts];
-    if (!/docker/.test(String(file))) return origFile.call(cp, file, args, opts, cb);
-    asked += 1;
-    setTimeout(() => cb(null, '27.0.1', ''), 700);
-    return { kill() {} };
-  };
-  cp.execFileSync = (file, ...rest) => {
-    if (/docker/.test(String(file))) syncDocker += 1;
-    return origSync.call(cp, file, ...rest);
-  };
-  try {
-    const { call } = await serve(t);
-    const order = [];
-    const sandboxReq = call('GET', '/api/sandbox').then((r) => { order.push('sandbox'); return r; });
-    await new Promise((r) => setTimeout(r, 100));
-    const config = await call('GET', '/api/config');
-    order.push('config');
-    assert.equal(config.status, 200);
-    const res = await sandboxReq;
-    assert.deepEqual(order, ['config', 'sandbox'], 'the dashboard answered while docker was still being asked');
-    assert.equal(res.json.docker, null);
-    assert.equal(syncDocker, 0, 'no synchronous docker call');
-    assert.equal(asked, 1);
-    await call('GET', '/api/sandbox');
-    assert.equal(asked, 1, 'a working daemon is remembered');
-
-    // an unavailable one is remembered too, with the reason
-    sandbox._resetDaemon();
-    cp.execFile = (file, args, opts, cb) => {
-      if (typeof opts === 'function') [opts, cb] = [{}, opts];
-      asked += 1;
-      setImmediate(() => cb(Object.assign(new Error('spawn docker ENOENT'), { code: 'ENOENT' }), '', ''));
-      return { kill() {} };
-    };
-    const down = await call('GET', '/api/sandbox');
-    assert.match(down.json.docker, /docker is not available: .*not found/);
-    const askedWhenDown = asked;
-    await call('GET', '/api/sandbox');
-    assert.equal(asked, askedWhenDown, 'a failure is remembered for a minute');
-  } finally {
-    cp.execFile = origFile;
-    cp.execFileSync = origSync;
-    sandbox._resetDaemon();
-  }
-});
-
-test('daemonErrorAsync gives up after its timeout and shares one probe between callers', async () => {
-  const sandbox = require('../src/lib/sandbox');
-  sandbox._resetDaemon();
-  const origFile = cp.execFile;
-  let probes = 0;
-  cp.execFile = (file, args, opts, cb) => {
-    if (typeof opts === 'function') [opts, cb] = [{}, opts];
-    probes += 1;
-    // a hung docker: it never answers; the timeout option kills it
-    const timer = setTimeout(() => cb(Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }), '', ''), opts.timeout);
-    return { kill() { clearTimeout(timer); } };
-  };
-  try {
-    const started = Date.now();
-    const [a, b] = await Promise.all([sandbox.daemonErrorAsync({ timeoutMs: 80 }), sandbox.daemonErrorAsync({ timeoutMs: 80 })]);
-    assert.match(a, /docker is not available: .*timed out/);
-    assert.equal(a, b);
-    assert.equal(probes, 1, 'one probe for two callers');
-    assert.ok(Date.now() - started < 2000);
-    assert.equal(sandbox.daemonError(), a, 'the synchronous form shares the remembered failure');
-  } finally {
-    cp.execFile = origFile;
-    sandbox._resetDaemon();
-  }
-});
-
-test('/api/sandbox records and discovery are cached by the files and the HEAD they come from', async (t) => {
-  cache._clear();
-  const sandbox = require('../src/lib/sandbox');
-  sandbox._resetDaemon();
-  const origFile = cp.execFile;
-  cp.execFile = (file, args, opts, cb) => {
-    if (typeof opts === 'function') [opts, cb] = [{}, opts];
-    if (!/docker/.test(String(file))) return origFile.call(cp, file, args, opts, cb);
-    setImmediate(() => cb(null, '27.0.1', ''));
-    return { kill() {} };
-  };
-  const bootstrap = require('../src/lib/bootstrap');
-  const discovery = require('../src/lib/discovery');
-  const origRecords = bootstrap.listRecords;
-  const origDiscover = discovery.discoverRepo;
-  let recordReads = 0;
-  let discoveries = 0;
-  bootstrap.listRecords = (...a) => {
-    recordReads += 1;
-    return origRecords(...a);
-  };
-  discovery.discoverRepo = (...a) => {
-    discoveries += 1;
-    return origDiscover(...a);
-  };
-  try {
-    const { call } = await serve(t);
-    const dir = path.join(tmpDir('arw-perf-lib-'), 'lib');
-    sh(path.dirname(dir), ['init', '-q', '-b', 'main', 'lib']);
-    write(dir, 'pom.xml', '<project>\n  <groupId>com.company</groupId>\n  <artifactId>lib</artifactId>\n  <version>1.0</version>\n</project>\n');
-    sh(dir, ['add', '-A']);
-    sh(dir, ['commit', '-q', '-m', 'init']);
-    fs.writeFileSync(process.env.ARW_REPOS_FILE, JSON.stringify({ repos: { 'acme/lib': { checkout: dir } } }));
-    const recDir = path.join(process.env.ARW_SANDBOX_HOME, 'records');
-    writeJson(path.join(recDir, 'aaaaaaaaaaaaaaaaaaaaaaaa.json'), { fingerprint: 'a'.repeat(24), repo: 'acme/lib', revision: 'r1', status: 'TESTS_PASSED', at: '2026-11-01T00:00:00Z' });
-
-    await call('GET', '/api/sandbox');
-    await call('GET', '/api/sandbox/records');
-    assert.equal(recordReads, 1, 'two endpoints, the records read once');
-    await call('GET', '/api/sandbox');
-    assert.equal(recordReads, 1);
-    writeJson(path.join(recDir, 'bbbbbbbbbbbbbbbbbbbbbbbb.json'), { fingerprint: 'b'.repeat(24), repo: 'acme/lib', revision: 'r2', status: 'TESTS_FAILED', at: '2026-11-02T00:00:00Z' });
-    assert.equal((await call('GET', '/api/sandbox/records')).json.length, 2, 'a new record shows at once');
-    assert.equal(recordReads, 2);
-
-    const g1 = await call('GET', '/api/sandbox/graph');
-    assert.equal(g1.status, 200);
-    assert.equal(discoveries, 1);
-    await call('GET', '/api/sandbox/graph');
-    await call('POST', '/api/sandbox/detect', { dir });
-    assert.equal(discoveries, 1, 'graph and detect share the discovery while HEAD has not moved');
-
-    write(dir, 'src/A.java', 'class A {}\n');
-    sh(dir, ['add', '-A']);
-    sh(dir, ['commit', '-q', '-m', 'move']);
-    await call('GET', '/api/sandbox/graph');
-    assert.equal(discoveries, 2, 'HEAD moved: discovered again');
-  } finally {
-    cp.execFile = origFile;
-    bootstrap.listRecords = origRecords;
-    discovery.discoverRepo = origDiscover;
-    sandbox._resetDaemon();
   }
 });
 

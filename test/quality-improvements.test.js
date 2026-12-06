@@ -131,7 +131,7 @@ test('noise: test and process remarks become P4 suggestions, outside the verdict
   assert.deepEqual(p.findings.map((f) => [f.category || 'defect', f.severity]), [['defect', 'P2'], ['test_gap', 'P4'], ['process', 'P4']]);
   assert.ok(changes.some((c) => /findings\[1\]\.severity: P2 -> P4 \(test_gap is a suggestion\)/.test(c)), changes.join('\n'));
   assert.deepEqual(check(p), []);
-  const outcome = computeOutcome({ packets: [{ unit_id: 'T1', role: 'technical', packet: p }], jobs: [], clusters: [], rebuttals: new Map(), items: [], repro: new Map() });
+  const outcome = computeOutcome({ packets: [{ unit_id: 'T1', role: 'technical', packet: p }], jobs: [], clusters: [], rebuttals: new Map(), items: [] });
   assert.deepEqual(outcome.findings.map((f) => [f.id, f.suggestion]), [['T1-technical-F1', false], ['T1-technical-F2', true], ['T1-technical-F3', true]]);
 });
 
@@ -177,9 +177,8 @@ test('packets: an unverifiable coverage quote is salvaged as unverified, the fin
 
 // Incident (v4: ruoyi-vue-pro #1286, P0): a code_change fix described the
 // change in prose in fix.tobe on every attempt, and the packet was lost.
-// The repair still asks for code first (the repro applies a code fix as its
-// control); when the last attempt is still rejected, the fix becomes
-// not_code with the text kept in fix.reason (see test/repro-retry.test.js).
+// The repair still asks for code first; when the last attempt is still
+// rejected, the fix becomes not_code with the text kept in fix.reason.
 test('packets: a code_change whose tobe is prose is salvaged as not_code, the text kept in reason', () => {
   const p = packet([finding({ fix: { kind: 'code_change', asis: IF_LINE, tobe: 'Use >= so the threshold itself gets the discount', reason: 'inclusive boundary' } })]);
   canonicalizeCandidate(p, sources);

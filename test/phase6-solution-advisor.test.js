@@ -74,8 +74,6 @@ test('6G: runSolutionAdvisor validates options, persists advice, and renders int
         severity: 'P1',
         state: 'stands',
         bucket: 'defect',
-        label: 'SUSPECTED',
-        evidence_level: 'L1',
         votes: 1,
         cluster_id: 'C1',
       },

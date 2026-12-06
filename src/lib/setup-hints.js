@@ -22,12 +22,7 @@ const HINTS = [
     darwin: 'optional: brew install --cask temurin@17 (or set ARW_JAVA_HOME); without it set ARW_JAVA_AST=off',
     linux: 'optional: sudo apt install openjdk-17-jdk (or set ARW_JAVA_HOME); without it set ARW_JAVA_AST=off',
   }],
-  [/^docker$/, {
-    win32: 'optional: winget install Docker.DockerDesktop, then start Docker Desktop (PR code then runs in containers: no JDK or Maven needed here)',
-    darwin: 'optional: brew install --cask docker, then start Docker (PR code then runs in containers)',
-    linux: 'optional: install Docker Engine (https://docs.docker.com/engine/install/) and start it (PR code then runs in containers)',
-  }],
-  [/^config\/repos\.json$/, { local: true, all: 'add a repository: node src/cli/arw.js sandbox setup <folder> --register (or edit config/repos.json)' }],
+  [/^config\/repos\.json$/, { local: true, all: 'add a repository: node src/cli/arw.js project onboard <folder> (or edit config/repos.json)' }],
   [/^copilot$/, { local: true, all: 'npm i -g @github/copilot (or set COPILOT_BIN); or set ARW_EXECUTOR=codex' }],
   [/^copilot preflight\b/, { local: true, all: "model names are the provider's own (CODEX_MODEL or COPILOT_MODEL); with GitHub sign-in set COPILOT_GITHUB_TOKEN, since workers use their own COPILOT_HOME; a sandbox error: unset COPILOT_SANDBOX" }],
   [/^codex preflight\b/, { local: true, all: 'codex login; if the model is not offered to your login, set CODEX_MODEL in .env to one that is' }],

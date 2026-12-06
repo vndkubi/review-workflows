@@ -1,7 +1,7 @@
 'use strict';
 // The traditional baseline the harness is measured against: one prompt per
-// change, answered in one call. No validator, repair loop, red team,
-// synthesis or repro; at most one retry when the answer is not JSON. What
+// change, answered in one call. No validator, repair loop, red team
+// or synthesis; at most one retry when the answer is not JSON. What
 // the model wrote is kept as written, quotes included, and scored like the
 // harness's own findings.
 const fs = require('node:fs');

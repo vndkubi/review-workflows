@@ -166,7 +166,6 @@ textarea { min-height: 160px; font-family: var(--mono); font-size: 12.5px; }
 @keyframes pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
 .file-view { max-height: 420px; }
-.repro { border-left: 3px solid var(--ok); padding: 4px 10px; margin: 8px 0; }
 
 /* settings */
 .setting { display: grid; grid-template-columns: 260px 1fr; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); align-items: start; }

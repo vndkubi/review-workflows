@@ -1,7 +1,7 @@
 'use strict';
-// What leaves the machine: only a VERIFIED refactor suggestion becomes an
-// inline GitHub suggestion; an UNVERIFIED one is listed in the review body, a
-// BROKEN one is not published. They are kept apart from the findings in the
+// What leaves the machine: non-broken refactor suggestions are listed in the
+// review body (static complexity + lint gate only; no PR tests executed); a
+// BROKEN suggestion is left out. They are kept apart from the findings in the
 // draft, in the read-back and in the acceptance numbers.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -51,7 +51,7 @@ const FEE_TOBE = 'if days is None or days <= 30:\n    return 0\nreturn (days - 3
 const SUGGESTIONS = [
   // Not indented the way the file is: the runtime re-indents what it publishes.
   { id: 'x', kind: 'control_flow', title: 'Early return instead of nested else', reason: 'One guard says what two levels of nesting say.', evidence: [ev(CALC, 6, 12)], fix: { asis: block(CALC, 6, 12), tobe: FEE_TOBE }, reuse: null },
-  { id: 'x', kind: 'control_flow', title: 'One expression for the bound', reason: 'min() does the same.', evidence: [ev(CALC, 16, 20)], fix: { asis: block(CALC, 16, 20), tobe: '    return min(rate, 1)' }, reuse: null },
+  { id: 'x', kind: 'control_flow', title: 'One expression for the bound', reason: 'min() does the same.', evidence: [ev(CALC, 16, 20)], fix: { asis: block(CALC, 16, 20), tobe: '    token = "ghp_1234567890abcdef1234567890abcdef1234"\n    return min(rate, 1)' }, reuse: null },
   { id: 'x', kind: 'control_flow', title: 'Flatten sign()', reason: 'Two returns instead of three levels.', evidence: [ev(OTHER, 2, 8)], fix: { asis: block(OTHER, 2, 8), tobe: '    if n == 0:\n        return 0\n    return 1 if n > 0 else -1' }, reuse: null },
 ];
 
@@ -82,20 +82,12 @@ const executor = async (opts) => {
   return ok({ schema_version: '1.0', context_digest: p.match(/context_digest: ([a-f0-9]{64})/)[1], unit_id: unit.id, role, summary: 'done', dependency_refs: [], coverage, item_verdicts: [], viewpoint_verdicts: viewpointVerdicts(p, []), impact_verdicts: impactVerdicts(p), findings: [], recommendation: 'no_findings' });
 };
 
-// Stands in for pytest: red once bounded() lost its lower bound.
-const runner = async ({ command, cwd, logFile }) => {
-  const pass = !fs.readFileSync(path.join(cwd, CALC), 'utf8').includes('return min(rate, 1)');
-  fs.writeFileSync(command.match(/--junitxml=(\S+)/)[1], `<testsuite><testcase classname="tests.test_calc" name="test_fee">${pass ? '' : '<failure message="assert 0 == 1"/>'}</testcase></testsuite>`);
-  fs.writeFileSync(logFile, 'pytest\n');
-  return { exit_code: pass ? 0 : 1, elapsed_ms: 1 };
-};
-
 let shared = null;
 async function reviewed() {
   if (shared) return shared;
   const r = repo();
   const prepared = { info: { title: 'fee, bounded, sign', body: '', headRefName: 'f', baseRefName: 'main', url: null }, checkout: r.dir, head: r.head, base: r.base };
-  const { runDir } = await reviewPr({ repo: 'acme/calc', pr: 1, executor, prepared, workers: 1, skipSynthesis: true, noRepro: true, refactorRunner: runner });
+  const { runDir } = await reviewPr({ repo: 'acme/calc', pr: 1, executor, prepared, workers: 1, skipSynthesis: true });
   shared = { runDir, context: loadContext(runDir) };
   return shared;
 }
@@ -109,43 +101,37 @@ test('inOneHunk: a multi-line comment needs every line in the same hunk', () => 
   assert.equal(inOneHunk(undefined, { start: 1, end: 1 }), false);
 });
 
-test('the draft: VERIFIED inline as a GitHub suggestion, UNVERIFIED listed, BROKEN left out', async () => {
+test('the draft: UNVERIFIED listed in body, BROKEN left out (no inline execution)', async () => {
   const { runDir, context } = await reviewed();
   const review = buildReview(runDir);
   assert.equal(review.comments.length, 0, 'refactor suggestions are not findings');
   assert.match(review.body.split('\n')[0], /0 finding\(s\) inline/);
 
-  assert.equal(review.refactorComments.length, 1);
-  const c = review.refactorComments[0];
-  assert.deepEqual([c.path, c.start_line, c.line, c.side, c.start_side, c.finding_id], [CALC, 6, 12, 'RIGHT', 'RIGHT', 'RF1']);
-  assert.ok(c.body.includes('```suggestion\n    if days is None or days <= 30:\n        return 0\n    return (days - 30) * 2\n```'), c.body);
-  assert.match(c.body, /\*\*Refactor suggestion\*\* \(not in the verdict\) · control_flow · Early return instead of nested else/);
-  assert.match(c.body, /Verified: tests\/test_calc\.py passes before and after · code lines 7 → 3 · nesting 2 → 1 · branches 2 → 2/);
-  assert.ok(c.body.includes(`<!-- arw:finding=RF1 context=${context.context_id} -->`));
-
+  assert.equal(review.refactorComments.length, 0);
+  assert.deepEqual(review.refactorListed.map((s) => s.id), ['RF1', 'RF3']);
   assert.match(review.body, /## Refactor suggestions \(not in the verdict\)/);
-  assert.match(review.body, /1 inline as a GitHub suggestion/);
-  assert.match(review.body, /- `RF3` \[control_flow\] Flatten sign\(\) — `billing\/other\.py:2-8` · UNVERIFIED \(no test covers billing\/other\.py\)/);
+  assert.match(review.body, /2 listed here \(static complexity and lint check only; no tests executed\)\./);
+  assert.match(review.body, /- `RF1` \[control_flow\] Early return instead of nested else — `billing\/calc\.py:6-12` · code lines 7 → 3, nesting 2 → 1, branches 2 → 2/);
+  assert.match(review.body, /- `RF3` \[control_flow\] Flatten sign\(\) — `billing\/other\.py:2-8`/);
+  assert.ok(review.body.includes(`<!-- arw:finding=RF1 context=${context.context_id} -->`));
   assert.ok(review.body.includes(`<!-- arw:finding=RF3 context=${context.context_id} -->`));
-  assert.doesNotMatch(review.body, /RF2|One expression for the bound/, 'a suggestion that broke a test is not published');
+  assert.doesNotMatch(review.body, /RF2|One expression for the bound/, 'a suggestion that introduces a lint/secret hit is not published');
 });
 
-test('publish sends the suggestion with its line range and records it apart from the findings', async () => {
+test('publish sends no inline refactor comments and records body-listed suggestions apart from findings', async () => {
   const { runDir } = await reviewed();
   let sent = null;
   const { record } = publish(runDir, { createPendingReview: (req) => { sent = req; return { id: 7, html_url: 'https://github.example/r/7' }; } });
-  assert.equal(sent.comments.length, 1);
-  assert.deepEqual([sent.comments[0].path, sent.comments[0].start_line, sent.comments[0].line, sent.comments[0].start_side, sent.comments[0].side], [CALC, 6, 12, 'RIGHT', 'RIGHT']);
-  assert.equal(sent.comments[0].finding_id, undefined, 'internal ids stay here');
+  assert.equal(sent.comments.length, 0);
   assert.deepEqual(record.inline, []);
-  assert.deepEqual(record.refactor, [{ id: 'RF1', inline: true, path: CALC, line: 12, title: 'Early return instead of nested else' }, { id: 'RF3', inline: false, path: OTHER, line: 8, title: 'Flatten sign()' }]);
-  assert.ok(record.bodies.RF1);
+  assert.deepEqual(record.refactor, [{ id: 'RF1', inline: false, path: CALC, line: 12, title: 'Early return instead of nested else' }, { id: 'RF3', inline: false, path: OTHER, line: 8, title: 'Flatten sign()' }]);
+  assert.deepEqual(record.bodies, {});
 });
 
 test('read-back: what the reviewer did with each suggestion, counted apart from findings', async () => {
   const { runDir, context } = await reviewed();
-  const body = buildReview(runDir).body;
-  // The reviewer deleted the inline suggestion and kept the review body.
+  const body = buildReview(runDir).body.replace(/- `RF1`[^\n]*\n/, '');
+  // The reviewer removed RF1 from the review body and kept RF3.
   const api = (url) => {
     if (/\/reviews\/7$/.test(url)) return { state: 'COMMENTED', submitted_at: '2026-11-11T10:00:00Z', body };
     if (/\/reviews\/7\/comments/.test(url)) return [];
@@ -166,8 +152,8 @@ test('dashboard stepper: a Refactor step only for a run that has the lane; a fai
   const { reviewSteps } = require('../src/web/insights');
   const phases = { prepare: { status: 'EXECUTED_PASS' }, batch: { status: 'EXECUTED_PASS' } };
   assert.equal(reviewSteps({ run: { phases } }).some((s) => s.id === 'refactor'), false);
-  const on = reviewSteps({ run: { phases: { ...phases, refactor: { status: 'EXECUTED_PASS', verified: 1, unverified: 2, broken: 0, dropped: 3 } } }, hasReport: true });
-  assert.deepEqual(on.slice(-2).map((s) => [s.id, s.state, s.detail]), [['refactor', 'done', '1 verified · 2 unverified · 0 broken · 3 dropped'], ['report', 'done', '']]);
+  const on = reviewSteps({ run: { phases: { ...phases, refactor: { status: 'EXECUTED_PASS', unverified: 2, broken: 0, dropped: 3 } } }, hasReport: true });
+  assert.deepEqual(on.slice(-2).map((s) => [s.id, s.state, s.detail]), [['refactor', 'done', '2 unverified · 0 broken · 3 dropped'], ['report', 'done', '']]);
   const bad = reviewSteps({ run: { phases: { ...phases, refactor: { status: 'EXECUTED_FAIL', reason: 'output is not one JSON object' } } } }).find((s) => s.id === 'refactor');
   assert.deepEqual([bad.state, bad.detail], ['warn', 'no valid suggestions: output is not one JSON object']);
 });
@@ -176,7 +162,8 @@ test('dashboard data: the PR detail carries the suggestions and their labels', a
   const { runDir } = await reviewed();
   const d = data.prDetail(path.basename(runDir));
   assert.equal(d.refactor.status, 'EXECUTED_PASS');
-  assert.deepEqual(d.refactor.suggestions.map((s) => [s.id, s.status, s.span.path]), [['RF1', 'VERIFIED', CALC], ['RF2', 'BROKEN', CALC], ['RF3', 'UNVERIFIED', OTHER]]);
+  assert.deepEqual(d.refactor.suggestions.map((s) => [s.id, s.status, s.span.path]), [['RF1', 'UNVERIFIED', CALC], ['RF2', 'BROKEN', CALC], ['RF3', 'UNVERIFIED', OTHER]]);
   assert.equal(d.refactor.suggestions[0].replacement, '    if days is None or days <= 30:\n        return 0\n    return (days - 30) * 2');
-  assert.equal(d.phases.refactor.verified, 1);
+  assert.equal(d.phases.refactor.unverified, 2);
+  assert.equal(d.phases.refactor.broken, 1);
 });

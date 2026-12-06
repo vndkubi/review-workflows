@@ -13,26 +13,18 @@ const PRESETS = [
   {
     id: 'fast',
     name: 'Fast and cheap',
-    summary: 'One reviewer over the whole diff, no reproduction, low effort, at most 20 model calls.',
-    leavesOut: ['no planner, seams, red team or synthesis', 'no reproduction: findings stay SUSPECTED (L1)', 'reviews stop at 20 model calls'],
+    summary: 'One reviewer over the whole diff, low effort, at most 20 model calls.',
+    leavesOut: ['no planner, seams, red team or synthesis', 'reviews stop at 20 model calls'],
     needs: [],
-    values: { CODEX_EFFORT: 'low', ARW_REVIEW_MODE: 'single-agent', ARW_REPRO: 'off', ARW_MAX_CALLS: '20', ARW_SANDBOX: 'off', ARW_RUN_IMPACTED_TESTS: 'off' },
+    values: { CODEX_EFFORT: 'low', ARW_REVIEW_MODE: 'single-agent', ARW_MAX_CALLS: '20' },
   },
   {
     id: 'thorough',
     name: 'Thorough',
-    summary: 'Every wave (units, seams, red team, synthesis) and reproduction of blocking findings in Docker containers, high effort, at most 120 model calls.',
+    summary: 'Every wave (units, seams, red team, synthesis), high effort, at most 120 model calls.',
     leavesOut: ['reviews stop at 120 model calls (raise ARW_MAX_CALLS for very large PRs)'],
-    needs: ['docker'],
-    values: { CODEX_EFFORT: 'high', ARW_REVIEW_MODE: 'multi-agent', ARW_REPRO: 'on', ARW_MAX_CALLS: '120', ARW_SANDBOX: 'docker', ARW_RUN_IMPACTED_TESTS: 'off' },
-  },
-  {
-    id: 'java-docker',
-    name: 'Java + Docker',
-    summary: 'Thorough, plus a sandbox built per repository (JDK found from the source, dependencies resolved at base, offline builds), the existing tests that cover the change, and javac call resolution.',
-    leavesOut: ['bootstrap builds Maven repositories only; others are reviewed statically', 'reviews stop at 150 model calls'],
-    needs: ['docker', 'jdk'],
-    values: { CODEX_EFFORT: 'high', ARW_REVIEW_MODE: 'multi-agent', ARW_REPRO: 'on', ARW_MAX_CALLS: '150', ARW_SANDBOX: 'bootstrap', ARW_RUN_IMPACTED_TESTS: 'on', ARW_JAVA_AST: 'on' },
+    needs: [],
+    values: { CODEX_EFFORT: 'high', ARW_REVIEW_MODE: 'multi-agent', ARW_MAX_CALLS: '120' },
   },
 ];
 
@@ -44,8 +36,6 @@ const TOOLS = [
   ['codex login', 'codex signed in', true, null],
   ['gh', 'GitHub CLI (for GitHub PRs)', false, 'gh auth'],
   ['gh auth', 'GitHub signed in', false, null],
-  ['docker', 'Docker (sandboxed tests)', false, 'docker'],
-  ['host-code', 'Host PR-code execution consent', false, null],
   ['jdk', 'JDK 11+ (Java call resolution)', false, 'JDK for Java impact (javac)'],
 ];
 const SIGN_IN = { 'codex login': 'run: codex login', 'gh auth': 'run: gh auth login (only needed for GitHub PR reviews and publishing)' };
@@ -79,7 +69,6 @@ async function defaultProbeAsync(id) {
   };
   switch (id) {
     case 'node':
-    case 'host-code':
     case 'jdk':
       return defaultProbe(id);
     case 'git': {
@@ -101,11 +90,6 @@ async function defaultProbeAsync(id) {
     case 'gh auth': {
       const r = await runAsync('gh', ['auth', 'status']);
       return { ok: r.ok, detail: r.ok ? 'signed in' : 'not signed in' };
-    }
-    case 'docker': {
-      const r = await runAsync(process.env.ARW_DOCKER || 'docker', ['info', '--format', '{{.ServerVersion}}'], 4000);
-      if (r.ok || r.missing) return { ok: r.ok, detail: r.ok ? `daemon ${r.out}` : 'not found' };
-      return { ok: false, detail: 'installed, daemon not running', fix: 'start Docker Desktop (or the docker service), then check again' };
     }
     default:
       return { ok: false, detail: 'unknown check' };
@@ -143,20 +127,6 @@ function defaultProbe(id) {
     case 'gh auth': {
       const r = run('gh', ['auth', 'status']);
       return { ok: r.ok, detail: r.ok ? 'signed in' : 'not signed in' };
-    }
-    case 'docker': {
-      const r = run(process.env.ARW_DOCKER || 'docker', ['info', '--format', '{{.ServerVersion}}']);
-      if (r.ok || r.missing) return { ok: r.ok, detail: r.ok ? `daemon ${r.out}` : 'not found' };
-      // Installed but not running: starting it is the fix, not installing it.
-      return { ok: false, detail: 'installed, daemon not running', fix: 'start Docker Desktop (or the docker service), then check again' };
-    }
-    case 'host-code': {
-      const allowed = process.env.ARW_ALLOW_HOST_CODE === '1';
-      return {
-        ok: allowed,
-        detail: allowed ? 'consented: ARW_ALLOW_HOST_CODE=1' : 'blocked: host repro needs ARW_ALLOW_HOST_CODE=1',
-        fix: allowed ? null : 'set ARW_ALLOW_HOST_CODE=1 only for repositories you trust, or use ARW_SANDBOX=docker',
-      };
     }
     case 'jdk': {
       const ji = require('./java-ast').javaInfo();
@@ -228,7 +198,6 @@ function reviewDefaults(args, env = process.env) {
   return {
     singleAgent: Boolean(args.singleAgent) || env.ARW_REVIEW_MODE === 'single-agent',
     freeReview: !args.singleAgent && (Boolean(args.freeReview) || env.ARW_REVIEW_MODE === 'free-review'),
-    noRepro: Boolean(args.noRepro) || env.ARW_REPRO === 'off',
   };
 }
 

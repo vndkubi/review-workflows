@@ -102,7 +102,7 @@ async function review(pr, { on, refactor, prompts = [] } = {}) {
   if (on) process.env.ARW_REFACTOR = 'on';
   else delete process.env.ARW_REFACTOR;
   try {
-    const { validation, runDir } = await reviewPr({ repo: 'acme/calc', pr, executor: executor({ refactor, prompts }), prepared, workers: 1, skipSynthesis: true, noRepro: true });
+    const { validation, runDir } = await reviewPr({ repo: 'acme/calc', pr, executor: executor({ refactor, prompts }), prepared, workers: 1, skipSynthesis: true });
     const context = loadContext(runDir);
     return { validation, runDir, context, dir: revisionDir(runDir, context.context_id), report: fs.readFileSync(path.join(runDir, 'report.md'), 'utf8'), run: readJson(path.join(runDir, 'run.json')), prompts };
   } finally {
@@ -138,7 +138,7 @@ test('on: the suggestions are checked, triaged and reported, and the review deci
   assert.equal(stored.context_digest, on.context.context_digest);
   const records = readJson(path.join(on.dir, 'refactor', 'verification.json')).records;
   assert.deepEqual(records.map((x) => [x.id, x.status, x.reason || null]), [['RF1', 'UNVERIFIED', null], ['RF2', 'DROPPED', 'overlaps_finding'], ['RF3', 'DROPPED', 'out_of_scope']]);
-  assert.equal(records[0].verification.reason, 'no test covers billing/calc.py', 'kept, but this repository has no test for it');
+  assert.equal(records[0].verification.lint_gate, 'pass', 'kept, passed static lint gate');
   assert.deepEqual([on.run.phases.refactor.status, on.run.phases.refactor.kept, on.run.phases.refactor.dropped], ['EXECUTED_PASS', 1, 2]);
 
   assert.match(on.report, /## Refactor suggestions \(not in the verdict\)/);

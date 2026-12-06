@@ -6,14 +6,14 @@ Read the root `AGENTS.md` first. This file holds what is specific to editing `sr
 - Every `.js` and `.java` file under `src/lib/` and `src/cli/` is hashed into the tool digest
   (`toolDigest` in `freeze.js`). Any edit makes every frozen context stale: say so in the commit body.
   `.md` files are not hashed, so this note is safe to edit.
-- Do not edit here while a review, eval or repro of this checkout is running (`scripts/hooks/guard-frozen-edit.js`
+- Do not edit here while a review or eval of this checkout is running (`scripts/hooks/guard-frozen-edit.js`
   blocks it once the Claude hooks are enabled).
 
 ## Load order
-- `prompts -> repro -> bootstrap -> driver -> prompts` (plus `impacted-tests`) is a require cycle. It works
-  only because some requires are inside functions: `prompts.js` (`require('./repro')`), `repro.js`
-  (`require('./bootstrap')`), `bootstrap.js` (`require('./driver')`, twice), `impacted-tests.js`
-  (`require('./bootstrap')`). Keep them there; moving one to the top of the file gives a half-built module.
+- The old `repro` require cycle was removed; lazy requires inside functions remain where load-order
+  isolation is still needed: `refactor.js` (`require('./driver')`), `refactor.js` (`require('./prompts')`),
+  `prompts.js` (`require('./worker-env')`), `index-cache.js` (`require('./freeze')`). Keep them there;
+  moving one to the top of the file can create a partial-export cycle.
 - `runs.js` reads `ARW_RUNS_DIR` once, when it is first required. A test sets
   `process.env.ARW_RUNS_DIR` before it requires anything from `src/lib` (see `test/audit-regression.test.js`).
 

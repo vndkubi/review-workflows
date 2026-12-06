@@ -20,7 +20,7 @@ test('doctor hints name the install command for the platform', () => {
   const jdk = fixHint('JDK for Java impact (javac)', 'linux');
   assert.match(jdk, /openjdk-17-jdk/);
   assert.match(jdk, /ARW_JAVA_AST=off/, 'Java is optional and the hint says how to do without');
-  assert.match(fixHint('config/repos.json', 'win32'), /sandbox setup .* --register/);
+  assert.match(fixHint('config/repos.json', 'win32'), /project onboard/);
   assert.match(fixHint('codex preflight (model gpt-x)', 'win32'), /CODEX_MODEL/);
   assert.equal(fixHint('something new', 'win32'), null);
   // Every hint points a Windows user at the one-step setup.
@@ -68,46 +68,45 @@ function withFiles(fn) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    for (const k of ['ARW_PRESET', 'CODEX_EFFORT', 'ARW_MAX_CALLS', 'ARW_REVIEW_MODE', 'ARW_REPRO', 'ARW_SANDBOX', 'ARW_RUN_IMPACTED_TESTS', 'ARW_JAVA_AST', 'ARW_WORKERS']) delete process.env[k];
+    for (const k of ['ARW_PRESET', 'CODEX_EFFORT', 'ARW_MAX_CALLS', 'ARW_REVIEW_MODE', 'ARW_JAVA_AST', 'ARW_WORKERS']) delete process.env[k];
   };
   return Promise.resolve().then(() => fn(dir)).finally(restore);
 }
 
-const allOk = { node: true, git: true, codex: true, 'codex login': true, gh: true, 'gh auth': true, docker: true, jdk: true };
+const allOk = { node: true, git: true, codex: true, 'codex login': true, gh: true, 'gh auth': true, jdk: true };
 const probeWith = (ok) => (id) => ({ ok: Boolean(ok[id]), detail: ok[id] ? `${id} fine` : `${id} missing` });
 
-test('seven essential settings (plus repositories) are flagged; everything else is advanced', () => {
+test('six essential settings (plus repositories) are flagged; everything else is advanced', () => {
   const settings = require('../src/lib/settings');
-  assert.deepEqual(settings.ESSENTIAL_KEYS, ['CODEX_MODEL', 'CODEX_EFFORT', 'ARW_OUTPUT_LANGUAGE', 'ARW_WORKERS', 'ARW_MAX_CALLS', 'ARW_PR_INTENT', 'ARW_SANDBOX']);
+  assert.deepEqual(settings.ESSENTIAL_KEYS, ['CODEX_MODEL', 'CODEX_EFFORT', 'ARW_OUTPUT_LANGUAGE', 'ARW_WORKERS', 'ARW_MAX_CALLS', 'ARW_PR_INTENT']);
   const rows = settings.readEnvSettings();
   for (const key of settings.ESSENTIAL_KEYS) assert.equal(rows.find((r) => r.key === key).essential, true, key);
-  assert.equal(rows.filter((r) => r.essential).length, 7);
+  assert.equal(rows.filter((r) => r.essential).length, 6);
 });
 
-test('presets: fast, thorough, java-docker, with valid values, what they leave out and what they need', async () => {
+test('presets: fast and thorough, with valid values, what they leave out and what they need', async () => {
   const { PRESETS } = require('../src/lib/setup');
   const settings = require('../src/lib/settings');
-  assert.deepEqual(PRESETS.map((p) => p.id), ['fast', 'thorough', 'java-docker']);
+  assert.deepEqual(PRESETS.map((p) => p.id), ['fast', 'thorough']);
   for (const p of PRESETS) {
     assert.ok(p.name && p.summary && Array.isArray(p.leavesOut) && Array.isArray(p.needs), p.id);
     await withFiles(() => assert.doesNotThrow(() => settings.writeEnvSettings(p.values), p.id));
   }
   const fast = PRESETS.find((p) => p.id === 'fast');
-  assert.deepEqual([fast.values.ARW_REVIEW_MODE, fast.values.ARW_REPRO], ['single-agent', 'off']);
-  assert.deepEqual(PRESETS.find((p) => p.id === 'java-docker').needs, ['docker', 'jdk']);
+  assert.equal(fast.values.ARW_REVIEW_MODE, 'single-agent');
+  assert.deepEqual(PRESETS.find((p) => p.id === 'thorough').needs, []);
 });
 
-test('applying a preset writes its settings and its name; one whose tools are missing is refused unless forced', async () => {
+test('applying a preset writes its settings and its name; unknown preset throws', async () => {
   const { applyPreset } = require('../src/lib/setup');
   const settings = require('../src/lib/settings');
   await withFiles(() => {
     const r = applyPreset('fast', { probe: probeWith(allOk) });
     assert.deepEqual(r.preset, 'fast');
     const env = Object.fromEntries(settings.readEnvSettings().map((e) => [e.key, e.value]));
-    assert.deepEqual([env.ARW_PRESET, env.ARW_REVIEW_MODE, env.ARW_REPRO, env.CODEX_EFFORT], ['fast', 'single-agent', 'off', 'low']);
-    const noDocker = probeWith({ ...allOk, docker: false });
-    assert.throws(() => applyPreset('java-docker', { probe: noDocker }), /needs docker/);
-    assert.equal(applyPreset('java-docker', { probe: noDocker, force: true }).preset, 'java-docker');
+    assert.deepEqual([env.ARW_PRESET, env.ARW_REVIEW_MODE, env.CODEX_EFFORT], ['fast', 'single-agent', 'low']);
+    const th = applyPreset('thorough', { probe: probeWith({ ...allOk, jdk: false }) });
+    assert.equal(th.preset, 'thorough');
     assert.throws(() => applyPreset('nope', { probe: probeWith(allOk) }), /unknown preset/);
   });
 });
@@ -116,19 +115,14 @@ test('the environment check lists each tool, says which are required and how to 
   const { checkEnvironment } = require('../src/lib/setup');
   const r = checkEnvironment({ probe: probeWith({ ...allOk, codex: false, 'codex login': false, jdk: false }), platform: 'win32' });
   const byId = Object.fromEntries(r.items.map((i) => [i.id, i]));
-  assert.deepEqual(Object.keys(byId), ['node', 'git', 'codex', 'codex login', 'gh', 'gh auth', 'docker', 'host-code', 'jdk']);
+  assert.deepEqual(Object.keys(byId), ['node', 'git', 'codex', 'codex login', 'gh', 'gh auth', 'jdk']);
   assert.equal(r.ready, false, 'codex is required');
   assert.equal(byId.codex.required, true);
   assert.match(byId.codex.fix, /npm i -g @openai\/codex/);
   assert.equal(byId.jdk.required, false);
   assert.match(byId.jdk.fix, /Temurin/);
   assert.equal(byId.git.fix, null, 'nothing to fix');
-  const { defaultProbe } = require('../src/lib/setup');
-  assert.match(defaultProbe('host-code').fix, /ARW_ALLOW_HOST_CODE=1/);
-  assert.equal(checkEnvironment({ probe: probeWith({ ...allOk, 'host-code': true }) }).ready, true);
-  // A probe can say what fixes it (Docker installed but not running: start it).
-  const stopped = checkEnvironment({ probe: (id) => (id === 'docker' ? { ok: false, detail: 'installed, daemon not running', fix: 'start Docker Desktop' } : { ok: true }) });
-  assert.equal(stopped.items.find((i) => i.id === 'docker').fix, 'start Docker Desktop');
+  assert.equal(checkEnvironment({ probe: probeWith(allOk) }).ready, true);
 });
 
 test('checkEnvironmentAsync runs probes in parallel and matches checkEnvironment', async () => {
@@ -163,9 +157,9 @@ test('init creates .env and an empty repos.json once, never overwriting them', a
 
 test('review defaults come from settings; flags given on the command line still apply', () => {
   const { reviewDefaults } = require('../src/lib/setup');
-  assert.deepEqual(reviewDefaults({}, {}), { singleAgent: false, freeReview: false, noRepro: false });
-  assert.deepEqual(reviewDefaults({}, { ARW_REVIEW_MODE: 'single-agent', ARW_REPRO: 'off' }), { singleAgent: true, freeReview: false, noRepro: true });
-  assert.deepEqual(reviewDefaults({ singleAgent: true, noRepro: true }, {}), { singleAgent: true, freeReview: false, noRepro: true });
+  assert.deepEqual(reviewDefaults({}, {}), { singleAgent: false, freeReview: false });
+  assert.deepEqual(reviewDefaults({}, { ARW_REVIEW_MODE: 'single-agent' }), { singleAgent: true, freeReview: false });
+  assert.deepEqual(reviewDefaults({ singleAgent: true }, {}), { singleAgent: true, freeReview: false });
 });
 
 test('arw setup: --check reports and changes nothing; --preset applies one', async () => {
@@ -178,7 +172,6 @@ test('arw setup: --check reports and changes nothing; --preset applies one', asy
     const check = spawnSync(process.execPath, [path.join(ROOT, 'src', 'cli', 'arw.js'), 'setup', '--check'], { encoding: 'utf8', env, timeout: 120000 });
     assert.match(check.stdout, /Presets/);
     assert.match(check.stdout, /fast .*Fast/);
-    assert.match(check.stdout, /ARW_ALLOW_HOST_CODE=1/);
     assert.ok(!fs.existsSync(path.join(dir, '.env')), '--check writes nothing');
     const apply = spawnSync(process.execPath, [path.join(ROOT, 'src', 'cli', 'arw.js'), 'setup', '--preset', 'fast'], { encoding: 'utf8', env, timeout: 120000 });
     assert.equal(apply.status, 0, apply.stdout + apply.stderr);

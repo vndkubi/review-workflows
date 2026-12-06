@@ -221,11 +221,11 @@ test('viewpoint verdicts: only the answering role gives them', () => {
 test('computeOutcome: the matrix keeps every assigned cell, answered or not', () => {
   const units = [unit, { id: 'T2', kind: 'technical', covers: [], roles: ['technical'], checks: ['CK-TS-1'] }];
   const packets = [{ unit_id: 'T1', role: 'technical', packet: { findings: [], item_verdicts: [], viewpoint_verdicts: packet().viewpoint_verdicts } }];
-  const outcome = computeOutcome({ packets, jobs: [], clusters: [], rebuttals: new Map(), items: [], repro: new Map(), units });
+  const outcome = computeOutcome({ packets, jobs: [], clusters: [], rebuttals: new Map(), items: [], units });
   assert.deepEqual(
     outcome.checks.map((c) => [c.unit_id, c.viewpoint, c.verdict]),
     [['T1', 'CK-BZ-1', 'fail'], ['T1', 'CK-BZ-2', 'pass'], ['T2', 'CK-TS-1', 'not_answered']],
   );
   // Without units (older runs), there is no matrix.
-  assert.deepEqual(computeOutcome({ packets, jobs: [], clusters: [], rebuttals: new Map(), items: [], repro: new Map() }).checks, []);
+  assert.deepEqual(computeOutcome({ packets, jobs: [], clusters: [], rebuttals: new Map(), items: [] }).checks, []);
 });

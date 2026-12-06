@@ -188,10 +188,8 @@ function buildBrief({ identity, validation, plan, items = [], specMd = '', findi
     return {
       source: m.id,
       severity: m.severity,
-      label: m.label,
-      evidence_level: m.evidence_level || '',
       votes,
-      corroborated: votes >= 2,
+      corroborated: Boolean(m.corroborated) || votes >= 2,
       text: f.title || m.id,
       where: code ? `${code.path}:${code.start_line}` : null,
       path: code ? code.path : null,

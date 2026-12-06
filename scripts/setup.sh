@@ -4,33 +4,31 @@
 # Checks what arw needs and offers to install what is missing:
 #   required  Node 20+ (npm comes with it), git, codex CLI (+ codex login)
 #   for PRs   GitHub CLI (+ gh auth login): GitHub PR reviews and publishing
-#   optional  JDK 17 (--with-java): precise Java impact analysis, repro of Java PRs on this machine
-#             Docker (--with-docker): sandboxed repro; then no Java or Maven is needed here
-# Then runs `arw setup` (project files, --preset fast|thorough|java-docker) and `arw doctor`.
+#   optional  JDK 17 (--with-java): precise Java impact analysis (javac)
+# Then runs `arw setup` (project files, --preset fast|thorough) and `arw doctor`.
 # It asks before every install (unless --yes) and is safe to run again.
 #
-#   scripts/setup.sh [--check-only] [--yes] [--with-java] [--with-docker] [--skip-login] [--skip-doctor]
-#                    [--preset fast|thorough|java-docker]
+#   scripts/setup.sh [--check-only] [--yes] [--with-java] [--skip-login] [--skip-doctor]
+#                    [--preset fast|thorough]
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CHECK_ONLY=0 YES=0 WITH_JAVA=0 WITH_DOCKER=0 SKIP_LOGIN=0 SKIP_DOCTOR=0 PRESET=""
+CHECK_ONLY=0 YES=0 WITH_JAVA=0 SKIP_LOGIN=0 SKIP_DOCTOR=0 PRESET=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --check-only) CHECK_ONLY=1 ;;
     --yes) YES=1 ;;
     --with-java) WITH_JAVA=1 ;;
-    --with-docker) WITH_DOCKER=1 ;;
     --skip-login) SKIP_LOGIN=1 ;;
     --skip-doctor) SKIP_DOCTOR=1 ;;
     --preset) shift; PRESET="${1:-}" ;;
     --preset=*) PRESET="${1#--preset=}" ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
-case "$PRESET" in ""|fast|thorough|java-docker) ;; *) echo "unknown preset: $PRESET (fast, thorough, java-docker)" >&2; exit 2 ;; esac
+case "$PRESET" in ""|fast|thorough) ;; *) echo "unknown preset: $PRESET (fast, thorough)" >&2; exit 2 ;; esac
 
 MISSING=()
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -98,12 +96,6 @@ if ! has javac && [ "$WITH_JAVA" = 1 ]; then
 fi
 if has javac; then ok jdk "$(javac -version 2>&1 | head -n 1)"; else echo "  --    jdk            optional (--with-java): without it Java impact uses the structural index; set ARW_JAVA_AST=off to silence doctor"; fi
 
-if ! has docker && [ "$WITH_DOCKER" = 1 ]; then
-  if [ "$PM" = brew ]; then ask "Install Docker Desktop with brew?" && install "--cask docker" "" "" "Docker"
-  else echo "  install Docker Engine: https://docs.docker.com/engine/install/"; fi
-fi
-if has docker; then ok docker "$(docker --version)"; else echo "  --    docker         optional (--with-docker): runs PR code in containers (then set ARW_SANDBOX=docker)"; fi
-
 if [ "$SKIP_LOGIN" = 0 ]; then
   echo
   echo "Sign-in"
@@ -136,7 +128,7 @@ fi
 
 echo
 if [ "${#MISSING[@]}" -gt 0 ]; then echo "Still missing: ${MISSING[*]}. Install them and run this script again."; else echo "Ready. Next:"; fi
-echo "  add a repository   node src/cli/arw.js sandbox setup <folder> --register   (or edit config/repos.json)"
+echo "  add a repository   node src/cli/arw.js project onboard <folder>   (or edit config/repos.json)"
 echo "  open the dashboard npm start"
 echo "  review a PR        node src/cli/arw.js review --repo owner/name --pr <n>"
 [ "${#MISSING[@]}" -eq 0 ]

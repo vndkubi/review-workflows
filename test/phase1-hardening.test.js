@@ -1,7 +1,6 @@
 'use strict';
 // Phase 1 regression & feature tests (written test-first):
 //   A. D1 strict ellipsis quote matching; D4 optional preprocessing error isolation
-//   B. Repro pre-flight & pure-unit eligibility (0 LLM calls on blocked/non-unit targets)
 //   C. Two-speed Spec (lightweight Atomic AC default, prose-overlap contradiction fix)
 //   D. Red Team W3 disputed-flag policy (ARW_REDTEAM_ACTION=flag vs withdraw)
 //   E. Eval X0 clean negative-control mining (reverse-SZZ) & FDR/corpus health
@@ -19,7 +18,6 @@ process.env.ARW_EVAL_DIR = tmpDir('arw-phase1-evals-');
 
 const { quoteMatchesAt } = require('../src/lib/validate');
 const { runOptionalEnrichment } = require('../src/lib/pr-review');
-const { checkReproEligibility, runRepro } = require('../src/lib/repro');
 const { buildSpec, shouldUseFormalSpec } = require('../src/lib/spec');
 const { advanceTicket, approvedTicketInputs } = require('../src/lib/ticket-pipeline');
 const { gateState } = require('../src/lib/runs');
@@ -77,130 +75,6 @@ test('D4: runOptionalEnrichment isolates crashes into explicit capability gaps',
   assert.match(gaps[0], /cochange/i);
   assert.match(gaps[0], /map is not a function/);
   assert.ok(logs.some((l) => l.includes('cochange')));
-});
-
-// ---------- B. Repro Pre-flight & Pure-Unit Eligibility ----------
-test('B: checkReproEligibility skips non-unit-testable infra/migration/not_code findings', () => {
-  assert.equal(typeof checkReproEligibility, 'function', 'checkReproEligibility must be exported from repro.js');
-  const sqlFinding = {
-    id: 'B1-technical-F1',
-    severity: 'P1',
-    fix: { kind: 'code_change' },
-    evidence: [{ kind: 'code', path: 'db/migrations/V2__add_index.sql', revision: 'reviewed', start_line: 1, end_line: 3, quote: 'CREATE INDEX' }],
-  };
-  assert.equal(checkReproEligibility(sqlFinding).eligible, false);
-
-  const questionFinding = {
-    id: 'B1-business-F1',
-    severity: 'P2',
-    fix: { kind: 'not_code', reason: 'confirm product rule' },
-    evidence: [{ kind: 'code', path: 'src/main/java/com/acme/Fee.java', revision: 'reviewed', start_line: 1, end_line: 3, quote: 'int fee()' }],
-  };
-  assert.equal(checkReproEligibility(questionFinding, { meta: { bucket: 'question' } }).eligible, false);
-  assert.equal(checkReproEligibility(questionFinding, { meta: { bucket: 'defect' } }).eligible, true, 'salvaged code defect with prose fix stays eligible for base control');
-
-  const javaFinding = {
-    id: 'B1-technical-F2',
-    severity: 'P1',
-    fix: { kind: 'code_change' },
-    evidence: [{ kind: 'code', path: 'src/main/java/com/acme/Fee.java', revision: 'reviewed', start_line: 1, end_line: 3, quote: 'int fee()' }],
-  };
-  assert.equal(checkReproEligibility(javaFinding).eligible, true);
-});
-
-test('B: runRepro pre-flight blocks missing toolchain and non-unit targets with 0 LLM calls', async () => {
-  const { dir: repo } = makeRepo();
-  ensureDir(path.join(repo, 'src/main/java/com/acme'));
-  ensureDir(path.join(repo, 'db/migrations'));
-  fs.writeFileSync(path.join(repo, 'src/main/java/com/acme/Fee.java'), 'package com.acme;\nclass Fee { int calc(int x) { return x; } }\n');
-  fs.writeFileSync(path.join(repo, 'db/migrations/V1__init.sql'), 'CREATE TABLE t (id INT);\n');
-  runGit(repo, ['add', '-A']);
-  runGit(repo, ['commit', '-m', 'add fee and migration']);
-  const base = runGit(repo, ['rev-parse', 'HEAD']).trim();
-  fs.writeFileSync(path.join(repo, 'src/main/java/com/acme/Fee.java'), 'package com.acme;\nclass Fee { int calc(int x) { return x - 1; } }\n');
-  fs.writeFileSync(path.join(repo, 'db/migrations/V1__init.sql'), 'CREATE TABLE t (id INT NOT NULL);\n');
-  runGit(repo, ['add', '-A']);
-  runGit(repo, ['commit', '-m', 'change fee and migration']);
-  const head = runGit(repo, ['rev-parse', 'HEAD']).trim();
-
-  const runDir = tmpDir('arw-repro-preflight-');
-  const review = { units: [], required_coverage: [] };
-  writeJsonAtomic(path.join(runDir, 'run.json'), { review });
-  const context = freezeContext({
-    runDir,
-    checkout: repo,
-    base,
-    head,
-    changed: [
-      { status: 'M', path: 'src/main/java/com/acme/Fee.java' },
-      { status: 'M', path: 'db/migrations/V1__init.sql' },
-    ],
-    reviewable: ['src/main/java/com/acme/Fee.java', 'db/migrations/V1__init.sql'],
-    patch: runGit(repo, ['diff', base, head]),
-    review,
-    inputs: [{ id: 'review-items', kind: 'requirement', content: '[]' }],
-  });
-  const rdir = revisionDir(runDir, context.context_id);
-  const fJava = {
-    id: 'B1-technical-F1',
-    severity: 'P1',
-    title: 'Off by one in Fee.calc',
-    category: 'bug',
-    confidence: 'HIGH',
-    asis: 'returns x - 1',
-    tobe: 'returns x',
-    trigger: { given: 'x=5', when: 'calc(5)', then: 'returns 4' },
-    impact: 'wrong fee',
-    authority: { kind: 'code', id: 'Fee.java' },
-    fix: { kind: 'code_change', reason: 'return x', asis: 'return x - 1;', tobe: 'return x;' },
-    evidence: [{ kind: 'code', path: 'src/main/java/com/acme/Fee.java', revision: 'reviewed', start_line: 2, end_line: 2, quote: 'return x - 1;' }],
-  };
-  const fSql = {
-    ...fJava,
-    id: 'B1-technical-F2',
-    title: 'Migration locks table',
-    evidence: [{ kind: 'code', path: 'db/migrations/V1__init.sql', revision: 'reviewed', start_line: 1, end_line: 1, quote: 'CREATE TABLE t (id INT NOT NULL);' }],
-  };
-  writeJsonAtomic(path.join(rdir, 'packets', 'technical', 'B1.json'), { findings: [fJava, fSql] });
-  writeJsonAtomic(path.join(rdir, 'validation.json'), {
-    context_id: context.context_id,
-    context_digest: context.context_digest,
-    jobs: [{ unit_id: 'B1', role: 'technical', status: 'EXECUTED_PASS' }],
-    findings: [
-      { id: fJava.id, severity: 'P1', canonical: true, suggestion: false, state: 'stands' },
-      { id: fSql.id, severity: 'P1', canonical: true, suggestion: false, state: 'stands' },
-    ],
-  });
-
-  const executor = scriptedExecutor(() => {
-    throw new Error('LLM writeTest should NOT have been called when pre-flight blocks or skips');
-  });
-  const savedAllow = process.env.ARW_ALLOW_HOST_CODE;
-  const savedPreflight = process.env.ARW_REPRO_PREFLIGHT;
-  process.env.ARW_ALLOW_HOST_CODE = '1';
-  process.env.ARW_REPRO_PREFLIGHT = 'on';
-  try {
-    const records = await runRepro({
-      runDir,
-      executor,
-      prompts: require('../src/lib/prompts'),
-      runModelJob: () => {
-        throw new Error('runModelJob must not be invoked during blocked/skipped pre-flight');
-      },
-      makeSources: () => ({}),
-    });
-    assert.equal(executor.calls.length, 0, 'zero LLM calls must be spent when pre-flight fails');
-    const byId = new Map(records.map((r) => [r.finding_id, r]));
-    assert.equal(byId.get(fJava.id).status, 'ENVIRONMENT_BLOCKED');
-    assert.match(byId.get(fJava.id).reason, /build tool|pom\.xml|build\.gradle/i);
-    assert.equal(byId.get(fSql.id).status, 'INCONCLUSIVE');
-    assert.match(byId.get(fSql.id).reason, /non-unit|pre-flight|skipped/i);
-  } finally {
-    if (savedAllow === undefined) delete process.env.ARW_ALLOW_HOST_CODE;
-    else process.env.ARW_ALLOW_HOST_CODE = savedAllow;
-    if (savedPreflight === undefined) delete process.env.ARW_REPRO_PREFLIGHT;
-    else process.env.ARW_REPRO_PREFLIGHT = savedPreflight;
-  }
 });
 
 // ---------- C. Two-Speed Spec & Prose-Aware Contradiction Check ----------
@@ -325,7 +199,7 @@ test('C: ARW_SPEC_MODE=lightweight skips formal spec LLM call, writes lightweigh
 });
 
 // ---------- D. Red Team W3 Disputed Flag Policy ----------
-test('D: ARW_REDTEAM_ACTION=flag marks FINDING_WITHDRAWN as disputed, keeps open, and repro still overrules to stands', () => {
+test('D: ARW_REDTEAM_ACTION=flag marks FINDING_WITHDRAWN as disputed and keeps open', () => {
   const finding = {
     id: 'B1-business-F1',
     severity: 'P1',
@@ -355,13 +229,6 @@ test('D: ARW_REDTEAM_ACTION=flag marks FINDING_WITHDRAWN as disputed, keeps open
     // Publish comment body mentions disputed status.
     const body = commentBody(finding, out.findings[0], 'ctx1', null);
     assert.match(body, /disputed by red-team/i);
-
-    // Execution repro still overrules disputed -> stands (CONFIRMED L3).
-    const repro = new Map([[finding.id, { status: 'RED_PROVEN', control: 'fix', fix: { verified: true }, test: { path: 'T.java' } }]]);
-    const overruled = computeOutcome({ packets, jobs, clusters, rebuttals, items: [], repro });
-    assert.equal(overruled.findings[0].state, 'stands');
-    assert.equal(overruled.findings[0].label, 'CONFIRMED');
-    assert.equal(overruled.findings[0].withdrawal_overruled, true);
   } finally {
     if (saved === undefined) delete process.env.ARW_REDTEAM_ACTION;
     else process.env.ARW_REDTEAM_ACTION = saved;
@@ -475,7 +342,7 @@ test('Step 0: eval.js validates and merges per-cell flags for runMatrix without 
   const { resolveConfigFlags, CONFIGS } = require('../src/lib/eval');
   assert.equal(typeof resolveConfigFlags, 'function', 'resolveConfigFlags must be exported from eval.js');
   const merged = resolveConfigFlags('free-review', { skipRebuttals: true, skipSynthesis: true });
-  assert.deepEqual(merged, { freeReview: true, noRepro: true, skipRebuttals: true, skipSynthesis: true });
+  assert.deepEqual(merged, { freeReview: true, skipRebuttals: true, skipSynthesis: true });
   assert.equal(CONFIGS['free-review'].skipRebuttals, undefined, 'CONFIGS must not be mutated');
   assert.throws(() => resolveConfigFlags('multi-agent', { unknownFlag: true }), /unknown flag/i);
 });

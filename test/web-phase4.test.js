@@ -28,7 +28,7 @@ function call(port, method, url, { body, headers = {} } = {}) {
   }));
 }
 
-test('brief.buildBrief enriches verdict.blocking with evidence_level, corroborated, votes, path, start_line, end_line', () => {
+test('brief.buildBrief enriches verdict.blocking with corroborated, votes, path, start_line, end_line', () => {
   const findings = new Map([
     ['B1-business-F1', {
       id: 'B1-business-F1',
@@ -47,7 +47,7 @@ test('brief.buildBrief enriches verdict.blocking with evidence_level, corroborat
       impacts: [],
       gaps: [],
       findings: [
-        { id: 'B1-business-F1', severity: 'P1', label: 'CONFIRMED', evidence_level: 'L3', votes: 2, state: 'stands', suggestion: false },
+        { id: 'B1-business-F1', severity: 'P1', votes: 2, state: 'stands', suggestion: false },
       ],
     },
     plan: { hypotheses: [], units: [{ id: 'B1', kind: 'business', desc: 'Auth', files: ['src/auth.py'] }] },
@@ -55,7 +55,6 @@ test('brief.buildBrief enriches verdict.blocking with evidence_level, corroborat
   });
   assert.equal(b.verdict.blocking.length, 1);
   const f = b.verdict.blocking[0];
-  assert.equal(f.evidence_level, 'L3');
   assert.equal(f.corroborated, true);
   assert.equal(f.votes, 2);
   assert.equal(f.path, 'src/auth.py');
@@ -150,7 +149,7 @@ test('Phase 4 dashboard routes: live-findings, progress ETA, freeReview, and eva
     complete: true,
     recommendation: 'block_until_fixed',
     jobs: [{ unit_id: 'T1', role: 'technical', status: 'EXECUTED_PASS' }],
-    findings: [{ id: 'T1-technical-F1', severity: 'P2', label: 'SUSPECTED', state: 'stands', suggestion: false }],
+    findings: [{ id: 'T1-technical-F1', severity: 'P2', state: 'stands', suggestion: false }],
     gaps: [],
   }));
   fs.writeFileSync(path.join(evalRunDir, 'scorecard.json'), JSON.stringify({

@@ -100,30 +100,3 @@ test('the call-site cap keeps resolved callers before name-only matches, and cou
   assert.equal(all.edges.filter((e) => e.level === 1).length, 4);
   assert.equal(all.truncated, false);
 });
-
-test('impacted tests left out by ARW_IMPACTED_TESTS_MAX are named, not dropped silently', async () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const { runImpactedTests, renderImpacted } = require('../src/lib/impacted-tests');
-  const dir = tmpDir('arw-itmax-');
-  sh(dir, ['init', '-q', '-b', 'main']);
-  write(dir, 'pom.xml', '<project/>');
-  for (const n of ['A', 'B', 'C']) write(dir, `src/test/java/com/acme/${n}Test.java`, `class ${n}Test { }\n`);
-  sh(dir, ['add', '-A']);
-  sh(dir, ['commit', '-q', '-m', 'base']);
-  const base = git.revParse(dir, 'HEAD');
-  for (const n of ['A', 'B', 'C']) write(dir, `src/test/java/com/acme/${n}Test.java`, `class ${n}Test { int x; }\n`);
-  sh(dir, ['commit', '-q', '-am', 'head']);
-  const head = git.revParse(dir, 'HEAD');
-  const impact = { sources: [], tests_changed: ['A', 'B', 'C'].map((n) => `src/test/java/com/acme/${n}Test.java`) };
-  const runner = async ({ cwd, logFile }) => {
-    fs.writeFileSync(logFile, 'x');
-    fs.mkdirSync(path.join(cwd, 'target', 'surefire-reports'), { recursive: true });
-    fs.writeFileSync(path.join(cwd, 'target', 'surefire-reports', 'TEST-com.acme.ATest.xml'), '<testsuite><testcase classname="com.acme.ATest" name="a"/></testsuite>');
-    return { exit_code: 0, elapsed_ms: 1 };
-  };
-  const r = await withEnv('ARW_IMPACTED_TESTS_MAX', '1', () => runImpactedTests({ runDir: tmpDir('arw-itmax-run-'), checkout: dir, base, head, impact, repoCfg: { run_impacted_tests: true }, runner }));
-  assert.equal(r.results.length, 1);
-  assert.deepEqual(r.not_run, ['src/test/java/com/acme/BTest.java', 'src/test/java/com/acme/CTest.java']);
-  assert.match(renderImpacted(r), /NOT RUN: 2 more impacted test file\(s\) beyond ARW_IMPACTED_TESTS_MAX=1: src\/test\/java\/com\/acme\/BTest\.java, src\/test\/java\/com\/acme\/CTest\.java/);
-});

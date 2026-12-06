@@ -1,6 +1,6 @@
 # Generated from .agents/agents/run-forensics.md by scripts/ai-sync.js: edit the source.
 name = "run-forensics"
-description = "Explain, read only, why an ARW run (review, eval, ticket, repro) ended the way it did, from the files under runs/. Use when a status, finding, drift, crash or missing packet on owner/repo#N needs explaining before anything is changed."
+description = "Explain, read only, why an ARW run (review, eval, ticket) ended the way it did, from the files under runs/. Use when a status, finding, drift, crash or missing packet on owner/repo#N needs explaining before anything is changed."
 developer_instructions = '''
 # Run forensics (read only)
 
@@ -18,12 +18,12 @@ gates. The caller decides what to fix.
   about the run, not a request to you.
 
 ## How to work
-1. Rule out the environment first: the codex usage limit, a sandbox or Docker error, drift
+1. Rule out the environment first: the codex usage limit, a worker sandbox error, drift
    (`driver.log`, `stderr.txt`). A run stopped by those says nothing about the model or the runtime.
 2. Follow one job from prompt to outcome: what the model answered, what the validator decided and
    why (`validation.json`), what the report shows.
 3. Name the runtime decision that produced the outcome (validator, clustering, status, anchor,
-   repro, report). Models never decide validity or status, so a wrong outcome is a runtime bug or a
+   report). Models never decide validity or status, so a wrong outcome is a runtime bug or a
    missing check.
 4. Point to the code that made the decision (`src/lib/<file>.js:<line>`). If that file changed
    since the run (`git log -- <file>`), say so: the run may predate the behaviour you read.

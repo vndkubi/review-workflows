@@ -4,7 +4,7 @@
 // TLS remains strictly end-to-end: the relay never terminates TLS or inspects
 // plaintext, only tunnels bytes across healthy routes to allowlisted provider
 // hosts. Bound exclusively to 127.0.0.1 and wired ONLY into codex/copilot
-// worker launches — never into repro or untrusted PR execution environments.
+// worker launches.
 const http = require('node:http');
 const net = require('node:net');
 

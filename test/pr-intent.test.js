@@ -267,7 +267,7 @@ test('a review of a PR without a ticket reviews right away against the derived s
 
   // Default: derive, then review at once, graded by the derived spec's items, labelled unconfirmed.
   const key = prTicketKey('acme/shop', 21);
-  await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 21, prepared: prepared(21), executor: execFor(key), noRepro: true }), /planning failed/);
+  await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 21, prepared: prepared(21), executor: execFor(key) }), /planning failed/);
   assert.ok(planner(), 'the review does not wait');
   const spec = JSON.parse(fs.readFileSync(path.join(ticketDir(key), 'spec.json'), 'utf8'));
   const boundary = spec.review_items.find((i) => i.kind === 'boundary');
@@ -281,13 +281,13 @@ test('a review of a PR without a ticket reviews right away against the derived s
   try {
     prompts.length = 0;
     const key2 = prTicketKey('acme/shop', 22);
-    const res = await reviewPr({ repo: 'acme/shop', pr: 22, prepared: prepared(22), executor: execFor(key2), noRepro: true });
+    const res = await reviewPr({ repo: 'acme/shop', pr: 22, prepared: prepared(22), executor: execFor(key2) });
     assert.deepEqual([res.awaiting, res.ticket, res.validation], ['intent', key2, null]);
     assert.ok(!planner(), 'nothing is reviewed before the intent is confirmed');
     const waiting = JSON.parse(fs.readFileSync(path.join(prDir('acme/shop', 22), 'run.json'), 'utf8'));
     assert.deepEqual([waiting.phases.ticket.status, waiting.phases.ticket.ticket], ['AWAITING_INTENT', key2]);
     recordGate(ticketDir(key2), 'SPEC', 'approved', { by: 'test', note: 'that is what it should do' });
-    await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 22, prepared: prepared(22), executor: execFor(key2), noRepro: true }));
+    await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 22, prepared: prepared(22), executor: execFor(key2) }));
     assert.ok(planner(), 'the review starts once confirmed');
     const after = JSON.parse(fs.readFileSync(path.join(prDir('acme/shop', 22), 'run.json'), 'utf8'));
     assert.deepEqual([after.phases.ticket.status, after.phases.ticket.spec_approved, after.phases.ticket.intent], ['EXECUTED_PASS', true, 'confirmed']);
@@ -334,7 +334,7 @@ test('the PR page data carries the derived intent: its state, gate and spec; a f
   });
   const prepared = (pr, body) => ({ info: { title: 'Refunds', body, headRefName: `r${pr}`, baseRefName: 'main', url: null }, checkout: repo.dir, head: repo.head, base: repo.base });
 
-  await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 23, prepared: prepared(23, BODY), executor: exec, noRepro: true }), /planning failed/);
+  await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 23, prepared: prepared(23, BODY), executor: exec }), /planning failed/);
   let d = data.prDetail('acme__shop__23');
   assert.equal(d.intent.key, key);
   assert.equal(d.intent.state, 'AWAIT_GATE_SPEC');
@@ -348,7 +348,7 @@ test('the PR page data carries the derived intent: its state, gate and spec; a f
   assert.equal(data.ticketDetail(key).state, 'SPEC_APPROVED');
 
   // An empty description gives nothing to derive: the review goes on, and says so.
-  await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 24, prepared: prepared(24, ''), executor: exec, noRepro: true }));
+  await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 24, prepared: prepared(24, ''), executor: exec }));
   d = data.prDetail('acme__shop__24');
   assert.match(d.intent.error, /could not derive the intent|no requirement items/);
   assert.equal(d.phases.ticket.intent_error, d.intent.error);
@@ -381,7 +381,7 @@ test('a ticket whose spec is not built yet is built by the review, graded unconf
     return { error_class: 'auth', error_message: 'the review itself is not part of this test' };
   });
   const prepared = { info: { title: 'REF-9 refund approvals', body: '', headRefName: 'ref-9', baseRefName: 'main', url: null }, checkout: repo.dir, head: repo.head, base: repo.base };
-  await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 31, ticket: 'REF-9', prepared, executor: exec, noRepro: true }), /planning failed/);
+  await assert.rejects(reviewPr({ repo: 'acme/shop', pr: 31, ticket: 'REF-9', prepared, executor: exec }), /planning failed/);
 
   const specFile = path.join(ticketDir('REF-9'), 'spec.json');
   assert.ok(fs.existsSync(specFile), 'the review built the spec');

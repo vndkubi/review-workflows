@@ -31,7 +31,7 @@ function standingDefectClusters(runDir, validation) {
   }
   const byCluster = new Map();
   for (const meta of validation.findings || []) {
-    if (meta.state === 'withdrawn' && !meta.withdrawal_overruled) continue;
+    if (meta.state === 'withdrawn') continue;
     const bucket = meta.bucket || (meta.suggestion ? 'suggestion' : 'defect');
     if (bucket !== 'defect') continue;
     const f = findings.get(meta.id);

@@ -55,11 +55,11 @@ test('free-review units: one free review per lens and the plain review, nothing 
 });
 
 test('free-review mode: a flag or ARW_REVIEW_MODE; --single-agent wins', () => {
-  assert.deepEqual(reviewDefaults({}, {}), { singleAgent: false, freeReview: false, noRepro: false });
-  assert.deepEqual(reviewDefaults({}, { ARW_REVIEW_MODE: 'free-review' }), { singleAgent: false, freeReview: true, noRepro: false });
-  assert.deepEqual(reviewDefaults({ freeReview: true }, {}), { singleAgent: false, freeReview: true, noRepro: false });
-  assert.deepEqual(reviewDefaults({ singleAgent: true }, { ARW_REVIEW_MODE: 'free-review' }), { singleAgent: true, freeReview: false, noRepro: false });
-  assert.deepEqual(CONFIGS['free-review'], { freeReview: true, noRepro: true });
+  assert.deepEqual(reviewDefaults({}, {}), { singleAgent: false, freeReview: false });
+  assert.deepEqual(reviewDefaults({}, { ARW_REVIEW_MODE: 'free-review' }), { singleAgent: false, freeReview: true });
+  assert.deepEqual(reviewDefaults({ freeReview: true }, {}), { singleAgent: false, freeReview: true });
+  assert.deepEqual(reviewDefaults({ singleAgent: true }, { ARW_REVIEW_MODE: 'free-review' }), { singleAgent: true, freeReview: false });
+  assert.deepEqual(CONFIGS['free-review'], { freeReview: true });
 });
 
 test('a free-review run calls no planner and reviews with the free reviews only', async () => {
@@ -77,7 +77,7 @@ test('a free-review run calls no planner and reviews with the free reviews only'
   process.env.ARW_PLAIN_REVIEW = 'off';
   let out;
   try {
-    out = await reviewPr({ repo: 'acme/free', pr: 1, executor, prepared, workers: 2, freeReview: true, noRepro: true, skipRebuttals: true, skipSynthesis: true });
+    out = await reviewPr({ repo: 'acme/free', pr: 1, executor, prepared, workers: 2, freeReview: true, skipRebuttals: true, skipSynthesis: true });
   } finally {
     restore(saved);
   }

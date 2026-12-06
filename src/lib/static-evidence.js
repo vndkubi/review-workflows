@@ -14,7 +14,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { ROOT, nowIso, envInt } = require('./util');
 const git = require('./git');
-const { scrubbedEnv } = require('./repro');
+const { scrubbedEnv } = require('./worker-env');
 
 const MAX_HITS = 80;
 const MAX_ANNOTATIONS = 30;

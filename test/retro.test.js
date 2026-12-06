@@ -34,9 +34,9 @@ function makeRun(n, { at = new Date().toISOString() } = {}) {
     status: 'EXECUTED_PASS',
     jobs: [{ unit_id: 'B1', role: 'business', status: 'EXECUTED_PASS' }, { unit_id: 'T1', role: 'technical', status: 'EXECUTED_PASS' }, { unit_id: 'V0', role: 'technical', status: 'EXECUTED_PASS' }],
     findings: [
-      { id: 'B1-business-F1', state: 'stands', label: 'SUSPECTED', canonical: true },
-      { id: 'T1-technical-F1', state: 'withdrawn', label: 'SUSPECTED', canonical: true },
-      { id: 'T1-technical-F2', state: 'not_challenged', label: 'SUSPECTED', canonical: true },
+      { id: 'B1-business-F1', state: 'stands', canonical: true },
+      { id: 'T1-technical-F1', state: 'withdrawn', canonical: true },
+      { id: 'T1-technical-F2', state: 'not_challenged', canonical: true },
     ],
   });
   put(path.join(dir, 'feedback.json'), { findings: [{ id: 'B1-business-F1', verdict: 'kept' }, { id: 'T1-technical-F2', verdict: 'dropped' }] });

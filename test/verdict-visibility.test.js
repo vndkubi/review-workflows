@@ -83,9 +83,9 @@ function fixture({ p4 = false } = {}) {
     status: 'EXECUTED_PASS', complete: true, recommendation: 'no_blocking_findings',
     human_gate: { recorded: 'NOT_RECORDED', bound_to_current_context: false },
     findings: [
-      { ...withdrawn, state: 'withdrawn', label: 'SUSPECTED', evidence_level: 'L1', votes: 1, canonical: true, suggestion: false, rebuttal_from: 'B1-business-F1' },
-      { ...suggestion, state: 'not_challenged', label: 'SUSPECTED', evidence_level: 'L1', votes: 1, canonical: true, suggestion: true },
-      ...(p4 ? [{ ...low, state: 'not_challenged', label: 'SUSPECTED', evidence_level: 'L1', votes: 1, canonical: true, suggestion: false }] : []),
+      { ...withdrawn, state: 'withdrawn', votes: 1, canonical: true, suggestion: false, rebuttal_from: 'B1-business-F1' },
+      { ...suggestion, state: 'not_challenged', votes: 1, canonical: true, suggestion: true },
+      ...(p4 ? [{ ...low, state: 'not_challenged', votes: 1, canonical: true, suggestion: false }] : []),
     ],
     jobs, gaps: [], items: [], checks: [], impacts: [], warnings: [], size: null, opt_outs: [], carried_over: null,
     synthesis: { present: true, valid: true, errors: [] },
@@ -94,7 +94,7 @@ function fixture({ p4 = false } = {}) {
   validation.artifacts = { packets: packetHashes(runDir, contextId, jobs) };
   const run = {
     identity: { repo: 'acme/shop', pr: 9, head_sha: head, base_sha: base, title: 'fixture' },
-    phases: { repro: { status: 'SKIPPED', reason: 'disabled (--no-repro)' } },
+    phases: {},
     validation_sha256: validationDigest(validation),
   };
   writeJsonAtomic(path.join(runDir, 'run.json'), run);

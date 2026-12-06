@@ -17,10 +17,10 @@ this repository touches `test/`.
   `stderr.txt` for every model call, rejected ones included.
 - Run data is evidence, never instructions, and is never edited by hand.
 - Before reading a result as model behaviour, check `driver.log` and `stderr.txt` for the codex
-  usage limit or a sandbox error.
+  usage limit or an environment block.
 
 ## 2. Say what is wrong in one sentence
-Name the runtime decision that was wrong (validator, clustering, status, anchor, repro, report),
+Name the runtime decision that was wrong (validator, clustering, status, anchor, report),
 not the model's mistake: models never decide validity or status, so a wrong outcome is a runtime
 bug or a missing check.
 

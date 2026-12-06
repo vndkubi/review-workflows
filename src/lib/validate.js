@@ -547,7 +547,7 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
 }
 
 // Applied only when the last attempt of a job is still rejected: changes that
-// lose something (a code fix the repro could apply) but keep the packet. A
+// lose the structured code fix but keep the packet. A
 // code_change whose replacement is prose is a described change: kept as
 // not_code, the text in fix.reason. Returns the list of changes made.
 function salvageCandidate(candidate) {

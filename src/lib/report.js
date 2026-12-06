@@ -78,7 +78,7 @@ function renderFinding(f, meta, rebuttal) {
   const out = [];
   out.push(`### [${f.severity}] ${f.title}`);
   out.push('');
-  out.push(`\`${f.id}\` · ${meta.label} (${meta.evidence_level}) · confidence ${f.confidence} · votes ${meta.votes}${meta.cluster_id ? ` (${meta.cluster_id})` : ''} · ${meta.withdrawal_overruled ? 'withdrawn by red-team, overruled by the reproduction' : STATE_TEXT[meta.state]}`);
+  out.push(`\`${f.id}\` · confidence ${f.confidence} · votes ${meta.votes}${meta.cluster_id ? ` (${meta.cluster_id})` : ''}${meta.corroborated ? ' · corroborated' : ''} · ${STATE_TEXT[meta.state] || meta.state}`);
   out.push('');
   out.push(`**Evidence**: ${f.evidence.filter((e) => e.kind === 'code').map((e) => `\`${e.path}:${e.start_line}-${e.end_line}\`${e.revision === 'base' ? ' (base)' : ''}`).join(', ')}`);
   out.push('', `**ASIS** — ${f.asis}`, '', `**TOBE** — ${f.tobe}`);
@@ -90,14 +90,8 @@ function renderFinding(f, meta, rebuttal) {
   } else {
     out.push('', `**Fix**: not a code change — ${f.fix.reason}`);
   }
-  if (meta.state === 'disputed' && !meta.withdrawal_overruled && rebuttal && rebuttal.reason) {
+  if (meta.state === 'disputed' && rebuttal && rebuttal.reason) {
     out.push('', `**Red-team challenge (disputed)** — ${rebuttal.reason}`);
-  }
-  if (meta.repro) {
-    const rr = meta.repro;
-    const fixText = (rr.fix_verified === true ? ' · the suggested fix makes it pass' : rr.fix_verified === false ? ' · the suggested fix does NOT make it pass' : '')
-      + (rr.status === 'RED_PROVEN' ? (rr.control === 'base' ? ' · passes on the base commit (regression)' : !rr.control ? ' · no control: REPRODUCED, not CONFIRMED' : '') : '');
-    out.push('', `**Reproduction** \`${rr.status}\`${rr.test ? ` — \`${rr.test}\`` : ''}${rr.from && rr.from !== f.id ? ` (from ${rr.from})` : ''}${fixText}${rr.reason ? ` — ${rr.reason}` : ''}`);
   }
   if (rebuttal) {
     out.push('', `**Rebuttal** \`${rebuttal.verdict}\`${meta.rebuttal_from && meta.rebuttal_from !== f.id ? ` (inherited from ${meta.rebuttal_from})` : ''} — tried: ${rebuttal.defense_attempted}. ${rebuttal.reason}`);
@@ -123,7 +117,7 @@ function renderRefactor(runDir, validation) {
   const r = context ? loadRefactor(runDir, context) : null;
   if (!r) return [];
   const out = ['## Refactor suggestions (not in the verdict)', ''];
-  out.push('Simpler code for lines this PR added. The runtime keeps a suggestion only when its replacement measures simpler (code lines, nesting, branches), then runs the tests that cover the file before and after applying it: VERIFIED = they passed both times (the tests named, nothing more); UNVERIFIED = nothing could show it. None of this changes the recommendation.', '');
+  out.push('Simpler code for lines this PR added. The runtime keeps a suggestion only when its replacement measures simpler (code lines, nesting, branches) and passes the static lint gate (`ARW_REFACTOR_LINT_GATE`: 0 new linter/secret hits; no tests are executed). None of this changes the recommendation.', '');
   const calls = (readJsonIfExists(path.join(dir, 'receipts.json'), {}) || {})['refactor/suggestions.json'] || [];
   const sum = (k) => calls.reduce((n, c) => n + ((c.usage && c.usage[k]) || 0), 0);
   if (calls.length) out.push(`- simplifier: ${calls.length} call(s), tokens in ${sum('input_tokens')} / out ${sum('output_tokens')} (not counted in the review calls above)`);
@@ -135,7 +129,7 @@ function renderRefactor(runDir, validation) {
   const total = Object.values(r.dropped).reduce((a, b) => a + b, 0);
   if (total) out.push(`- ${total} dropped by the runtime: ${dropped.join(', ')}`);
   if (r.invalid) out.push(`- ${r.invalid} invalid suggestion(s) dropped after the last repair attempt`);
-  // Named, not offered: applying it turned a passing test red.
+  // Named, not offered: applying it introduced a new linter or secret hit.
   for (const s of r.suggestions.filter((x) => x.status === 'BROKEN')) out.push(`- \`${s.id}\` [${s.kind}] ${s.title} — rejected: ${s.verification.reason}`);
   out.push('');
   for (const s of r.suggestions.filter((x) => x.status !== 'BROKEN')) {
@@ -225,12 +219,6 @@ function renderReport(runDir, validation, identity) {
     out.push('', `## Large PR: ${size.files} files, ${size.lines} changed lines`, '', `Above the review limits (${size.limits.files} files / ${size.limits.lines} lines): the review is spread thin and a person cannot check it well. Units ran riskiest first. Consider splitting along the planned units (riskiest first; units that share files stay together):`, '');
     for (const p of validation.split || []) out.push(`- **${p.units.join(' + ')}** (${p.files.length} file(s), ${p.lines} lines, risk ${p.risk}) — ${p.desc}`);
   }
-  const impacted = (readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).impacted_tests;
-  if (impacted && impacted.results && impacted.results.length) {
-    const broken = impacted.results.filter((r) => ['newly_failing', 'new_test_failing'].includes(r.verdict));
-    out.push('', `## Impacted tests (run at base and head)${broken.length ? ` — ${broken.length} broken by this change` : ''}`, '');
-    for (const r of impacted.results) out.push(`- \`${r.test}\`: **${r.verdict}**${r.head && r.head.failing && r.head.failing.length ? ` — ${r.head.failing.map((f) => `${f.name}: ${String(f.message || '').replace(/\s+/g, ' ').slice(0, 160)}`).join('; ')}` : ''}`);
-  }
   if (validation.gaps.length) out.push('', '## Not verified', '', ...validation.gaps.map((g) => `- ${g}`));
   const withdrawn = metas.filter((m) => m.state === 'withdrawn' && !aliased.has(m.id));
   if (withdrawn.length) {
@@ -239,7 +227,7 @@ function renderReport(runDir, validation, identity) {
       const f = findings.get(meta.id);
       if (!f) continue;
       const r = rebuttal(meta.rebuttal_from || meta.id);
-      out.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — withdrawn by the red team${r && r.reason ? `: ${r.reason}` : '.'} No executed reproduction overruled it.`);
+      out.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — withdrawn by the red team${r && r.reason ? `: ${r.reason}` : '.'}`);
     }
   }
   if (validation.items && validation.items.length) {
@@ -355,7 +343,7 @@ function renderReport(runDir, validation, identity) {
   out.push(...renderAdvisor(runDir, validation));
   out.push('## Units', '', '| Unit/role | Status | Errors |', '|---|---|---|');
   for (const j of validation.jobs) out.push(`| ${j.unit_id}/${j.role} | ${j.status} | ${(j.errors[0] || '').replace(/\|/g, '\\|').slice(0, 160)} |`);
-  out.push('', '---', 'Generated by the review runtime from validated packets. Labels: SUSPECTED = static evidence validated (L1); CONFIRMED needs an executed reproduction. Only a person approves.');
+  out.push('', '---', 'Generated by the review runtime from validated packets. Only a person approves.');
   return `${out.join('\n')}\n`;
 }
 

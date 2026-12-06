@@ -213,7 +213,7 @@ test('a stopped, declined or failed session never shows a finished step', () => 
   }
 });
 
-test('action-first briefView leads with Verdict & blocking findings, shows evidence level, and escapes untrusted text', () => {
+test('action-first briefView leads with Verdict & blocking findings and escapes untrusted text', () => {
   const app = makeContext();
   const nodes = app.__briefView({
     title: evil,
@@ -229,8 +229,6 @@ test('action-first briefView leads with Verdict & blocking findings, shows evide
       blocking: [{
         source: 'B1-business-F1',
         severity: 'P1',
-        label: 'CONFIRMED',
-        evidence_level: 'L3',
         votes: 2,
         corroborated: true,
         text: 'XSS check ' + evil,
@@ -252,7 +250,7 @@ test('action-first briefView leads with Verdict & blocking findings, shows evide
   assert.equal(headings[0], 'Verdict & blocking findings');
   assert.equal(headings[1], 'Needs your decision & gaps');
   assert.equal(elements(root).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
-  assert.match(root.textContent, /L3 CONFIRMED/);
+  assert.match(root.textContent, /P1/);
   assert.match(root.textContent, /corroborated · 2 votes/);
   assert.ok(root.textContent.includes(evil));
 });

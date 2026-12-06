@@ -8,7 +8,6 @@ const { collapse } = require('./validate');
 
 const BLOCKING = new Set(['P1', 'P2']);
 const SUGGESTION = new Set(['test_gap', 'process']);
-const EVIDENCE_RANK = { L3: 1, L2: 2, L1: 3 };
 
 function addedLinesByPath(patch) {
   if (!patch) return null;
@@ -79,10 +78,9 @@ function redteamAction(env = process.env) {
 // packets: [{ unit_id, role, packet }] (valid packets only)
 // jobs:    [{ unit_id, role, required, status }]
 // clusters: findingClusters output; rebuttals: Map finding_id -> rebuttal
-// repro: Map finding_id -> validated repro record (repro.loadReproRecords).
 // reviewable: the frozen reviewable files; each needs a "reviewed" row somewhere.
 // units: the review units; their assigned viewpoints form the matrix.
-function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new Map(), reviewable = null, units = [], patch = null, sources = null, staticLinters = null, env = process.env }) {
+function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable = null, units = [], patch = null, sources = null, staticLinters = null, env = process.env }) {
   const findings = [];
   const clusterOf = new Map();
   for (const c of clusters) for (const id of c.members) clusterOf.set(id, c);
@@ -122,18 +120,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new
       }
       const votes = cluster ? cluster.votes : 1;
       const toolLead = staticCorroborates(f, staticLinters);
-      // Execution beats a model's withdrawal/dispute: a test that failed twice
-      // on the reviewed head keeps the finding open as stands/CONFIRMED.
-      let repro_ = reproFields(f.id, cluster, repro, state, { votes, toolLead });
-      let overruled = false;
-      if (state === 'withdrawn' || state === 'disputed') {
-        const proven = reproFields(f.id, cluster, repro, 'stands', { votes: 1, toolLead: false });
-        if (proven.evidence_level !== 'L1') {
-          state = 'stands';
-          repro_ = proven;
-          overruled = true;
-        }
-      }
+      const corroborated = state === 'stands' && (votes >= 2 || toolLead);
       findings.push({
         id: f.id,
         unit_id,
@@ -144,6 +131,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new
         pre_existing: preExisting,
         bucket,
         tool_corroborated: toolLead,
+        corroborated,
         confidence: f.confidence,
         title: f.title,
         state,
@@ -151,8 +139,6 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, repro = new
         cluster_id: cluster ? cluster.id : null,
         canonical: cluster ? cluster.canonical_id === f.id : true,
         votes,
-        withdrawal_overruled: overruled,
-        ...repro_,
       });
     }
   }
@@ -270,47 +256,6 @@ function impactMatrix(units, packets) {
   return cells;
 }
 
-// Static, quote-validated evidence stays L1 (SUSPECTED); agreement between
-// models or static leads is recorded as `corroborated: true` (for ranking)
-// without claiming execution proof. Single-sided RED_PROVEN is L2
-// (REPRODUCED); CONFIRMED (L3) requires a harness-executed test with a control
-// (fix makes it pass, or base passes it). A record is shared by its cluster.
-function reproFields(id, cluster, repro, state, { votes = 1, toolLead = false } = {}) {
-  const from = repro.has(id) ? id : cluster ? cluster.members.find((m) => repro.has(m)) : null;
-  const rec = from ? repro.get(from) : null;
-  const corroborated = state === 'stands' && (votes >= 2 || toolLead);
-  const out = {
-    evidence_level: 'L1',
-    label: state === 'withdrawn' ? 'NOT_A_BUG' : 'SUSPECTED',
-    corroborated,
-    repro: null,
-  };
-  if (!rec) return out;
-  // Recomputed from the runs when the record is loaded; a record without the
-  // field (built by hand, or before controls existed) has none.
-  const control = rec.control !== undefined ? rec.control : rec.fix && rec.fix.verified === true ? 'fix' : (rec.runs || []).some((r) => r.phase === 'base' && r.status === 'green') ? 'base' : null;
-  out.repro = {
-    status: rec.status,
-    from,
-    test: rec.test ? rec.test.selector : null,
-    fix_verified: rec.fix ? rec.fix.verified : null,
-    control,
-    reason: rec.reason || null,
-  };
-  // A test that fails twice shows a stable failure, not its cause. CONFIRMED
-  // needs a control: the finding's fix makes it pass, or the base passes it.
-  if (rec.status === 'RED_PROVEN' && state !== 'withdrawn') {
-    if (control) {
-      out.label = 'CONFIRMED';
-      out.evidence_level = 'L3';
-    } else {
-      out.label = 'REPRODUCED';
-      out.evidence_level = 'L2';
-    }
-  }
-  return out;
-}
-
 // The synthesis aliases that may hide a finding from the report and the
 // published review. The coordinator's word is enough only for P4/suggestions;
 // a P1/P2/P3 defect is hidden only when the runtime put both findings in the
@@ -327,4 +272,4 @@ function effectiveAliases(synthesis, metas) {
   });
 }
 
-module.exports = { computeOutcome, redteamAction, reproFields, effectiveAliases, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION, EVIDENCE_RANK };
+module.exports = { computeOutcome, redteamAction, effectiveAliases, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION };

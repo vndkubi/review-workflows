@@ -6,6 +6,7 @@
 // Keep this an allowlist: adding a variable here is a security decision.
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const PATH_KEYS = new Set([
   'PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'COMSPEC', 'WINDIR',
@@ -81,4 +82,29 @@ function workerEnv({ home = null, homeKey = 'CODEX_HOME', extra = {}, source = p
   return out;
 }
 
-module.exports = { workerEnv, allowed, providerKeys };
+const SECRET_ENV = /TOKEN|SECRET|PASSWORD|_PAT$|API_KEY|^GH_|^GITHUB_|^JIRA_|^CONFLUENCE_|^CODEX_|^OPENAI|^ANTHROPIC/i;
+
+function scrubbedEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_ENV.test(k)));
+}
+
+let pythonCache = null;
+function pythonCommand() {
+  if (process.env.ARW_PYTHON) return process.env.ARW_PYTHON;
+  if (pythonCache) return pythonCache;
+  for (const args of [['-c', 'import pytest'], ['--version']]) {
+    for (const cand of ['python', 'python3', 'py']) {
+      try {
+        execFileSync(cand, args, { stdio: 'ignore', timeout: 20000, windowsHide: true });
+        pythonCache = cand;
+        return cand;
+      } catch {
+        /* next */
+      }
+    }
+  }
+  pythonCache = 'python';
+  return pythonCache;
+}
+
+module.exports = { workerEnv, allowed, providerKeys, scrubbedEnv, pythonCommand };

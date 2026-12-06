@@ -59,10 +59,9 @@ function toolDigest() {
 }
 
 // What else decides how the frozen review executes: the executor (a custom
-// module by its content) and its settings, the Node major version, and where
-// PR code runs (host shell or sandbox, with its settings). A change means
-// results from before and after would not be comparable, so it counts as
-// drift.
+// module by its content) and its settings, and the Node major version. A
+// change means results from before and after would not be comparable, so it
+// counts as drift.
 function executionManifest() {
   const mod = process.env.ARW_EXECUTOR_MODULE;
   // A module stands in for codex; ARW_EXECUTOR=copilot swaps the CLI itself.
@@ -81,7 +80,6 @@ function executionManifest() {
     node: process.versions.node.split('.')[0],
     executor: mod ? `module:${path.basename(mod)}@${modHash}` : backend.manifest().executor,
     ...(copilot ? { executor_sandbox: backend.manifest().executor_sandbox } : {}),
-    sandbox: require('./sandbox').manifest(),
     model: cfg.model,
     judge_model: cfg.judgeModel,
     effort: cfg.effort,

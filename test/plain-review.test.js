@@ -5,7 +5,7 @@
 // ...), while the pipeline found others the plain prompt missed. Together
 // they covered 32 of 34. The plain review now runs inside the pipeline as
 // unit P0: its prose is kept, then turned into findings that are
-// quote-checked, red-teamed and reproduced like every other finding.
+// quote-checked and red-teamed like every other finding.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -101,7 +101,7 @@ test('a review runs the plain review first, keeps its prose and turns it into ch
   process.env.ARW_PLAIN_REVIEW = 'on';
   let out;
   try {
-    out = await reviewPr({ repo: 'acme/plain', pr: 1, executor, prepared, workers: 2, noRepro: true, skipRebuttals: true, skipSynthesis: true });
+    out = await reviewPr({ repo: 'acme/plain', pr: 1, executor, prepared, workers: 2, skipRebuttals: true, skipSynthesis: true });
   } finally {
     delete process.env.ARW_PLAIN_REVIEW;
   }
