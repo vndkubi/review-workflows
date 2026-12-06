@@ -23,7 +23,8 @@ function marker(findingId, contextId) {
 
 function commentBody(f, meta, contextId, rejected, rebuttal = null) {
   const rtBadge = meta.state === 'stands' ? ' · red-team defense failed' : meta.state === 'disputed' ? ' · disputed by red-team' : '';
-  const corBadge = meta.corroborated ? ' · corroborated' : '';
+  const tier = meta.trust_tier || (meta.corroborated ? 'CORROBORATED' : meta.state === 'stands' ? 'SINGLE_PASS' : null);
+  const corBadge = tier === 'CORROBORATED' ? ' · [CORROBORATED]' : tier === 'SINGLE_PASS' ? ' · [SINGLE-PASS]' : meta.corroborated ? ' · corroborated' : '';
   const lines = [
     `**[${f.severity}] ${f.title}** · votes ${meta.votes}${corBadge}${rtBadge}`,
     '',
@@ -181,11 +182,17 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     }
   }
   if (preExisting.length) {
-    header.push('', '## Pre-existing (not introduced by this PR)', '');
-    for (const meta of preExisting) {
-      const f = byId.get(meta.id);
-      if (!f) continue;
-      header.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — ${f.asis} ${marker(f.id, context.context_id)}`);
+    const preMin = SEVERITY_RANK[process.env.ARW_PREEXISTING_MIN_SEVERITY] ? process.env.ARW_PREEXISTING_MIN_SEVERITY : 'P2';
+    const shownPre = preExisting.filter((m) => SEVERITY_RANK[m.severity] <= SEVERITY_RANK[preMin]);
+    const hiddenPre = preExisting.length - shownPre.length;
+    if (shownPre.length || hiddenPre) {
+      header.push('', '## Pre-existing (not introduced by this PR)', '');
+      for (const meta of shownPre) {
+        const f = byId.get(meta.id);
+        if (!f) continue;
+        header.push(`- \`${f.id}\` [${meta.severity}] ${f.title} — ${f.asis} ${marker(f.id, context.context_id)}`);
+      }
+      if (hiddenPre > 0) header.push(`_(+${hiddenPre} lower-severity pre-existing item(s) omitted; see report.md)_`);
     }
   }
   if (suggestions.length) {

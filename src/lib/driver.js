@@ -11,7 +11,7 @@ const { sha256, sha256Value, writeJsonAtomic, readJson, readJsonIfExists, parseM
 const { loadContext, verifyContext, revisionDir, reviewDir, readInput } = require('./freeze');
 const { makeSources, canonicalizeCandidate, salvageCandidate, salvagePacket, validatePacket, validateRebuttal, validateSynthesis, validatePlain } = require('./validate');
 const { findingClusters, SEVERITY_RANK } = require('./cluster');
-const { computeOutcome, addedLinesByPath, isPreExisting, BLOCKING, SUGGESTION } = require('./outcome');
+const { computeOutcome, changedLinesByPath, isPreExisting, BLOCKING, SUGGESTION } = require('./outcome');
 const { effortFor } = require('./effort');
 const prompts = require('./prompts');
 const { outputSchema, stripNulls } = require('./schema');
@@ -165,6 +165,25 @@ function rehuntUnitFor(unit) {
   };
 }
 
+function voteUnitFor(unit) {
+  const files = (unit.covers || []).filter((c) => c.startsWith('file:'));
+  return {
+    id: `${unit.id}_vote`,
+    kind: 'viewpoint',
+    hunt: true,
+    vote: true,
+    vote_of: unit.id,
+    desc: `Independent shuffled-order second-pass vote on hotspot unit ${unit.id}.`,
+    covers: [`viewpoint:${unit.id}_vote`, ...files],
+    depends_on: [],
+    required: false,
+    roles: ['technical'],
+    checks: [],
+    impacts: [],
+    leads: [],
+  };
+}
+
 function jobsFor(review) {
   const jobs = [];
   for (const unit of review.units) for (const role of unit.roles) jobs.push({ unit, role, required: unit.required });
@@ -295,7 +314,9 @@ async function runModelJob(env, spec) {
     for (let attempt = 0; attempt < modes.length; attempt += 1) {
       const mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
       if (mode !== 'repair') repair = null;
-      const basePrompt = spec.buildPrompt(repair);
+      const executorName = String(process.env.ARW_EXECUTOR || 'codex').trim().toLowerCase();
+      const nativeSchema = Boolean(useSchema && spec.outputSchema && executorName !== 'copilot' && process.env.CODEX_OUTPUT_SCHEMA !== '0');
+      const basePrompt = spec.buildPrompt(repair, { inlineSchema: !nativeSchema });
       let callPrompt = basePrompt;
       let callMode = mode;
       let activeThreadId = null;
@@ -569,7 +590,7 @@ function collectState(runDir, context, review, grading) {
     let status = (jobsState[key] && jobsState[key].status) || STATUS.NOT_RUN;
     if (fs.existsSync(file)) {
       const packet = readJson(file);
-      const refs = unit.kind === 'seam' ? depRefs(unit) : [];
+      const refs = (unit.kind === 'seam' || unit.kind === 'flow') ? depRefs(unit) : [];
       const errors = refs.includes(null) ? ['a dependency packet is missing'] : validatePacket(packet, { sources, unit, role, requirements: grading.requirements, items: grading.items, expectedDependencyRefs: refs });
       if (errors.length) {
         status = STATUS.FAIL;
@@ -610,6 +631,33 @@ function collectState(runDir, context, review, grading) {
       status = STATUS.NOT_RUN;
     }
     jobs.push({ unit_id: rehuntUnit.id, role, required: false, status, errors: errorsByJob[key] || (jobsState[key] && jobsState[key].errors) || [] });
+  }
+
+  // Load any accepted (or attempted) shuffled hotspot vote packets
+  // (packets/technical/<unit>_vote.json) so clustered findings corroborate
+  // and pass hash-binding verification in artifacts.packets.
+  for (const unit of review.units) {
+    if (!['business', 'technical', 'orphan'].includes(unit.kind)) continue;
+    const voteUnit = voteUnitFor(unit);
+    const role = 'technical';
+    const key = `${voteUnit.id}/${role}`;
+    const file = path.join(dir, packetRel(voteUnit.id, role));
+    if (!fs.existsSync(file) && !jobsState[key]) continue;
+    let status = (jobsState[key] && jobsState[key].status) || STATUS.NOT_RUN;
+    if (fs.existsSync(file)) {
+      const packet = readJson(file);
+      const errors = validatePacket(packet, { sources, unit: voteUnit, role, requirements: grading.requirements, items: grading.items, expectedDependencyRefs: [] });
+      if (errors.length) {
+        status = STATUS.FAIL;
+        errorsByJob[key] = errors;
+      } else {
+        status = STATUS.PASS;
+        packets.push({ unit_id: voteUnit.id, role, packet, ref: refFor(voteUnit.id, role) });
+      }
+    } else if (status === STATUS.PASS) {
+      status = STATUS.NOT_RUN;
+    }
+    jobs.push({ unit_id: voteUnit.id, role, required: false, status, errors: errorsByJob[key] || (jobsState[key] && jobsState[key].errors) || [] });
   }
 
   const entries = packets.flatMap(({ unit_id, role, packet }) => packet.findings.map((finding) => ({ finding, voter: `${unit_id}/${role}` })));
@@ -670,16 +718,16 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
 
     let state = collectState(runDir, context, review, grading);
     const passed = new Set(state.jobs.filter((j) => j.status === STATUS.PASS).map((j) => `${j.unit_id}/${j.role}`));
-    const packetJob = (unit, role, depRefs = [], depPaths = []) => ({
+    const packetJob = (unit, role, depRefs = [], depPaths = [], extra = {}) => ({
       unit,
       key: `${unit.id}/${role}`,
       label: `${unit.id}-${role}`,
       outRel: packetRel(unit.id, role),
       model: modelFor(unit, models),
-      effort: effortFor(unit.plain ? 'plain_convert' : 'packet', unit, models.effort),
+      effort: effortFor(unit.vote ? 'vote' : unit.plain ? 'plain_convert' : 'packet', unit, models.effort),
       outputSchema: outputSchema('review', 'packet'),
       fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, unit_id: unit.id, role, dependency_refs: depRefs }),
-      buildPrompt: (repair) => prompts.packetPrompt(runDir, context, { unit, role, dependencyRefs: depRefs, packetPaths: depPaths, repair }),
+      buildPrompt: (repair, opts = {}) => prompts.packetPrompt(runDir, context, { unit, role, dependencyRefs: depRefs, packetPaths: depPaths, repair, ...opts, ...extra }),
       validate: (candidate) => validatePacket(candidate, { sources: env.sources, unit, role, requirements: grading.requirements, items: grading.items, expectedDependencyRefs: depRefs }),
       salvage: (candidate) => salvagePacket(candidate, env.sources),
     });
@@ -687,7 +735,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // Read frozen patch and static metadata once so streaming W3 and final W3
     // share the exact same pre-existing and caller-hint inputs.
     const patchText = readOrNull(path.join(dir, 'review.patch'));
-    const addedMap = addedLinesByPath(patchText);
+    const changedMap = changedLinesByPath(patchText);
     const staticDoc = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
     const staticLinters = staticDoc.linters || null;
     const staticImpactEdges = (staticDoc.impact && Array.isArray(staticDoc.impact.edges) ? staticDoc.impact.edges : []);
@@ -708,7 +756,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         effort: effortFor('rebuttal', null, models.effort),
         outputSchema: outputSchema('review', 'rebuttal'),
         fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, finding_id: id, finding_sha256: findingSha256, role: 'red-team' }),
-        buildPrompt: (repair) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, repair }),
+        buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, repair, ...opts }),
         validate: (candidate) => validateRebuttal(candidate, { sources: env.sources, finding }),
       });
     };
@@ -719,15 +767,26 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // run rebuttals during slow W1 straggler tails.
     const order = { viewpoint: 0, business: 1, technical: 1, orphan: 2 };
     const w1 = jobsFor(review)
-      .filter(({ unit, role }) => unit.kind !== 'seam' && !passed.has(`${unit.id}/${role}`))
+      .filter(({ unit, role }) => unit.kind !== 'seam' && unit.kind !== 'flow' && !passed.has(`${unit.id}/${role}`))
       // Riskiest first inside each kind: a budget stop leaves the least risky undone.
       .sort((a, b) => order[a.unit.kind] - order[b.unit.kind] || (b.unit.risk || 0) - (a.unit.risk || 0));
+    if (String(process.env.ARW_HOTSPOT_VOTE || 'on').trim().toLowerCase() === 'on' && (review.mode || 'multi-agent') === 'multi-agent') {
+      const boosted = review.units.find((u) => u.effort_boost === true && ['business', 'technical', 'orphan'].includes(u.kind));
+      if (boosted && (boosted.covers || []).filter((c) => c.startsWith('file:')).length >= 2) {
+        const voteUnit = voteUnitFor(boosted);
+        const voteKey = `${voteUnit.id}/technical`;
+        if (!passed.has(voteKey)) {
+          w1.push({ unit: voteUnit, role: 'technical', required: false, reverseOrder: true });
+          log(`W1 hotspot shuffled vote queued for ${voteUnit.id}`);
+        }
+      }
+    }
     log(`W1 ${w1.length} job(s) (${passed.size} already valid)${streamW3 ? ' [streaming W3 enabled]' : ''}`);
 
     const streamedPackets = [...state.packets];
     const streamedFindingById = new Map(state.findingById);
     const queuedRebuttals = new Set(state.rebuttals.keys());
-    const jobOrder = new Map(jobsFor(review).map((j, idx) => [`${j.unit.id}/${j.role}`, idx]));
+    const jobOrder = new Map(w1.map((j, idx) => [`${j.unit.id}/${j.role}`, idx]));
     const unitPendingRoles = new Map();
     for (const { unit } of w1) unitPendingRoles.set(unit.id, (unitPendingRoles.get(unit.id) || 0) + 1);
     const isChallengeableFinding = (f) =>
@@ -735,7 +794,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         f &&
         SEVERITY_RANK[f.severity] <= SEVERITY_RANK[sevLimit] &&
         !SUGGESTION.has(f.category) &&
-        !isPreExisting(f, { addedMap, sources: env.sources }),
+        !isPreExisting(f, { changedMap, sources: env.sources }),
       );
     const queueStreamedRebuttals = (enqueue) => {
       if (!streamW3 || !enqueue) return;
@@ -763,7 +822,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       }
     };
 
-    const runW1Job = async ({ unit, role }, enqueue) => {
+    const runW1Job = async ({ unit, role, reverseOrder }, enqueue) => {
       try {
         // The plain review writes its prose first; the packet then converts it.
         if (unit.plain) {
@@ -787,7 +846,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
             }
           }
         }
-        const spec = packetJob(unit, role);
+        const spec = packetJob(unit, role, [], [], { reverseOrder: Boolean(reverseOrder) });
         const res = await runModelJob(env, spec);
         setJob(spec.key, res);
         if (res.status === STATUS.PASS && res.value) {
@@ -830,33 +889,35 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       await runDynamicPool([...w1.map((j) => ({ kind: 'w1', ...j })), ...initialStreamW3], workers, runUnifiedTask);
     }
 
-    // W2: seams once every dependency packet is valid.
+    // W2: seams and full-flow units once every dependency packet is valid.
     state = collectState(runDir, context, review, grading);
     const valid = new Map(state.packets.map((p) => [`${p.unit_id}/${p.role}`, p]));
-    const seams = review.units.filter((u) => u.kind === 'seam');
-    const seamJobs = [];
-    for (const unit of seams) {
+    const dependentUnits = review.units.filter((u) => u.kind === 'seam' || u.kind === 'flow');
+    const dependentJobs = [];
+    for (const unit of dependentUnits) {
       for (const role of unit.roles) {
         const key = `${unit.id}/${role}`;
         if (valid.has(key)) continue;
-        if (skipSeams) {
+        if (unit.kind === 'seam' && skipSeams) {
           setJob(key, { status: STATUS.SKIPPED, errors: ['skipped by --skip-seams (recorded opt-out)'] });
           continue;
         }
-        const deps = unit.depends_on.flatMap((d) => review.units.find((u) => u.id === d).roles.map((r) => valid.get(`${d}/${r}`)));
+        const deps = (unit.depends_on || []).flatMap((d) => review.units.find((u) => u.id === d).roles.map((r) => valid.get(`${d}/${r}`)));
         if (deps.includes(undefined)) {
           setJob(key, { status: STATUS.NOT_RUN, errors: ['dependency packets are not all valid'] });
           continue;
         }
-        seamJobs.push(packetJob(unit, role, deps.map((d) => d.ref), deps.map((d) => path.join(dir, d.ref.path))));
+        dependentJobs.push(packetJob(unit, role, deps.map((d) => d.ref), deps.map((d) => path.join(dir, d.ref.path))));
       }
     }
-    log(`W2 ${seamJobs.length} seam job(s)`);
+    const seamCount = dependentJobs.filter((j) => j.unit.kind === 'seam').length;
+    const flowCount = dependentJobs.filter((j) => j.unit.kind === 'flow').length;
+    log(`W2 ${seamCount} seam, ${flowCount} flow job(s)`);
     // Hotspot Mask-and-Rehunt: after W1 finishes on the #1 highest-risk boosted
     // substantive unit (when it found >= 1 defect), run one focused 2nd-pass
     // hunter at high effort with prior findings explicitly masked out.
-    const w2Jobs = [...seamJobs];
-    if (process.env.ARW_HOTSPOT_REHUNT !== 'off' && (review.mode || 'multi-agent') === 'multi-agent') {
+    const w2Jobs = [...dependentJobs];
+    if (process.env.ARW_HOTSPOT_REHUNT === 'on' && (review.mode || 'multi-agent') === 'multi-agent') {
       const boosted = review.units.find((u) => u.effort_boost === true && ['business', 'technical', 'orphan'].includes(u.kind));
       if (boosted) {
         const rehuntUnit = rehuntUnitFor(boosted);
@@ -880,7 +941,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
               effort: effortFor('rehunt', rehuntUnit, models.effort),
               outputSchema: outputSchema('review', 'packet'),
               fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, unit_id: rehuntUnit.id, role: 'technical', dependency_refs: [] }),
-              buildPrompt: (repair) => prompts.rehuntPrompt(runDir, context, { unit: boosted, rehuntUnit, priorFindings, repair }),
+              buildPrompt: (repair, opts = {}) => prompts.rehuntPrompt(runDir, context, { unit: boosted, rehuntUnit, priorFindings, repair, ...opts }),
               validate: (candidate) => validatePacket(candidate, { sources: env.sources, unit: rehuntUnit, role: 'technical', requirements: grading.requirements, items: grading.items, expectedDependencyRefs: [] }),
               salvage: (candidate) => salvagePacket(candidate, env.sources),
             });
@@ -937,8 +998,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         effort: effortFor('synthesis', null, models.effort),
         outputSchema: outputSchema('review', 'synthesis'),
         fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, role: 'coordinator', packet_refs: packetRefs }),
-        buildPrompt: (repair) =>
-          prompts.synthesisPrompt(runDir, context, { packetRefs, clusters: multi, rebuttalOutcomes, gaps: outcome.gaps, recommendation: outcome.recommendation, repair }),
+        buildPrompt: (repair, opts = {}) =>
+          prompts.synthesisPrompt(runDir, context, { packetRefs, clusters: multi, rebuttalOutcomes, gaps: outcome.gaps, recommendation: outcome.recommendation, repair, ...opts }),
         validate: (candidate) =>
           validateSynthesis(candidate, { sources: env.sources, expectedPacketRefs: packetRefs, findingIds: new Set(state.findingById.keys()), recommendation: outcome.recommendation }),
       });

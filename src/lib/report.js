@@ -78,7 +78,8 @@ function renderFinding(f, meta, rebuttal) {
   const out = [];
   out.push(`### [${f.severity}] ${f.title}`);
   out.push('');
-  out.push(`\`${f.id}\` · confidence ${f.confidence} · votes ${meta.votes}${meta.cluster_id ? ` (${meta.cluster_id})` : ''}${meta.corroborated ? ' · corroborated' : ''} · ${STATE_TEXT[meta.state] || meta.state}`);
+  const tierTag = meta.trust_tier ? ` · ${meta.trust_tier}` : meta.corroborated ? ' · corroborated' : '';
+  out.push(`\`${f.id}\` · confidence ${f.confidence} · votes ${meta.votes}${meta.cluster_id ? ` (${meta.cluster_id})` : ''}${tierTag} · ${STATE_TEXT[meta.state] || meta.state}`);
   out.push('');
   out.push(`**Evidence**: ${f.evidence.filter((e) => e.kind === 'code').map((e) => `\`${e.path}:${e.start_line}-${e.end_line}\`${e.revision === 'base' ? ' (base)' : ''}`).join(', ')}`);
   out.push('', `**ASIS** — ${f.asis}`, '', `**TOBE** — ${f.tobe}`);

@@ -10,7 +10,7 @@
 // spec that is clean: no gaps, no contradictions, no inferred rules.
 const fs = require('node:fs');
 const path = require('node:path');
-const { ROOT, readJson, readJsonIfExists, writeJsonAtomic, writeFileAtomic, nowIso, ensureDir, sha256 } = require('./util');
+const { ROOT, readJson, readJsonIfExists, writeJsonAtomic, writeFileAtomic, nowIso, ensureDir, sha256, sha256Value } = require('./util');
 const { validateAgainst, outputSchema } = require('./schema');
 const { fetchTicketEvidence } = require('./jira');
 const { fetchTicketEvidenceMcp, atlassianConfig } = require('./ticket-mcp');
@@ -175,6 +175,55 @@ function renderAnalysisMarkdown(a, items) {
   return `${out.join('\n')}\n`;
 }
 
+function renderHandoffMarkdown({ ticket, requirements, items = [], spec = null, analysis = null, missingDimensions = [], specMode = 'lightweight', approved = false, repoDir = null }) {
+  const cell = (s) => String(s == null ? '' : s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  const reqDigest = requirements ? sha256Value(requirements) : '';
+  const byAnalysis = new Map(((analysis && analysis.items) || []).map((x) => [x.item, x]));
+  const testByItem = new Map();
+  for (const t of (analysis && analysis.acceptance_tests) || []) {
+    if (!testByItem.has(t.item)) testByItem.set(t.item, []);
+    testByItem.get(t.item).push(t.existing_test ? `${t.test} (${t.existing_test})` : t.test);
+  }
+  const out = [
+    `# Behavior Implementation Brief — ${ticket}`,
+    '',
+    `- requirements_sha256: \`${reqDigest || 'none'}\``,
+    `- spec_mode: \`${specMode}\` · spec_approved: \`${Boolean(approved)}\``,
+    '',
+    '## Behavior implementation brief',
+    '',
+    '| Req ID | Risk | Condition & Expected | Current / Impacted Scope | Verification Check |',
+    '|---|---|---|---|---|',
+  ];
+  for (const item of items) {
+    const cur = byAnalysis.get(item.id);
+    const curText = cur ? `${cur.status}: ${cur.current}` : (spec ? 'formal spec item' : 'see codebase');
+    const tests = (testByItem.get(item.id) || []).join('; ') || item.expected || item.text;
+    out.push(`| ${item.id} | ${item.risk || 'normal'} | ${cell(item.text)} → **${cell(item.expected)}** | ${cell(curText)} | ${cell(tests)} |`);
+  }
+  if (missingDimensions && missingDimensions.length) {
+    out.push('', '## Missing dimensions to clarify before implementing', '');
+    for (const d of missingDimensions) out.push(`- [${d.domain}/${d.dimension}] ${d.prompt}`);
+  }
+  if (spec && spec.questions && spec.questions.length) {
+    out.push('', '## Open spec questions', '');
+    for (const q of spec.questions) out.push(`- **${q.id}** (${q.kind}) ${q.text}`);
+  }
+  if (analysis && analysis.questions && analysis.questions.length) {
+    out.push('', '## Open analysis questions', '');
+    for (const q of analysis.questions) out.push(`- **${q.id}** ${q.question}`);
+  }
+  out.push(
+    '',
+    '## Verify after implementing each behavior slice',
+    '',
+    '```bash',
+    `node src/cli/arw.js review --local ${repoDir || '<repo-dir>'} --ticket ${ticket}`,
+    '```',
+  );
+  return `${out.join('\n')}\n`;
+}
+
 // The note of a rejected SPEC gate becomes feedback for the next attempt.
 function rejectionFeedback(dir) {
   const g = gateState(dir, 'SPEC');
@@ -259,9 +308,21 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
     const missing = checkMissingDimensions({ features: [], other_acs: [], notes: '' }, requirements);
     const lwFile = path.join(dir, 'spec-lightweight.md');
     writeFileAtomic(lwFile, renderLightweightSpecMarkdown(key, requirements, items, missing));
-    if (!fs.existsSync(path.join(dir, 'spec.json'))) {
+    const reqDigest = sha256Value(requirements);
+    const specFile = path.join(dir, 'spec.json');
+    const existingSpec = readJsonIfExists(specFile);
+    const staleFormal = Boolean(existingSpec && existingSpec.requirements_sha256 && existingSpec.requirements_sha256 !== reqDigest);
+    if (staleFormal) {
+      const history = ensureDir(path.join(dir, 'history'));
+      fs.renameSync(specFile, path.join(history, `spec-stale-${Date.now()}.json`));
+      setStage(dir, run, 'spec', 'SKIPPED', { mode: 'lightweight', stale_formal_archived: true, items: items.length, missing_dimensions: missing.length });
+    } else if (!fs.existsSync(specFile)) {
       setStage(dir, run, 'spec', 'SKIPPED', { mode: 'lightweight', items: items.length, missing_dimensions: missing.length });
     }
+    writeFileAtomic(
+      path.join(dir, 'handoff.md'),
+      renderHandoffMarkdown({ ticket: key, requirements, items, missingDimensions: missing, specMode: 'lightweight', approved: false, repoDir }),
+    );
     return {
       dir,
       state: 'LIGHTWEIGHT_READY',
@@ -316,12 +377,19 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
   // Intent read from a PR is its author's claim: no policy confirms it.
   const fromAuthor = run.stages.intake && run.stages.intake.intent === 'pr';
   if (!isApproved(dir, 'SPEC')) {
-    if (process.env.ARW_AUTO_APPROVE_SPEC === '1' && spec.clean && !fromAuthor && gateState(dir, 'SPEC').decision !== 'rejected') {
+    const highRiskMissing = (spec.missing_dimensions || []).filter((d) => d.domain === 'money' || d.domain === 'security');
+    const strictDims = process.env.ARW_STRICT_SPEC_DIMENSIONS !== 'off';
+    const dimBlocked = strictDims && highRiskMissing.length > 0;
+    if (process.env.ARW_AUTO_APPROVE_SPEC === '1' && spec.clean && !dimBlocked && !fromAuthor && gateState(dir, 'SPEC').decision !== 'rejected') {
       recordGate(dir, 'SPEC', 'approved', { by: 'policy:clean-spec', note: 'auto-approved: no gaps, no contradictions, no inferred rules' });
       log('SPEC auto-approved by policy (clean spec)');
     } else {
       const g = gateState(dir, 'SPEC');
-      let why = fromAuthor ? 'waiting for a person to confirm the intent the PR author describes (never auto-approved)' : 'waiting for a decision';
+      let why = fromAuthor
+        ? 'waiting for a person to confirm the intent the PR author describes (never auto-approved)'
+        : dimBlocked
+          ? `${highRiskMissing.length} missing dimension(s) in money/security require human review`
+          : 'waiting for a decision';
       if (g.decision === 'approved') why = 'the spec changed after approval';
       else if (g.decision === 'rejected') why = g.valid ? 'rejected — the next run rebuilds the spec from your note' : 'rebuilt from your rejection note; waiting for a decision (auto-approval is off after a rejection)';
       const s = spec.stats;
@@ -361,6 +429,10 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
     }
     writeJsonAtomic(path.join(dir, 'analysis.json'), res.value);
     writeFileAtomic(path.join(dir, 'analysis.md'), renderAnalysisMarkdown(res.value, items));
+    writeFileAtomic(
+      path.join(dir, 'handoff.md'),
+      renderHandoffMarkdown({ ticket: key, requirements, items, spec, analysis: res.value, missingDimensions: spec.missing_dimensions || [], specMode: 'formal', approved: true, repoDir }),
+    );
     setStage(dir, run, 'analysis', 'EXECUTED_PASS', { spec_sha256: gateState(dir, 'SPEC').record.bound.sha256, repo_dir: repoDir || null });
   }
   setStage(dir, run, 'ready', 'READY');
@@ -376,17 +448,20 @@ function approvedTicketInputs(key) {
   const out = { dir, requirements: null, items: null, specMarkdown: null, evidence: null, approved: false };
   if (fs.existsSync(path.join(dir, 'ticket-evidence.md'))) out.evidence = fs.readFileSync(path.join(dir, 'ticket-evidence.md'), 'utf8');
   if (fs.existsSync(path.join(dir, 'requirements.json'))) out.requirements = readJson(path.join(dir, 'requirements.json'));
-  if (isApproved(dir, 'SPEC')) {
-    const spec = readJson(path.join(dir, 'spec.json'));
+  const reqDigest = out.requirements ? sha256Value(out.requirements) : null;
+  const specPath = path.join(dir, 'spec.json');
+  const spec = fs.existsSync(specPath) ? readJson(specPath) : null;
+  const specFresh = Boolean(spec && (!reqDigest || !spec.requirements_sha256 || spec.requirements_sha256 === reqDigest));
+  if (spec && !specFresh) out.stale_spec = true;
+  if (specFresh && isApproved(dir, 'SPEC')) {
     out.items = spec.review_items;
     out.requirements = { ...out.requirements, items: spec.requirement_items };
     out.specMarkdown = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8');
     out.approved = true;
-  } else if (fs.existsSync(path.join(dir, 'spec.json'))) {
+  } else if (specFresh) {
     // A spec not approved yet (a ticket's, or the intent derived from a PR):
     // review against its tables right away (items, boundaries, gaps),
     // labelled unconfirmed until a person approves it.
-    const spec = readJson(path.join(dir, 'spec.json'));
     out.items = spec.review_items;
     out.requirements = { ...out.requirements, items: spec.requirement_items };
     out.specMarkdown = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8');
@@ -399,4 +474,4 @@ function approvedTicketInputs(key) {
   return out;
 }
 
-module.exports = { advanceTicket, approvedTicketInputs, validateAnalysis, renderAnalysisMarkdown, evidenceBlocks, ticketImages };
+module.exports = { advanceTicket, approvedTicketInputs, validateAnalysis, renderAnalysisMarkdown, renderHandoffMarkdown, evidenceBlocks, ticketImages };

@@ -39,10 +39,13 @@ function impactSig(c) {
 const { leadSig } = require('./lead-checks');
 
 function unitKey(unit) {
-  const { status, desc, risk, effort_boost, boost, hotspots, complexity, impacts, leads, ...rest } = unit;
+  const { status, desc, risk, effort_boost, boost, hotspots, complexity, impacts, leads, flows, ...rest } = unit;
   const normImpacts = (impacts || []).map(impactSig).sort();
   const normLeads = (leads || []).map(leadSig).sort();
-  return canonicalJson({ ...rest, ...(normImpacts.length ? { impacts: normImpacts } : {}), ...(normLeads.length ? { leads: normLeads } : {}) });
+  const normFlows = unit.kind === 'flow'
+    ? (flows || []).map((f) => `${f.id || ''}:${(f.entrypoint && f.entrypoint.path) || ''}:${(f.entrypoint && f.entrypoint.symbol) || ''}`).sort()
+    : [];
+  return canonicalJson({ ...rest, ...(normImpacts.length ? { impacts: normImpacts } : {}), ...(normLeads.length ? { leads: normLeads } : {}), ...(normFlows.length ? { flows: normFlows } : {}) });
 }
 
 // Remap C<n> impact verdict ids when an unrelated file added/removed callers
@@ -138,9 +141,9 @@ function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
   const newDir = revisionDir(runDir, to.context_id);
   const sources = makeSources(runDir, to);
   const findings = new Map();
-  // First passes before seams: a seam's dependency refs are hashes of the
-  // (new) dependency packets.
-  const ordered = [...units.filter((u) => u.kind !== 'seam'), ...units.filter((u) => u.kind === 'seam')];
+  // First passes before seams and full-flow units: dependent dependency refs
+  // are hashes of the (new) dependency packets.
+  const ordered = [...units.filter((u) => u.kind !== 'seam' && u.kind !== 'flow'), ...units.filter((u) => u.kind === 'seam' || u.kind === 'flow')];
   for (const unit of ordered) {
     const old = oldUnits.get(unit.id);
     if (!old || unitKey(old) !== unitKey(unit)) continue;
@@ -153,7 +156,7 @@ function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
       packet.context_digest = to.context_digest;
       remapImpactVerdicts(packet, old, unit);
       let refs = [];
-      if (unit.kind === 'seam') {
+      if (unit.kind === 'seam' || unit.kind === 'flow') {
         refs = unit.depends_on.flatMap((dep) => units.find((u) => u.id === dep).roles.map((r) => {
           const file = path.join(newDir, `packets/${r}/${dep}.json`);
           return fs.existsSync(file) ? { unit_id: dep, role: r, path: `packets/${r}/${dep}.json`, sha256: sha256(fs.readFileSync(file)) } : null;

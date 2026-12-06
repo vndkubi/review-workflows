@@ -11,7 +11,7 @@ const git = require('./git');
 const { parsePatch } = require('./patch');
 const { buildEvidencePack } = require('./evidence-pack');
 const { validateAgainst, outputSchema } = require('./schema');
-const { buildUnits, coalesceSmallUnits, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, renderPlanMarkdown } = require('./plan');
+const { buildUnits, coalesceSmallUnits, attachAndBuildFlowUnits, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, renderPlanMarkdown } = require('./plan');
 const { assignChecks } = require('./viewpoint-checks');
 const { assignImpacts } = require('./impact-checks');
 const { assignLeads } = require('./lead-checks');
@@ -379,6 +379,14 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     built.required_coverage = [...new Set(built.units.flatMap((u) => u.covers || []))].sort();
     annotateUnits(built.units);
     log(`coalesced ${beforeCount} -> ${built.units.length} units (${coalesced.merged} micro-unit merge${coalesced.merged === 1 ? '' : 's'})`);
+  }
+  if (!singleAgent && !freeReview && pack.flows) {
+    const flowRes = attachAndBuildFlowUnits(built.units, pack.flows);
+    if (flowRes.added > 0) {
+      scoreUnits(built.units, risks);
+      built.required_coverage = [...new Set(built.units.flatMap((u) => u.covers || []))].sort();
+      log(`added ${flowRes.added} full-flow unit(s): ${built.units.filter((u) => u.kind === 'flow').map((u) => u.id).join(', ')}`);
+    }
   }
   // Size and risk: riskiest units run first; a large PR gets a split proposal.
   const size = prSize(parsed, reviewable);

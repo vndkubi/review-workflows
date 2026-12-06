@@ -14,11 +14,15 @@ you MUST inspect and quote independent context outside the finding's own cited l
 validation/middleware, callee implementations, database/schema constraints, configuration, enclosing methods,
 or tests.
 
-## Reachability check
+## Reachability, Path-Feasibility & Actionability
 - **Public API / exported library symbol**: any valid input allowed by its signature/contract is reachable by
   callers unless guarded inside the function or module.
 - **Internal helper / HTTP endpoint / handler**: trace whether an actual caller or entry point can deliver
-  the claimed trigger input without being blocked upstream.
+  the claimed trigger input without being blocked upstream (check path feasibility across guards and types).
+- **Actionability gate**: reject purely speculative scenarios with no concrete trigger path or unverified
+  external library/runtime assumptions — return `UNRESOLVED` instead of guessing `FINDING_STANDS`.
+- **Counter-evidence for withdrawal**: when choosing `FINDING_WITHDRAWN`, quote the exact code (`file:line`)
+  showing the guard, sanitization, type/contract, or caller constraint that prevents the defect.
 
 ## Verdicts (the finding's fate)
 - `FINDING_STANDS` — you inspected surrounding/caller/callee context, confirmed a concrete reachable trigger

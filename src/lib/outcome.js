@@ -9,33 +9,57 @@ const { collapse } = require('./validate');
 const BLOCKING = new Set(['P1', 'P2']);
 const SUGGESTION = new Set(['test_gap', 'process']);
 
-function addedLinesByPath(patch) {
+function changedLinesByPath(patch) {
   if (!patch) return null;
   const map = new Map();
   for (const f of parsePatch(patch)) {
-    const set = new Set();
+    const added = new Set();
+    const removedAnchors = new Set();
     for (const h of f.hunks || []) {
+      let curNew = h.new_start || 1;
       for (const l of h.lines || []) {
-        if (l.type === '+') set.add(l.new_line);
+        if (l.type === '+') {
+          added.add(l.new_line);
+          curNew = l.new_line + 1;
+        } else if (l.type === '-') {
+          removedAnchors.add(curNew);
+          if (curNew > 1) removedAnchors.add(curNew - 1);
+        } else {
+          curNew += 1;
+        }
       }
     }
-    map.set(f.path, set);
+    map.set(f.path, { added, removedAnchors });
   }
   return map;
 }
 
+function addedLinesByPath(patch) {
+  const full = changedLinesByPath(patch);
+  if (!full) return null;
+  const out = new Map();
+  for (const [p, v] of full) out.set(p, v.added);
+  return out;
+}
+
 // Deterministic pre-existing check: a finding whose reviewed-side code evidence
-// touches no added line in the PR diff AND whose quoted code already existed
-// verbatim at base_sha is classified as pre_existing (non-blocking).
-function isPreExisting(f, { addedMap, sources }) {
-  if (!addedMap || !sources) return false;
-  const code = (f.evidence || []).filter((e) => e && e.kind === 'code' && e.revision !== 'base' && !e.repo);
+// touches no added line or deletion anchor in the PR diff AND whose quoted code
+// already existed verbatim at base_sha is classified as pre_existing (non-blocking).
+// Findings that cite base-revision deletions alongside head code are PR-caused.
+function isPreExisting(f, { changedMap = null, addedMap = null, sources }) {
+  const cmap = changedMap || (addedMap
+    ? new Map([...addedMap.entries()].map(([p, s]) => [p, s && s.added ? s : { added: s, removedAnchors: new Set() }]))
+    : null);
+  if (!cmap || !sources) return false;
+  const allCode = (f.evidence || []).filter((e) => e && e.kind === 'code' && !e.repo);
+  const code = allCode.filter((e) => e.revision !== 'base');
   if (!code.length) return false;
+  if (allCode.some((e) => e.revision === 'base') && code.some((e) => cmap.has(e.path))) return false;
   for (const ev of code) {
-    const added = addedMap.get(ev.path);
-    if (added) {
+    const entry = cmap.get(ev.path);
+    if (entry) {
       for (let line = ev.start_line - 1; line <= ev.end_line + 1; line += 1) {
-        if (added.has(line)) return false;
+        if ((entry.added && entry.added.has(line)) || (entry.removedAnchors && entry.removedAnchors.has(line))) return false;
       }
     }
     let baseText = null;
@@ -72,7 +96,18 @@ function bucketOf(f, { preExisting = false } = {}) {
 }
 
 function redteamAction(env = process.env) {
-  return String(env.ARW_REDTEAM_ACTION || 'flag').trim().toLowerCase() === 'withdraw' ? 'withdraw' : 'flag';
+  return String(env.ARW_REDTEAM_ACTION || 'withdraw').trim().toLowerCase() === 'flag' ? 'flag' : 'withdraw';
+}
+
+function unresolvedBlocks(env = process.env) {
+  return String(env.ARW_UNRESOLVED_BLOCKS || 'off').trim().toLowerCase() === 'on';
+}
+
+function trustTierOf(state, corroborated) {
+  if (state === 'withdrawn') return 'WITHDRAWN';
+  if (state === 'disputed') return 'DISPUTED';
+  if (state === 'unresolved' || state === 'unverified') return 'UNPROVEN';
+  return corroborated ? 'CORROBORATED' : 'SINGLE_PASS';
 }
 
 // packets: [{ unit_id, role, packet }] (valid packets only)
@@ -84,15 +119,16 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   const findings = [];
   const clusterOf = new Map();
   for (const c of clusters) for (const id of c.members) clusterOf.set(id, c);
-  const addedMap = addedLinesByPath(patch);
+  const changedMap = changedLinesByPath(patch);
   const rtAction = redteamAction(env);
+  const unresBlocks = unresolvedBlocks(env);
 
   for (const { unit_id, role, packet } of packets) {
     for (const f of packet.findings) {
       const cluster = clusterOf.get(f.id);
       const own = rebuttals.get(f.id);
-      const preExisting = isPreExisting(f, { addedMap, sources });
-      const bucket = bucketOf(f, { preExisting });
+      const preExisting = isPreExisting(f, { changedMap, sources });
+      let bucket = bucketOf(f, { preExisting });
       let state;
       let rebuttalFrom = null;
       if (own) {
@@ -118,9 +154,13 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
           state = 'unverified';
         }
       }
+      if (!unresBlocks && state === 'unresolved' && bucket === 'defect') {
+        bucket = 'question';
+      }
       const votes = cluster ? cluster.votes : 1;
       const toolLead = staticCorroborates(f, staticLinters);
       const corroborated = state === 'stands' && (votes >= 2 || toolLead);
+      const trust_tier = trustTierOf(state, corroborated);
       findings.push({
         id: f.id,
         unit_id,
@@ -132,6 +172,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
         bucket,
         tool_corroborated: toolLead,
         corroborated,
+        trust_tier,
         confidence: f.confidence,
         title: f.title,
         state,
@@ -272,4 +313,4 @@ function effectiveAliases(synthesis, metas) {
   });
 }
 
-module.exports = { computeOutcome, redteamAction, effectiveAliases, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION };
+module.exports = { computeOutcome, redteamAction, unresolvedBlocks, trustTierOf, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION };

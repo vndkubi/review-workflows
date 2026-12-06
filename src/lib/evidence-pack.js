@@ -7,6 +7,7 @@ const { analyzeImpact, renderImpact, indexAll } = require('./impact');
 const { renderProfileSummary } = require('./repo-profile');
 const { renderCochange } = require('./cochange');
 const { buildCalleeCards, renderCalleeCards } = require('./callees');
+const { buildFlowSpines, renderFlowSpines } = require('./flow-spine');
 
 const LIMITS = { refsPerSymbol: 50, symbols: 40, signalsPerFile: 10, signals: 200 };
 
@@ -218,6 +219,15 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
       callees = null;
     }
   }
+  let flows = null;
+  if (process.env.ARW_FULL_FLOW !== 'off') {
+    try {
+      const flowIndexes = sharedIndexes || (impact && !impact.error ? indexAll(cwd).indexes : []);
+      flows = buildFlowSpines({ cwd, head, impact, callees, indexes: flowIndexes, parsed });
+    } catch {
+      flows = null;
+    }
+  }
   return {
     reviewable,
     skipped,
@@ -229,11 +239,13 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
     profile,
     cochange,
     callees,
+    flows,
     text: renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbolsTruncated: symbols.size > LIMITS.symbols, signals, signalsTruncated, cwd })
       + renderProfileSummary(profile)
       + renderCochange(cochange)
       + renderCalleeCards(callees)
-      + (impact && !impact.error ? renderImpact(impact) : ''),
+      + (impact && !impact.error ? renderImpact(impact) : '')
+      + renderFlowSpines(flows),
   };
 }
 

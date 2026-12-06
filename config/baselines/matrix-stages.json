@@ -1,6 +1,6 @@
 [
-  { "name": "multi", "config": "multi-agent", "env": { "CODEX_MODEL": "gpt-6-luna" } },
-  { "name": "multi-high", "config": "multi-agent", "env": { "CODEX_MODEL": "gpt-6-luna", "CODEX_EFFORT": "high" } },
-  { "name": "free4", "config": "free-review", "env": { "CODEX_MODEL": "gpt-6-luna", "ARW_HUNT_LENSES": "4", "ARW_PLAIN_REVIEW": "on" } },
-  { "name": "raw", "config": "raw-prompt", "env": { "CODEX_MODEL": "gpt-6-luna" } }
+  { "name": "raw", "config": "raw-prompt", "env": { "CODEX_MODEL": "gpt-6-luna" } },
+  { "name": "arw-diet-funnel", "config": "multi-agent", "env": { "CODEX_MODEL": "gpt-6-luna", "ARW_FULL_FLOW": "off", "ARW_HOTSPOT_VOTE": "off" } },
+  { "name": "arw-flow-leads", "config": "multi-agent", "env": { "CODEX_MODEL": "gpt-6-luna", "ARW_FULL_FLOW": "auto", "ARW_HOTSPOT_VOTE": "off" } },
+  { "name": "arw-full-vote", "config": "multi-agent", "env": { "CODEX_MODEL": "gpt-6-luna", "ARW_FULL_FLOW": "auto", "ARW_HOTSPOT_VOTE": "on" } }
 ]

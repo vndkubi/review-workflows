@@ -65,7 +65,8 @@ function lensesFrom(env = process.env) {
 function huntUnits(reviewableFiles, env = process.env, { risks = null } = {}) {
   const chunkSize = viewpointChunkSize(env);
   const huntScope = String((env && env.ARW_HUNT_SCOPE) || 'top-risk').trim();
-  const useTopRisk = env.ARW_PLAIN_REVIEW !== 'off' && huntScope !== 'all' && reviewableFiles.length > chunkSize;
+  const plainOn = String((env && env.ARW_PLAIN_REVIEW) || 'off').trim().toLowerCase() === 'on';
+  const useTopRisk = plainOn && huntScope !== 'all' && reviewableFiles.length > chunkSize;
   let chunks;
   if (useTopRisk) {
     const score = (f) => (risks && typeof risks.get === 'function' ? Number(risks.get(f)) || 0 : 0);
@@ -106,9 +107,9 @@ function huntUnits(reviewableFiles, env = process.env, { risks = null } = {}) {
       });
     });
   });
-  // The plain review: one free prompt over the whole PR, never split, as a
+  // The plain review: opt-in free prompt over the whole PR, never split, as a
   // senior engineer reads it; its prose is turned into findings afterwards.
-  if (env.ARW_PLAIN_REVIEW !== 'off') {
+  if (plainOn) {
     units.push({
       id: 'P0',
       kind: 'viewpoint',
@@ -585,4 +586,103 @@ function coalesceSmallUnits(units, { parsed = [], impact = null, cochange = null
   return { units: finalUnits, coalesced: true, merged };
 }
 
-module.exports = { buildUnits, coalesceSmallUnits, patchPlan, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, huntUnits, renderPlanMarkdown, VIEWPOINTS, LENSES };
+// Attach matching execution flow spines onto substantive units and create up to
+// 2 bounded W2 full-flow units (F1, F2) when flows cross unit or diff bounds.
+function attachAndBuildFlowUnits(units, flowData, { env = process.env } = {}) {
+  if (!Array.isArray(units) || !flowData || !Array.isArray(flowData.flows) || !flowData.flows.length) {
+    return { units, added: 0 };
+  }
+  const mode = String((env && env.ARW_FULL_FLOW) || 'auto').trim().toLowerCase();
+  if (mode === 'off') return { units, added: 0 };
+
+  const substantive = units.filter((u) => SUBSTANTIVE_KINDS.has(u.kind));
+  const attachedByFlow = new Map();
+
+  for (const flow of flowData.flows) {
+    const flowFiles = new Set(flow.files || []);
+    const changedFiles = new Set(flow.changed_files || []);
+    const depIds = [];
+    for (const u of substantive) {
+      const uFiles = unitFiles(u);
+      const touchesChanged = uFiles.some((p) => changedFiles.has(p));
+      const touchesAny = touchesChanged || uFiles.some((p) => flowFiles.has(p));
+      if (touchesAny) {
+        if (!Array.isArray(u.flows)) u.flows = [];
+        if (!u.flows.some((x) => x.id === flow.id)) u.flows.push(flow);
+      }
+      if (touchesChanged) depIds.push(u.id);
+    }
+    attachedByFlow.set(flow.id, [...new Set(depIds)].sort());
+  }
+
+  if (flowData.fanout_capped) return { units, added: 0 };
+
+  const eligible = [];
+  for (const flow of flowData.flows) {
+    const depIds = attachedByFlow.get(flow.id) || [];
+    if (!depIds.length) continue;
+    if (mode === 'on' || depIds.length >= 2 || flow.crosses_outside_diff === true) {
+      eligible.push({ ...flow, _depIds: depIds });
+    }
+  }
+  if (!eligible.length) return { units, added: 0 };
+
+  // Group eligible flows by entrypoint file or overlapping parent dependencies,
+  // then consolidate into at most 2 Flow Units (F1, F2).
+  const groups = [];
+  for (const ef of eligible) {
+    const epFile = ef.entrypoint && ef.entrypoint.path;
+    const match = groups.find(
+      (g) => (epFile && g.epFiles.has(epFile)) || ef._depIds.some((d) => g.depIds.has(d)),
+    );
+    if (match) {
+      match.flows.push(ef);
+      if (epFile) match.epFiles.add(epFile);
+      for (const d of ef._depIds) match.depIds.add(d);
+    } else {
+      groups.push({
+        flows: [ef],
+        epFiles: new Set(epFile ? [epFile] : []),
+        depIds: new Set(ef._depIds),
+      });
+    }
+  }
+  while (groups.length > 2) {
+    const tail = groups.pop();
+    const target = groups[1];
+    target.flows.push(...tail.flows);
+    for (const p of tail.epFiles) target.epFiles.add(p);
+    for (const d of tail.depIds) target.depIds.add(d);
+  }
+
+  let added = 0;
+  for (let i = 0; i < groups.length; i += 1) {
+    const groupFlows = groups[i].flows;
+    const files = [...new Set(groupFlows.flatMap((f) => f.files || []).filter(Boolean))];
+    if (!files.length) continue;
+    const deps = [...new Set(groupFlows.flatMap((f) => f._depIds))].sort();
+    const summary = groupFlows
+      .map((f) => `${f.entrypoint.label} (${f.entrypoint.symbol})`)
+      .join('; ');
+    const desc = `Full-flow review: ${summary}`.length > 240 ? `Full-flow review: ${summary.slice(0, 220)}...` : `Full-flow review: ${summary}`;
+    units.push({
+      id: `F${added + 1}`,
+      kind: 'flow',
+      desc,
+      covers: files.map((p) => `file:${p}`),
+      depends_on: deps,
+      roles: ['technical'],
+      required: true,
+      status: 'NOT_RUN',
+      checks: [],
+      impacts: [],
+      leads: [],
+      flows: groupFlows.map(({ _depIds, ...clean }) => clean),
+    });
+    added += 1;
+  }
+
+  return { units, added };
+}
+
+module.exports = { buildUnits, coalesceSmallUnits, attachAndBuildFlowUnits, patchPlan, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, huntUnits, renderPlanMarkdown, VIEWPOINTS, LENSES };

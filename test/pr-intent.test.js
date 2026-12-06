@@ -106,7 +106,10 @@ test('the intent evidence is what the author wrote, labelled as such, without th
 
 test('a PR-derived spec gets the usual tables and waits for a person even when clean', async () => {
   const saved = process.env.ARW_AUTO_APPROVE_SPEC;
+  const savedStrict = process.env.ARW_STRICT_SPEC_DIMENSIONS;
   process.env.ARW_AUTO_APPROVE_SPEC = '1';
+  // Minimal refund stub omits money dimensions; this test checks PR-intent vs ticket auto-approval.
+  process.env.ARW_STRICT_SPEC_DIMENSIONS = 'off';
   try {
     // Control: the same model from a ticket file is clean and auto-approved.
     const file = path.join(tmpDir(), 'T.md');
@@ -129,6 +132,8 @@ test('a PR-derived spec gets the usual tables and waits for a person even when c
   } finally {
     if (saved === undefined) delete process.env.ARW_AUTO_APPROVE_SPEC;
     else process.env.ARW_AUTO_APPROVE_SPEC = saved;
+    if (savedStrict === undefined) delete process.env.ARW_STRICT_SPEC_DIMENSIONS;
+    else process.env.ARW_STRICT_SPEC_DIMENSIONS = savedStrict;
   }
 });
 

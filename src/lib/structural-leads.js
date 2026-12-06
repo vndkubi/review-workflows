@@ -11,6 +11,158 @@ const SOURCE_RE = /\.(java|kt|py|tsx?|jsx?|mjs|cjs|go|rs|swift)$/i;
 const TEST_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|fixtures|testdata|testsuite)\/|(?:Tests?|IT)\.(?:java|kt|swift)$|(^|\/)test_[^/]*\.py$|_test\.(?:py|go|rs)$|\.(?:test|spec)\.[jt]sx?$/i;
 const JVM_SERIAL_HOOKS = new Set(['readObject', 'writeObject', 'readResolve', 'writeReplace', 'readObjectNoData']);
 const NUMERIC_KEY_RE = /(?:timestamp|age|count|index|offset|limit|amount|price|qty|timeout|delay|port|retries|attempts|size|length|depth|ttl)/i;
+const JAVA_CTRL = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'throw', 'super', 'this', 'synchronized', 'assert', 'else']);
+const PY_GLOBAL_SKIP = new Set(['self', 'cls', 'None', 'os', 'sys', 're', 'json', 'math', 'time', 'logging', 'logger', 'settings', 'config', 'typing', 'Optional']);
+
+// Extract [{ name, arg }] for the first argument of calls whose name matches `nameRe`
+// on a single comment/string-stripped line (linear scan, ReDoS-free, nested-paren safe).
+function extractFirstCallArgs(clean, nameRe) {
+  const out = [];
+  const callRe = new RegExp(nameRe.source, nameRe.flags.includes('g') ? nameRe.flags : `${nameRe.flags}g`);
+  let m;
+  while ((m = callRe.exec(clean)) !== null) {
+    const fn = m[1];
+    let i = m.index + m[0].length;
+    while (i < clean.length && /\s/.test(clean[i])) i += 1;
+    if (clean[i] !== '(') continue;
+    let depth = 0;
+    let argEnd = -1;
+    const argStart = i + 1;
+    for (let j = i; j < clean.length; j += 1) {
+      const ch = clean[j];
+      if (ch === '(') depth += 1;
+      else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) { argEnd = j; break; }
+      } else if (ch === ',' && depth === 1) {
+        argEnd = j;
+        break;
+      }
+    }
+    if (argEnd > argStart) {
+      const arg = clean.slice(argStart, argEnd).trim();
+      if (arg) out.push({ fn, arg });
+    }
+  }
+  return out;
+}
+
+function scanJavaTxMethods(srcLines) {
+  let classHasTx = false;
+  for (let i = 0; i < srcLines.length; i += 1) {
+    if (/\b(?:class|service|component)\b/.test(srcLines[i]) && /\bclass\s+[A-Z]\w*/.test(srcLines[i])) {
+      const aboveClass = srcLines.slice(Math.max(0, i - 8), i + 1).join('\n');
+      if (/@Transactional\b/.test(aboveClass)) classHasTx = true;
+      break;
+    }
+  }
+  const methods = [];
+  for (let i = 0; i < srcLines.length; i += 1) {
+    const l = srcLines[i];
+    const mm = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|override|suspend)\s+)*(?:<[^>]+>\s+)?[\w<>[\], ?]+\s+([a-z][A-Za-z0-9_]*)\s*\(/.exec(l);
+    if (!mm || JAVA_CTRL.has(mm[1]) || /;\s*$/.test(l.trim())) continue;
+    // Find method body brace span (best-effort)
+    let openLine = i;
+    while (openLine < Math.min(srcLines.length, i + 4) && !srcLines[openLine].includes('{')) {
+      if (/;\s*$/.test(srcLines[openLine].trim())) { openLine = -1; break; }
+      openLine += 1;
+    }
+    if (openLine < 0 || openLine >= srcLines.length || !srcLines[openLine].includes('{')) continue;
+    let depth = 0;
+    let end = openLine;
+    for (let j = openLine; j < srcLines.length; j += 1) {
+      depth += (srcLines[j].match(/\{/g) || []).length - (srcLines[j].match(/\}/g) || []).length;
+      end = j;
+      if (depth <= 0 && srcLines[j].includes('}')) break;
+    }
+    const above = srcLines.slice(Math.max(0, i - 6), i + 1).join('\n');
+    methods.push({
+      name: mm[1],
+      start: i + 1,
+      end: end + 1,
+      hasTx: /@Transactional\b/.test(above),
+      requiresNew: /@Transactional\s*\([^)]*REQUIRES_NEW/.test(above),
+      hasAsync: /@Async\b/.test(above),
+    });
+  }
+  return { classHasTx, methods };
+}
+
+function pyNullableVarsAt(srcLines, lineNo, fPath, nullableAt, nullableByFile) {
+  const idx = lineNo - 1;
+  if (idx < 0 || idx >= srcLines.length) return null;
+  let curIndent = (/^\s*/.exec(srcLines[idx]) || [''])[0].length;
+  let defIdx = -1;
+  let defIndent = -1;
+  for (let i = idx - 1; i >= Math.max(0, idx - 60); i -= 1) {
+    const raw = srcLines[i];
+    if (!raw.trim() || /^\s*#/.test(raw)) continue;
+    const ind = (/^\s*/.exec(raw) || [''])[0].length;
+    if (ind < curIndent) {
+      if (/^\s*(?:async\s+)?def\s+[a-zA-Z_]\w*\s*\(/.test(raw)) {
+        defIdx = i;
+        defIndent = ind;
+        break;
+      }
+      curIndent = ind;
+    }
+  }
+  if (defIdx < 0) return null;
+  // Collect multi-line def signature through closing ':'
+  const sigLines = [];
+  let sigEnd = defIdx;
+  for (let i = defIdx; i < Math.min(idx, defIdx + 8); i += 1) {
+    sigLines.push(srcLines[i]);
+    sigEnd = i;
+    if (/:\s*(?:#.*)?$/.test(srcLines[i].trim())) break;
+  }
+  const nullable = new Map(); // varName -> declLine (1-based)
+  const sigText = sigLines.join(' ').replace(/^[^()]*\(/, '').replace(/\)\s*(?:->[^:]*)?:.*$/, '');
+  for (const param of sigText.split(',')) {
+    const pm = /^\s*\*?\*?([a-zA-Z_]\w*)(?:\s*:\s*([^=]+))?(?:\s*=\s*(.+))?$/.exec(param);
+    if (!pm || PY_GLOBAL_SKIP.has(pm[1])) continue;
+    const ann = pm[2] || '';
+    const dflt = (pm[3] || '').trim();
+    if (/Optional\s*\[|\|\s*None\b|\bNone\s*\|/.test(ann) || dflt === 'None') {
+      nullable.set(pm[1], defIdx + 1);
+    }
+  }
+  const fileNulls = nullableByFile.get(fPath);
+  for (let i = sigEnd + 1; i < idx; i += 1) {
+    const raw = srcLines[i];
+    if (!raw.trim() || /^\s*#/.test(raw)) continue;
+    const ind = (/^\s*/.exec(raw) || [''])[0].length;
+    if (ind <= defIndent) break;
+    const annVar = /^\s*([a-zA-Z_]\w*)\s*:\s*([^=]+)/.exec(raw);
+    if (annVar && !PY_GLOBAL_SKIP.has(annVar[1]) && (/Optional\s*\[|\|\s*None\b|\bNone\s*\|/.test(annVar[2]))) {
+      nullable.set(annVar[1], i + 1);
+      continue;
+    }
+    const assignVar = /^\s*([a-zA-Z_]\w*)\s*=\s*(.+)$/.exec(raw);
+    if (!assignVar || PY_GLOBAL_SKIP.has(assignVar[1])) continue;
+    const rhs = assignVar[2].trim();
+    // Plain non-null literal or truthy fallback clears nullable tracking
+    if (/\bor\b\s+[^#]+$/.test(rhs)) {
+      nullable.delete(assignVar[1]);
+      continue;
+    }
+    const lineNo1 = i + 1;
+    const hasGetNoDefault = /\.(?:get)\s*\(\s*[^,()]+?\s*\)/.test(rhs) && !/\.get\s*\([^,]+,/.test(rhs);
+    const cm = /(?:[\w$.]+\.)?([a-zA-Z_]\w*)\s*\(/.exec(rhs);
+    const callName = cm ? cm[1] : null;
+    const callNullable = Boolean(
+      callName &&
+      (((nullableAt.get(`${fPath}\0${lineNo1}`) || []).some((t) => t.name === callName)) ||
+        (fileNulls && [...fileNulls.values()].some((t) => t.name === callName))),
+    );
+    if (hasGetNoDefault || callNullable) {
+      nullable.set(assignVar[1], lineNo1);
+    } else if (/^[\[{("'\d]|^[A-Z]\w*\(/.test(rhs)) {
+      nullable.delete(assignVar[1]);
+    }
+  }
+  return { defStart: defIdx + 1, nullable };
+}
 
 function isTestPath(p) {
   return TEST_RE.test(String(p || ''));
@@ -311,7 +463,11 @@ function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = nul
 
     // Collect same-file methods that explicitly return null/None as fallback when callees was not passed.
     const sameFileNullable = new Set();
+    let javaTxInfo = null;
+    const javaStartLines = new Set();
     if (/\.(java|kt)$/.test(f.path)) {
+      javaTxInfo = scanJavaTxMethods(srcLines);
+      for (const m of javaTxInfo.methods) javaStartLines.add(m.start);
       let curMethod = null;
       let depth = 0;
       for (const sl of srcLines) {
@@ -504,6 +660,63 @@ function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = nul
             message: 'TLS certificate/hostname verification appears disabled; verify this cannot run in production traffic',
           });
         }
+
+        // 9. Semantic argument mismatch on *ById / *ByName|Email|Slug|Username helpers.
+        for (const { fn, arg } of extractFirstCallArgs(clean, /\b([a-zA-Z_$]\w*ById)\b/g)) {
+          if (/\.(?:get(?:Name|Email|Slug|Title|Username|Login|Code)\s*\(|(?:name|email|slug|title|username|login)\b)/i.test(arg) && !/id/i.test(arg)) {
+            pushHit({
+              path: f.path,
+              line,
+              rule: 'arw.struct.semantic-arg-mismatch',
+              message: `${fn}(${arg}) appears to pass a non-ID field (name/email/slug) where an ID is expected`,
+            });
+            break;
+          }
+        }
+        for (const { fn, arg } of extractFirstCallArgs(clean, /\b([a-zA-Z_$]\w*By(?:Name|Email|Slug|Username))\b/g)) {
+          if (/\.(?:getId\s*\(\s*\)|id\b)/.test(arg) && !/name|email|slug|username/i.test(arg)) {
+            pushHit({
+              path: f.path,
+              line,
+              rule: 'arw.struct.semantic-arg-mismatch',
+              message: `${fn}(${arg}) appears to pass an ID where a name/email/slug/username is expected`,
+            });
+            break;
+          }
+        }
+
+        // 10. Spring proxy self-invocation of @Transactional / @Async methods (Java/Kotlin).
+        if (javaTxInfo && !javaStartLines.has(line)) {
+          const enc = javaTxInfo.methods.find((m) => m.start < line && line <= m.end);
+          if (enc) {
+            const selfCallRe = /(?:^|[^\w$.:])(?:this\s*\.\s*)?([a-z][A-Za-z0-9_]*)\s*\(/g;
+            let cm;
+            while ((cm = selfCallRe.exec(clean)) !== null) {
+              const targetName = cm[1];
+              if (JAVA_CTRL.has(targetName) || targetName === enc.name) continue;
+              const target = javaTxInfo.methods.find((m) => m.name === targetName && (m.hasTx || m.hasAsync));
+              if (!target) continue;
+              if (target.hasAsync) {
+                pushHit({
+                  path: f.path,
+                  line,
+                  rule: 'arw.struct.spring-tx-self-call',
+                  message: `Direct self-invocation ${targetName}() from ${enc.name}() bypasses the Spring proxy so @Async runs synchronously`,
+                });
+                break;
+              }
+              if (target.hasTx && (target.requiresNew || (!javaTxInfo.classHasTx && !enc.hasTx))) {
+                pushHit({
+                  path: f.path,
+                  line,
+                  rule: 'arw.struct.spring-tx-self-call',
+                  message: `Direct self-invocation ${targetName}() from ${enc.name}() bypasses the Spring proxy so @Transactional${target.requiresNew ? '(REQUIRES_NEW)' : ''} will not apply`,
+                });
+                break;
+              }
+            }
+          }
+        }
       }
 
       // Python-specific high-precision detectors.
@@ -545,6 +758,40 @@ function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = nul
                 rule: 'arw.struct.undeclared-serializer-key',
                 message: `validated_data key "${key}" is not declared on the enclosing serializer/validator class`,
               });
+            }
+          }
+        }
+
+        // 11. Python Optional / nullable local variable attribute dereference without a None guard.
+        if (!isComment) {
+          const pyInfo = pyNullableVarsAt(srcLines, line, f.path, nullableAt, nullableByFile);
+          if (pyInfo && pyInfo.nullable.size) {
+            const cleanLine = stripStringsAndLineComments(text, true);
+            const lhsAssign = /^\s*([a-zA-Z_]\w*)\s*=[^=]/.exec(cleanLine);
+            const attrRe = /\b([a-zA-Z_]\w*)\.([a-zA-Z_]\w*)\b/g;
+            let am;
+            while ((am = attrRe.exec(cleanLine)) !== null) {
+              const v = am[1];
+              if (!pyInfo.nullable.has(v)) continue;
+              if (lhsAssign && lhsAssign[1] === v && am.index < cleanLine.indexOf('=')) continue;
+              const declLine = pyInfo.nullable.get(v);
+              const fromIdx = Math.max(pyInfo.defStart - 1, declLine - 1);
+              const bodyWindow = srcLines.slice(fromIdx, line).join('\n');
+              const guardRe = new RegExp(
+                `\\bassert\\s+${escapeRe(v)}\\b` +
+                  `|\\bif\\s+(?:not\\s+)?${escapeRe(v)}\\b` +
+                  `|\\b${escapeRe(v)}\\s+is\\s+(?:not\\s+)?None\\b` +
+                  `|\\b${escapeRe(v)}\\s+and\\s+${escapeRe(v)}\\.`,
+              );
+              if (hasNullGuard(v, bodyWindow) || guardRe.test(bodyWindow)) continue;
+              if (seen.has(`arw.struct.nullable-callee-unchecked\0${f.path}\0${declLine}`)) continue;
+              pushHit({
+                path: f.path,
+                line,
+                rule: 'arw.struct.py-optional-attr',
+                message: `Attribute dereference ${v}.${am[2]} on Optional/nullable variable "${v}" without a visible None guard`,
+              });
+              break;
             }
           }
         }

@@ -920,22 +920,34 @@ function validateRebuttal(rebuttal, env) {
   // Anti-sycophancy gate: FINDING_STANDS must quote independent context outside
   // the finding's own cited lines (caller, callee, guard, config, or enclosing
   // method), unless the finding's file is tiny (<=15 lines) or opted out.
-  if (process.env.ARW_REDTEAM_STRICT !== 'off' && rebuttal.verdict === 'FINDING_STANDS' && codeEvs.length) {
+  // Symmetrically, FINDING_WITHDRAWN must cite concrete counter-evidence (guard,
+  // validation, caller/callee, or enclosing check) with a substantive reason.
+  if (process.env.ARW_REDTEAM_STRICT !== 'off' && codeEvs.length) {
     const fRanges = (finding.evidence || []).filter((ev) => ev && ev.kind === 'code' && !ev.repo && ev.revision !== 'base');
     const tinyOnly = fRanges.length > 0 && fRanges.every((fr) => {
       const lines = sources.code(fr.path, 'reviewed');
       return !lines || lines.length <= 15;
     });
-    if (fRanges.length && !tinyOnly) {
-      const overlapsFinding = (ev) =>
-        !ev.repo &&
-        ev.revision !== 'base' &&
-        fRanges.some((fr) => ev.path === fr.path && ev.start_line <= fr.end_line && fr.start_line <= ev.end_line);
+    const overlapsFinding = (ev) =>
+      !ev.repo &&
+      ev.revision !== 'base' &&
+      fRanges.some((fr) => ev.path === fr.path && ev.start_line <= fr.end_line && fr.start_line <= ev.end_line);
+    if (rebuttal.verdict === 'FINDING_STANDS' && fRanges.length && !tinyOnly) {
       const hasIndependent = codeEvs.some((ev) => !overlapsFinding(ev));
       if (!hasIndependent) {
         const excluded = fRanges.map((fr) => `${fr.path}:${fr.start_line}-${fr.end_line}`).join(', ');
         errors.push(
           `$.evidence: FINDING_STANDS cannot rely solely on re-quoting the finding's own lines (excluded range(s): ${excluded}); inspect and quote non-overlapping code outside those lines (a caller, callee, guard, config, or enclosing method), or answer UNRESOLVED if you cannot verify reachability`,
+        );
+      }
+    }
+    if (rebuttal.verdict === 'FINDING_WITHDRAWN' && fRanges.length && !tinyOnly) {
+      const reasonText = String(rebuttal.reason || '').replace(/\s+/g, '');
+      const hasGuardSyntax = codeEvs.some((ev) => /\b(if|assert|require|check|validate|try|catch|null|None|Optional|instanceof|isinstance|return|throw|raise)\b|@(?:NotNull|NonNull|PreAuthorize|Secured|RolesAllowed|Valid)\b/.test(ev.quote || ''));
+      const hasIndependent = codeEvs.some((ev) => !overlapsFinding(ev));
+      if (reasonText.length < 20 || (!hasIndependent && !hasGuardSyntax)) {
+        errors.push(
+          '$.evidence: FINDING_WITHDRAWN requires substantive counter-evidence (a concrete explanation >= 20 chars and code evidence quoting the guard, caller, callee, or validation that prevents the defect)',
         );
       }
     }

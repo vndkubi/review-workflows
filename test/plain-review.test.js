@@ -16,9 +16,10 @@ const { validatePlain } = require('../src/lib/validate');
 
 process.env.ARW_RUNS_DIR = tmpDir('arw-plain-runs-');
 
-test('plan: the plain review P0 reads the whole PR, on unless ARW_PLAIN_REVIEW=off', () => {
+test('plan: the plain review P0 reads the whole PR, off by default and on with ARW_PLAIN_REVIEW=on', () => {
   const files = Array.from({ length: 30 }, (_, i) => `src/F${i}.java`);
-  const units = huntUnits(files, {});
+  assert.equal(huntUnits(files, {}).some((u) => u.plain), false);
+  const units = huntUnits(files, { ARW_PLAIN_REVIEW: 'on' });
   const p0 = units.find((u) => u.id === 'P0');
   assert.ok(p0, units.map((u) => u.id).join(','));
   assert.deepEqual([p0.kind, p0.hunt, p0.plain, p0.lens, p0.roles], ['viewpoint', true, true, 'plain', ['technical']]);
