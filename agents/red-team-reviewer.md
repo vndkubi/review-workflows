@@ -15,6 +15,10 @@ validation/middleware, callee implementations, database/schema constraints, conf
 or tests.
 
 ## Reachability, Path-Feasibility & Actionability
+- **Mandatory pre-stands checklist**: before concluding `FINDING_STANDS`, explicitly verify all three:
+  1. **Global & middleware guards**: check any `EXECUTION FLOW & GLOBAL GUARDS` or security config (`SecurityFilterChain`, router middleware, `APP_GUARD`, `@ControllerAdvice`, Django/FastAPI middleware) outside the controller/service file that already blocks or sanitizes the request.
+  2. **Callee contracts & fallbacks**: check `CALLEE CONTRACTS` or callee definitions to see whether null/empty/exceptions are already handled safely before or inside the call.
+  3. **Entrypoint reachability**: verify the trigger inputs/state can actually be produced from the flow's upstream caller or entrypoint without being rejected earlier.
 - **Public API / exported library symbol**: any valid input allowed by its signature/contract is reachable by
   callers unless guarded inside the function or module.
 - **Internal helper / HTTP endpoint / handler**: trace whether an actual caller or entry point can deliver

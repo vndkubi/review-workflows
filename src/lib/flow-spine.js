@@ -30,9 +30,12 @@ const HTTP_VERB_RULES = [
 const SINK_PATTERNS = [
   { kind: 'DB-write', re: /\b(?:[A-Za-z_]\w*\.(?:save|saveAll|saveAndFlush|saveOrUpdate|delete|deleteBy\w*|update|insert|persist|merge|flush|commit|executeUpdate))\s*\(/g },
   { kind: 'DB-write', re: /\b(?:INSERT\s+INTO|UPDATE\s+[A-Za-z_]\w*\s+SET|DELETE\s+FROM)\b/gi },
-  { kind: 'Event/Outbox', re: /\b(?:kafkaTemplate\.send|rabbitTemplate\.convertAndSend|[A-Za-z_]\w*\.(?:publishEvent|publish|emit|delay|apply_async)|[Oo]utbox[A-Za-z0-9_]*\.\w+)\s*\(/g },
+  { kind: 'Event/Outbox', re: /\b(?:kafkaTemplate\.send|rabbitTemplate\.convertAndSend|[A-Za-z_]*(?:kafka|rabbit|jms|sqs|sns|event|bus|broker|queue|producer|publisher|stream|topic)[A-Za-z0-9_]*\.send|[A-Za-z_]\w*\.(?:publishEvent|publish|emit|delay|apply_async)|[Oo]utbox[A-Za-z0-9_]*\.\w+)\s*\(/g },
   { kind: 'External-HTTP', re: /\b(?:restTemplate|webClient|httpClient|requests|httpx)\s*\.\s*\w+|\b(?:fetch|axios)\s*\(/g },
+  { kind: 'Cache/Lock', re: /\b(?:redisTemplate|stringRedisTemplate|redisson|cacheManager|distributedLock|lockManager)\s*\.\s*\w+/g },
 ];
+
+const OUTBOX_GUARD_RE = /@TransactionalEventListener\b|TransactionSynchronization|registerSynchronization|afterCommit\b|\b[A-Za-z_]*[Oo]utbox[A-Za-z_]*\s*\.\s*(?:save|saveAndFlush|insert|persist)\s*\(/;
 
 const GENERIC_ENTITIES = new Set([
   'JpaRepository', 'CrudRepository', 'PagingAndSortingRepository', 'ListCrudRepository',
@@ -157,11 +160,12 @@ function resolveRange(byPath, rel, symbol, hintLine) {
 function collectSiblingEntrypoints(rel, rawText, decls, excludeSymbol, reverseEdgesByTarget, chainFileOwners, readFileText, byPath) {
   const siblings = [];
   const seen = new Set([`${rel}\0${excludeSymbol}`]);
-  const pushSib = (sibPath, sym, line, entry) => {
+  const lines = rawText ? linesOf(rawText) : [];
+  const pushSib = (sibPath, sym, line, entry, sibTags = []) => {
     const key = `${sibPath}\0${sym}`;
     if (!sym || seen.has(key) || siblings.length >= 5) return;
     seen.add(key);
-    siblings.push({ path: sibPath, symbol: sym, line, label: entry.label });
+    siblings.push({ path: sibPath, symbol: sym, line, label: entry.label, tags: sibTags });
   };
 
   if (rawText && decls && decls.length) {
@@ -169,10 +173,9 @@ function collectSiblingEntrypoints(rel, rawText, decls, excludeSymbol, reverseEd
       if (d.owner && d.name === d.owner) continue;
       if (seen.has(`${rel}\0${d.symbol}`)) continue;
       const entry = detectEntrypoint(rel, rawText, d.start, d.end, { symbol: d.symbol, owner: d.owner, name: d.name });
-      if (entry) pushSib(rel, d.symbol, d.start, entry);
+      if (entry) pushSib(rel, d.symbol, d.start, entry, extractTags(lines, d.start, d.end));
     }
   } else if (rawText) {
-    const lines = linesOf(rawText);
     for (let i = 0; i < lines.length && siblings.length < 5; i += 1) {
       if (!/@(?:Get|Post|Put|Delete|Patch|Request|Path|GET|POST|PUT|DELETE|PATCH|KafkaListener|RabbitListener|Scheduled)/.test(lines[i])) continue;
       const lineNo = i + 1;
@@ -180,7 +183,7 @@ function collectSiblingEntrypoints(rel, rawText, decls, excludeSymbol, reverseEd
       const mm = /\b([a-z][A-Za-z0-9_]*)\s*\(/.exec(sig);
       const sym = mm ? mm[1] : `line_${lineNo}`;
       const entry = detectEntrypoint(rel, rawText, lineNo + 1, lineNo + 5, { name: sym });
-      if (entry) pushSib(rel, sym, lineNo, entry);
+      if (entry) pushSib(rel, sym, lineNo, entry, extractTags(lines, lineNo, lineNo + 5));
     }
   }
 
@@ -198,23 +201,151 @@ function collectSiblingEntrypoints(rel, rawText, decls, excludeSymbol, reverseEd
       if (!sibRaw) continue;
       const [rs, re] = byPath ? resolveRange(byPath, fromPath, fromSym, edge.from.line) : [edge.from.line || 1, (edge.from.line || 1) + 20];
       const entry = detectEntrypoint(fromPath, sibRaw, rs, re, { symbol: fromSym });
-      if (entry) pushSib(fromPath, fromSym, edge.from.line || rs, entry);
+      if (entry) pushSib(fromPath, fromSym, edge.from.line || rs, entry, extractTags(linesOf(sibRaw), rs, re));
     }
   }
   return siblings;
 }
 
-function collectSinks({ chainNodes, callees, readFileText, parsed }) {
+function escapeRe(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function lineAtOffset(text, index) {
+  let n = 1;
+  for (let i = 0; i < index && i < text.length; i += 1) if (text[i] === '\n') n += 1;
+  return n;
+}
+
+// Lightweight type hierarchy builder from indexes (avoids requiring impact.js).
+function buildTypeHierarchy(indexes) {
+  const supersOf = new Map();
+  const implsOf = new Map();
+  const addLink = (sub, sup) => {
+    if (!sub || !sup || sub === sup) return;
+    if (!supersOf.has(sub)) supersOf.set(sub, []);
+    if (!supersOf.get(sub).includes(sup)) supersOf.get(sub).push(sup);
+    if (!implsOf.has(sup)) implsOf.set(sup, []);
+    if (!implsOf.get(sup).includes(sub)) implsOf.get(sup).push(sub);
+  };
+  for (const idx of indexes || []) {
+    for (const t of idx.types || []) {
+      for (const s of t.supers || []) addLink(t.name, s);
+    }
+  }
+  return { supersOf, implsOf };
+}
+
+function enclosingMethodInIndex(idx, line) {
+  const hits = (idx.methods || []).filter((m) => m.start <= line && line <= (m.end || m.start));
+  if (!hits.length) return null;
+  hits.sort((a, b) => b.start - a.start);
+  return hits[0];
+}
+
+// Bounded reverse caller search in `indexes` (used for DI interfaces and hops > 3).
+function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces = 3, maxCallers = 8 } = {}) {
+  const methodName = shortMethod(node && node.symbol);
+  if (!methodName || methodName.length < 3 || !Array.isArray(indexes) || !indexes.length) return [];
+  const owner = ownerOfSymbol(node.symbol);
+  const supertypes = owner && hierarchy && hierarchy.supersOf ? (hierarchy.supersOf.get(owner) || []).slice(0, maxInterfaces) : [];
+  const candidateTypes = new Set([owner, ...supertypes].filter(Boolean));
+  const callRe = new RegExp(`(^|[^\\w$])(${escapeRe(methodName)})\\s*\\(`, 'g');
+  const out = [];
+  const seen = new Set();
+
+  for (const idx of indexes) {
+    if (!idx || !idx.path || isTestPath(idx.path) || !idx.text) continue;
+    for (const m of idx.text.matchAll(callRe)) {
+      if (out.length >= maxCallers) break;
+      const at = m.index + m[1].length;
+      const line = lineAtOffset(idx.text, at);
+      if ((idx.methods || []).some((d) => d.name === methodName && d.start === line)) continue;
+      const prev = idx.text.slice(Math.max(0, at - 200), at);
+      if (/\b(def|function|func|fun|fn)\s+$/.test(prev)) continue;
+      if (idx.lang === 'java' && /[\w$>\]]\s+$/.test(prev) && !/\b(return|new|else|throw|case|yield|await|assert)\s+$/.test(prev)) continue;
+      const receiver = (/([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*$/.exec(prev) || [])[1];
+      if (receiver && /^[A-Z]/.test(receiver) && candidateTypes.size && !candidateTypes.has(receiver) && !/^[A-Z0-9_]+$/.test(receiver)) continue;
+
+      let via = null;
+      if (candidateTypes.size) {
+        const varTypes = receiver && idx.vars && typeof idx.vars.get === 'function' ? idx.vars.get(receiver) : null;
+        if (varTypes && varTypes.size) {
+          if (owner && varTypes.has(owner)) via = 'index-hop';
+          else if (supertypes.some((st) => varTypes.has(st))) via = 'di-interface';
+          else continue;
+        } else {
+          const textHasSuper = supertypes.some((st) => new RegExp(`\\b${escapeRe(st)}\\b`).test(idx.text));
+          const textHasOwner = owner && new RegExp(`\\b${escapeRe(owner)}\\b`).test(idx.text);
+          if (textHasSuper) via = 'di-interface';
+          else if (textHasOwner || idx.path === node.path) via = 'index-hop';
+          else continue;
+        }
+      } else {
+        via = 'index-hop';
+      }
+
+      const enc = enclosingMethodInIndex(idx, line);
+      const sym = enc ? (enc.owner ? `${enc.owner}.${enc.name}` : enc.name) : '(top level)';
+      if (idx.path === node.path && sym === node.symbol) continue;
+      const k = `${idx.path}\0${sym}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({
+        path: idx.path,
+        symbol: sym,
+        line,
+        start: enc ? enc.start : line,
+        end: enc ? (enc.end || line) : line,
+        via,
+      });
+    }
+    if (out.length >= maxCallers) break;
+  }
+  return out;
+}
+
+// Normalized sink collector + bounded Forward BFS down through helper/service/interface callees.
+function collectForwardSinks({ chainNodes, callees, indexes = [], hierarchy = null, readFileText, parsed, entrypoint = null, maxForwardHops = 3 }) {
+  const MAX_SINKS = 12;
   const sinks = [];
   const seen = new Set();
+  const baseInTx = Boolean(
+    (entrypoint && (entrypoint.tags || []).includes('tx')) ||
+    (chainNodes || []).some((n) => (n.tags || []).includes('tx')),
+  );
+
+  // Detect transactional outbox guards anywhere along chain + reachable code.
+  let outboxGuarded = false;
+  const checkOutboxGuard = (txt) => {
+    if (!outboxGuarded && txt && OUTBOX_GUARD_RE.test(txt)) outboxGuarded = true;
+  };
+  for (const n of chainNodes || []) {
+    const raw = readFileText(n.path);
+    if (!raw) continue;
+    const all = linesOf(raw);
+    const slice = all.slice(Math.max(0, (n.start || 1) - 7), Math.min(all.length, n.end || (n.start || 1) + 40)).join('\n');
+    checkOutboxGuard(slice);
+  }
+
   const pushSink = (sink) => {
     const key = `${sink.kind}\0${sink.symbol}\0${sink.path || ''}\0${sink.line || 0}`;
-    if (seen.has(key) || sinks.length >= 6) return;
+    if (seen.has(key) || sinks.length >= MAX_SINKS) return;
     seen.add(key);
-    sinks.push(sink);
+    sinks.push({
+      kind: sink.kind,
+      symbol: sink.symbol,
+      path: sink.path || null,
+      line: sink.line || null,
+      ...(sink.snippet ? { snippet: sink.snippet } : {}),
+      depth: Number.isInteger(sink.depth) ? sink.depth : 0,
+      ...(sink.via_symbol ? { via_symbol: sink.via_symbol } : {}),
+      in_tx: Boolean(sink.in_tx),
+      outbox_guarded: sink.kind === 'Event/Outbox' ? Boolean(sink.outbox_guarded) : false,
+    });
   };
 
-  const chainFiles = new Set(chainNodes.map((n) => n.path));
+  const chainFiles = new Set((chainNodes || []).map((n) => n.path));
   const cards = (callees && callees.cards) || [];
   for (const card of cards) {
     if (!card || !card.location) continue;
@@ -222,6 +353,7 @@ function collectSinks({ chainNodes, callees, readFileText, parsed }) {
     const cardPath = locMatch ? locMatch[1] : null;
     const cardLine = locMatch ? Number(locMatch[2]) : null;
     const cardText = `${card.symbol || ''}\n${(card.lines || []).join('\n')}`;
+    checkOutboxGuard(cardText);
     let kind = null;
     if (/Repository|Mapper|Dao|Jdbc|EntityManager|\.(?:save|delete|update|insert|persist)\b|INSERT\s+INTO|UPDATE\s+|DELETE\s+FROM/i.test(cardText)) {
       kind = 'DB-write';
@@ -232,7 +364,7 @@ function collectSinks({ chainNodes, callees, readFileText, parsed }) {
     }
     if (!kind) continue;
     const linked = (cardPath && chainFiles.has(cardPath)) || (callees && (callees.traitsByCall || []).some((t) => chainFiles.has(t.file) && t.location === card.location));
-    if (linked) pushSink({ kind, symbol: card.symbol || cardPath, path: cardPath, line: cardLine });
+    if (linked) pushSink({ kind, symbol: card.symbol || cardPath, path: cardPath, line: cardLine, depth: 1, in_tx: baseInTx, outbox_guarded: outboxGuarded });
   }
 
   const addedByFile = new Map();
@@ -245,20 +377,31 @@ function collectSinks({ chainNodes, callees, readFileText, parsed }) {
     addedByFile.set(f.path, arr);
   }
 
-  for (const node of chainNodes) {
+  for (const node of chainNodes || []) {
     const raw = readFileText(node.path);
     if (!raw) continue;
     const all = linesOf(raw);
     const startIdx = Math.max(0, (node.start || 1) - 1);
     const endIdx = Math.min(all.length, Math.max(startIdx + 1, node.end || startIdx + 30));
-    for (let i = startIdx; i < endIdx && sinks.length < 6; i += 1) {
+    const nodeInTx = baseInTx || (node.tags || []).includes('tx');
+    for (let i = startIdx; i < endIdx && sinks.length < MAX_SINKS; i += 1) {
       const lineText = all[i];
       if (/^\s*(?:\/\/|\/\*|\*|#)/.test(lineText)) continue;
       for (const { kind, re } of SINK_PATTERNS) {
         re.lastIndex = 0;
         const m = re.exec(lineText);
         if (m) {
-          pushSink({ kind, symbol: m[0].replace(/\($/, '').trim(), path: node.path, line: i + 1 });
+          pushSink({
+            kind,
+            symbol: m[0].replace(/\($/, '').trim(),
+            path: node.path,
+            line: i + 1,
+            snippet: lineText.trim().slice(0, 120),
+            depth: 0,
+            via_symbol: node.symbol,
+            in_tx: nodeInTx,
+            outbox_guarded: outboxGuarded,
+          });
         }
       }
     }
@@ -269,12 +412,461 @@ function collectSinks({ chainNodes, callees, readFileText, parsed }) {
         for (const { kind, re } of SINK_PATTERNS) {
           re.lastIndex = 0;
           const m = re.exec(l.text);
-          if (m) pushSink({ kind, symbol: m[0].replace(/\($/, '').trim(), path: node.path, line: l.line });
+          if (m) {
+            pushSink({
+              kind,
+              symbol: m[0].replace(/\($/, '').trim(),
+              path: node.path,
+              line: l.line,
+              snippet: l.text.trim().slice(0, 120),
+              depth: 0,
+              via_symbol: node.symbol,
+              in_tx: nodeInTx,
+              outbox_guarded: outboxGuarded,
+            });
+          }
         }
       }
     }
   }
+
+  // Forward BFS (depth 1..maxForwardHops) through repo indexes from changed nodes (or chain tail).
+  if (maxForwardHops > 0 && Array.isArray(indexes) && indexes.length) {
+    const idxByPath = new Map(indexes.filter((x) => x && x.path).map((x) => [x.path, x]));
+    const methodsByName = new Map();
+    for (const idx of indexes) {
+      if (!idx || !idx.path || isTestPath(idx.path)) continue;
+      for (const m of idx.methods || []) {
+        if (m.owner && m.name === m.owner) continue;
+        if (!methodsByName.has(m.name)) methodsByName.set(m.name, []);
+        methodsByName.get(m.name).push({ idx, m });
+      }
+    }
+
+    const changed = (chainNodes || []).filter((n) => n.changed);
+    const seeds = changed.length ? changed : (chainNodes || []).slice(-1);
+    const queue = [];
+    const visited = new Set();
+    for (const s of seeds) {
+      const k = `${s.path}\0${s.symbol}`;
+      visited.add(k);
+      const localTx = baseInTx || (s.tags || []).includes('tx');
+      queue.push({ path: s.path, symbol: s.symbol, start: s.start, end: s.end, depth: 0, inTx: localTx, viaSymbol: s.symbol });
+    }
+
+    while (queue.length && visited.size < 40 && sinks.length < MAX_SINKS) {
+      const cur = queue.shift();
+      if (cur.depth >= maxForwardHops) continue;
+      const raw = readFileText(cur.path) || (idxByPath.get(cur.path) && idxByPath.get(cur.path).text) || null;
+      if (!raw) continue;
+      const curIdx = idxByPath.get(cur.path);
+      const all = linesOf(raw);
+      const sIdx = Math.max(0, (cur.start || 1) - 1);
+      const eIdx = Math.min(all.length, Math.max(sIdx + 1, cur.end || sIdx + 40));
+      const bodyText = all.slice(sIdx, eIdx).join('\n');
+      checkOutboxGuard(all.slice(Math.max(0, sIdx - 6), eIdx).join('\n'));
+      const curTags = extractTags(all, cur.start, cur.end);
+      const curInTx = cur.inTx || curTags.includes('tx');
+
+      const seenCalls = new Set();
+      for (const m of bodyText.matchAll(/(?:([A-Za-z_$][\w$]*)\s*\.\s*)?([a-z_$][\w$]*)\s*\(/g)) {
+        const recv = m[1] || '';
+        const callName = m[2];
+        if (!callName || /^(if|for|while|switch|catch|return|new|throw|super|this|assert|log|debug|info|warn|error)$/.test(callName)) continue;
+        const callKey = `${recv}.${callName}`;
+        if (seenCalls.has(callKey)) continue;
+        seenCalls.add(callKey);
+
+        let targetTypes = null;
+        if (recv && recv !== 'this' && recv !== 'self' && curIdx && curIdx.vars && typeof curIdx.vars.get === 'function') {
+          const vt = curIdx.vars.get(recv);
+          if (vt && vt.size) targetTypes = [...vt];
+        } else if (!recv || recv === 'this' || recv === 'self') {
+          const curOwner = ownerOfSymbol(cur.symbol);
+          if (curOwner) targetTypes = [curOwner];
+        }
+
+        const expandedTypes = new Set(targetTypes || []);
+        if (targetTypes && hierarchy && hierarchy.implsOf) {
+          for (const t of targetTypes) {
+            for (const impl of (hierarchy.implsOf.get(t) || []).slice(0, 3)) expandedTypes.add(impl);
+          }
+        }
+
+        for (const cand of methodsByName.get(callName) || []) {
+          const { idx: cIdx, m: cm } = cand;
+          const cSym = cm.owner ? `${cm.owner}.${cm.name}` : cm.name;
+          if (expandedTypes.size) {
+            if (!cm.owner || !expandedTypes.has(cm.owner)) continue;
+          } else if (cIdx.path !== cur.path) {
+            continue;
+          }
+          const cKey = `${cIdx.path}\0${cSym}`;
+          if (visited.has(cKey)) continue;
+          visited.add(cKey);
+
+          const cRaw = readFileText(cIdx.path) || cIdx.text || '';
+          const cAll = linesOf(cRaw);
+          const csIdx = Math.max(0, (cm.start || 1) - 1);
+          const ceIdx = Math.min(cAll.length, Math.max(csIdx + 1, cm.end || csIdx + 40));
+          const cAboveAndBody = cAll.slice(Math.max(0, csIdx - 6), ceIdx).join('\n');
+          checkOutboxGuard(cAboveAndBody);
+          const cTags = extractTags(cAll, cm.start, cm.end);
+          const nextInTx = curInTx || cTags.includes('tx');
+          const nextDepth = cur.depth + 1;
+
+          for (let i = csIdx; i < ceIdx && sinks.length < MAX_SINKS; i += 1) {
+            const lineText = cAll[i];
+            if (/^\s*(?:\/\/|\/\*|\*|#)/.test(lineText)) continue;
+            for (const { kind, re } of SINK_PATTERNS) {
+              re.lastIndex = 0;
+              const sm = re.exec(lineText);
+              if (sm) {
+                pushSink({
+                  kind,
+                  symbol: sm[0].replace(/\($/, '').trim(),
+                  path: cIdx.path,
+                  line: i + 1,
+                  snippet: lineText.trim().slice(0, 120),
+                  depth: nextDepth,
+                  via_symbol: cSym,
+                  in_tx: nextInTx,
+                  outbox_guarded: outboxGuarded,
+                });
+              }
+            }
+          }
+
+          if (nextDepth < maxForwardHops) {
+            queue.push({ path: cIdx.path, symbol: cSym, start: cm.start, end: cm.end, depth: nextDepth, inTx: nextInTx, viaSymbol: cSym });
+          }
+        }
+      }
+    }
+  }
+
+  // Re-sync final outbox_guarded state onto any Event/Outbox sink discovered prior to finding the outbox guard.
+  if (outboxGuarded) {
+    for (const s of sinks) if (s.kind === 'Event/Outbox') s.outbox_guarded = true;
+  }
   return sinks;
+}
+
+// 0-token Global Guard & Middleware Extractor across Spring, Express/NestJS, FastAPI, and Django.
+function extractGlobalGuards(indexes, readFileText = () => null) {
+  const MAX_GUARDS = 16;
+  const guards = [];
+  const seen = new Set();
+  const pushGuard = (g) => {
+    const key = `${g.framework}\0${g.kind}\0${g.path}\0${g.line}\0${g.route_prefix || ''}\0${g.detail}`;
+    if (seen.has(key) || guards.length >= MAX_GUARDS) return;
+    seen.add(key);
+    guards.push({
+      framework: g.framework,
+      kind: g.kind,
+      path: g.path,
+      line: g.line || 1,
+      route_prefix: g.route_prefix || null,
+      permit_all: Boolean(g.permit_all),
+      detail: String(g.detail || '').slice(0, 140),
+    });
+  };
+
+  for (const idx of indexes || []) {
+    if (guards.length >= MAX_GUARDS) break;
+    if (!idx || !idx.path || isTestPath(idx.path)) continue;
+    const raw = (readFileText && readFileText(idx.path)) || idx.text || '';
+    if (!raw) continue;
+    const lines = linesOf(raw);
+
+    // 1. Spring Security & Global ControllerAdvice
+    if (/SecurityFilterChain|HttpSecurity|@EnableMethodSecurity|@(?:Rest)?ControllerAdvice\b/.test(raw)) {
+      for (let i = 0; i < lines.length && guards.length < MAX_GUARDS; i += 1) {
+        const line = lines[i];
+        if (/@(?:Rest)?ControllerAdvice\b/.test(line)) {
+          pushGuard({ framework: 'spring', kind: 'error_handler', path: idx.path, line: i + 1, detail: line.trim() });
+          continue;
+        }
+        if (/@EnableMethodSecurity\b/.test(line)) {
+          pushGuard({ framework: 'spring', kind: 'auth', path: idx.path, line: i + 1, detail: line.trim() });
+          continue;
+        }
+        const rm = /\.(?:requestMatchers|antMatchers|mvcMatchers)\s*\(\s*["']([^"']+)["']/.exec(line);
+        if (rm) {
+          const slice = lines.slice(i, Math.min(lines.length, i + 2)).join(' ');
+          const permitAll = /\.permitAll\s*\(/.test(slice);
+          const isAuth = /\.(?:authenticated|hasRole|hasAnyRole|hasAuthority|hasAnyAuthority)\s*\(/.test(slice);
+          if (permitAll || isAuth) {
+            pushGuard({
+              framework: 'spring',
+              kind: 'auth',
+              path: idx.path,
+              line: i + 1,
+              route_prefix: rm[1],
+              permit_all: permitAll,
+              detail: slice.trim(),
+            });
+          }
+          continue;
+        }
+        if (/\.anyRequest\s*\(\s*\)\s*\.\s*(?:authenticated|hasRole|hasAuthority)\s*\(/.test(line)) {
+          pushGuard({ framework: 'spring', kind: 'auth', path: idx.path, line: i + 1, route_prefix: '/**', detail: line.trim() });
+        }
+      }
+    }
+
+    // 2. Express / Koa middleware & NestJS guards
+    if (/(?:app|router)\.use\s*\(|APP_GUARD|useGlobalGuards|useGlobalFilters/.test(raw)) {
+      for (let i = 0; i < lines.length && guards.length < MAX_GUARDS; i += 1) {
+        const line = lines[i];
+        if (/\b(?:APP_GUARD|useGlobalGuards)\b/.test(line)) {
+          pushGuard({ framework: 'nestjs', kind: 'auth', path: idx.path, line: i + 1, route_prefix: '/**', detail: line.trim() });
+          continue;
+        }
+        if (/\buseGlobalFilters\b/.test(line)) {
+          pushGuard({ framework: 'nestjs', kind: 'error_handler', path: idx.path, line: i + 1, detail: line.trim() });
+          continue;
+        }
+        const um = /\b(?:app|router)\.use\s*\(([^)]+)\)/.exec(line);
+        if (um && /(?:auth|jwt|verify|protect|session|guard|csrf|rateLimit)/i.test(um[1])) {
+          const pMatch = /^\s*["']([^"']+)["']\s*,/.exec(um[1]);
+          pushGuard({
+            framework: 'express',
+            kind: 'auth',
+            path: idx.path,
+            line: i + 1,
+            route_prefix: pMatch ? pMatch[1] : '/**',
+            detail: line.trim(),
+          });
+        }
+      }
+    }
+
+    // 3. FastAPI APIRouter(dependencies=...) & add_middleware(...)
+    if (/APIRouter\s*\(|add_middleware\s*\(/.test(raw)) {
+      for (let i = 0; i < lines.length && guards.length < MAX_GUARDS; i += 1) {
+        const slice = lines.slice(i, Math.min(lines.length, i + 4)).join(' ');
+        if (/APIRouter\s*\(/.test(lines[i]) && /dependencies\s*=/.test(slice)) {
+          const pfx = /prefix\s*=\s*["']([^"']+)["']/.exec(slice);
+          pushGuard({ framework: 'fastapi', kind: 'auth', path: idx.path, line: i + 1, route_prefix: pfx ? pfx[1] : null, detail: lines[i].trim() });
+        } else if (/add_middleware\s*\([^)]*(?:Auth|Jwt|Security|CSRF|Session)/i.test(lines[i])) {
+          pushGuard({ framework: 'fastapi', kind: 'auth', path: idx.path, line: i + 1, route_prefix: '/**', detail: lines[i].trim() });
+        }
+      }
+    }
+
+    // 4. Django MIDDLEWARE / DEFAULT_PERMISSION_CLASSES
+    if (/MIDDLEWARE\s*=|DEFAULT_PERMISSION_CLASSES/.test(raw)) {
+      for (let i = 0; i < lines.length && guards.length < MAX_GUARDS; i += 1) {
+        const line = lines[i];
+        if (/MIDDLEWARE\s*=/.test(line)) {
+          const slice = lines.slice(i, Math.min(lines.length, i + 15)).join(' ');
+          if (/AuthenticationMiddleware|LoginRequiredMiddleware/.test(slice)) {
+            pushGuard({ framework: 'django', kind: 'auth', path: idx.path, line: i + 1, route_prefix: '/**', detail: 'Django AuthenticationMiddleware' });
+          }
+        }
+        if (/DEFAULT_PERMISSION_CLASSES/.test(line)) {
+          const slice = lines.slice(i, Math.min(lines.length, i + 5)).join(' ');
+          if (/IsAuthenticated|IsAdminUser|DjangoModelPermissions/.test(slice)) {
+            pushGuard({ framework: 'django', kind: 'auth', path: idx.path, line: i + 1, route_prefix: '/**', detail: 'DRF DEFAULT_PERMISSION_CLASSES' });
+          }
+        }
+      }
+    }
+  }
+  return guards;
+}
+
+function routeCoveredByGuard(routes, guard) {
+  if (!guard || guard.kind !== 'auth') return false;
+  if (!guard.route_prefix || guard.route_prefix === '/**' || guard.route_prefix === '/*') return !guard.permit_all;
+  const pfx = String(guard.route_prefix).replace(/\*+$/, '').replace(/\/+$/, '');
+  if (!pfx) return !guard.permit_all;
+  return (routes || []).some((r) => String(r || '').startsWith(pfx));
+}
+
+function guardsMatchingFlow(allGuards, flow) {
+  const routes = (flow && flow.entrypoint && flow.entrypoint.routes) || [];
+  const p = (flow && flow.entrypoint && flow.entrypoint.path) || '';
+  const fw = /\.py$/i.test(p) ? ['fastapi', 'django'] : /\.[jt]sx?$/i.test(p) ? ['express', 'nestjs'] : ['spring'];
+  return (allGuards || []).filter((g) => {
+    if (!fw.includes(g.framework)) return false;
+    if (g.kind !== 'auth') return true;
+    if (!g.route_prefix || g.route_prefix === '/**' || g.route_prefix === '/*') return true;
+    return routeCoveredByGuard(routes, g);
+  });
+}
+
+function collectDownstreamRepos(impact, chainNodes, entry) {
+  const targets = new Set((chainNodes || []).map((n) => `${n.path}\0${n.symbol}`));
+  if (entry && entry.path && entry.symbol) targets.add(`${entry.path}\0${entry.symbol}`);
+  const out = [];
+  const seen = new Set();
+  for (const e of (impact && impact.edges) || []) {
+    if (!e || !e.repo || !e.to || !e.from) continue;
+    const keyTarget = `${e.to.path}\0${e.to.symbol}`;
+    if (!targets.has(keyTarget)) continue;
+    const dedup = `${e.repo}\0${e.from.path}\0${e.from.symbol}`;
+    if (seen.has(dedup) || out.length >= 5) continue;
+    seen.add(dedup);
+    out.push({
+      repo: e.repo,
+      caller_path: e.from.path,
+      caller_symbol: e.from.symbol,
+      line: e.from.line || null,
+      target_symbol: e.to.symbol,
+    });
+  }
+  return out;
+}
+
+// Wave 4 0-token Flow-Invariant detector: emits added-line leads into lead_verdicts triage.
+function detectFlowInvariants(flowData, { parsed = [], readFileText = () => null } = {}) {
+  const MAX_LEADS = 10;
+  if (!flowData) return [];
+  const allFlows = [...(flowData.flows || []), ...(flowData.witness_flows || [])];
+  if (!allFlows.length) return [];
+
+  const addedByFile = new Map();
+  for (const f of parsed || []) {
+    if (!f || !f.path) continue;
+    const set = new Set();
+    for (const h of f.hunks || []) {
+      for (const l of h.lines || []) if (l.type === '+') set.add(l.new_line);
+    }
+    addedByFile.set(f.path, set);
+  }
+  const hasAddedLine = (file, line) => Boolean(file && line && addedByFile.get(file) && addedByFile.get(file).has(line));
+  const rangeHasAdded = (file, start, end) => {
+    const set = addedByFile.get(file);
+    if (!set || !set.size) return false;
+    const lo = Math.max(1, (start || 1) - 3);
+    const hi = Math.max(lo, end || start || lo);
+    for (const l of set) if (l >= lo && l <= hi) return true;
+    return false;
+  };
+  const firstAddedInRange = (file, start, end, fallback) => {
+    const set = addedByFile.get(file);
+    if (set && set.size) {
+      const lo = Math.max(1, (start || 1) - 3);
+      const hi = Math.max(lo, end || start || lo);
+      for (const l of [...set].sort((a, b) => a - b)) if (l >= lo && l <= hi) return l;
+    }
+    return fallback || 1;
+  };
+
+  const leads = [];
+  const seen = new Set();
+  const pushLead = (lead) => {
+    const key = `${lead.rule}\0${lead.path}\0${lead.line}`;
+    if (seen.has(key) || leads.length >= MAX_LEADS) return;
+    seen.add(key);
+    leads.push({ ...lead, on_added_line: true });
+  };
+
+  const isMutationEntryLabel = (label) => /\b(?:POST|PUT|DELETE|PATCH)\b/i.test(String(label || ''));
+  const topGuards = Array.isArray(flowData.global_guards) ? flowData.global_guards : [];
+
+  for (const flow of allFlows) {
+    const ep = flow.entrypoint || {};
+    const chain = flow.chain || [];
+    const sinks = flow.sinks || [];
+    const flowGuards = [...(flow.global_guards || []), ...topGuards];
+    const epNode = chain[0] && chain[0].path === ep.path && chain[0].symbol === ep.symbol ? chain[0] : null;
+    const epStart = epNode ? epNode.start : ep.line;
+    const epEnd = epNode ? epNode.end : (ep.line || 1) + 15;
+    const epChanged = hasAddedLine(ep.path, ep.line) || rangeHasAdded(ep.path, epStart, epEnd);
+
+    // 1. arw.flow.missing-sibling-auth: new/changed mutation entrypoint lacks auth while >=2 mutation siblings have auth and no matching non-permitAll global guard covers it.
+    const isMutation = isMutationEntryLabel(ep.label) || sinks.some((s) => s.kind === 'DB-write');
+    if (epChanged && ep.kind === 'HTTP' && isMutation && !(ep.tags || []).includes('auth')) {
+      const permitExplicit = flowGuards.some((g) => g.permit_all && routeCoveredByGuard(ep.routes, g));
+      const protectedGlobally = !permitExplicit && flowGuards.some((g) => !g.permit_all && routeCoveredByGuard(ep.routes, g));
+      if (!protectedGlobally) {
+        const authSibs = (flow.siblings || []).filter((s) => {
+          if (!isMutationEntryLabel(s.label)) return false;
+          if (Array.isArray(s.tags) && s.tags.includes('auth')) return true;
+          const raw = readFileText(s.path);
+          if (!raw) return false;
+          const tags = extractTags(linesOf(raw), s.line, s.line + 5);
+          return tags.includes('auth');
+        });
+        if (authSibs.length >= 2) {
+          const citeLine = firstAddedInRange(ep.path, epStart, epEnd, ep.line);
+          pushLead({
+            path: ep.path,
+            line: citeLine,
+            rule: 'arw.flow.missing-sibling-auth',
+            message: `${ep.label || ep.symbol} has no auth annotation or matching global auth guard, while ${authSibs.length} sibling mutation endpoint(s) enforce auth`,
+          });
+        }
+      }
+    }
+
+    // 2. arw.flow.missing-sibling-tx: changed DB-write method/entrypoint lacks [tx] and isn't inside caller tx, while >=2 sibling DB-write methods in same file have [tx].
+    const dbWrites = sinks.filter((s) => s.kind === 'DB-write');
+    if (dbWrites.length) {
+      const targetNode = chain.find((n) => n.changed && !(n.tags || []).includes('tx')) || (epChanged && !(ep.tags || []).includes('tx') ? epNode : null);
+      if (targetNode) {
+        const inCallerTx = (ep.tags || []).includes('tx') || dbWrites.some((s) => s.in_tx);
+        const ownerRaw = readFileText(targetNode.path);
+        const targetIsInTx = inCallerTx && !(targetNode.path === ep.path && targetNode.symbol === ep.symbol);
+        if (!targetIsInTx && ownerRaw) {
+          const allLines = linesOf(ownerRaw);
+          let txSiblingWrites = 0;
+          for (let i = 0; i < allLines.length; i += 1) {
+            if (!/@Transactional\b|@transaction\.atomic\b/.test(allLines[i])) continue;
+            const win = allLines.slice(i, Math.min(allLines.length, i + 12)).join('\n');
+            if (WRITE_OR_VALID_CALL_RE.test(win)) txSiblingWrites += 1;
+          }
+          if (txSiblingWrites >= 2 && rangeHasAdded(targetNode.path, targetNode.start, targetNode.end)) {
+            pushLead({
+              path: targetNode.path,
+              line: firstAddedInRange(targetNode.path, targetNode.start, targetNode.end, targetNode.line),
+              rule: 'arw.flow.missing-sibling-tx',
+              message: `${targetNode.symbol} performs DB writes without @Transactional while ${txSiblingWrites} sibling write method(s) in the same class are transactional`,
+            });
+          }
+        }
+      }
+    }
+
+    // 3. arw.flow.http-in-tx: External-HTTP sink invoked inside active transaction on a changed flow.
+    const flowHasChange = epChanged || chain.some((n) => n.changed && rangeHasAdded(n.path, n.start, n.end)) || sinks.some((s) => hasAddedLine(s.path, s.line));
+    if (flowHasChange) {
+      for (const s of sinks) {
+        if (s.kind !== 'External-HTTP' || !s.in_tx) continue;
+        const chNode = chain.find((n) => n.changed && rangeHasAdded(n.path, n.start, n.end));
+        const citePath = hasAddedLine(s.path, s.line) ? s.path : chNode ? chNode.path : ep.path;
+        const citeLine = hasAddedLine(s.path, s.line) ? s.line : chNode ? firstAddedInRange(chNode.path, chNode.start, chNode.end, chNode.line) : firstAddedInRange(ep.path, epStart, epEnd, ep.line);
+        if (!hasAddedLine(citePath, citeLine)) continue;
+        pushLead({
+          path: citePath,
+          line: citeLine,
+          rule: 'arw.flow.http-in-tx',
+          message: `External HTTP call (${s.symbol} at ${s.path}:${s.line}) executes inside an active database transaction; network latency holds DB locks/connections`,
+        });
+        break;
+      }
+
+      // 4. arw.flow.event-in-tx-no-outbox: Event/Outbox publish alongside DB-write inside tx without outbox/afterCommit guard.
+      const eventInTx = sinks.find((s) => s.kind === 'Event/Outbox' && s.in_tx && !s.outbox_guarded);
+      if (eventInTx && dbWrites.length) {
+        const chNode = chain.find((n) => n.changed && rangeHasAdded(n.path, n.start, n.end));
+        const citePath = hasAddedLine(eventInTx.path, eventInTx.line) ? eventInTx.path : chNode ? chNode.path : ep.path;
+        const citeLine = hasAddedLine(eventInTx.path, eventInTx.line) ? eventInTx.line : chNode ? firstAddedInRange(chNode.path, chNode.start, chNode.end, chNode.line) : firstAddedInRange(ep.path, epStart, epEnd, ep.line);
+        if (hasAddedLine(citePath, citeLine)) {
+          pushLead({
+            path: citePath,
+            line: citeLine,
+            rule: 'arw.flow.event-in-tx-no-outbox',
+            message: `Event publish (${eventInTx.symbol} at ${eventInTx.path}:${eventInTx.line}) shares a transaction with DB writes without @TransactionalEventListener / afterCommit / transactional outbox`,
+          });
+        }
+      }
+    }
+  }
+  return leads.slice(0, MAX_LEADS);
 }
 
 // F2: Entity / Repository / State-Enum Anchored Sibling Discovery.
@@ -560,19 +1152,22 @@ function extractHopSummary(rawText, start, end) {
   };
 }
 
-function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = null, indexes = [], parsed = [], maxEntrypoints } = {}) {
+function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = null, indexes = [], parsed = [], maxEntrypoints, maxHops: maxHopsArg, maxForwardHops: maxFwdArg } = {}) {
   const cap = Number.isInteger(maxEntrypoints) ? maxEntrypoints : envInt('ARW_FLOW_MAX_ENTRYPOINTS', 5);
+  const maxHops = Number.isInteger(maxHopsArg) ? Math.max(1, Math.min(8, maxHopsArg)) : Math.max(1, Math.min(8, envInt('ARW_FLOW_MAX_HOPS', 5)));
+  const maxForwardHops = Number.isInteger(maxFwdArg) ? Math.max(0, Math.min(5, maxFwdArg)) : Math.max(0, Math.min(5, envInt('ARW_FLOW_FORWARD_HOPS', 3)));
   if (cap <= 0 || !impact || impact.error || !Array.isArray(impact.changed) || !impact.changed.length) {
-    return { flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap };
+    return { flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap, global_guards: [] };
   }
 
   const changedFiles = new Set((parsed || []).filter((f) => f && f.path).map((f) => f.path));
   const changedNodes = impact.changed.filter((c) => c && c.path && !isTestPath(c.path));
   if (!changedNodes.length) {
-    return { flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap };
+    return { flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap, global_guards: [] };
   }
 
   const byPath = buildDeclLookup(indexes);
+  const hierarchy = buildTypeHierarchy(indexes);
 
   const revByTarget = new Map();
   const revByShort = new Map();
@@ -619,6 +1214,17 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
           /* ignore */
         }
       }
+      if (head) {
+        try {
+          const txt = git.showFile(cwd, head, rel);
+          if (txt != null) {
+            fileCache.set(rel, txt);
+            return txt;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
     }
     fileCache.set(rel, null);
     return null;
@@ -641,7 +1247,8 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     return null;
   };
 
-  // Reverse BFS (<=3 hops) from each changed declaration back to entrypoints.
+  // Reverse BFS (<= ARW_FLOW_MAX_HOPS, default 5) from each changed declaration back to entrypoints.
+  // Uses impact.edges first and falls back to bounded DI/index caller lookup when impact has no edge or depth >= 3.
   const chainsByEntry = new Map();
   for (const ch of changedNodes) {
     const start = (ch.lines && ch.lines[0]) || 1;
@@ -668,17 +1275,38 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
         chainsByEntry.get(entryKey).chains.push([...cur.pathNodes].reverse());
         continue;
       }
-      if (cur.depth >= 3) continue;
+      if (cur.depth >= maxHops) continue;
 
       const exactEdges = revByTarget.get(`${cur.node.path}\0${cur.node.symbol}`) || [];
       const fallbackEdges = exactEdges.length ? exactEdges : (revByShort.get(`${cur.node.path}\0${shortMethod(cur.node.symbol)}`) || []);
+      const nextCandidates = [];
       for (const e of fallbackEdges) {
         const callerSym = e.from.symbol || '(top level)';
-        const callerKey = `${e.from.path}\0${callerSym}`;
-        if (cur.visited.has(callerKey)) continue;
         const [rs, re] = resolveRange(byPath, e.from.path, callerSym, e.from.line);
-        const isChanged = changedNodes.some((x) => x.path === e.from.path && x.symbol === callerSym);
-        const nextNode = { path: e.from.path, symbol: callerSym, line: e.from.line || rs, start: rs, end: re, changed: isChanged, via: e.confidence };
+        nextCandidates.push({ path: e.from.path, symbol: callerSym, line: e.from.line || rs, start: rs, end: re, via: e.confidence });
+      }
+      if (!nextCandidates.length || cur.depth >= 3) {
+        const idxCallers = findReverseCallersInIndexes(cur.node, indexes, hierarchy, { maxInterfaces: 3, maxCallers: 8 });
+        for (const ic of idxCallers) {
+          if (!nextCandidates.some((c) => c.path === ic.path && c.symbol === ic.symbol)) {
+            nextCandidates.push(ic);
+          }
+        }
+      }
+
+      for (const cand of nextCandidates) {
+        const callerKey = `${cand.path}\0${cand.symbol}`;
+        if (cur.visited.has(callerKey)) continue;
+        const isChanged = changedNodes.some((x) => x.path === cand.path && x.symbol === cand.symbol);
+        const nextNode = {
+          path: cand.path,
+          symbol: cand.symbol,
+          line: cand.line,
+          start: cand.start,
+          end: cand.end,
+          changed: isChanged,
+          via: cand.via,
+        };
         const nextVisited = new Set(cur.visited);
         nextVisited.add(callerKey);
         queue.push({ node: nextNode, pathNodes: [...cur.pathNodes, nextNode], visited: nextVisited, depth: cur.depth + 1 });
@@ -686,6 +1314,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     }
   }
 
+  const globalGuards = extractGlobalGuards(indexes, readFileText);
   const totalEntrypoints = chainsByEntry.size;
   if (!totalEntrypoints) {
     return {
@@ -695,7 +1324,8 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       fanout_capped: false,
       fanout_mode: 'no_entrypoint',
       max_entrypoints: cap,
-      note: 'No static HTTP/event/scheduled entrypoint reached within 3 hops (may be internal, CLI, or behind dynamic DI/router).',
+      global_guards: globalGuards,
+      note: `No static HTTP/event/scheduled entrypoint reached within ${maxHops} hops (may be internal, CLI, or behind dynamic DI/router).`,
     };
   }
 
@@ -721,6 +1351,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
           start: n.start,
           end: n.end,
           changed: Boolean(n.changed),
+          ...(n.via ? { via: n.via } : {}),
           tags,
           ...(summary ? { summary } : {}),
         });
@@ -730,12 +1361,23 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     const entry = group.entrypoint;
     const entryRaw = readFileText(entry.path);
     const entryTags = entryRaw ? extractTags(linesOf(entryRaw), entry.start, entry.end) : [];
-    const sinks = collectSinks({ chainNodes: mergedChain, callees, readFileText, parsed });
+    const entryMeta = { kind: entry.kind, label: entry.label, routes: entry.routes, path: entry.path, symbol: entry.symbol, line: entry.line, tags: entryTags };
+    const sinks = collectForwardSinks({
+      chainNodes: mergedChain,
+      callees,
+      indexes,
+      hierarchy,
+      readFileText,
+      parsed,
+      entrypoint: entryMeta,
+      maxForwardHops,
+    });
     const chainFileSet = new Set(mergedChain.map((n) => n.path));
     const siblings = collectSiblingEntrypoints(entry.path, entryRaw, byPath.get(entry.path) || [], entry.symbol, revByTarget, chainFileSet, readFileText, byPath);
     const entitySiblings = sharedEntitySiblings.filter((s) => s.path !== entry.path && !chainFileSet.has(s.path));
     const asyncConsumers = stitchAsyncConsumers({ chainNodes: mergedChain, indexes, readFileText, cwd, head });
     const delta = computeFlowDelta({ chainNodes: mergedChain, readFileText, readBaseFile });
+    const downstreamRepos = collectDownstreamRepos(impact, mergedChain, entry);
 
     const changedInFlow = [...new Set(mergedChain.filter((n) => changedFiles.has(n.path) || n.changed).map((n) => n.path))];
     const candidateFiles = [
@@ -751,20 +1393,23 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       asyncConsumers.some((c) => c.path && !changedFiles.has(c.path)),
     );
 
-    return {
+    const flowObj = {
       id,
       ...extra,
-      entrypoint: { kind: entry.kind, label: entry.label, routes: entry.routes, path: entry.path, symbol: entry.symbol, line: entry.line, tags: entryTags },
+      entrypoint: entryMeta,
       chain: mergedChain,
       sinks,
       siblings,
       entity_siblings: entitySiblings,
       async_consumers: asyncConsumers,
+      downstream_repos: downstreamRepos,
       delta,
       changed_files: changedInFlow,
       files: existingFiles,
       crosses_outside_diff: crossesOutsideDiff,
     };
+    flowObj.global_guards = guardsMatchingFlow(globalGuards, flowObj);
+    return flowObj;
   };
 
   if (totalEntrypoints > cap) {
@@ -799,6 +1444,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       fanout_capped: true,
       fanout_mode: 'contract_with_witness',
       max_entrypoints: cap,
+      global_guards: globalGuards,
       note: `Flow expansion capped: changed declarations fan out to ${totalEntrypoints} entrypoints (limit ARW_FLOW_MAX_ENTRYPOINTS=${cap}); kept top ${witnessFlows.length} highest-risk witness flow(s) and review remaining callers via impact checks.`,
     };
   }
@@ -810,7 +1456,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     flows.push(buildFlowObject(group, `FLOW-${idx}`));
   }
 
-  return { flows, witness_flows: [], entrypoints: totalEntrypoints, fanout_capped: false, fanout_mode: 'full', max_entrypoints: cap };
+  return { flows, witness_flows: [], entrypoints: totalEntrypoints, fanout_capped: false, fanout_mode: 'full', max_entrypoints: cap, global_guards: globalGuards };
 }
 
 function formatHopSummary(n) {
@@ -846,6 +1492,9 @@ function renderFlowSpines(flowData, maxChars = 3500) {
       return `${n.symbol} (${n.path}:${n.line})${tags}${chTag}`;
     });
     out.push(`${flow.id} [${ep.label}]${epTags}${flow.crosses_outside_diff ? ' [crosses diff boundary]' : ''}: ${steps.join(' -> ')}`);
+    if (flow.global_guards && flow.global_guards.length) {
+      out.push(`  Global guards: ${flow.global_guards.map((g) => `${g.framework}:${g.kind}${g.route_prefix ? `(${g.route_prefix})` : ''} (${g.path}:${g.line})`).join('; ')}`);
+    }
     if (flow.delta && flow.delta.length) {
       out.push(`  Delta (base -> head): ${flow.delta.join('; ')}`);
     }
@@ -854,10 +1503,13 @@ function renderFlowSpines(flowData, maxChars = 3500) {
       out.push(`  Hop contracts: ${hopContracts.join(' | ').slice(0, 360)}`);
     }
     if (flow.sinks && flow.sinks.length) {
-      out.push(`  Sinks: ${flow.sinks.map((s) => `${s.kind}: ${s.symbol}${s.path ? ` (${s.path}${s.line ? `:${s.line}` : ''})` : ''}`).join('; ')}`);
+      out.push(`  Sinks: ${flow.sinks.map((s) => `${s.kind}${s.in_tx ? '[in-tx]' : ''}${s.depth ? `@hop${s.depth}` : ''}: ${s.symbol}${s.path ? ` (${s.path}${s.line ? `:${s.line}` : ''})` : ''}`).join('; ')}`);
     }
     if (flow.async_consumers && flow.async_consumers.length) {
       out.push(`  Async consumers: ${flow.async_consumers.map((c) => `${c.via}(${c.topic_or_event}) -> ${c.symbol} (${c.path}:${c.line})`).join('; ')}`);
+    }
+    if (flow.downstream_repos && flow.downstream_repos.length) {
+      out.push(`  Downstream repos: ${flow.downstream_repos.map((r) => `${r.repo} (${r.caller_symbol} -> ${r.target_symbol})`).join('; ')}`);
     }
     if (flow.siblings && flow.siblings.length) {
       out.push(`  Sibling entrypoints: ${flow.siblings.map((s) => `${s.label} (${s.symbol} @ ${s.path}:${s.line})`).join('; ')}`);
@@ -874,4 +1526,14 @@ function renderFlowSpines(flowData, maxChars = 3500) {
   return `${nl > 0 ? cut.slice(0, nl) : cut}${note}\n`;
 }
 
-module.exports = { buildFlowSpines, renderFlowSpines, isTestPath, extractHopSummary };
+module.exports = {
+  buildFlowSpines,
+  renderFlowSpines,
+  isTestPath,
+  extractHopSummary,
+  extractGlobalGuards,
+  detectFlowInvariants,
+  buildTypeHierarchy,
+  findReverseCallersInIndexes,
+  collectForwardSinks,
+};

@@ -103,7 +103,19 @@ function unresolvedBlocks(env = process.env) {
   return String(env.ARW_UNRESOLVED_BLOCKS || 'off').trim().toLowerCase() === 'on';
 }
 
-function trustTierOf(state, corroborated) {
+function smartW3Enabled(env = process.env) {
+  return String(env.ARW_SMART_W3 || 'on').trim().toLowerCase() !== 'off';
+}
+
+function trustTierOf(stateOrMeta, corroborated) {
+  if (stateOrMeta && typeof stateOrMeta === 'object') {
+    const m = stateOrMeta;
+    const cor = m.corroborated !== undefined
+      ? Boolean(m.corroborated)
+      : m.state === 'stands' && ((m.votes || 1) >= 2 || Boolean(m.tool_corroborated));
+    return trustTierOf(m.state, cor);
+  }
+  const state = stateOrMeta;
   if (state === 'withdrawn') return 'WITHDRAWN';
   if (state === 'disputed') return 'DISPUTED';
   if (state === 'unresolved' || state === 'unverified') return 'UNPROVEN';
@@ -131,6 +143,9 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       let bucket = bucketOf(f, { preExisting });
       let state;
       let rebuttalFrom = null;
+      let rebuttalSkipped = null;
+      const votes = cluster ? cluster.votes : 1;
+      const toolLead = staticCorroborates(f, staticLinters);
       if (own) {
         const withdrawState = rtAction === 'withdraw' ? 'withdrawn' : 'disputed';
         state = { FINDING_STANDS: 'stands', FINDING_WITHDRAWN: withdrawState, UNRESOLVED: 'unresolved' }[own.verdict];
@@ -140,6 +155,9 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
         if (donor) {
           state = 'stands';
           rebuttalFrom = donor;
+        } else if (smartW3Enabled(env) && votes >= 2 && toolLead && !preExisting && !SUGGESTION.has(f.category)) {
+          state = 'stands';
+          rebuttalSkipped = 'corroborated:multi+tool';
         } else {
           state = 'not_challenged';
         }
@@ -150,6 +168,9 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
         if (donor) {
           state = 'stands';
           rebuttalFrom = donor;
+        } else if (smartW3Enabled(env) && votes >= 2 && toolLead && !preExisting && !SUGGESTION.has(f.category)) {
+          state = 'stands';
+          rebuttalSkipped = 'corroborated:multi+tool';
         } else {
           state = 'unverified';
         }
@@ -157,8 +178,6 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       if (!unresBlocks && state === 'unresolved' && bucket === 'defect') {
         bucket = 'question';
       }
-      const votes = cluster ? cluster.votes : 1;
-      const toolLead = staticCorroborates(f, staticLinters);
       const corroborated = state === 'stands' && (votes >= 2 || toolLead);
       const trust_tier = trustTierOf(state, corroborated);
       findings.push({
@@ -177,6 +196,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
         title: f.title,
         state,
         rebuttal_from: rebuttalFrom,
+        ...(rebuttalSkipped ? { rebuttal_skipped: rebuttalSkipped } : {}),
         cluster_id: cluster ? cluster.id : null,
         canonical: cluster ? cluster.canonical_id === f.id : true,
         votes,
@@ -313,4 +333,4 @@ function effectiveAliases(synthesis, metas) {
   });
 }
 
-module.exports = { computeOutcome, redteamAction, unresolvedBlocks, trustTierOf, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION };
+module.exports = { computeOutcome, redteamAction, unresolvedBlocks, trustTierOf, staticCorroborates, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION };

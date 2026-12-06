@@ -78,7 +78,8 @@ function renderFinding(f, meta, rebuttal) {
   const out = [];
   out.push(`### [${f.severity}] ${f.title}`);
   out.push('');
-  const tierTag = meta.trust_tier ? ` · ${meta.trust_tier}` : meta.corroborated ? ' · corroborated' : '';
+  const tier = meta.trust_tier || require('./outcome').trustTierOf(meta);
+  const tierTag = tier ? ` · [${tier}]` : meta.corroborated ? ' · corroborated' : '';
   out.push(`\`${f.id}\` · confidence ${f.confidence} · votes ${meta.votes}${meta.cluster_id ? ` (${meta.cluster_id})` : ''}${tierTag} · ${STATE_TEXT[meta.state] || meta.state}`);
   out.push('');
   out.push(`**Evidence**: ${f.evidence.filter((e) => e.kind === 'code').map((e) => `\`${e.path}:${e.start_line}-${e.end_line}\`${e.revision === 'base' ? ' (base)' : ''}`).join(', ')}`);
@@ -202,7 +203,10 @@ function renderReport(runDir, validation, identity) {
   const counts = ['P1', 'P2', 'P3', 'P4'].map((s) => `${s}: ${metas.filter((m) => m.severity === s && m.state !== 'withdrawn' && !aliased.has(m.id) && !m.suggestion).length}`);
   counts.push(`suggestions: ${metas.filter((m) => m.suggestion && !aliased.has(m.id)).length}`);
   const disputedCount = metas.filter((m) => m.state === 'disputed' && !aliased.has(m.id)).length;
-  out.push(`- open findings — ${counts.join(' · ')}${disputedCount ? ` · disputed: ${disputedCount}` : ''} · withdrawn: ${metas.filter((m) => m.state === 'withdrawn').length}`);
+  const { trustTierOf } = require('./outcome');
+  const corCount = metas.filter((m) => !aliased.has(m.id) && !m.suggestion && m.state !== 'withdrawn' && (m.trust_tier || trustTierOf(m)) === 'CORROBORATED').length;
+  const spCount = metas.filter((m) => !aliased.has(m.id) && !m.suggestion && m.state !== 'withdrawn' && (m.trust_tier || trustTierOf(m)) === 'SINGLE_PASS').length;
+  out.push(`- open findings — ${counts.join(' · ')}${corCount || spCount ? ` (CORROBORATED: ${corCount}, SINGLE_PASS: ${spCount})` : ''}${disputedCount ? ` · disputed: ${disputedCount}` : ''} · withdrawn: ${metas.filter((m) => m.state === 'withdrawn').length}`);
   const u = validation.usage;
   const p = u.plan || { calls: 0, input_tokens: 0, output_tokens: 0 };
   const co = validation.carried_over;

@@ -10,6 +10,9 @@ const { tmpDir, sh, write, makeRepo, scriptedExecutor, evidenceAt, viewpointVerd
 
 process.env.ARW_RUNS_DIR = tmpDir('arw-runs-');
 process.env.ARW_429_BACKOFF_MS = '1';
+// scripts/test.js sets ARW_REBUTTAL_SEVERITY=P2 for legacy tests, leaving P3 B2-technical-F1 unchallenged;
+// keep legacy inline publish behavior here (A3 default 'on' is covered in test/trust-tier-and-flow-w3.test.js).
+process.env.ARW_TRUST_TIER_INLINE = 'off';
 
 const { advanceTicket } = require('../src/lib/ticket-pipeline');
 const { reviewPr, revalidate } = require('../src/lib/pr-review');

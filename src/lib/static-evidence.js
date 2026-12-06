@@ -185,7 +185,7 @@ function addedLineSet(parsed) {
   return out;
 }
 
-function runLinters({ checkout, head = 'HEAD', files, repoCfg, parsed, callees = null, log = () => {} }) {
+function runLinters({ checkout, head = 'HEAD', files, repoCfg, parsed, callees = null, flows = null, log = () => {} }) {
   const timeout = envInt('ARW_STATIC_TIMEOUT_MS', 120000);
   const added = addedLineSet(parsed);
   const results = [];
@@ -204,6 +204,21 @@ function runLinters({ checkout, head = 'HEAD', files, repoCfg, parsed, callees =
     if (structHits.length) {
       log(`static: structural ${structHits.length} lead(s) on added lines`);
       results.push({ tool: 'structural', hits: structHits.slice(0, MAX_HITS), total: structHits.length });
+    }
+  }
+  if (files.length && flows && process.env.ARW_FLOW_INVARIANTS !== 'off') {
+    const readFileText = (relPath) => {
+      if (!relPath || !checkout) return null;
+      const abs = path.join(checkout, relPath);
+      if (fs.existsSync(abs)) {
+        try { return fs.readFileSync(abs, 'utf8'); } catch { /* ignore */ }
+      }
+      return git.showFile(checkout, head, relPath);
+    };
+    const flowHits = require('./flow-spine').detectFlowInvariants(flows, { parsed, readFileText });
+    if (flowHits.length) {
+      log(`static: flow-invariants ${flowHits.length} lead(s) on added lines`);
+      results.push({ tool: 'flow-invariants', hits: flowHits.slice(0, MAX_HITS), total: flowHits.length });
     }
   }
   for (const tool of tools) {
@@ -437,7 +452,7 @@ function renderMarkdown(s) {
   return `${lines.join('\n')}\n`;
 }
 
-function collectStatic({ repo, checkout, base, head, changed: changedFiles, reviewable, parsed, local, repoCfg, api, impact = null, callees = null, log = () => {} }) {
+function collectStatic({ repo, checkout, base, head, changed: changedFiles, reviewable, parsed, local, repoCfg, api, impact = null, callees = null, flows = null, log = () => {} }) {
   // git.changedFiles entries ({status, path}); deleted files have no head side.
   const changed = changedFiles.filter((f) => typeof f === 'string' || f.status !== 'D').map((f) => (typeof f === 'string' ? f : f.path));
   const s = {
@@ -445,7 +460,7 @@ function collectStatic({ repo, checkout, base, head, changed: changedFiles, revi
     head,
     base,
     ci: local ? null : ciChecks({ repo, head, files: changed, api, log }),
-    linters: process.env.ARW_STATIC === 'off' ? [] : runLinters({ checkout, head, files: reviewable, repoCfg, parsed, callees, log }),
+    linters: process.env.ARW_STATIC === 'off' ? [] : runLinters({ checkout, head, files: reviewable, repoCfg, parsed, callees, flows, log }),
     tests: testImpact({ checkout, head, changed, impact }),
   };
   s.markdown = renderMarkdown(s);

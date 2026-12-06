@@ -373,14 +373,21 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/prs\/([^/]+)\/publish-preview$/, (m, q) => {
       const { dir } = data.prDirFromId(m[1]);
       const review = buildReview(dir, { minSeverity: severity(q.get('min')) });
-      return { body: review.body, comments: review.comments, summary_only: review.summaryOnly, omitted: review.omitted, refactor_comments: review.refactorComments };
+      return { body: review.body, comments: review.comments, summary_only: review.summaryOnly, needs_verification: review.needsVerification || [], omitted: review.omitted, refactor_comments: review.refactorComments };
     }],
     ['POST', /^\/api\/prs\/([^/]+)\/findings\/([A-Za-z0-9._-]+)\/reject$/, (m, q, body) => {
       const { dir } = data.prDirFromId(m[1]);
       const reason = String(body.reason || '').trim();
       if (!reason) throw data.httpError(400, 'a reason is needed: it is shown when a similar finding comes back');
+      let kind;
+      if (body.kind !== undefined && body.kind !== '') {
+        kind = String(body.kind).trim();
+        if (!memory.REJECTION_KINDS.includes(kind)) {
+          throw data.httpError(400, `rejection kind must be one of ${memory.REJECTION_KINDS.join(', ')}`);
+        }
+      }
       try {
-        const rejected = feedback.rejectFinding(dir, m[2], { reason: reason.slice(0, 500), source: who });
+        const rejected = feedback.rejectFinding(dir, m[2], { reason: reason.slice(0, 500), ...(kind ? { kind } : {}), source: who });
         cache.invalidate('insights:');
         return rejected;
       } catch (err) {
@@ -455,6 +462,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       return labelled;
     })],
     ['GET', /^\/api\/memory$/, () => memory.loadMemory().entries.slice().reverse()],
+    ['GET', /^\/api\/knowledge$/, () => insightsCached('knowledge', () => data.listKnowledge())],
     ['POST', /^\/api\/memory\/(RJ-[0-9a-f]+)\/forget$/, (m) => {
       if (!memory.forget(m[1])) throw data.httpError(404, 'no such memory entry');
       cache.invalidate('insights:');

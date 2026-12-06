@@ -77,7 +77,7 @@ function makeContext() {
     fetch: () => Promise.reject(new Error('no dashboard server in this test')),
   });
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'public', 'app.js'), 'utf8');
-  vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView; this.__briefView = briefView; this.__resolvePrView = resolvePrView;`, context, { filename: 'app.js' });
+  vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView; this.__briefView = briefView; this.__resolvePrView = resolvePrView; this.__flowsView = flowsView; this.__advisorView = advisorView; this.__findingsView = findingsView; this.__buildFixPrompt = buildFixPrompt; this.__knowledgeView = knowledgeView; this.__handoffView = handoffView;`, context, { filename: 'app.js' });
   return context;
 }
 
@@ -263,4 +263,118 @@ test('resolvePrView maps legacy 13 tab names into 4 primary views and sub-tabs',
   assert.deepEqual([...app.__resolvePrView('Impact')], ['Spec & Coverage', 'Impact']);
   assert.deepEqual([...app.__resolvePrView('Calls')], ['Diagnostics', 'Calls']);
   assert.deepEqual([...app.__resolvePrView('Logs')], ['Diagnostics', 'Logs']);
+  assert.deepEqual([...app.__resolvePrView('Flows')], ['Spec & Coverage', 'Flows']);
+});
+
+test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Reject Kind, Handoff, Knowledge) render pure text with zero XSS injection', () => {
+  const app = makeContext();
+
+  // 1. flowsView
+  const flowRoot = new Element('div');
+  flowRoot.append(...app.__flowsView({
+    flow_graph: {
+      fanout_mode: 'full',
+      entrypoints: 1,
+      global_guards: [{ framework: 'spring', kind: 'auth', path: 'src/Sec.java', line: 8, route_prefix: '/api/**', permit_all: false, detail: evil }],
+      flows: [{
+        id: 'FLOW-1',
+        entrypoint: { kind: 'HTTP', label: 'HTTP POST /api/checkout ' + evil, path: 'src/Ctrl.java', symbol: 'Ctrl.checkout', line: 12, tags: ['tx'] },
+        chain: [
+          { path: 'src/Ctrl.java', symbol: 'Ctrl.checkout', line: 12, changed: false, tags: ['tx'], via: 'ast' },
+          { path: 'src/Svc.java', symbol: 'Svc.pay', line: 30, changed: true, tags: [], via: 'di-interface' },
+        ],
+        sinks: [{ kind: 'External-HTTP', symbol: 'restTemplate.post ' + evil, path: 'src/Client.java', line: 44, in_tx: true, depth: 2 }],
+        global_guards: [{ framework: 'spring', kind: 'auth', path: 'src/Sec.java', line: 8, route_prefix: '/api/**', permit_all: false, detail: evil }],
+        downstream_repos: [{ repo: 'acme/worker', caller_symbol: 'Worker.run', target_symbol: 'Ctrl.checkout' }],
+        async_consumers: [],
+        siblings: [],
+        entity_siblings: [],
+        delta: ['sink added: External-HTTP'],
+      }],
+      witness_flows: [],
+    },
+  }));
+  assert.equal(elements(flowRoot).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
+  assert.match(flowRoot.textContent, /Ctrl\.checkout/);
+  assert.match(flowRoot.textContent, /di-interface/);
+  assert.match(flowRoot.textContent, /in-tx/);
+  assert.match(flowRoot.textContent, /acme\/worker/);
+  assert.ok(flowRoot.textContent.includes(evil));
+
+  // 2. findingsView + trust_tier badges + rejection_kind select + buildFixPrompt
+  const sampleMeta = {
+    id: 'B1-technical-F1',
+    severity: 'P1',
+    state: 'stands',
+    votes: 2,
+    corroborated: true,
+    trust_tier: 'CORROBORATED',
+    detail: {
+      id: 'B1-technical-F1',
+      title: 'Missing auth ' + evil,
+      asis: 'Unauthenticated route',
+      tobe: 'Require auth ' + evil,
+      impact: 'Privilege escalation',
+      confidence: 'CONFIRMED',
+      authority: { kind: 'inferred', id: 'engineering-judgement' },
+      trigger: { given: 'anon', when: 'POST /admin', then: '200 OK' },
+      fix: { kind: 'code_change', asis: 'old()', tobe: 'new()', reason: 'add @PreAuthorize' },
+      evidence: [{ kind: 'code', path: 'src/Ctrl.java', start_line: 12, end_line: 12, quote: 'old()' }],
+    },
+  };
+  const prObj = { id: 'acme__app__1', identity: { repo: 'acme/app', pr: 1 }, findings: [sampleMeta], feedback: null };
+  const findRoot = new Element('div');
+  findRoot.append(...app.__findingsView(prObj));
+  assert.equal(elements(findRoot).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
+  assert.match(findRoot.textContent, /CORROBORATED/);
+  assert.match(findRoot.textContent, /Copy Fix Prompt/);
+  const optVals = elements(findRoot).filter((el) => el.tagName === 'option').map((el) => el.attributes.value);
+  assert.ok(['false_positive', 'wontfix_style', 'out_of_scope', 'duplicate'].every((k) => optVals.includes(k)), `missing REJECTION_KINDS options in ${optVals}`);
+
+  const fixPrompt = app.__buildFixPrompt(prObj, sampleMeta);
+  assert.match(fixPrompt, /src\/Ctrl\.java:12-12/);
+  assert.match(fixPrompt, /old\(\)/);
+  assert.match(fixPrompt, /new\(\)/);
+
+  // 3. advisorView
+  const advRoot = new Element('div');
+  advRoot.append(...app.__advisorView({
+    advisor: {
+      status: 'EXECUTED_PASS',
+      clusters: [{
+        cluster_id: 'C1',
+        finding_ids: ['B1-technical-F1'],
+        recommended_option_id: 'OPT1',
+        rationale: 'Safest choice ' + evil,
+        plan_steps: ['Step 1'],
+        follow_up_pr: 'Clean up later',
+        options: [{ id: 'OPT1', kind: 'minimal_patch', effort: 'low', risk: 'low', summary: 'Add guard', tradeoffs: 'Minimal' }],
+      }],
+    },
+  }));
+  assert.equal(elements(advRoot).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
+  assert.match(advRoot.textContent, /Solution advisor/i);
+  assert.match(advRoot.textContent, /minimal_patch/);
+  assert.ok(advRoot.textContent.includes(evil));
+
+  // 4. handoffView & knowledgeView
+  const hoRoot = new Element('div');
+  hoRoot.append(...app.__handoffView({ key: 'T-1', handoff: '# Handoff\n' + evil }));
+  assert.equal(elements(hoRoot).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
+  assert.match(hoRoot.textContent, /Copy handoff/);
+  assert.ok(hoRoot.textContent.includes(evil));
+
+  const knRoot = new Element('div');
+  knRoot.append(...app.__knowledgeView([{
+    repo: 'acme/app',
+    runs_distilled: 3,
+    defect_hotspots: { 'src/Ctrl.java': { count: 2, runs: 2, severities: ['P1'] } },
+    domain_rules: [{ severity: 'P1', path: 'src/Ctrl.java', title: 'Auth required ' + evil }],
+    call_chains: [],
+    result_codes: ['ERR_AUTH'],
+  }]));
+  assert.equal(elements(knRoot).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
+  assert.match(knRoot.textContent, /acme\/app/);
+  assert.match(knRoot.textContent, /ERR_AUTH/);
+  assert.ok(knRoot.textContent.includes(evil));
 });

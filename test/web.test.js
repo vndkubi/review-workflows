@@ -394,4 +394,208 @@ test('dashboard reads historical PR runs containing legacy repro/impacted_tests 
   assert.ok(runs.json.prs.some((p) => p.id === 'acme__legacy__42'));
   const detail = await call(port, 'GET', '/api/prs/acme__legacy__42');
   assert.equal(detail.json.findings.length, 1);
+  assert.equal(detail.json.findings[0].trust_tier, 'CORROBORATED', 'legacy findings derive fallback trust_tier');
+});
+
+test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, handoff on ticketDetail, structured rejection kind, publish needs_verification', async (t) => {
+  const { prDir, ticketDir } = require('../src/lib/runs');
+  const { revisionDir } = require('../src/lib/freeze');
+  const { sha256Value, writeJsonAtomic } = require('../src/lib/util');
+  const { validationDigest, packetHashes } = require('../src/lib/artifacts');
+  const memory = require('../src/lib/memory');
+
+  const kDir = path.join(process.env.ARW_RUNS_DIR, 'knowledge');
+  fs.mkdirSync(kDir, { recursive: true });
+  writeJsonAtomic(path.join(kDir, 'acme__hub.json'), {
+    schema_version: '1.0',
+    repo: 'acme/hub',
+    runs_distilled: 4,
+    defect_hotspots: { 'src/Order.java': { count: 3, runs: 2, severities: ['P1', 'P2'] } },
+    domain_rules: [{ severity: 'P1', path: 'src/Order.java', title: 'Require auth on cancel', authority: 'inferred:engineering-judgement', at: '2026-12-06T00:00:00Z' }],
+    call_chains: [{ from_path: 'src/Ctrl.java', from_symbol: 'Ctrl.cancel', to_path: 'src/Order.java', to_symbol: 'Order.cancel', seen: 2 }],
+    result_codes: ['ERR_UNAUTHORIZED'],
+    updated_at: '2026-12-06T01:00:00Z',
+  });
+
+  // Ticket with handoff.md
+  const tKey = 'HUB-9';
+  const tDir = ticketDir(tKey);
+  writeJsonAtomic(path.join(tDir, 'run.json'), { created_at: '2026-12-06T00:00:00Z', stages: {} });
+  fs.writeFileSync(path.join(tDir, 'handoff.md'), '# Behavior Handoff: HUB-9\n- AC1: Reject negative quantity.\n');
+
+  // PR with flow-graph.json, advisor/advice.json, and findings for reject(kind) + publish-preview(needs_verification)
+  const repo = makeRepo();
+  const git = require('../src/lib/git');
+  const ORDER = 'src/main/java/com/acme/OrderService.java';
+  const orderLines = fs.readFileSync(path.join(repo.dir, ORDER), 'utf8').split('\n');
+  const dir = prDir('acme/hub', 15);
+  const ctxId = 'a1b2c3d4e5f60718';
+  const patch = git.diffPatch(repo.dir, repo.base, repo.head);
+  const ctxBody = {
+    schema_version: '1.0',
+    project: null,
+    source: { checkout: repo.dir, base_sha: repo.base, head_sha: repo.head, patch_sha256: sha256Value(patch), changed_files: [ORDER], reviewable: [ORDER] },
+    plan_sha256: '1'.repeat(64),
+    tool_sha256: '2'.repeat(64),
+    execution: {},
+    inputs: [],
+  };
+  const ctxDigest = sha256Value(ctxBody);
+  fs.mkdirSync(path.join(dir, 'review'), { recursive: true });
+  writeJsonAtomic(path.join(dir, 'review', 'context.json'), { context_id: ctxId, context_digest: ctxDigest });
+  const rdir = revisionDir(dir, ctxId);
+  fs.mkdirSync(path.join(rdir, 'packets', 'technical'), { recursive: true });
+  fs.mkdirSync(path.join(rdir, 'advisor'), { recursive: true });
+  writeJsonAtomic(path.join(rdir, 'context.json'), { ...ctxBody, context_id: ctxId, context_digest: ctxDigest, frozen_at: '2026-12-06T00:00:00Z' });
+  fs.writeFileSync(path.join(rdir, 'review.patch'), patch);
+
+  const findingCor = {
+    id: 'T1-technical-F1',
+    severity: 'P2',
+    category: 'defect',
+    confidence: 'LIKELY',
+    title: 'Exact threshold excluded',
+    asis: 'Strict > ignores 1,000,000',
+    tobe: 'Include >= 1,000,000',
+    impact: 'Misses boundary tier',
+    evidence: [{ kind: 'code', path: ORDER, start_line: 8, end_line: 8, quote: orderLines[7] }],
+    fix: { kind: 'code_change', asis: orderLines[7], tobe: orderLines[7].replace('> 0', '>= 0'), reason: 'Fix comparison' },
+    authority: { kind: 'inferred', id: 'engineering-judgement' },
+    trigger: { given: 'exact threshold', when: 'discount called', then: '0 returned' },
+  };
+  const findingSpUnv = {
+    id: 'T1-technical-F2',
+    severity: 'P2',
+    category: 'defect',
+    confidence: 'LIKELY',
+    title: 'Unverified single-pass edge case',
+    asis: 'No negative check',
+    tobe: 'Guard negative total',
+    impact: 'Negative discount',
+    evidence: [{ kind: 'code', path: ORDER, start_line: 9, end_line: 9, quote: orderLines[8] }],
+    fix: { kind: 'code_change', asis: orderLines[8], tobe: orderLines[8], reason: 'Add check' },
+    authority: { kind: 'inferred', id: 'engineering-judgement' },
+    trigger: { given: 'negative total', when: 'discount called', then: 'negative output' },
+  };
+  writeJsonAtomic(path.join(rdir, 'packets', 'technical', 'T1.json'), {
+    schema_version: '1.0',
+    context_digest: ctxDigest,
+    unit_id: 'T1',
+    role: 'technical',
+    summary: 'done',
+    dependency_refs: [],
+    coverage: [],
+    item_verdicts: [],
+    findings: [findingCor, findingSpUnv],
+    recommendation: 'findings',
+  });
+  writeJsonAtomic(path.join(rdir, 'synthesis.json'), { overview: [], unverified: [], aliases: [] });
+  const jobs = [{ unit_id: 'T1', role: 'technical', status: 'EXECUTED_PASS', errors: [] }];
+  const validation = {
+    context_id: ctxId,
+    context_digest: ctxDigest,
+    status: 'EXECUTED_PASS',
+    complete: true,
+    recommendation: 'changes_requested',
+    human_gate: { recorded: 'NOT_RECORDED', bound_to_current_context: false },
+    findings: [
+      { ...findingCor, bucket: 'defect', state: 'stands', votes: 2, corroborated: true, trust_tier: 'CORROBORATED', canonical: true, suggestion: false },
+      { ...findingSpUnv, bucket: 'defect', state: 'unverified', votes: 1, corroborated: false, trust_tier: 'SINGLE_PASS', canonical: true, suggestion: false },
+    ],
+    jobs,
+    gaps: [],
+    items: [],
+    checks: [],
+    impacts: [],
+    warnings: [],
+    size: null,
+    opt_outs: [],
+    carried_over: null,
+    synthesis: { present: true, valid: true, errors: [] },
+    usage: { calls: 1, repair_calls: 0, input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, elapsed_ms: 1, plan: { calls: 0, input_tokens: 0, output_tokens: 0 } },
+  };
+  validation.artifacts = { packets: packetHashes(dir, ctxId, jobs) };
+  writeJsonAtomic(path.join(dir, 'run.json'), {
+    identity: { repo: 'acme/hub', pr: 15, head_sha: repo.head, base_sha: repo.base, title: 'Action Hub PR' },
+    phases: {},
+    validation_sha256: validationDigest(validation),
+  });
+  writeJsonAtomic(path.join(rdir, 'validation.json'), validation);
+  writeJsonAtomic(path.join(dir, 'flow-graph.json'), {
+    schema_version: '1.0',
+    fanout_mode: 'full',
+    entrypoints: 1,
+    fanout_capped: false,
+    max_entrypoints: 5,
+    global_guards: [{ framework: 'spring', kind: 'auth', path: 'src/Sec.java', line: 10, route_prefix: '/api/**', permit_all: false, detail: '.authenticated()' }],
+    flows: [{
+      id: 'FLOW-1',
+      entrypoint: { kind: 'HTTP', label: 'HTTP POST /api/discount', path: 'src/Ctrl.java', symbol: 'Ctrl.discount', line: 5, tags: ['tx'] },
+      chain: [{ path: ORDER, symbol: 'OrderService.discount', line: 8, changed: true, tags: [] }],
+      sinks: [{ kind: 'External-HTTP', symbol: 'restTemplate.post', path: 'src/Client.java', line: 22, in_tx: true }],
+      global_guards: [{ framework: 'spring', kind: 'auth', path: 'src/Sec.java', line: 10, route_prefix: '/api/**', permit_all: false, detail: '.authenticated()' }],
+      downstream_repos: [],
+      siblings: [],
+      entity_siblings: [],
+      async_consumers: [],
+      delta: ['sink added: External-HTTP'],
+    }],
+    witness_flows: [],
+  });
+  writeJsonAtomic(path.join(rdir, 'advisor', 'status.json'), { status: 'EXECUTED_PASS', at: '2026-12-06T00:00:00Z', clusters: 1 });
+  writeJsonAtomic(path.join(rdir, 'advisor', 'advice.json'), {
+    schema_version: '1.0',
+    context_digest: ctxDigest,
+    clusters: [{
+      cluster_id: 'C1',
+      finding_ids: ['T1-technical-F1'],
+      recommended_option_id: 'OPT1',
+      rationale: 'Minimal fix preserves ABI',
+      plan_steps: ['Update comparison to >= 0', 'Add boundary unit test'],
+      follow_up_pr: 'Extract pricing policy config',
+      options: [{ id: 'OPT1', kind: 'minimal_patch', effort: 'low', risk: 'low', summary: 'Use >= 0 comparison', tradeoffs: 'None' }],
+    }],
+  });
+
+  const probe = createServer({ port: 0, token: TOKEN, queue: fakeQueue });
+  await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+  const port = probe.address().port;
+  probe.close();
+  const server = createServer({ port, token: TOKEN, queue: fakeQueue });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  t.after(() => server.close());
+  const auth = { 'X-ARW-Token': TOKEN };
+
+  const kn = await call(port, 'GET', '/api/knowledge');
+  assert.equal(kn.status, 200);
+  assert.ok(kn.json.some((x) => x.repo === 'acme/hub' && x.result_codes.includes('ERR_UNAUTHORIZED')));
+
+  const tk = await call(port, 'GET', '/api/tickets/HUB-9');
+  assert.equal(tk.status, 200);
+  assert.match(tk.json.handoff, /Behavior Handoff: HUB-9/);
+
+  const pr = await call(port, 'GET', '/api/prs/acme__hub__15');
+  assert.equal(pr.status, 200);
+  assert.equal(pr.json.flow_graph.flows.length, 1);
+  assert.equal(pr.json.advisor.status, 'EXECUTED_PASS');
+  assert.equal(pr.json.advisor.clusters[0].recommended_option_id, 'OPT1');
+
+  const prevPreview = process.env.ARW_TRUST_TIER_INLINE;
+  process.env.ARW_TRUST_TIER_INLINE = 'on';
+  try {
+    const pv = await call(port, 'GET', '/api/prs/acme__hub__15/publish-preview?min=P3');
+    assert.equal(pv.status, 200);
+    assert.equal(pv.json.needs_verification.length, 1);
+    assert.equal(pv.json.needs_verification[0].finding_id, 'T1-technical-F2');
+  } finally {
+    if (prevPreview === undefined) delete process.env.ARW_TRUST_TIER_INLINE; else process.env.ARW_TRUST_TIER_INLINE = prevPreview;
+  }
+
+  const badKind = await call(port, 'POST', '/api/prs/acme__hub__15/findings/T1-technical-F1/reject', { body: { reason: 'style', kind: 'invalid_kind' }, headers: auth });
+  assert.equal(badKind.status, 400);
+
+  const okReject = await call(port, 'POST', '/api/prs/acme__hub__15/findings/T1-technical-F1/reject', { body: { reason: 'Stylistic preference', kind: 'wontfix_style' }, headers: auth });
+  assert.equal(okReject.status, 200);
+  const savedMem = memory.loadMemory().entries.find((e) => e.id === okReject.json.id);
+  assert.equal(savedMem.kind, 'wontfix_style');
 });

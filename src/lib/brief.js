@@ -185,11 +185,14 @@ function buildBrief({ identity, validation, plan, items = [], specMd = '', findi
     const code = (f.evidence || []).find((e) => e.kind === 'code');
     const a = f.authority || {};
     const votes = m.votes || 1;
+    const trust_tier = m.trust_tier || require('./outcome').trustTierOf(m);
     return {
       source: m.id,
       severity: m.severity,
       votes,
       corroborated: Boolean(m.corroborated) || votes >= 2,
+      trust_tier,
+      state: m.state || 'unverified',
       text: f.title || m.id,
       where: code ? `${code.path}:${code.start_line}` : null,
       path: code ? code.path : null,

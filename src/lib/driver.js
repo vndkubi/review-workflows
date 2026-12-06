@@ -11,7 +11,7 @@ const { sha256, sha256Value, writeJsonAtomic, readJson, readJsonIfExists, parseM
 const { loadContext, verifyContext, revisionDir, reviewDir, readInput } = require('./freeze');
 const { makeSources, canonicalizeCandidate, salvageCandidate, salvagePacket, validatePacket, validateRebuttal, validateSynthesis, validatePlain } = require('./validate');
 const { findingClusters, SEVERITY_RANK } = require('./cluster');
-const { computeOutcome, changedLinesByPath, isPreExisting, BLOCKING, SUGGESTION } = require('./outcome');
+const { computeOutcome, changedLinesByPath, isPreExisting, staticCorroborates, BLOCKING, SUGGESTION } = require('./outcome');
 const { effortFor } = require('./effort');
 const prompts = require('./prompts');
 const { outputSchema, stripNulls } = require('./schema');
@@ -685,6 +685,59 @@ function synthesisCheck(runDir, context, state, outcome) {
   return { present: true, valid: errors.length === 0, errors };
 }
 
+function selectRebuttalContext(finding, { flowGraph, staticDoc }) {
+  const codeEvs = (finding && finding.evidence ? finding.evidence : []).filter((ev) => ev && ev.kind === 'code' && !ev.repo);
+  const evPaths = new Set(codeEvs.map((ev) => ev.path).filter(Boolean));
+  const hay = `${finding && finding.title ? finding.title : ''} ${finding && finding.asis ? finding.asis : ''} ${codeEvs.map((e) => e.quote || '').join(' ')}`;
+
+  const allFlows = flowGraph ? [...(flowGraph.flows || []), ...(flowGraph.witness_flows || [])] : [];
+  const flowSpines = allFlows.filter((fl) => {
+    const epPath = fl.entrypoint && fl.entrypoint.path;
+    const ch = fl.chain || [];
+    const sk = fl.sinks || [];
+    return (
+      (epPath && evPaths.has(epPath)) ||
+      (fl.files || []).some((p) => evPaths.has(p)) ||
+      ch.some((n) => evPaths.has(n.path) || (n.symbol && hay.includes(n.symbol.split('.').pop()))) ||
+      sk.some((s) => s.path && evPaths.has(s.path))
+    );
+  }).slice(0, 2);
+
+  const guardSeen = new Set();
+  const globalGuards = [];
+  const addGuard = (g) => {
+    if (!g || globalGuards.length >= 6) return;
+    const k = `${g.framework}\0${g.path}\0${g.line}\0${g.route_prefix || ''}`;
+    if (guardSeen.has(k)) return;
+    guardSeen.add(k);
+    globalGuards.push(g);
+  };
+  for (const fl of flowSpines) for (const g of fl.global_guards || []) addGuard(g);
+  if (!globalGuards.length && flowGraph && Array.isArray(flowGraph.global_guards)) {
+    const isPy = [...evPaths].some((p) => /\.py$/i.test(p));
+    const isJs = [...evPaths].some((p) => /\.[jt]sx?$/i.test(p));
+    for (const g of flowGraph.global_guards) {
+      if (isPy && ['fastapi', 'django'].includes(g.framework)) addGuard(g);
+      else if (isJs && ['express', 'nestjs'].includes(g.framework)) addGuard(g);
+      else if (!isPy && !isJs && g.framework === 'spring') addGuard(g);
+    }
+  }
+
+  const cards = (staticDoc && staticDoc.callees && Array.isArray(staticDoc.callees.cards)) ? staticDoc.callees.cards : [];
+  const calleeCards = cards.filter((c) => {
+    if (!c) return false;
+    const loc = String(c.location || '');
+    const symShort = String(c.symbol || '').split('.').pop();
+    return [...evPaths].some((p) => loc.includes(p)) || (symShort && symShort.length >= 3 && hay.includes(symShort));
+  }).slice(0, 4);
+
+  return { flowSpines, globalGuards, calleeCards };
+}
+
+function smartW3Enabled() {
+  return String(process.env.ARW_SMART_W3 || 'on').trim().toLowerCase() !== 'off';
+}
+
 async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), skipSeams = false, skipRebuttals = false, skipSynthesis = false, maxRebuttalRounds = 3, models = {} }) {
   const release = acquireLock(runDir);
   const log = makeLogger(runDir);
@@ -737,10 +790,28 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     const patchText = readOrNull(path.join(dir, 'review.patch'));
     const changedMap = changedLinesByPath(patchText);
     const staticDoc = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
+    const flowGraph = readJsonIfExists(path.join(runDir, 'flow-graph.json'), null);
     const staticLinters = staticDoc.linters || null;
     const staticImpactEdges = (staticDoc.impact && Array.isArray(staticDoc.impact.edges) ? staticDoc.impact.edges : []);
     const sevLimit = process.env.ARW_REBUTTAL_SEVERITY === 'P2' ? 'P2' : 'P3';
     const streamW3 = !skipRebuttals && process.env.ARW_STREAM_W3 !== 'off';
+    const useSmartW3 = smartW3Enabled();
+    const isRedundantMultiTool = (cluster, findFn) => {
+      if (!useSmartW3 || !cluster || (cluster.votes || 1) < 2) return false;
+      return cluster.members.some((id) => {
+        const f = findFn(id);
+        return f && staticCorroborates(f, staticLinters);
+      });
+    };
+    const w3PriorityRank = (cluster, findFn) => {
+      const votes = (cluster && cluster.votes) || 1;
+      const toolHit = cluster.members.some((id) => {
+        const f = findFn(id);
+        return f && staticCorroborates(f, staticLinters);
+      });
+      // Challenge SINGLE_PASS (votes===1 && !toolHit) first; CORROBORATED later.
+      return votes === 1 && !toolHit ? 0 : 1;
+    };
 
     const runSingleRebuttal = async (finding) => {
       const id = finding.id;
@@ -749,6 +820,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       const callers = fCode
         ? staticImpactEdges.filter((e) => e && e.to && e.to.path === fCode.path && e.from && e.from.path !== fCode.path).slice(0, 5)
         : [];
+      const { flowSpines, globalGuards, calleeCards } = selectRebuttalContext(finding, { flowGraph, staticDoc });
       return runModelJob(env, {
         label: `rebuttal-${id}`,
         outRel: `rebuttals/${id}.json`,
@@ -756,7 +828,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         effort: effortFor('rebuttal', null, models.effort),
         outputSchema: outputSchema('review', 'rebuttal'),
         fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, finding_id: id, finding_sha256: findingSha256, role: 'red-team' }),
-        buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, repair, ...opts }),
+        buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, flowSpines, globalGuards, calleeCards, repair, ...opts }),
         validate: (candidate) => validateRebuttal(candidate, { sources: env.sources, finding }),
       });
     };
@@ -808,13 +880,20 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         (packet.findings || []).map((finding) => ({ finding, voter: `${unit_id}/${role}` })),
       );
       if (!entries.length) return;
-      const clusters = findingClusters(entries);
+      const clusters = findingClusters(entries).sort(
+        (a, b) => w3PriorityRank(a, (id) => streamedFindingById.get(id)) - w3PriorityRank(b, (id) => streamedFindingById.get(id)),
+      );
       for (const c of clusters) {
         // One streamed rebuttal per cluster; multi-member fallback (if
         // withdrawn/unresolved) is handled by the post-W2 W3 sweep.
         if (c.members.some((id) => queuedRebuttals.has(id))) continue;
         const targetId = c.members.find((id) => isChallengeableFinding(streamedFindingById.get(id)));
         if (!targetId) continue;
+        if (isRedundantMultiTool(c, (id) => streamedFindingById.get(id))) {
+          for (const id of c.members) queuedRebuttals.add(id);
+          log(`W3 smart-skip ${c.id || targetId} (corroborated:multi+tool)`);
+          continue;
+        }
         queuedRebuttals.add(targetId);
         const finding = streamedFindingById.get(targetId);
         log(`W3 stream queued rebuttal-${targetId}`);
@@ -963,11 +1042,14 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         const m = metaById.get(id);
         return Boolean(f && SEVERITY_RANK[f.severity] <= SEVERITY_RANK[sevLimit] && !SUGGESTION.has(f.category) && !(m && m.pre_existing));
       };
-      const targets = state.clusters.filter(
-        (c) =>
-          c.members.some(challengeable) &&
-          !c.members.some((id) => state.rebuttals.get(id) && state.rebuttals.get(id).verdict === 'FINDING_STANDS'),
-      );
+      const targets = state.clusters
+        .filter(
+          (c) =>
+            c.members.some(challengeable) &&
+            !c.members.some((id) => state.rebuttals.get(id) && state.rebuttals.get(id).verdict === 'FINDING_STANDS') &&
+            !isRedundantMultiTool(c, (id) => state.findingById.get(id)),
+        )
+        .sort((a, b) => w3PriorityRank(a, (id) => state.findingById.get(id)) - w3PriorityRank(b, (id) => state.findingById.get(id)) || (a.id || '').localeCompare(b.id || ''));
       log(`W3 ${targets.length} cluster(s) need a rebuttal (severity <= ${sevLimit})`);
       await runPool(targets, workers, async (cluster) => {
         const members = cluster.members.filter(challengeable);

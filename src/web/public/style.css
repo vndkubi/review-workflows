@@ -238,3 +238,17 @@ ul.evidence.plain pre.code { max-width: 640px; }
 .mode-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--panel); cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
 .mode-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .mode-card input[type="radio"] { margin-right: 6px; }
+
+/* Action Hub: Trust Tiers, Full-Flow Visual Trace, Solution Advisor, Handoff */
+.mb8 { margin-bottom: 8px; }
+.tier-corroborated { border-color: var(--ok); }
+.tier-single_pass { border-color: var(--warn); }
+.tier-unproven { opacity: .85; }
+.flow-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0; }
+.flow-node { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; background: var(--bg); min-width: 140px; }
+.flow-node.changed { border-color: var(--bad); border-left: 3px solid var(--bad); }
+.flow-arrow { font-weight: 700; color: var(--muted); padding: 0 2px; }
+.flow-sinks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.flow-sink-tx { border-color: var(--warn); }
+.advisor-card { border-left: 3px solid var(--accent); }
+.handoff-bar { justify-content: space-between; align-items: center; }

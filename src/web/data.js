@@ -7,7 +7,9 @@ const { readJsonIfExists } = require('../lib/util');
 const { RUNS, ticketDir, prDir, gateState, GATES } = require('../lib/runs');
 const { revisionDir } = require('../lib/freeze');
 const { packetRel } = require('../lib/driver');
+const { trustTierOf } = require('../lib/outcome');
 const { loadRefactor } = require('../lib/refactor');
+const { loadAdvice } = require('../lib/solution-advisor');
 const git = require('../lib/git');
 const memory = require('../lib/memory');
 const { isAsked } = require('../lib/impact-checks');
@@ -205,12 +207,14 @@ function ticketDetail(key) {
     }
   }
   const evidence = fs.existsSync(path.join(dir, 'ticket-evidence.md')) ? fs.readFileSync(path.join(dir, 'ticket-evidence.md'), 'utf8') : null;
+  const handoff = fs.existsSync(path.join(dir, 'handoff.md')) ? fs.readFileSync(path.join(dir, 'handoff.md'), 'utf8') : null;
   return {
     key,
     state: ticketState(dir, run.stages || {}),
     stages: run.stages || {},
     gates,
     evidence,
+    handoff,
     requirements: readJsonIfExists(path.join(dir, 'requirements.json')),
     spec: readJsonIfExists(path.join(dir, 'spec.json')),
     analysis: readJsonIfExists(path.join(dir, 'analysis.json')),
@@ -366,6 +370,8 @@ function prDetail(id) {
     plan: fs.existsSync(path.join(dir, 'pr-review-plan.md')) ? fs.readFileSync(path.join(dir, 'pr-review-plan.md'), 'utf8') : null,
     published: readJsonIfExists(path.join(dir, 'published.json')),
     static: readJsonIfExists(path.join(dir, 'static.json')),
+    flow_graph: readJsonIfExists(path.join(dir, 'flow-graph.json'), null),
+    advisor: null,
     validation: null,
     verification: { unverified: 0, cannot_determine: 0, gaps: 0 },
     findings: [],
@@ -407,13 +413,15 @@ function prDetail(id) {
     const rebuttal = readJsonIfExists(path.join(rdir, 'rebuttals', `${rebuttalId}.json`));
     const detail = full.get(meta.id) || null;
     const rejected = detail ? memory.matchRejected(detail, { scope, run: id, source: ctxSource }, entries) : null;
-    return { ...meta, duplicate_of: aliasOf.get(meta.id) || null, detail, rebuttal, rejected, publish_action: detail ? memory.publishAction(detail, rejected) : null };
+    const trust_tier = meta.trust_tier || trustTierOf(meta);
+    return { ...meta, trust_tier, duplicate_of: aliasOf.get(meta.id) || null, detail, rebuttal, rejected, publish_action: detail ? memory.publishAction(detail, rejected) : null };
   });
   out.feedback = readJsonIfExists(path.join(dir, 'feedback.json'));
-  // Refactor suggestions (ARW_REFACTOR): validated and triaged again on read;
-  // null when the lane did not run for this context.
+  // Refactor suggestions (ARW_REFACTOR) & Solution advisor (ARW_SOLUTION_ADVISOR):
+  // validated and triaged again on read; null when not run for this context.
   const frozen = readJsonIfExists(path.join(rdir, 'context.json'));
   out.refactor = frozen ? loadRefactor(dir, frozen) : null;
+  out.advisor = frozen ? loadAdvice(dir, frozen) : null;
   const { findings, clusters, checks, impacts, ...rest } = validation;
   out.validation = { ...rest, counts: countBySeverity(validation.findings, new Set(aliasOf.keys())) };
   out.overview = synthesis ? { flows: synthesis.overview, unverified: synthesis.unverified } : null;
@@ -449,4 +457,24 @@ function sourceSnippet(id, file, { revision = 'reviewed', start = 1, end = start
   return { path: file, revision, sha: rev, from, to, highlight: [Number(start), Number(end)], lines: lines.slice(from - 1, to) };
 }
 
-module.exports = { listRuns, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };
+function listKnowledge() {
+  const kdir = path.join(RUNS, 'knowledge');
+  if (!fs.existsSync(kdir)) return [];
+  const out = [];
+  for (const name of fs.readdirSync(kdir).filter((f) => f.endsWith('.json')).sort().slice(0, 50)) {
+    const doc = readJsonIfExists(path.join(kdir, name), null);
+    if (!doc || !doc.repo) continue;
+    out.push({
+      repo: doc.repo,
+      updated_at: doc.updated_at || null,
+      runs_distilled: Number(doc.runs_distilled) || 0,
+      defect_hotspots: doc.defect_hotspots || {},
+      domain_rules: Array.isArray(doc.domain_rules) ? doc.domain_rules : [],
+      call_chains: Array.isArray(doc.call_chains) ? doc.call_chains : [],
+      result_codes: Array.isArray(doc.result_codes) ? doc.result_codes : [],
+    });
+  }
+  return out.sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || a.repo.localeCompare(b.repo));
+}
+
+module.exports = { listRuns, listKnowledge, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };

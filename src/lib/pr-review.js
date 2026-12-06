@@ -233,7 +233,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   );
   const pack = buildEvidencePack({ cwd: checkout, base, head, changed, parsed, related, profile, cochange });
   // CI results, linter hits and test impact: frozen with the pack as leads.
-  const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, log });
+  const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, flows: pack.flows, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
   staticRecord.impact = pack.impact; // call graph of the changed declarations, for reachability hints
   if (pack.flows) {
@@ -244,6 +244,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
       entrypoints: pack.flows.entrypoints || 0,
       fanout_capped: Boolean(pack.flows.fanout_capped),
       max_entrypoints: pack.flows.max_entrypoints || 5,
+      global_guards: pack.flows.global_guards || [],
       ...(pack.flows.note ? { note: pack.flows.note } : {}),
       flows: pack.flows.flows || [],
       witness_flows: pack.flows.witness_flows || [],

@@ -11,7 +11,7 @@ const { parsePatch, commentableLines } = require('./patch');
 const { packetRel } = require('./driver');
 const { diffBlock } = require('./report');
 const { SEVERITY_RANK } = require('./cluster');
-const { effectiveAliases } = require('./outcome');
+const { effectiveAliases, trustTierOf } = require('./outcome');
 const { verifyArtifacts } = require('./artifacts');
 const memory = require('./memory');
 const { bodyHash } = require('./feedback');
@@ -22,9 +22,21 @@ function marker(findingId, contextId) {
 }
 
 function commentBody(f, meta, contextId, rejected, rebuttal = null) {
-  const rtBadge = meta.state === 'stands' ? ' · red-team defense failed' : meta.state === 'disputed' ? ' · disputed by red-team' : '';
-  const tier = meta.trust_tier || (meta.corroborated ? 'CORROBORATED' : meta.state === 'stands' ? 'SINGLE_PASS' : null);
-  const corBadge = tier === 'CORROBORATED' ? ' · [CORROBORATED]' : tier === 'SINGLE_PASS' ? ' · [SINGLE-PASS]' : meta.corroborated ? ' · corroborated' : '';
+  const tier = meta.trust_tier || trustTierOf(meta);
+  const rtBadge = meta.state === 'stands' && tier !== 'SINGLE_PASS'
+    ? ' · red-team defense failed'
+    : meta.state === 'disputed'
+      ? ' · disputed by red-team'
+      : '';
+  const corBadge = tier === 'CORROBORATED'
+    ? ' · `CORROBORATED`'
+    : tier === 'SINGLE_PASS' && meta.state === 'stands'
+      ? ' · `SINGLE_PASS · W3 verified`'
+      : tier === 'SINGLE_PASS'
+        ? ' · `SINGLE_PASS`'
+        : meta.corroborated
+          ? ' · corroborated'
+          : '';
   const lines = [
     `**[${f.severity}] ${f.title}** · votes ${meta.votes}${corBadge}${rtBadge}`,
     '',
@@ -110,9 +122,11 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     .filter((m) => bucketOfMeta(m) === 'defect' && SEVERITY_RANK[m.severity] <= SEVERITY_RANK[minSeverity])
     .sort(rankMeta);
   const maxInline = envInt('ARW_MAX_INLINE_COMMENTS', 7);
+  const trustTierInline = String(process.env.ARW_TRUST_TIER_INLINE || 'on').trim().toLowerCase() !== 'off';
   const comments = [];
   const overflow = [];
   const summaryOnly = [];
+  const needsVerification = [];
   const omitted = [];
   const scope = memory.memoryScope(run.identity);
   const entries = memory.loadMemory().entries;
@@ -125,11 +139,32 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
       omitted.push({ finding_id: f.id, severity: f.severity, title: f.title, rejected: match });
       continue;
     }
-    const rb = meta.state === 'disputed' ? readJsonIfExists(path.join(dir, 'rebuttals', `${meta.rebuttal_from || meta.id}.json`)) : null;
-    const body = commentBody(f, meta, context.context_id, action === 'publish_with_note' ? match : null, rb);
+    const tier = meta.trust_tier || trustTierOf(meta);
     const ev = f.evidence.find((e) => e.kind === 'code' && e.revision !== 'base' && files.has(e.path));
     const lines = ev ? files.get(ev.path) : null;
     const line = lines ? [ev.end_line, ev.start_line].find((l) => lines.has(l)) : null;
+    // A3 Trust-Tier Gating:
+    // - CORROBORATED posts inline regardless of W3 state
+    // - SINGLE_PASS P1/P2 that survived W3 (state === 'stands') posts inline
+    // - Unverified SINGLE_PASS / UNPROVEN moves to "Needs verification" body section
+    const holdForVerification = trustTierInline && ((tier === 'SINGLE_PASS' && meta.state !== 'stands') || tier === 'UNPROVEN');
+    if (holdForVerification) {
+      needsVerification.push({
+        finding_id: f.id,
+        severity: meta.severity,
+        trust_tier: tier,
+        state: meta.state,
+        title: f.title,
+        path: ev ? ev.path : null,
+        line: line || (ev ? ev.start_line : null),
+        asis: f.asis,
+        tobe: f.tobe,
+        marker: marker(f.id, context.context_id),
+      });
+      continue;
+    }
+    const rb = meta.state === 'disputed' ? readJsonIfExists(path.join(dir, 'rebuttals', `${meta.rebuttal_from || meta.id}.json`)) : null;
+    const body = commentBody(f, meta, context.context_id, action === 'publish_with_note' ? match : null, rb);
     if (ev && line) {
       if (maxInline > 0 && comments.length >= maxInline) overflow.push({ path: ev.path, line, body, finding_id: f.id, severity: f.severity, title: f.title });
       else comments.push({ path: ev.path, line, side: 'RIGHT', body, finding_id: f.id });
@@ -138,9 +173,9 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     }
   }
   // Every finding outside the inline comments is counted, including defects
-  // below minSeverity, overflow beyond ARW_MAX_INLINE_COMMENTS, questions,
-  // pre-existing findings, and findings with no packet body.
-  const posted = new Set([...comments, ...summaryOnly, ...overflow].map((c) => c.finding_id));
+  // below minSeverity, overflow beyond ARW_MAX_INLINE_COMMENTS, needsVerification,
+  // questions, pre-existing findings, and findings with no packet body.
+  const posted = new Set([...comments, ...summaryOnly, ...overflow, ...needsVerification].map((c) => c.finding_id));
   const omittedIds = new Set(omitted.map((o) => o.finding_id));
   const accounted = new Set([...posted, ...withdrawn.map((m) => m.id), ...suggestions.map((m) => m.id), ...preExisting.map((m) => m.id), ...questions.map((m) => m.id), ...omittedIds]);
   const belowMin = all.filter((m) => !accounted.has(m.id)).length;
@@ -155,6 +190,7 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   }
   const notInlineParts = [
     `${summaryOnly.length} in the body because no changed line`,
+    ...(needsVerification.length ? [`${needsVerification.length} single-pass / unverified in Needs verification`] : []),
     ...(overflow.length ? [`${overflow.length} capped from inline (limit ${maxInline})`] : []),
     `${withdrawn.length} withdrawn / not proven`,
     `${suggestions.length} suggestions (not in the verdict)`,
@@ -164,6 +200,13 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     `${omitted.length} omitted after a person rejected them or similar`,
   ];
   header.push('', `Not posted inline: ${notInlineParts.join('; ')}.`);
+  if (needsVerification.length) {
+    header.push('', '## Needs verification (single-pass / unverified)', '');
+    for (const nv of needsVerification) {
+      const where = nv.path ? ` \`${nv.path}${nv.line ? `:${nv.line}` : ''}\`` : '';
+      header.push(`- \`${nv.finding_id}\` [${nv.severity}]${where} **${nv.title}** (${nv.trust_tier} · ${nv.state}) — ${nv.asis} ${nv.marker}`);
+    }
+  }
   if (withdrawn.length) {
     header.push('', '## Withdrawn / not proven', '');
     for (const meta of withdrawn) {
@@ -259,7 +302,7 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   if (omitted.length) header.push('', `${omitted.length} finding(s) were left out because a person rejected them or similar ones before.`);
   if (validation.gaps.length) header.push('', '**Not verified:**', ...validation.gaps.map((g) => `- ${g}`));
   if (summaryOnly.length) header.push('', '---', '', ...summaryOnly.map((s) => s.body).join('\n\n---\n\n').split('\n'));
-  return { context, run, comments, overflow, summaryOnly, omitted, withdrawn, suggestions, questions, preExisting, refactorComments, refactorListed, body: header.join('\n') };
+  return { context, run, comments, overflow, summaryOnly, needsVerification, omitted, withdrawn, suggestions, questions, preExisting, refactorComments, refactorListed, body: header.join('\n') };
 }
 
 function publish(runDir, { minSeverity, dryRun, createPendingReview }) {
@@ -272,6 +315,7 @@ function publish(runDir, { minSeverity, dryRun, createPendingReview }) {
     head_sha: review.run.identity.head_sha,
     inline: review.comments.map((c) => ({ finding_id: c.finding_id, path: c.path, line: c.line })),
     summary_only: review.summaryOnly.map((s) => s.finding_id),
+    needs_verification: review.needsVerification.map((n) => n.finding_id),
     omitted: review.omitted.map((o) => ({ finding_id: o.finding_id, entry_id: o.rejected.entry_id })),
     // Kept apart from the findings: not defects, and counted on their own.
     refactor: [

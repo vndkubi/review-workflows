@@ -5,7 +5,7 @@
 const TOKEN = document.querySelector('meta[name="arw-token"]').content;
 const $main = document.getElementById('main');
 const $sidebar = document.getElementById('sidebar');
-const state = { config: null, runs: { tickets: [], prs: [] }, jobs: [], route: '', viewTimer: null, streams: [], timers: [], filters: { sev: new Set(['P1', 'P2', 'P3', 'P4']), hideDupes: true, showWithdrawn: false } };
+const state = { config: null, runs: { tickets: [], prs: [] }, jobs: [], route: '', viewTimer: null, streams: [], timers: [], filters: { sev: new Set(['P1', 'P2', 'P3', 'P4']), tier: new Set(['CORROBORATED', 'SINGLE_PASS', 'UNPROVEN', 'DISPUTED']), hideDupes: true, showWithdrawn: false } };
 
 // ---------- helpers ----------
 function h(tag, props, ...children) {
@@ -295,7 +295,7 @@ function prTable(prs) {
 const PR_VIEWS = [
   { id: 'Brief & Decide', subs: null },
   { id: 'Findings', subs: null },
-  { id: 'Spec & Coverage', subs: ['Spec', 'Items', 'Viewpoints', 'Impact'] },
+  { id: 'Spec & Coverage', subs: ['Spec', 'Items', 'Viewpoints', 'Flows', 'Impact'] },
   { id: 'Diagnostics', subs: ['Progress', 'Calls', 'Timeline', 'Overview', 'Plan', 'Cost', 'Logs'] },
 ];
 
@@ -307,6 +307,7 @@ const LEGACY_TAB_MAP = {
   Spec: ['Spec & Coverage', 'Spec'],
   Items: ['Spec & Coverage', 'Items'],
   Viewpoints: ['Spec & Coverage', 'Viewpoints'],
+  Flows: ['Spec & Coverage', 'Flows'],
   Impact: ['Spec & Coverage', 'Impact'],
   Diagnostics: ['Diagnostics', 'Progress'],
   Progress: ['Diagnostics', 'Progress'],
@@ -403,8 +404,9 @@ async function renderPr(id) {
   if (current === 'Calls') return add(body, await callsView(id));
   if (current === 'Timeline') return add(body, timelineView(d));
   if (current === 'Plan') return add(body, h('pre', { class: 'code' }, d.plan || 'No plan yet.'));
-  // The impact index exists from planning on, before any verdict.
+  // The impact and flow graphs exist from planning on, before any verdict.
   if (current === 'Impact') return add(body, impactView(d));
+  if (current === 'Flows') return add(body, flowsView(d));
   // Findings of accepted packets show while the run goes on.
   if (!v && current === 'Findings') return add(body, preliminaryView(d, id, Boolean(job)));
   if (!v) return add(body, h('p', { class: 'muted' }, 'Results appear here once the run is validated.'));
@@ -414,7 +416,7 @@ async function renderPr(id) {
       selectView('Findings');
     }));
   } else if (current === 'Findings') {
-    add(body, findingsView(d), refactorView(d));
+    add(body, findingsView(d), advisorView(d), refactorView(d));
     if (state.focusFindingId) {
       const targetId = state.focusFindingId;
       state.focusFindingId = null;
@@ -599,20 +601,113 @@ function preliminaryView(d, id, live) {
   return box;
 }
 
+const TIER_META = {
+  CORROBORATED: ['ok', 'CORROBORATED'],
+  SINGLE_PASS: ['warn', 'SINGLE_PASS'],
+  UNPROVEN: ['', 'UNPROVEN'],
+  DISPUTED: ['warn', 'DISPUTED'],
+  WITHDRAWN: ['', 'WITHDRAWN'],
+};
+
+function trustTierOfMeta(x) {
+  if (x && x.trust_tier) return x.trust_tier;
+  if (x && x.state === 'withdrawn') return 'WITHDRAWN';
+  if (x && x.state === 'disputed') return 'DISPUTED';
+  if (x && (x.state === 'unverified' || x.state === 'unresolved')) return 'UNPROVEN';
+  return x && (x.corroborated || (x.votes || 1) >= 2) ? 'CORROBORATED' : 'SINGLE_PASS';
+}
+
+function trustTierBadge(tier) {
+  if (!tier) return null;
+  const [cls, label] = TIER_META[tier] || ['', tier];
+  return h('span', { class: `badge ${cls} tier-${tier.toLowerCase()}` }, label);
+}
+
+async function copyText(text, okMsg = 'Copied to clipboard') {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else if (typeof document !== 'undefined' && document.body && document.execCommand) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.append(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast(okMsg);
+  } catch (err) {
+    toast(`Copy failed: ${err.message}`);
+  }
+}
+
+function buildFixPrompt(d, meta) {
+  const f = (meta && meta.detail) || {};
+  const idn = (d && d.identity) || {};
+  const loc = (f.evidence || []).filter((e) => e && e.kind === 'code').map((e) => `${e.path}:${e.start_line}-${e.end_line}`).join(', ');
+  const quotes = (f.evidence || []).filter((e) => e && e.kind === 'code').slice(0, 3).map((e) => `// ${e.path}:${e.start_line}-${e.end_line}\n${e.quote || ''}`).join('\n\n');
+  const lines = [
+    `Fix finding ${meta.id} [${meta.severity} · ${trustTierOfMeta(meta)}]${idn.repo ? ` in ${idn.repo}#${idn.pr || ''}` : ''}:`,
+    `Title: ${meta.title || f.title || ''}`,
+    loc ? `Location: ${loc}` : null,
+    f.asis ? `Current behaviour: ${f.asis}` : null,
+    f.tobe ? `Expected behaviour: ${f.tobe}` : null,
+    f.trigger ? `Trigger: Given ${f.trigger.given}; when ${f.trigger.when}; then ${f.trigger.then}.` : null,
+    quotes ? `Code context:\n${quotes}` : null,
+    f.fix && f.fix.kind === 'code_change'
+      ? `Suggested fix (${f.fix.reason || ''}):\n- ${f.fix.asis}\n+ ${f.fix.tobe}`
+      : f.fix && f.fix.reason ? `Resolution note: ${f.fix.reason}` : null,
+    'Keep existing behaviour unchanged outside this fix and add or update a regression test.',
+  ].filter(Boolean);
+  return lines.join('\n\n');
+}
+
 function findingsView(d) {
   const f = state.filters;
+  const TIERS = ['CORROBORATED', 'SINGLE_PASS', 'UNPROVEN', 'DISPUTED'];
   const filterBar = h('div', { class: 'filters' },
     ['P1', 'P2', 'P3', 'P4'].map((s) => h('button', { class: `filter${f.sev.has(s) ? ' on' : ''}`, onclick: () => { f.sev.has(s) ? f.sev.delete(s) : f.sev.add(s); render(); } }, s)),
+    h('span', { class: 'muted small' }, '·'),
+    TIERS.map((t) => h('button', { class: `filter${f.tier.has(t) ? ' on' : ''}`, onclick: () => { f.tier.has(t) ? f.tier.delete(t) : f.tier.add(t); render(); } }, t)),
+    h('span', { class: 'muted small' }, '·'),
     h('button', { class: `filter${f.hideDupes ? ' on' : ''}`, onclick: () => { f.hideDupes = !f.hideDupes; render(); } }, 'hide duplicates'),
     h('button', { class: `filter${f.showWithdrawn ? ' on' : ''}`, onclick: () => { f.showWithdrawn = !f.showWithdrawn; render(); } }, 'show withdrawn'));
   const rank = { P1: 1, P2: 2, P3: 3, P4: 4 };
   const list = d.findings
     .filter((x) => f.sev.has(x.severity))
     .filter((x) => f.showWithdrawn || x.state !== 'withdrawn')
+    .filter((x) => x.state === 'withdrawn' || f.tier.has(trustTierOfMeta(x)))
     .filter((x) => !f.hideDupes || (!x.duplicate_of && x.canonical !== false))
     .sort((a, b) => (a.state === 'withdrawn') - (b.state === 'withdrawn') || rank[a.severity] - rank[b.severity] || b.votes - a.votes);
   const dupesOf = (id) => d.findings.filter((x) => x.duplicate_of === id || (x.cluster_id && x.cluster_id === (d.findings.find((y) => y.id === id) || {}).cluster_id && x.id !== id));
   return [filterBar, list.length ? list.map((x) => findingCard(d, x, dupesOf(x.id))) : h('p', { class: 'muted' }, 'No findings match the filters.')];
+}
+
+function advisorView(d) {
+  const a = d.advisor;
+  if (!a) return [];
+  const notes = [];
+  if (a.status === 'SKIPPED') notes.push(`Skipped: ${a.reason || 'no standing defect clusters'}`);
+  else if (a.status !== 'EXECUTED_PASS') notes.push(`Solution advisor did not succeed (${a.status}${a.reason ? `: ${a.reason}` : ''}).`);
+  const clusters = (a.clusters || []).map((c) => h('div', { class: 'panel advisor-card' },
+    h('div', { class: 'row' },
+      h('strong', { class: 'mono' }, c.cluster_id),
+      h('span', { class: 'chip' }, (c.finding_ids || []).join(', ')),
+      h('span', { class: 'badge ok' }, `Recommended: ${c.recommended_option_id}`)),
+    c.rationale ? h('p', { class: 'small mt8' }, c.rationale) : null,
+    (c.options || []).length ? table(['Option', 'Kind', 'Effort', 'Risk', 'Summary', 'Trade-offs'], c.options.map((o) => [
+      o.id === c.recommended_option_id ? h('strong', {}, `${o.id} ★`) : o.id,
+      h('span', { class: 'badge' }, o.kind),
+      o.effort,
+      o.risk,
+      o.summary,
+      o.tradeoffs,
+    ])) : null,
+    c.plan_steps && c.plan_steps.length ? [h('div', { class: 'label mt8' }, 'Plan steps'), h('ol', { class: 'small' }, c.plan_steps.map((s) => h('li', {}, s)))] : null,
+    c.follow_up_pr ? h('p', { class: 'small muted' }, h('span', { class: 'label' }, 'Follow-up PR '), c.follow_up_pr) : null));
+  return section('Solution advisor (remediation options — non-blocking)',
+    notes.map((n) => h('p', { class: 'small muted' }, n)),
+    clusters.length ? clusters : (!notes.length ? h('p', { class: 'muted small' }, 'No remediation clusters.') : null));
 }
 
 // Refactor suggestions (ARW_REFACTOR): beside the findings, never among them.
@@ -666,18 +761,21 @@ const STATE_TEXT = { preliminary: 'preliminary — not validated yet', stands: '
 
 function findingCard(d, meta, dupes) {
   const f = meta.detail;
+  const tier = trustTierOfMeta(meta);
   const card = h('details', { class: `finding${meta.state === 'withdrawn' ? ' withdrawn' : ''}`, 'data-finding-id': meta.id },
     h('summary', {},
       h('span', { class: `badge ${meta.severity}` }, meta.severity),
       h('span', { class: 'title' }, meta.title),
       h('span', { class: `badge ${meta.state === 'stands' ? 'bad' : meta.state === 'withdrawn' ? 'ok' : 'warn'}` }, STATE_TEXT[meta.state] || meta.state),
+      trustTierBadge(tier),
       h('span', { class: 'badge' }, `votes ${meta.votes}`),
-      meta.corroborated ? h('span', { class: 'badge ok' }, 'corroborated') : null,
       meta.rejected ? h('span', { class: 'badge warn', title: meta.rejected.reason }, meta.rejected.same ? 'rejected' : 'rejected before') : null,
       threadBadge(d.feedback && d.feedback.findings.find((x) => x.id === meta.id)),
       h('span', { class: 'muted small mono' }, meta.id)));
   if (!f) return card;
   const body = h('div', { class: 'body' },
+    h('div', { class: 'row mb8' },
+      h('button', { type: 'button', class: 'btn', onclick: () => copyText(buildFixPrompt(d, meta), 'Fix prompt copied') }, 'Copy Fix Prompt')),
     h('p', {}, h('span', { class: 'label' }, 'Current '), f.asis),
     h('p', {}, h('span', { class: 'label' }, 'Expected '), f.tobe),
     h('p', {}, h('span', { class: 'label' }, 'Scenario '), `Given ${f.trigger.given}; when ${f.trigger.when}; then ${f.trigger.then}.`),
@@ -724,18 +822,25 @@ function rejectPanel(d, meta) {
     meta.publish_action === 'omit' ? 'It is left out of the published draft. ' : 'It is still published because of its severity. ',
     h('button', { type: 'button', class: 'linkbtn', onclick: forget }, r.same ? 'Undo' : 'Forget that rejection')) : null;
   if (r && r.same) return note;
+  const kindOptions = [
+    ['false_positive', 'False positive (not a defect)'],
+    ['wontfix_style', "Won't fix / stylistic"],
+    ['out_of_scope', 'Out of PR scope'],
+    ['duplicate', 'Duplicate of another finding'],
+  ];
+  const kindSel = h('select', { 'aria-label': 'rejection kind' }, kindOptions.map(([val, lbl]) => h('option', { value: val }, lbl)));
   const reason = h('input', { type: 'text', class: 'minw', placeholder: 'why it is wrong or not worth raising', maxlength: '500' });
   const reject = async () => {
     if (!reason.value.trim()) return toast('Give a reason: it is shown when a similar finding comes back');
     try {
-      await api('POST', `/api/prs/${encodeURIComponent(d.id)}/findings/${encodeURIComponent(meta.id)}/reject`, { reason: reason.value.trim() });
+      await api('POST', `/api/prs/${encodeURIComponent(d.id)}/findings/${encodeURIComponent(meta.id)}/reject`, { reason: reason.value.trim(), kind: kindSel.value });
       toast('Rejected and remembered');
       render();
     } catch (err) {
       toast(err.message);
     }
   };
-  return [note, h('div', { class: 'row mt8' }, reason, h('button', { type: 'button', class: 'btn danger', onclick: reject }, 'Reject finding'))];
+  return [note, h('div', { class: 'row mt8' }, kindSel, reason, h('button', { type: 'button', class: 'btn danger', onclick: reject }, 'Reject finding'))];
 }
 
 function diffView(asis, tobe) {
@@ -849,6 +954,7 @@ function briefView(b, d = null, onJumpFinding = null) {
         h('div', { class: 'row' },
           h('span', { class: `badge ${f.severity}` }, f.severity),
           f.corroborated || (f.votes && f.votes >= 2) ? h('span', { class: 'badge ok' }, `corroborated · ${f.votes || 1} votes`) : null,
+          f.trust_tier ? trustTierBadge(f.trust_tier) : null,
           h('strong', {}, f.text),
           h('span', { class: 'spacer' }),
           h('span', { class: 'mono small muted' }, f.source)),
@@ -1044,14 +1150,78 @@ function costView(d) {
   ];
 }
 
+function flowsView(d) {
+  const fg = d && d.flow_graph;
+  if (!fg) return [h('p', { class: 'muted' }, 'No flow graph for this run. Re-run with ARW_FULL_FLOW=auto to trace flows.')];
+  const allFlows = [...(fg.flows || []), ...(fg.witness_flows || [])];
+  const out = [
+    h('div', { class: 'row small muted mt12' },
+      h('span', { class: 'badge' }, `mode: ${fg.fanout_mode || 'full'}`),
+      h('span', { class: 'badge' }, `${fg.entrypoints || allFlows.length} entrypoint(s)`),
+      fg.fanout_capped ? h('span', { class: 'badge warn' }, 'witness mode (capped)') : null),
+    fg.note ? h('div', { class: 'notice' }, fg.note) : null,
+  ];
+  const topGuards = Array.isArray(fg.global_guards) ? fg.global_guards : [];
+  if (topGuards.length) {
+    out.push(h('section', { class: 'panel mt12' },
+      h('h3', {}, `Global guards & middleware (${topGuards.length})`),
+      h('ul', { class: 'small' }, topGuards.map((g) => h('li', {},
+        h('span', { class: `badge ${g.permit_all ? 'warn' : 'ok'}` }, `${g.framework}:${g.kind}${g.permit_all ? ' permitAll' : ''}`),
+        g.route_prefix ? [' ', h('code', {}, g.route_prefix)] : null,
+        ' ', h('span', { class: 'mono muted' }, `${g.path}:${g.line}`),
+        g.detail ? ` — ${g.detail}` : '')))));
+  }
+  if (!allFlows.length) {
+    out.push(h('p', { class: 'muted mt12' }, 'No HTTP/event/scheduled execution spines reached from the changed declarations.'));
+    return out;
+  }
+  for (const fl of allFlows) {
+    const ep = fl.entrypoint || {};
+    const chainEls = [];
+    (fl.chain || []).forEach((n, idx) => {
+      if (idx > 0) chainEls.push(h('span', { class: 'flow-arrow', 'aria-hidden': 'true' }, '→'));
+      chainEls.push(h('div', { class: `flow-node${n.changed ? ' changed' : ''}` },
+        h('div', { class: 'row' },
+          h('strong', { class: 'mono small' }, n.symbol),
+          n.changed ? h('span', { class: 'badge bad' }, 'CHANGED') : null,
+          n.via ? h('span', { class: 'chip' }, n.via) : null),
+        h('div', { class: 'mono small muted' }, `${n.path}:${n.line}`),
+        (n.tags || []).length ? h('div', { class: 'row mt8' }, n.tags.map((t) => h('span', { class: 'badge ok' }, t))) : null));
+    });
+    const sinks = fl.sinks || [];
+    const guards = fl.global_guards || [];
+    out.push(h('section', { class: 'panel flow-card mt12' },
+      h('div', { class: 'row' },
+        h('span', { class: 'badge' }, fl.id || 'FLOW'),
+        h('strong', {}, ep.label || ep.symbol || 'Entrypoint'),
+        (ep.tags || []).map((t) => h('span', { class: 'badge ok' }, t)),
+        guards.map((g) => h('span', { class: 'badge ok' }, `guard:${g.framework}`)),
+        fl.crosses_outside_diff ? h('span', { class: 'badge warn' }, 'crosses diff boundary') : null),
+      h('div', { class: 'flow-chain mt8' }, chainEls),
+      sinks.length ? h('div', { class: 'flow-sinks mt8' },
+        h('span', { class: 'label' }, 'Sinks '),
+        sinks.map((s) => h('span', { class: `chip${s.in_tx ? ' flow-sink-tx' : ''}` },
+          `${s.kind}${s.in_tx ? ' [in-tx]' : ''}${s.kind === 'Event/Outbox' && s.in_tx && !s.outbox_guarded ? ' [no-outbox]' : ''}${s.depth ? ` @hop${s.depth}` : ''}: ${s.symbol} (${s.path || ''}:${s.line || ''})`))) : null,
+      (fl.async_consumers || []).length ? h('p', { class: 'small mt8' }, h('span', { class: 'label' }, 'Async consumers '), fl.async_consumers.map((c) => `${c.via}(${c.topic_or_event}) -> ${c.symbol} (${c.path}:${c.line})`).join('; ')) : null,
+      (fl.downstream_repos || []).length ? h('p', { class: 'small mt8' }, h('span', { class: 'label' }, 'Downstream repos '), fl.downstream_repos.map((r) => `${r.repo}: ${r.caller_symbol} -> ${r.target_symbol}`).join('; ')) : null,
+      (fl.siblings || []).length ? h('p', { class: 'small muted mt8' }, h('span', { class: 'label' }, 'Siblings '), fl.siblings.map((s) => `${s.label} (${s.symbol})`).join('; ')) : null,
+      (fl.entity_siblings || []).length ? h('p', { class: 'small muted mt8' }, h('span', { class: 'label' }, 'Entity siblings '), fl.entity_siblings.map((s) => `${s.entity}: ${s.label} (${s.symbol})`).join('; ')) : null,
+      (fl.delta || []).length ? h('p', { class: 'small mt8' }, h('span', { class: 'label' }, 'Base -> Head delta '), fl.delta.join('; ')) : null));
+  }
+  return out;
+}
+
 async function openPublish(d) {
   const min = h('select', {}, ['P1', 'P2', 'P3', 'P4'].map((s) => h('option', { value: s, selected: s === 'P3' }, `${s} and above`)));
   const preview = h('div', {}, h('p', { class: 'muted' }, 'Loading preview…'));
   const load = async () => {
     try {
       const r = await api('GET', `/api/prs/${encodeURIComponent(d.id)}/publish-preview?min=${min.value}`);
-      put(preview, 
-        h('p', {}, `${r.comments.length} inline comment(s), ${r.summary_only.length} in the summary. It is created as a PENDING review: only you see it until you submit it on GitHub.`),
+      const nv = r.needs_verification || [];
+      put(preview,
+        h('p', {}, `${r.comments.length} inline comment(s), ${r.summary_only.length} in the summary${nv.length ? `, ${nv.length} in Needs verification` : ''}. It is created as a PENDING review: only you see it until you submit it on GitHub.`),
+        nv.length ? h('div', { class: 'notice' }, h('strong', {}, `Needs verification (${nv.length} single-pass / unverified — posted in review body, not inline):`),
+          nv.map((x) => h('div', { class: 'small' }, h('span', { class: 'mono' }, x.finding_id), ` [${x.severity}] ${x.title} (${x.trust_tier || 'SINGLE_PASS'} · ${x.state})`))) : null,
         r.omitted && r.omitted.length ? h('div', { class: 'notice' }, h('strong', {}, `Left out (${r.omitted.length}) — rejected before: `),
           r.omitted.map((o) => h('div', { class: 'small' }, h('span', { class: 'mono' }, o.finding_id), ` [${o.severity}] ${o.title} — ${o.rejected.reason}`))) : null,
         h('h3', {}, 'Review body'), h('pre', { class: 'log' }, r.body),
@@ -1077,6 +1247,15 @@ async function openPublish(d) {
 }
 
 // ---------- ticket view ----------
+function handoffView(t) {
+  if (!t || !t.handoff) return [];
+  return section('Behavior handoff (handoff.md)',
+    h('div', { class: 'row handoff-bar mb8' },
+      h('span', { class: 'small muted' }, 'Generated contract for developer implementation / QA verification.'),
+      h('button', { type: 'button', class: 'btn', onclick: () => copyText(t.handoff, 'Handoff copied') }, 'Copy handoff')),
+    h('pre', { class: 'log' }, t.handoff));
+}
+
 async function renderTicket(key) {
   const job = activeJobFor('ticket', key);
   let t;
@@ -1107,6 +1286,7 @@ async function renderTicket(key) {
     job ? livePanel(job) : null,
     s ? specGate(key, t) : null,
     s ? specView(s) : section('Spec', h('p', { class: 'muted' }, 'Not built yet.')),
+    handoffView(t),
     t.analysis ? analysisView(t.analysis, s) : [],
     section('Requirement items', t.requirements ? requirementsTable(t.requirements) : h('p', { class: 'muted' }, 'Not extracted yet.')),
     extras,
@@ -1863,25 +2043,41 @@ function diskPanel() {
     h('p', { class: 'small muted' }, 'Removing a review worktree makes that run read-only: reports stay, re-validation and the source view need it.'));
 }
 
-// ---------- insights: retrospective, checklist proposals, acceptance ----------
+function knowledgeView(list) {
+  if (!list || !list.length) return [h('p', { class: 'muted small' }, 'No distilled repo knowledge yet. Knowledge accumulates under runs/knowledge/ after validated PR reviews.')];
+  return list.map((k) => {
+    const hotspots = Object.entries(k.defect_hotspots || {})
+      .sort((a, b) => (b[1].count || 0) - (a[1].count || 0))
+      .slice(0, 10);
+    return h('details', { class: 'panel', open: list.length === 1 },
+      h('summary', {}, h('strong', {}, k.repo), ' ', h('span', { class: 'badge' }, `${k.runs_distilled || 0} run(s)`), ' ', h('span', { class: 'small muted' }, `${(k.domain_rules || []).length} rule(s) · ${(k.result_codes || []).length} code(s)`)),
+      hotspots.length ? [h('h3', { class: 'mt12' }, 'Defect hotspots'), table(['File', 'Standing defects', 'Runs', 'Severities'], hotspots.map(([p, hData]) => [h('span', { class: 'mono small' }, p), hData.count || 0, hData.runs || 0, (hData.severities || []).join(', ')]))] : null,
+      (k.domain_rules || []).length ? [h('h3', { class: 'mt12' }, 'Distilled domain rules'), h('ul', { class: 'small' }, k.domain_rules.slice(0, 12).map((r) => h('li', {}, h('span', { class: `badge ${r.severity}` }, r.severity), ' ', r.path ? h('code', {}, r.path) : null, ` ${r.title}`)))] : null,
+      (k.call_chains || []).length ? [h('h3', { class: 'mt12' }, 'Frequent call chains'), h('ul', { class: 'small mono' }, k.call_chains.slice(0, 10).map((c) => h('li', {}, `${c.from_symbol} -> ${c.to_symbol} (${c.seen || 1}x)`)))] : null,
+      (k.result_codes || []).length ? h('p', { class: 'small mt8' }, h('span', { class: 'label' }, 'Result codes '), k.result_codes.map((rc) => h('span', { class: 'chip mono' }, rc))) : null);
+  });
+}
+
+// ---------- insights: retrospective, checklist proposals, acceptance, knowledge bank ----------
 async function renderInsights() {
   const since = sessionStorage.getItem('retro-since') || '30';
   const pick = h('select', { 'aria-label': 'period' }, [['7', 'last 7 days'], ['30', 'last 30 days'], ['90', 'last 90 days'], ['all', 'all runs']].map(([v, l]) => h('option', { value: v, selected: v === since }, l)));
   pick.addEventListener('change', () => { sessionStorage.setItem('retro-since', pick.value); render(); });
   const pctOf = (x) => (x == null ? '–' : `${Math.round(x * 100)}%`);
   // The page opens at once; each part fills in when its own answer arrives
-  // (the three are computed from the run directories, which can take a while).
+  // (the parts are computed from the run directories, which can take a while).
   const wait = (what) => h('p', { class: 'muted small', role: 'status' }, `Loading ${what}…`);
   const fail = (what, err) => h('div', { class: 'notice bad' }, `${what}: ${err.message}`);
   const retroTop = h('div', {}, wait('the retrospective'));
   const proposalsBox = h('div', {}, wait('checklist proposals'));
   const retroBottom = h('div', {});
   const acceptanceBox = h('div', {}, wait('acceptance'));
+  const knowledgeBox = h('div', {}, wait('knowledge bank'));
   put($main,
     h('h1', {}, 'Insights'),
     h('p', { class: 'muted' }, 'Measured from run directories and your decisions; no model involved. Suggestions name the evidence they rest on.'),
     h('div', { class: 'row' }, pick),
-    retroTop, proposalsBox, retroBottom, acceptanceBox,
+    retroTop, proposalsBox, retroBottom, acceptanceBox, knowledgeBox,
   );
   api('GET', `/api/retro${since === 'all' ? '' : `?since=${since}`}`).then((r) => {
     const t = r.totals;
@@ -1903,6 +2099,9 @@ async function renderInsights() {
   api('GET', '/api/acceptance').then(
     (acc) => put(acceptanceBox, acceptanceView(acc)),
     (err) => put(acceptanceBox, fail('Acceptance', err)));
+  api('GET', '/api/knowledge').then(
+    (kn) => put(knowledgeBox, ...section(`Distilled Repo Knowledge Bank (${kn.length})`, knowledgeView(kn))),
+    (err) => put(knowledgeBox, fail('Knowledge bank', err)));
 }
 
 function checklistProposals(mined) {

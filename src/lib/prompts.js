@@ -763,6 +763,40 @@ If you find NO distinct new defect, return "findings": [] and "recommendation": 
 // Blind mode: only the claim and the code it points at — not the reviewer's
 // evidence list or reasoning. Optional deterministic caller hints from impact
 // analysis help the red-team check reachability without breaking blind mode.
+function formatRebuttalFlowAndCalleeBlocks({ flowSpines = [], globalGuards = [], calleeCards = [] }, maxChars = 2500) {
+  const sections = [];
+  if (flowSpines.length || globalGuards.length) {
+    const fLines = ['EXECUTION FLOW & GLOBAL GUARDS (read-only context — verify in repo before citing):'];
+    for (const fl of flowSpines.slice(0, 2)) {
+      const ep = fl.entrypoint || {};
+      const epTags = ep.tags && ep.tags.length ? ` [${ep.tags.join(',')}]` : '';
+      const chain = (fl.chain || []).map((n) => `${n.symbol}${n.changed ? '[CHANGED]' : ''}`).join(' -> ');
+      fLines.push(`- ${fl.id} [${ep.label || ep.symbol || 'entry'}]${epTags}: ${chain}`.slice(0, 260));
+      if (fl.sinks && fl.sinks.length) {
+        fLines.push(`  Sinks: ${fl.sinks.slice(0, 4).map((s) => `${s.kind}${s.in_tx ? '[in-tx]' : ''} ${s.symbol} (${s.path || ''}:${s.line || ''})`).join('; ')}`.slice(0, 260));
+      }
+    }
+    for (const g of globalGuards.slice(0, 4)) {
+      fLines.push(`- Guard [${g.framework}:${g.kind}${g.route_prefix ? ` ${g.route_prefix}` : ''}${g.permit_all ? ' permitAll' : ''}] ${g.path}:${g.line} — ${String(g.detail || '').slice(0, 90)}`);
+    }
+    sections.push(fLines.join('\n'));
+  }
+  if (calleeCards.length) {
+    const cLines = ['CALLEE CONTRACTS (verify in repo before citing):'];
+    for (const c of calleeCards.slice(0, 4)) {
+      const tr = c.traits || {};
+      const flags = [tr.returns_null ? 'RETURNS_NULL' : null, tr.throws ? 'THROWS' : null, tr.empty_fallback ? 'EMPTY_FALLBACK' : null].filter(Boolean);
+      const snippet = (c.lines || []).slice(0, 3).map((l) => l.trim()).join(' | ').slice(0, 140);
+      cLines.push(`- ${c.symbol} (${c.location})${flags.length ? ` [${flags.join(', ')}]` : ''}: ${snippet}`);
+    }
+    sections.push(cLines.join('\n'));
+  }
+  if (!sections.length) return '';
+  const combined = sections.join('\n');
+  if (combined.length <= maxChars) return combined;
+  return `${combined.slice(0, Math.max(0, maxChars - 18))}\n... (truncated)`;
+}
+
 function rebuttalPrompt(runDir, context, job) {
   const f = job.finding;
   const firstCode = f.evidence.find((ev) => ev.kind === 'code');
@@ -787,6 +821,12 @@ function rebuttalPrompt(runDir, context, job) {
       ...callers.map((c) => `- ${c.repo ? `[${c.repo}] ` : ''}${c.from.path}:${c.from.line} (${c.from.symbol || 'call'} -> ${c.to && c.to.symbol ? c.to.symbol : firstCode.path}, ${c.confidence || 'resolved'})`),
     );
   }
+  const extraCtx = formatRebuttalFlowAndCalleeBlocks({
+    flowSpines: Array.isArray(job.flowSpines) ? job.flowSpines : [],
+    globalGuards: Array.isArray(job.globalGuards) ? job.globalGuards : [],
+    calleeCards: Array.isArray(job.calleeCards) ? job.calleeCards : [],
+  });
+  if (extraCtx) lines.push(extraCtx);
   lines.push(
     'INDEPENDENT EVIDENCE: for FINDING_STANDS, evidence must include at least one code quote outside the finding\'s own location lines (an upstream caller, callee definition, guard, config, test, or enclosing context) proving you checked reachability rather than re-quoting code_in_question. Use UNRESOLVED if reachability cannot be verified from the checkout.',
     'schema_version, context_digest, finding_id, finding_sha256 and role are filled in by the runtime. evidence must include at least one code evidence you found yourself.',
