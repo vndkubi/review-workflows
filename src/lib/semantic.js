@@ -21,7 +21,7 @@ const GROUPS = {
   precision: ['float', 'floating', 'double', 'rounding', 'round', 'decimal', 'precision', 'cent', 'cents', 'fraction', 'bigdecimal', 'binary'],
   missing: ['null', 'none', 'nil', 'missing', 'empty', 'absent', 'undefined', 'unset', 'npe', 'nullpointerexception'],
   error: ['error', 'exception', 'throw', 'raise', 'crash', 'fail', 'failure', 'swallow', 'catch', 'unhandled'],
-  concurrency: ['race', 'concurrent', 'concurrency', 'thread', 'lock', 'atomic', 'synchronized', 'parallel', 'simultaneous'],
+  concurrency: ['race', 'concurrent', 'concurrency', 'thread', 'lock', 'atomic', 'synchronized', 'parallel', 'simultaneous', 'oversell', 'oversold', 'overdraw', 'read-modify-write', 'lost update', 'toctou', 'double-spend', 'interleave', 'interleaved', 'interleaving'],
   transaction: ['transaction', 'transactional', 'rollback', 'commit', 'atomicity', 'partial'],
   idempotency: ['idempotent', 'idempotency', 'duplicate', 'retry', 'redelivery', 'twice', 'replay'],
   timeout: ['timeout', 'hang', 'block', 'blocking', 'deadline'],
@@ -39,7 +39,7 @@ const GROUPS = {
 };
 
 const CANON = new Map();
-for (const [concept, list] of Object.entries(GROUPS)) for (const w of list) if (!w.includes(' ')) CANON.set(w, concept);
+for (const [concept, list] of Object.entries(GROUPS)) for (const w of list) if (!w.includes(' ') && !w.includes('-')) CANON.set(w, concept);
 
 const STOP = new Set('a an the of to in on for and or is are be by with when not no it its this that from at as can may does do should would could will was were has have had into than then only also but if so such which who there their they them these those because while where being been about over under after before more less same any each every all some'.split(' '));
 
@@ -55,7 +55,7 @@ function stem(w) {
 function concepts(text) {
   const out = new Set();
   const lower = String(text || '').toLowerCase();
-  for (const [concept, list] of Object.entries(GROUPS)) for (const phrase of list) if (phrase.includes(' ') && lower.includes(phrase)) out.add(`#${concept}`);
+  for (const [concept, list] of Object.entries(GROUPS)) for (const phrase of list) if ((phrase.includes(' ') || phrase.includes('-')) && lower.includes(phrase)) out.add(`#${concept}`);
   for (const raw of lower.split(/[^\p{L}\p{N}_]+/u)) {
     if (raw.length < 3 || STOP.has(raw) || /^\d+$/.test(raw) && raw.length < 4) continue;
     const c = CANON.get(raw) || CANON.get(stem(raw));

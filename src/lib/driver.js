@@ -9,7 +9,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { sha256, sha256Value, writeJsonAtomic, readJson, readJsonIfExists, parseModelJson, envInt, nowIso, runPool, ensureDir } = require('./util');
 const { loadContext, verifyContext, revisionDir, reviewDir, readInput } = require('./freeze');
-const { makeSources, canonicalizeCandidate, salvageCandidate, salvagePacket, validatePacket, validateRebuttal, validateSynthesis, validatePlain } = require('./validate');
+const { makeSources, canonicalizeCandidate, canonicalizeSynthesis, salvageCandidate, salvagePacket, validatePacket, validateRebuttal, validateSynthesis, validatePlain } = require('./validate');
 const { findingClusters, SEVERITY_RANK } = require('./cluster');
 const { computeOutcome, changedLinesByPath, isPreExisting, staticCorroborates, BLOCKING, SUGGESTION } = require('./outcome');
 const { effortFor } = require('./effort');
@@ -516,7 +516,11 @@ async function runModelJob(env, spec) {
       }
       // Values the runtime already knows (refs, hashes) are filled, not copied:
       // models reliably garble 64-hex strings.
-      const changes = [...(spec.fill ? spec.fill(candidate) : []), ...canonicalizeCandidate(candidate, env.sources, spec.unit || null)];
+      const changes = [
+        ...(spec.fill ? spec.fill(candidate) : []),
+        ...(spec.canonicalize ? spec.canonicalize(candidate) : []),
+        ...canonicalizeCandidate(candidate, env.sources, spec.unit || null),
+      ];
       let errors = spec.validate(candidate);
       // The last attempt still rejected: keep the packet with what is lost
       // recorded, rather than lose it to one small error.
@@ -584,13 +588,15 @@ function collectState(runDir, context, review, grading) {
     const depUnit = review.units.find((u) => u.id === dep);
     return depUnit.roles.map((role) => (fs.existsSync(path.join(dir, packetRel(dep, role))) ? refFor(dep, role) : null));
   });
+  const parallelFlow = parallelFlowEnabled();
   for (const { unit, role, required } of jobsFor(review)) {
     const key = `${unit.id}/${role}`;
     const file = path.join(dir, packetRel(unit.id, role));
     let status = (jobsState[key] && jobsState[key].status) || STATUS.NOT_RUN;
     if (fs.existsSync(file)) {
       const packet = readJson(file);
-      const refs = (unit.kind === 'seam' || unit.kind === 'flow') ? depRefs(unit) : [];
+      const expectFlowDeps = unit.kind === 'flow' && (!parallelFlow || (Array.isArray(packet.dependency_refs) && packet.dependency_refs.length > 0));
+      const refs = (unit.kind === 'seam' || expectFlowDeps) ? depRefs(unit) : [];
       const errors = refs.includes(null) ? ['a dependency packet is missing'] : validatePacket(packet, { sources, unit, role, requirements: grading.requirements, items: grading.items, expectedDependencyRefs: refs });
       if (errors.length) {
         status = STATUS.FAIL;
@@ -738,6 +744,10 @@ function smartW3Enabled() {
   return String(process.env.ARW_SMART_W3 || 'on').trim().toLowerCase() !== 'off';
 }
 
+function parallelFlowEnabled(env = process.env) {
+  return String((env && env.ARW_PARALLEL_FLOW) || 'on').trim().toLowerCase() !== 'off';
+}
+
 async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), skipSeams = false, skipRebuttals = false, skipSynthesis = false, maxRebuttalRounds = 3, models = {} }) {
   const release = acquireLock(runDir);
   const log = makeLogger(runDir);
@@ -837,9 +847,10 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // When ARW_STREAM_W3 !== 'off', newly accepted W1 findings enqueue eligible
     // blind W3 rebuttals into the same workers-bounded pool so idle workers
     // run rebuttals during slow W1 straggler tails.
-    const order = { viewpoint: 0, business: 1, technical: 1, orphan: 2 };
+    const parallelFlow = parallelFlowEnabled();
+    const order = { viewpoint: 0, business: 1, technical: 1, flow: 1, orphan: 2 };
     const w1 = jobsFor(review)
-      .filter(({ unit, role }) => unit.kind !== 'seam' && unit.kind !== 'flow' && !passed.has(`${unit.id}/${role}`))
+      .filter(({ unit, role }) => unit.kind !== 'seam' && (parallelFlow || unit.kind !== 'flow') && !passed.has(`${unit.id}/${role}`))
       // Riskiest first inside each kind: a budget stop leaves the least risky undone.
       .sort((a, b) => order[a.unit.kind] - order[b.unit.kind] || (b.unit.risk || 0) - (a.unit.risk || 0));
     if (String(process.env.ARW_HOTSPOT_VOTE || 'on').trim().toLowerCase() === 'on' && (review.mode || 'multi-agent') === 'multi-agent') {
@@ -968,10 +979,10 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       await runDynamicPool([...w1.map((j) => ({ kind: 'w1', ...j })), ...initialStreamW3], workers, runUnifiedTask);
     }
 
-    // W2: seams and full-flow units once every dependency packet is valid.
+    // W2: seams (and sequential full-flow units when ARW_PARALLEL_FLOW=off) once every dependency packet is valid.
     state = collectState(runDir, context, review, grading);
     const valid = new Map(state.packets.map((p) => [`${p.unit_id}/${p.role}`, p]));
-    const dependentUnits = review.units.filter((u) => u.kind === 'seam' || u.kind === 'flow');
+    const dependentUnits = review.units.filter((u) => u.kind === 'seam' || (!parallelFlow && u.kind === 'flow'));
     const dependentJobs = [];
     for (const unit of dependentUnits) {
       for (const role of unit.roles) {
@@ -1080,6 +1091,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         effort: effortFor('synthesis', null, models.effort),
         outputSchema: outputSchema('review', 'synthesis'),
         fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, role: 'coordinator', packet_refs: packetRefs }),
+        canonicalize: (candidate) => canonicalizeSynthesis(candidate),
         buildPrompt: (repair, opts = {}) =>
           prompts.synthesisPrompt(runDir, context, { packetRefs, clusters: multi, rebuttalOutcomes, gaps: outcome.gaps, recommendation: outcome.recommendation, repair, ...opts }),
         validate: (candidate) =>

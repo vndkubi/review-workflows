@@ -73,7 +73,7 @@ HARD RULES
 
 EVIDENCE (every claim)
 - Shape: {"kind","path","start_line","end_line","quote"} (+ "revision":"base" for old code).
-- kind "code": path is repository-relative with forward slashes; quote is copied verbatim from that file at the reviewed head (or at base with "revision":"base") inside start_line..end_line (1-based, inclusive). Re-open the lines and copy them; never paraphrase. Keep quotes short: 1-5 lines. Prefer the pre-provided SCOPED UNIT DOSSIER lines first; when reading other files or line ranges, use native UTF-8 git commands ("git show <sha>:<path>" or "git grep -n -C 5 <pattern> <sha> -- <path>") — avoid PowerShell Get-Content / ForEach-Object line-reading loops (slow and mangles UTF-8 under sandbox); if you see "�" or "â€", re-read.
+- kind "code": path is repository-relative with forward slashes; quote is copied verbatim from that file at the reviewed head (or at base with "revision":"base") inside start_line..end_line (1-based, inclusive). Re-open the lines and copy them; never paraphrase. Keep quotes short: 1-5 lines. Every quote must include at least one identifier or statement with letters or digits — never quote a standalone brace or punctuation line like "}" or ");". Prefer the pre-provided SCOPED UNIT DOSSIER lines first; when reading other files or line ranges, use native UTF-8 git commands ("git show <sha>:<path>" or "git grep -n -C 5 <pattern> <sha> -- <path>") — avoid PowerShell Get-Content / ForEach-Object line-reading loops (slow and mangles UTF-8 under sandbox); if you see "�" or "â€", re-read.
 - kind "input": path is one of the frozen input ids listed below (for example "requirements"); inputs are shown with "N| " line-number prefixes — use N for start_line/end_line and do NOT copy the prefix into the quote.
 - Do not add sha256 to code or input evidence.
 
@@ -353,8 +353,11 @@ function plainText(runDir, context, unit) {
 const DOSSIER_CONTEXT = 6;
 function buildUnitDossier(runDir, context, unit, role, anchors = null, { reverseOrder = false } = {}) {
   if (!unit || unit.plain || (unit.hunt && !unit.vote) || (!unit.vote && !['business', 'technical', 'orphan', 'flow'].includes(unit.kind))) return '';
-  const rawLimit = process.env.ARW_UNIT_DOSSIER_CHARS;
-  const limit = rawLimit === undefined || rawLimit === '' ? 24000 : Number(rawLimit);
+  const isFlow = unit.kind === 'flow';
+  const rawUnitLimit = process.env.ARW_UNIT_DOSSIER_CHARS;
+  if (String(rawUnitLimit || '').trim() === '0') return '';
+  const rawLimit = isFlow ? process.env.ARW_FLOW_DOSSIER_CHARS : rawUnitLimit;
+  const limit = rawLimit === undefined || rawLimit === '' ? (isFlow ? 32000 : 24000) : Number(rawLimit);
   if (!Number.isFinite(limit) || limit <= 0) return '';
   if (!context || !context.source || !context.source.checkout || !context.source.head_sha) return '';
 
@@ -368,6 +371,15 @@ function buildUnitDossier(runDir, context, unit, role, anchors = null, { reverse
   for (const fl of Array.isArray(unit.flows) ? unit.flows : []) {
     if (fl && fl.entrypoint && fl.entrypoint.path) flowPaths.push(fl.entrypoint.path);
     for (const s of (fl && fl.sinks) || []) if (s && s.path) flowPaths.push(s.path);
+    if (isFlow) {
+      for (const es of ((fl && fl.entity_siblings) || []).slice(0, 4)) if (es && es.path) flowPaths.push(es.path);
+      for (const sib of ((fl && fl.siblings) || []).slice(0, 3)) {
+        const sPath = (sib && sib.path) || (fl && fl.entrypoint && fl.entrypoint.path);
+        if (sPath) flowPaths.push(sPath);
+      }
+      for (const ac of ((fl && fl.async_consumers) || []).slice(0, 3)) if (ac && ac.path) flowPaths.push(ac.path);
+      for (const g of ((fl && fl.global_guards) || []).slice(0, 3)) if (g && g.path) flowPaths.push(g.path);
+    }
   }
 
   const allPaths = [...new Set([...unitFiles, ...localCallers.map((c) => c.from.path), ...leads.map((l) => l.path), ...flowPaths])];
@@ -411,7 +423,8 @@ function buildUnitDossier(runDir, context, unit, role, anchors = null, { reverse
     if (!coveredRanges.has(file)) coveredRanges.set(file, []);
     coveredRanges.get(file).push([s, e]);
   };
-  const TRUNC_NOTE = '\n... (truncated to ARW_UNIT_DOSSIER_CHARS budget)';
+  const limitVar = isFlow ? 'ARW_FLOW_DOSSIER_CHARS' : 'ARW_UNIT_DOSSIER_CHARS';
+  const TRUNC_NOTE = `\n... (truncated to ${limitVar} budget)`;
   const pushBlock = (header, lines, s, e, file) => {
     const sep = blocks.length ? 2 : 0;
     if (used + sep >= limit) {
@@ -516,6 +529,65 @@ function buildUnitDossier(runDir, context, unit, role, anchors = null, { reverse
       }
       if (truncated) break;
     }
+
+    // 4b-4e. Enriched full-flow unit context: entity siblings, controller siblings,
+    // async consumers, and global guards/error handlers so F1/F2 verify cross-endpoint
+    // parity and handlers from the pre-loaded dossier without extra shell reads.
+    if (!truncated && isFlow) {
+      let entityCount = 0;
+      let sibCount = 0;
+      let asyncCount = 0;
+      let guardCount = 0;
+      const seenGuards = new Set();
+      for (const fl of unit.flows) {
+        for (const es of (fl && fl.entity_siblings) || []) {
+          if (entityCount >= 4 || truncated) break;
+          if (!es || !es.path || !Number.isInteger(es.line) || isCovered(es.path, es.line)) continue;
+          const lines = linesOf(es.path);
+          if (!lines || es.line > lines.length) continue;
+          const s = Math.max(1, es.line - 12);
+          const e = Math.min(lines.length, es.line + 12);
+          if (!pushBlock(`FLOW ENTITY SIBLING ${fl.id} (${es.entity}: ${es.symbol}) — ${es.path} lines ${s}-${e}`, lines, s, e, es.path)) break;
+          entityCount += 1;
+        }
+        for (const sib of (fl && fl.siblings) || []) {
+          if (sibCount >= 3 || truncated) break;
+          const sPath = (sib && sib.path) || (fl && fl.entrypoint && fl.entrypoint.path);
+          if (!sib || !sPath || !Number.isInteger(sib.line) || isCovered(sPath, sib.line)) continue;
+          const lines = linesOf(sPath);
+          if (!lines || sib.line > lines.length) continue;
+          const s = Math.max(1, sib.line - 10);
+          const e = Math.min(lines.length, sib.line + 10);
+          if (!pushBlock(`FLOW SIBLING ${fl.id} (${sib.label || sib.symbol}) — ${sPath} lines ${s}-${e}`, lines, s, e, sPath)) break;
+          sibCount += 1;
+        }
+        for (const ac of (fl && fl.async_consumers) || []) {
+          if (asyncCount >= 3 || truncated) break;
+          if (!ac || !ac.path || !Number.isInteger(ac.line) || isCovered(ac.path, ac.line)) continue;
+          const lines = linesOf(ac.path);
+          if (!lines || ac.line > lines.length) continue;
+          const s = Math.max(1, ac.line - 10);
+          const e = Math.min(lines.length, ac.line + 10);
+          if (!pushBlock(`FLOW ASYNC CONSUMER ${fl.id} (${ac.via}:${ac.topic_or_event} -> ${ac.symbol}) — ${ac.path} lines ${s}-${e}`, lines, s, e, ac.path)) break;
+          asyncCount += 1;
+        }
+        for (const g of (fl && fl.global_guards) || []) {
+          if (guardCount >= 3 || truncated) break;
+          if (!g || !g.path) continue;
+          const gLine = Number.isInteger(g.line) ? g.line : 1;
+          const gKey = `${g.path}:${gLine}`;
+          if (seenGuards.has(gKey) || isCovered(g.path, gLine)) continue;
+          seenGuards.add(gKey);
+          const lines = linesOf(g.path);
+          if (!lines || gLine > lines.length) continue;
+          const s = Math.max(1, gLine - 12);
+          const e = Math.min(lines.length, gLine + 12);
+          if (!pushBlock(`FLOW GLOBAL GUARD ${fl.id} (${g.framework}:${g.kind}${g.route_prefix ? ` ${g.route_prefix}` : ''}) — ${g.path} lines ${s}-${e}`, lines, s, e, g.path)) break;
+          guardCount += 1;
+        }
+        if (truncated) break;
+      }
+    }
   }
 
   if (!blocks.length) return '';
@@ -537,10 +609,16 @@ function packetPrompt(runDir, context, job) {
       ...job.packetPaths.map((p) => `- dependency packet: ${p}`),
     );
   } else if (unit.kind === 'flow') {
-    lines.push(
-      'FULL-FLOW END-TO-END REVIEW: read the dependency packets below (if any) and trace the full request/job execution spine from entrypoint through changed code to downstream sinks. Do not repeat defects already reported identically in dependency packets unless they combine with entrypoint/sink context to expose a broader failure.',
-      ...(job.packetPaths || []).map((p) => `- dependency packet: ${p}`),
-    );
+    if (job.packetPaths && job.packetPaths.length) {
+      lines.push(
+        'FULL-FLOW END-TO-END REVIEW: read the dependency packets below and trace the full request/job execution spine from entrypoint through changed code to downstream sinks. Do not repeat defects already reported identically in dependency packets unless they combine with entrypoint/sink context to expose a broader failure.',
+        ...job.packetPaths.map((p) => `- dependency packet: ${p}`),
+      );
+    } else {
+      lines.push(
+        'INDEPENDENT FULL-FLOW END-TO-END REVIEW: do not read other units\' packets or any previous review. dependency_refs must be []. Trace the full request/job execution spine from entrypoint through changed code to downstream sinks, entity/controller siblings, async consumers, and global guards. Focus on cross-layer, cross-endpoint, transaction, auth, and state-lifecycle defects across the end-to-end flow; avoid duplicating narrow single-line diff nitpicks unless they cause an end-to-end failure.',
+      );
+    }
   } else {
     lines.push('INDEPENDENT FIRST PASS: do not read other units\' packets or any previous review. dependency_refs must be [].');
   }
@@ -599,7 +677,7 @@ The lines above are the reviewed head, numbered with their real line numbers (ne
     const where = checks.some((id) => id.startsWith('PRJ-')) ? 'text in input "policy-policies-checklist"; PRJ-* in input "policy-project-checklist"' : 'text in input "policy-policies-checklist"';
     lines.push(`VIEWPOINT CHECKS (required): give exactly one viewpoint_verdicts entry for each of ${checks.join(', ')} (${where}). The runtime chose them from what this unit's changed lines touch; answer each against this unit's changed code and the callers it reaches.
 - "pass": code evidence that the change meets the viewpoint (the guard, the transaction, the timeout you saw).
-- "fail": it does not — record a finding with authority {"kind":"curated_viewpoint","id":<that id>}.
+- "fail": it does not — you MUST record at least one finding in findings[] whose authority is {"kind":"curated_viewpoint","id":"<that exact CK-... id>","source":...} (a finding with authority "inferred" or a different id does NOT satisfy a "fail" verdict).
 - "not_applicable": the change does not reach what the viewpoint is about; say why in note.
 - "cannot_determine": the answer depends on code you cannot see; say what is missing.`);
     const sites = renderSites(unit, anchors);

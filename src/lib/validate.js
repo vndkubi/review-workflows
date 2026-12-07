@@ -448,6 +448,36 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
       f.severity = 'P4';
     }
     list(f.evidence, `$.findings[${i}].evidence`);
+    if (Array.isArray(f.evidence) && f.evidence.length > 1) {
+      const hasOtherSubstantive = (skipIdx) =>
+        f.evidence.some((o, idx) => idx !== skipIdx && o && o.kind === 'code' && typeof o.quote === 'string' && hasSubstance(o.quote));
+      const dropIdx = new Set();
+      f.evidence.forEach((ev, j) => {
+        if (!ev || ev.kind !== 'code' || ev.repo || typeof ev.quote !== 'string' || hasSubstance(ev.quote)) return;
+        const lines = linesFor(ev, sources);
+        if (lines && Number.isInteger(ev.start_line) && Number.isInteger(ev.end_line) && ev.start_line >= 1 && ev.end_line <= lines.length && ev.end_line >= ev.start_line) {
+          const candidates = [];
+          if (ev.start_line > 1) candidates.push([ev.start_line - 1, ev.end_line]);
+          if (ev.end_line < lines.length) candidates.push([ev.start_line, ev.end_line + 1]);
+          for (const [ns, ne] of candidates) {
+            if (ne - ns > MAX_RANGE) continue;
+            const expanded = lines.slice(ns - 1, ne).join('\n');
+            if (hasSubstance(expanded) && regionMatches(expanded, ev.quote)) {
+              changes.push(`$.findings[${i}].evidence[${j}]: expanded punctuation-only quote ${ev.start_line}-${ev.end_line} -> ${ns}-${ne}`);
+              ev.start_line = ns;
+              ev.end_line = ne;
+              ev.quote = expanded;
+              return;
+            }
+          }
+        }
+        if (hasOtherSubstantive(j) && f.evidence.length - dropIdx.size > 1) {
+          dropIdx.add(j);
+          changes.push(`$.findings[${i}].evidence[${j}]: dropped redundant punctuation-only secondary quote`);
+        }
+      });
+      if (dropIdx.size) f.evidence = f.evidence.filter((_, j) => !dropIdx.has(j));
+    }
     if (f.verification) {
       const at = `$.findings[${i}].verification.evidence`;
       list(f.verification.evidence, at);
@@ -955,6 +985,29 @@ function validateRebuttal(rebuttal, env) {
   return errors;
 }
 
+// Strip no-op self-aliases and duplicate alias keys that trigger wasted
+// synthesis repair rounds without altering valid cluster aliases.
+function canonicalizeSynthesis(candidate) {
+  const changes = [];
+  if (!candidate || typeof candidate !== 'object' || !Array.isArray(candidate.aliases)) return changes;
+  const seen = new Set();
+  const kept = [];
+  candidate.aliases.forEach((a, i) => {
+    if (a && typeof a === 'object' && a.id && a.id === a.duplicate_of) {
+      changes.push(`$.aliases[${i}]: dropped no-op self-alias ${a.id} -> ${a.duplicate_of}`);
+      return;
+    }
+    if (a && typeof a === 'object' && a.id && seen.has(a.id)) {
+      changes.push(`$.aliases[${i}]: dropped duplicate alias for ${a.id}`);
+      return;
+    }
+    if (a && typeof a === 'object' && a.id) seen.add(a.id);
+    kept.push(a);
+  });
+  if (kept.length !== candidate.aliases.length) candidate.aliases = kept;
+  return changes;
+}
+
 // env: { sources, expectedPacketRefs, findingIds:Set, recommendation }
 function validateSynthesis(synthesis, env) {
   const errors = validateAgainst('review', synthesis, 'synthesis');
@@ -1016,6 +1069,7 @@ module.exports = {
   quoteMatchesAt,
   locateQuote,
   canonicalizeCandidate,
+  canonicalizeSynthesis,
   salvageCandidate,
   salvagePacket,
   validateEvidence,

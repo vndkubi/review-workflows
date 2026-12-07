@@ -65,6 +65,14 @@ function sharedCanonicalConcepts(a, b) {
   return n;
 }
 
+function sharedDomainWords(a, b) {
+  const wa = words(a.title);
+  const wb = words(b.title);
+  let n = 0;
+  for (const w of wa) if (wb.has(w)) n += 1;
+  return n;
+}
+
 // Distinct root-cause classes that frequently touch the same line or method
 // (e.g., ReDoS vs formatting on the same regex constant, or NPE vs auth logic
 // on the same lookup line) must not collapse on weak line/fix overlap.
@@ -88,7 +96,10 @@ function duplicateStrength(a, b) {
   const tb = fixTokens(b);
   const fixSim = jaccard(ta, tb);
   const sameFix = asis || (ta.size >= 2 && tb.size >= 2 && fixSim >= 0.6);
-  const conceptOverlap = overlap && sharedCanonicalConcepts(a, b) >= 1 && sim >= 0.15;
+  const conceptOverlap =
+    overlap &&
+    sharedCanonicalConcepts(a, b) >= 1 &&
+    (sim >= 0.15 || (sharedDomainWords(a, b) >= 1 && sim >= 0.10));
   if (!(sim >= SAME_TITLE || (overlap && sim >= 0.2) || conceptOverlap || (sameFix && sim >= 0.2))) return 0;
   return sim + (overlap ? 0.3 : 0) + (sameFix ? 0.3 : 0);
 }
