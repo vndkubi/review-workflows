@@ -246,6 +246,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
       max_entrypoints: pack.flows.max_entrypoints || 5,
       global_guards: pack.flows.global_guards || [],
       ...(pack.flows.note ? { note: pack.flows.note } : {}),
+      ...(pack.flows.graph_v3 ? { graph_v3: pack.flows.graph_v3 } : {}),
       flows: pack.flows.flows || [],
       witness_flows: pack.flows.witness_flows || [],
     });

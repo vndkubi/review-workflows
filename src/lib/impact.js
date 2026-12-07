@@ -14,6 +14,10 @@ const path = require('node:path');
 const git = require('./git');
 const indexCache = require('./index-cache');
 const polyglot = require('./polyglot-index');
+const graphIndex = require('./graph/graph-index');
+
+const ENTRYPOINT_HINT_RE = /@(?:Path|GET|POST|PUT|DELETE|PATCH|RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|KafkaListener|RabbitListener|JmsListener|EventListener|Scheduled)\b/;
+const NOISE_METHOD_NAMES = new Set(['equals', 'hashCode', 'toString', 'compareTo', 'realmId', 'getId']);
 
 const MAX_FILE_BYTES = 400 * 1024;
 const COMMON_NAMES = new Set(['get', 'set', 'add', 'put', 'run', 'call', 'apply', 'accept', 'test', 'main', 'init', 'equals', 'hashCode', 'toString', 'compareTo', 'close', 'build', 'of', 'size', 'isEmpty', 'contains', 'remove', 'clear', 'update', 'save', 'find', 'execute', 'handle', 'process', 'create', 'delete', 'read', 'write', 'start', 'stop', '__init__', '__str__', '__repr__', '__eq__', 'setUp', 'tearDown']);
@@ -365,11 +369,12 @@ function receiverTypes(idx, prev) {
 }
 
 // Reference sites of a changed field or enum constant across `indexes`.
-function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes)) {
+function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes), graphCtx = null) {
   const out = [];
   if (!target.name || target.name.length < 3 || COMMON_NAMES.has(target.name)) return out;
   const re = new RegExp(`(^|[^\\w$])(${target.name})(?![\\w$(])`, 'g');
-  for (const idx of indexes) {
+  const candidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
+  for (const idx of candidates) {
     if (!polyglot.sameLangFamily(idx.lang, target.index.lang)) continue;
     for (const m of idx.text.matchAll(re)) {
       const at = m.index + m[1].length;
@@ -385,10 +390,13 @@ function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes)) {
         continue;
       }
       if (receiver && /^[A-Z]/.test(receiver) && target.owner && receiver !== target.owner && !/^[A-Z0-9_]+$/.test(receiver)) continue;
-      const types = target.owner ? receiverTypes(idx, prev) : null;
+      const types = target.owner
+        ? (receiverTypes(idx, prev) || (graphCtx ? graphIndex.resolveChainedReceiver(idx, prev, graphCtx.returnTypes, graphCtx.hierarchyMaps, caller ? caller.owner : null) : null))
+        : null;
       if (types) {
+        const isSub = (anc) => (graphCtx && graphCtx.hierarchyMaps ? graphCtx.hierarchyMaps.ancestorsOf(target.owner).has(anc) : isSubtype(hierarchy, target.owner, anc));
         if (types.has(target.owner)) out.push({ ...site, confidence: 'typed' });
-        else if ([...types].some((t) => isSubtype(hierarchy, target.owner, t))) out.push({ ...site, confidence: 'interface', via: [...types].find((t) => isSubtype(hierarchy, target.owner, t)) });
+        else if ([...types].some(isSub)) out.push({ ...site, confidence: 'interface', via: [...types].find(isSub) });
         continue;
       }
       const sameScope = idx === target.index && (!target.owner || (caller && caller.owner === target.owner));
@@ -409,13 +417,14 @@ function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes)) {
 // Confidence: typed (receiver's declared type is the owner), interface (it
 // is a supertype of the owner: dispatch, as with injected interfaces),
 // resolved (import/package/module or same class), name-only.
-function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null) {
-  if (target.kind === 'field' || target.kind === 'enum_const') return referenceSites(target, indexes, hierarchy);
+function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null, graphCtx = null) {
+  if (target.kind === 'field' || target.kind === 'enum_const') return referenceSites(target, indexes, hierarchy, graphCtx);
   const out = [];
   const re = new RegExp(`(^|[^\\w$])(${target.name})\\s*\\(`, 'g');
   const javaAst = require('./java-ast');
   const targetFqn = ast && target.index.lang === 'java' && target.owner ? javaAst.fqnOf(ast, target.path, target.owner) : null;
-  for (const idx of indexes) {
+  const candidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
+  for (const idx of candidates) {
     if (!polyglot.sameLangFamily(idx.lang, target.index.lang)) continue;
     for (const m of idx.text.matchAll(re)) {
       const at = m.index + m[1].length;
@@ -446,10 +455,13 @@ function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null
           continue;
         }
       }
-      const types = target.owner ? receiverTypes(idx, prev) : null;
+      const types = target.owner
+        ? (receiverTypes(idx, prev) || (graphCtx ? graphIndex.resolveChainedReceiver(idx, prev, graphCtx.returnTypes, graphCtx.hierarchyMaps, caller ? caller.owner : null) : null))
+        : null;
       if (types) {
+        const isSub = (anc) => (graphCtx && graphCtx.hierarchyMaps ? graphCtx.hierarchyMaps.ancestorsOf(target.owner).has(anc) : isSubtype(hierarchy, target.owner, anc));
         if (types.has(target.owner)) out.push({ ...site, confidence: 'typed' });
-        else if ([...types].some((t) => isSubtype(hierarchy, target.owner, t))) out.push({ ...site, confidence: 'interface', via: [...types].find((t) => isSubtype(hierarchy, target.owner, t)) });
+        else if ([...types].some(isSub)) out.push({ ...site, confidence: 'interface', via: [...types].find(isSub) });
         // otherwise the receiver is declared as an unrelated type: another method
         continue;
       }
@@ -496,7 +508,7 @@ function callArity(text, open) {
 // compiles (or calls something else). Text-based: an overload anywhere in the
 // repository with that count, or varargs, silences it.
 const MAX_MISMATCHES = 30;
-function signatureMismatches(indexes, changed, baseIndexes) {
+function signatureMismatches(indexes, changed, baseIndexes, graphCtx = null) {
   const java = indexes.filter((i) => i.lang === 'java');
   const out = [];
   const done = new Set();
@@ -511,7 +523,8 @@ function signatureMismatches(indexes, changed, baseIndexes) {
     if (decls.some((x) => x.varargs)) continue;
     const accepted = new Set(decls.map((x) => x.params));
     const re = new RegExp(`(^|[^\\w$])(${m.name})\\s*\\(`, 'g');
-    for (const idx of java) {
+    const candidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(m.name).filter((i) => i.lang === 'java') : java;
+    for (const idx of candidates) {
       for (const hit of idx.text.matchAll(re)) {
         const at = hit.index + hit[1].length;
         const line = lineAt(idx.text, at);
@@ -814,7 +827,11 @@ function computeTiers(indexes, parsed, { hasJavac = false, cliTiers = {} } = {})
 function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes = null }) {
   const { indexes, index, max } = indexAll(cwd);
   if (typeof onIndexes === 'function') onIndexes(indexes);
-  const hierarchy = hierarchyOf(indexes);
+  const inverted = graphIndex.buildInvertedIndex(indexes);
+  const hierarchyMaps = graphIndex.buildHierarchyMaps(indexes);
+  const returnTypes = graphIndex.buildMethodReturnTypes(indexes);
+  const hierarchy = hierarchyMaps.supers;
+  const graphCtx = { inverted, hierarchyMaps, returnTypes };
   // javac's call graph for the Java files, when a JDK 11+ is available.
   const javaAst = require('./java-ast');
   let ast = null;
@@ -853,29 +870,69 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
     if (text != null) baseIndexes.set(rel, indexFile(rel, text));
   }
   const changed = changedMethods(indexes, parsed, baseIndexes);
-  const mismatches = signatureMismatches(indexes, changed, baseIndexes);
+  const mismatches = signatureMismatches(indexes, changed, baseIndexes, graphCtx);
   const edges = [];
   let truncated = false;
   let dropped = 0;
   let droppedSure = 0;
   const edgeCap = maxEdges();
+  const entryHintMemo = new Map();
+  const isEntryFile = (filePath) => {
+    if (entryHintMemo.has(filePath)) return entryHintMemo.get(filePath);
+    const fidx = inverted.byPath.get(filePath);
+    const hit = Boolean(fidx && fidx.text && ENTRYPOINT_HINT_RE.test(fidx.text));
+    entryHintMemo.set(filePath, hit);
+    return hit;
+  };
   let frontier = changed;
   const visited = new Set(changed.map((m) => `${m.path}#${label(m)}`));
   for (let level = 1; level <= depth && frontier.length; level += 1) {
     const next = [];
-    // All sites of the level first, then the cap keeps the surest ones:
-    // a resolved call outside tests before a name-only match (which is never
-    // asked), so noise cannot crowd out a caller check.
+    // Rank production callers strictly ahead of tests, favor entrypoint-annotated
+    // files, and prevent single-target boilerplate noise from crowding out real flows.
     const level_sites = [];
     for (const target of frontier) {
-      for (const s of callSites(target, indexes, hierarchy, ast)) {
+      for (const s of callSites(target, indexes, hierarchy, ast, graphCtx)) {
         if (!(COMMON_NAMES.has(target.name) && s.confidence === 'name-only')) level_sites.push({ target, s });
       }
     }
-    const rank = ({ s }) => (CONFIDENCE_RANK[s.confidence] ?? 9) * 2 + (TEST_PATH.test(s.file) ? 1 : 0);
+    const rank = ({ target, s }) => {
+      const isTest = TEST_PATH.test(s.file) ? 100 : 0;
+      const confScore = (CONFIDENCE_RANK[s.confidence] ?? 9) * 4;
+      const entryBonus = !isTest && isEntryFile(s.file) ? -1 : 0;
+      const noisePen = !isTest && (NOISE_METHOD_NAMES.has(target.name) || target.kind === 'field') ? 2 : 0;
+      return isTest + confScore + entryBonus + noisePen;
+    };
     level_sites.forEach((x, i) => { x.i = i; });
     level_sites.sort((a, b) => rank(a) - rank(b) || a.i - b.i);
-    for (const [k, { target, s }] of level_sites.entries()) {
+
+    let ordered = level_sites;
+    if (Number.isFinite(edgeCap) && level_sites.length > edgeCap && edgeCap >= 10) {
+      const targetKeys = new Set(level_sites.map((x) => `${x.target.path}#${label(x.target)}`));
+      const softPerTarget = Math.max(3, Math.floor(edgeCap / Math.max(1, targetKeys.size)));
+      const perTarget = new Map();
+      const chosen = new Set();
+      const priority = [];
+      const rest = [];
+      // Pass 1: Keep all entrypoint-file FOLLOW edges and a fair per-target share of prod FOLLOW edges.
+      for (const item of level_sites) {
+        const isTest = TEST_PATH.test(item.s.file);
+        const tk = `${item.target.path}#${label(item.target)}`;
+        const used = perTarget.get(tk) || 0;
+        const mustEntry = !isTest && FOLLOW.has(item.s.confidence) && isEntryFile(item.s.file);
+        if (!isTest && FOLLOW.has(item.s.confidence) && (mustEntry || used < softPerTarget) && priority.length < edgeCap) {
+          chosen.add(item);
+          perTarget.set(tk, used + 1);
+          priority.push(item);
+        }
+      }
+      for (const item of level_sites) {
+        if (!chosen.has(item)) rest.push(item);
+      }
+      ordered = [...priority, ...rest];
+    }
+
+    for (const [k, { target, s }] of ordered.entries()) {
       if (k >= edgeCap) {
         truncated = true;
         dropped += 1;
@@ -887,7 +944,7 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
         const key = `${s.file}#${label(s.caller)}`;
         if (!visited.has(key)) {
           visited.add(key);
-          const idx = indexes.find((i) => i.path === s.file);
+          const idx = inverted.byPath.get(s.file);
           next.push({ ...s.caller, index: idx, path: s.file });
         }
       }
@@ -927,10 +984,14 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
       ...refMeta,
       ...(done.index.skipped.count ? { not_indexed: done.index.skipped.count, note: skippedText(done.index, done.max) } : {}),
     });
-    const h = hierarchyOf([...indexes, ...other]);
+    const relInv = graphIndex.buildInvertedIndex(other);
+    const relHierarchyMaps = graphIndex.buildHierarchyMaps([...indexes, ...other]);
+    const relReturnTypes = graphIndex.buildMethodReturnTypes([...indexes, ...other]);
+    const relCtx = { inverted: relInv, hierarchyMaps: relHierarchyMaps, returnTypes: relReturnTypes };
+    const h = relHierarchyMaps.supers;
     for (const target of changed) {
       // Across repositories only resolvable calls count: name-only is noise there.
-      for (const s of callSites(target, other, h).filter((x) => FOLLOW.has(x.confidence))) {
+      for (const s of callSites(target, other, h, null, relCtx).filter((x) => FOLLOW.has(x.confidence))) {
         edges.push({ level: 1, repo: r.name, to: { path: target.path, symbol: label(target) }, from: { path: s.file, line: s.line, symbol: s.caller ? label(s.caller) : '(top level)' }, confidence: s.confidence, ...(s.via ? { via: s.via } : {}) });
       }
     }

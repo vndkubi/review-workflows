@@ -11,6 +11,7 @@ const path = require('node:path');
 const { envInt } = require('./util');
 const adapters = require('./adapters');
 const git = require('./git');
+const graphIndex = require('./graph/graph-index');
 
 const TEST_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|fixtures|testdata|testsuite)\/|(?:Tests?|IT)\.(?:java|kt|swift)$|(^|\/)test_[^/]*\.py$|_test\.(?:py|go|rs)$|\.(?:test|spec)\.[jt]sx?$/i;
 const RELIABLE_CONFIDENCE = new Set(['ast', 'ast-dispatch', 'typed', 'interface', 'resolved']);
@@ -219,21 +220,13 @@ function lineAtOffset(text, index) {
 
 // Lightweight type hierarchy builder from indexes (avoids requiring impact.js).
 function buildTypeHierarchy(indexes) {
+  const hierarchyMaps = graphIndex.buildHierarchyMaps(indexes);
+  const returnTypes = graphIndex.buildMethodReturnTypes(indexes);
   const supersOf = new Map();
   const implsOf = new Map();
-  const addLink = (sub, sup) => {
-    if (!sub || !sup || sub === sup) return;
-    if (!supersOf.has(sub)) supersOf.set(sub, []);
-    if (!supersOf.get(sub).includes(sup)) supersOf.get(sub).push(sup);
-    if (!implsOf.has(sup)) implsOf.set(sup, []);
-    if (!implsOf.get(sup).includes(sub)) implsOf.get(sup).push(sub);
-  };
-  for (const idx of indexes || []) {
-    for (const t of idx.types || []) {
-      for (const s of t.supers || []) addLink(t.name, s);
-    }
-  }
-  return { supersOf, implsOf };
+  for (const [k, s] of hierarchyMaps.supers.entries()) supersOf.set(k, [...s]);
+  for (const [k, s] of hierarchyMaps.concreteSubtypes.entries()) implsOf.set(k, [...s]);
+  return { supersOf, implsOf, ancestorsOf: hierarchyMaps.ancestorsOf, hierarchyMaps, returnTypes };
 }
 
 function enclosingMethodInIndex(idx, line) {
@@ -244,17 +237,20 @@ function enclosingMethodInIndex(idx, line) {
 }
 
 // Bounded reverse caller search in `indexes` (used for DI interfaces and hops > 3).
-function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces = 3, maxCallers = 8 } = {}) {
+function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces = 6, maxCallers = 8, inverted = null } = {}) {
   const methodName = shortMethod(node && node.symbol);
   if (!methodName || methodName.length < 3 || !Array.isArray(indexes) || !indexes.length) return [];
   const owner = ownerOfSymbol(node.symbol);
-  const supertypes = owner && hierarchy && hierarchy.supersOf ? (hierarchy.supersOf.get(owner) || []).slice(0, maxInterfaces) : [];
+  const supertypes = owner && hierarchy && hierarchy.ancestorsOf
+    ? [...hierarchy.ancestorsOf(owner)].slice(0, maxInterfaces)
+    : (owner && hierarchy && hierarchy.supersOf ? (hierarchy.supersOf.get(owner) || []).slice(0, maxInterfaces) : []);
   const candidateTypes = new Set([owner, ...supertypes].filter(Boolean));
   const callRe = new RegExp(`(^|[^\\w$])(${escapeRe(methodName)})\\s*\\(`, 'g');
+  const candidates = inverted ? inverted.lookup(methodName) : indexes;
   const out = [];
   const seen = new Set();
 
-  for (const idx of indexes) {
+  for (const idx of candidates) {
     if (!idx || !idx.path || isTestPath(idx.path) || !idx.text) continue;
     for (const m of idx.text.matchAll(callRe)) {
       if (out.length >= maxCallers) break;
@@ -267,6 +263,7 @@ function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces =
       const receiver = (/([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*$/.exec(prev) || [])[1];
       if (receiver && /^[A-Z]/.test(receiver) && candidateTypes.size && !candidateTypes.has(receiver) && !/^[A-Z0-9_]+$/.test(receiver)) continue;
 
+      const enc = enclosingMethodInIndex(idx, line);
       let via = null;
       if (candidateTypes.size) {
         const varTypes = receiver && idx.vars && typeof idx.vars.get === 'function' ? idx.vars.get(receiver) : null;
@@ -274,6 +271,19 @@ function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces =
           if (owner && varTypes.has(owner)) via = 'index-hop';
           else if (supertypes.some((st) => varTypes.has(st))) via = 'di-interface';
           else continue;
+        } else if (!receiver && hierarchy && hierarchy.returnTypes) {
+          const chained = graphIndex.resolveChainedReceiver(idx, prev, hierarchy.returnTypes, hierarchy.hierarchyMaps, enc ? enc.owner : null);
+          if (chained && chained.size) {
+            if (owner && chained.has(owner)) via = 'index-hop';
+            else if (supertypes.some((st) => chained.has(st))) via = 'di-interface';
+            else continue;
+          } else {
+            const textHasSuper = supertypes.some((st) => new RegExp(`\\b${escapeRe(st)}\\b`).test(idx.text));
+            const textHasOwner = owner && new RegExp(`\\b${escapeRe(owner)}\\b`).test(idx.text);
+            if (textHasSuper) via = 'di-interface';
+            else if (textHasOwner || idx.path === node.path) via = 'index-hop';
+            else continue;
+          }
         } else {
           const textHasSuper = supertypes.some((st) => new RegExp(`\\b${escapeRe(st)}\\b`).test(idx.text));
           const textHasOwner = owner && new RegExp(`\\b${escapeRe(owner)}\\b`).test(idx.text);
@@ -285,7 +295,6 @@ function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces =
         via = 'index-hop';
       }
 
-      const enc = enclosingMethodInIndex(idx, line);
       const sym = enc ? (enc.owner ? `${enc.owner}.${enc.name}` : enc.name) : '(top level)';
       if (idx.path === node.path && sym === node.symbol) continue;
       const k = `${idx.path}\0${sym}`;
@@ -572,9 +581,11 @@ function extractGlobalGuards(indexes, readFileText = () => null) {
     });
   };
 
+  const GLOBAL_GUARD_HINT_RE = /SecurityFilterChain|HttpSecurity|@EnableMethodSecurity|@(?:Rest)?ControllerAdvice\b|(?:app|router)\.use\s*\(|APP_GUARD|useGlobalGuards|useGlobalFilters|APIRouter\s*\(|add_middleware\s*\(|MIDDLEWARE\s*=|DEFAULT_PERMISSION_CLASSES/;
   for (const idx of indexes || []) {
     if (guards.length >= MAX_GUARDS) break;
     if (!idx || !idx.path || isTestPath(idx.path)) continue;
+    if (idx.text && !GLOBAL_GUARD_HINT_RE.test(idx.text)) continue;
     const raw = (readFileText && readFileText(idx.path)) || idx.text || '';
     if (!raw) continue;
     const lines = linesOf(raw);
@@ -1249,6 +1260,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
 
   // Reverse BFS (<= ARW_FLOW_MAX_HOPS, default 5) from each changed declaration back to entrypoints.
   // Uses impact.edges first and falls back to bounded DI/index caller lookup when impact has no edge or depth >= 3.
+  const inverted = graphIndex.buildInvertedIndex(indexes);
   const chainsByEntry = new Map();
   for (const ch of changedNodes) {
     const start = (ch.lines && ch.lines[0]) || 1;
@@ -1286,7 +1298,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
         nextCandidates.push({ path: e.from.path, symbol: callerSym, line: e.from.line || rs, start: rs, end: re, via: e.confidence });
       }
       if (!nextCandidates.length || cur.depth >= 3) {
-        const idxCallers = findReverseCallersInIndexes(cur.node, indexes, hierarchy, { maxInterfaces: 3, maxCallers: 8 });
+        const idxCallers = findReverseCallersInIndexes(cur.node, indexes, hierarchy, { maxInterfaces: 6, maxCallers: 8, inverted });
         for (const ic of idxCallers) {
           if (!nextCandidates.some((c) => c.path === ic.path && c.symbol === ic.symbol)) {
             nextCandidates.push(ic);
@@ -1317,7 +1329,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
   const globalGuards = extractGlobalGuards(indexes, readFileText);
   const totalEntrypoints = chainsByEntry.size;
   if (!totalEntrypoints) {
-    return {
+    const out = {
       flows: [],
       witness_flows: [],
       entrypoints: 0,
@@ -1327,6 +1339,8 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       global_guards: globalGuards,
       note: `No static HTTP/event/scheduled entrypoint reached within ${maxHops} hops (may be internal, CLI, or behind dynamic DI/router).`,
     };
+    out.graph_v3 = graphIndex.buildTypedGraph(impact, out);
+    return out;
   }
 
   // Precompute shared entity siblings once per PR (O(indexes) single pass).
@@ -1437,7 +1451,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     scored.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
     const witnessFlows = scored.slice(0, 2).map((s, idx) => buildFlowObject(s.group, `WITNESS-${idx + 1}`, { witness: true, witness_of: totalEntrypoints }));
 
-    return {
+    const out = {
       flows: [],
       witness_flows: witnessFlows,
       entrypoints: totalEntrypoints,
@@ -1447,6 +1461,8 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       global_guards: globalGuards,
       note: `Flow expansion capped: changed declarations fan out to ${totalEntrypoints} entrypoints (limit ARW_FLOW_MAX_ENTRYPOINTS=${cap}); kept top ${witnessFlows.length} highest-risk witness flow(s) and review remaining callers via impact checks.`,
     };
+    out.graph_v3 = graphIndex.buildTypedGraph(impact, out);
+    return out;
   }
 
   const flows = [];
@@ -1456,7 +1472,9 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     flows.push(buildFlowObject(group, `FLOW-${idx}`));
   }
 
-  return { flows, witness_flows: [], entrypoints: totalEntrypoints, fanout_capped: false, fanout_mode: 'full', max_entrypoints: cap, global_guards: globalGuards };
+  const out = { flows, witness_flows: [], entrypoints: totalEntrypoints, fanout_capped: false, fanout_mode: 'full', max_entrypoints: cap, global_guards: globalGuards };
+  out.graph_v3 = graphIndex.buildTypedGraph(impact, out);
+  return out;
 }
 
 function formatHopSummary(n) {

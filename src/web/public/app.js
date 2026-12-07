@@ -5,7 +5,7 @@
 const TOKEN = document.querySelector('meta[name="arw-token"]').content;
 const $main = document.getElementById('main');
 const $sidebar = document.getElementById('sidebar');
-const state = { config: null, runs: { tickets: [], prs: [] }, jobs: [], route: '', viewTimer: null, streams: [], timers: [], filters: { sev: new Set(['P1', 'P2', 'P3', 'P4']), tier: new Set(['CORROBORATED', 'SINGLE_PASS', 'UNPROVEN', 'DISPUTED']), hideDupes: true, showWithdrawn: false } };
+const state = { config: null, runs: { tickets: [], prs: [] }, jobs: [], route: '', viewTimer: null, streams: [], timers: [], filters: { sev: new Set(['P1', 'P2', 'P3', 'P4']), tier: new Set(['CORROBORATED', 'SINGLE_PASS', 'UNPROVEN', 'DISPUTED']), bucket: 'all', hideDupes: true, showWithdrawn: false } };
 
 // ---------- helpers ----------
 function h(tag, props, ...children) {
@@ -308,6 +308,7 @@ const LEGACY_TAB_MAP = {
   Items: ['Spec & Coverage', 'Items'],
   Viewpoints: ['Spec & Coverage', 'Viewpoints'],
   Flows: ['Spec & Coverage', 'Flows'],
+  'Flow Graph': ['Spec & Coverage', 'Flows'],
   Impact: ['Spec & Coverage', 'Impact'],
   Diagnostics: ['Diagnostics', 'Progress'],
   Progress: ['Diagnostics', 'Progress'],
@@ -406,7 +407,12 @@ async function renderPr(id) {
   if (current === 'Plan') return add(body, h('pre', { class: 'code' }, d.plan || 'No plan yet.'));
   // The impact and flow graphs exist from planning on, before any verdict.
   if (current === 'Impact') return add(body, impactView(d));
-  if (current === 'Flows') return add(body, flowsView(d));
+  if (current === 'Flows') {
+    return add(body, flowsView(d, (findingId) => {
+      state.focusFindingId = findingId;
+      selectView('Findings');
+    }));
+  }
   // Findings of accepted packets show while the run goes on.
   if (!v && current === 'Findings') return add(body, preliminaryView(d, id, Boolean(job)));
   if (!v) return add(body, h('p', { class: 'muted' }, 'Results appear here once the run is validated.'));
@@ -414,7 +420,7 @@ async function renderPr(id) {
     add(body, briefView(d.brief, d, (findingId) => {
       state.focusFindingId = findingId;
       selectView('Findings');
-    }));
+    }, () => selectView('Spec & Coverage', 'Flows')));
   } else if (current === 'Findings') {
     add(body, findingsView(d), advisorView(d), refactorView(d));
     if (state.focusFindingId) {
@@ -532,8 +538,12 @@ function prActions(d) {
     }
   };
   const note = h('input', { type: 'text', placeholder: 'note (optional)', class: 'minw' });
-  const decide = (decision) => async () => {
-    if (!confirm(`${decision === 'approved' ? 'Approve' : 'Reject'} this review as yourself? It binds to context ${d.validation.context_id}.`)) return;
+  const confirmHost = h('div', { class: 'mt8' });
+  const ps = d.publish_summary;
+  const consequenceText = ps
+    ? `${ps.inline} inline · ${ps.advisory_preexisting} advisory pre-existing · ${ps.summary_only} summary · ${ps.omitted} omitted (rejected)`
+    : null;
+  const submitDecision = async (decision) => {
     try {
       await api('POST', `/api/prs/${encodeURIComponent(d.id)}/gate`, { decision, note: note.value });
       toast(`Review ${decision}`);
@@ -542,11 +552,25 @@ function prActions(d) {
       toast(err.message);
     }
   };
+  const decide = (decision) => () => {
+    const label = decision === 'approved' ? 'Approve' : 'Reject';
+    put(confirmHost, h('div', { class: 'gate-confirm row small' },
+      h('strong', {}, `${label} review bound to ${d.validation.context_id}?`),
+      consequenceText ? h('span', { class: 'muted' }, `Will publish: ${consequenceText}`) : null,
+      h('button', { type: 'button', class: `btn ${decision === 'approved' ? 'primary' : 'danger'}`, onclick: () => submitDecision(decision) }, `Confirm ${label}`),
+      h('button', { type: 'button', class: 'btn', onclick: () => put(confirmHost) }, 'Cancel')));
+  };
   return h('div', { class: 'panel' },
     h('div', { class: 'row' },
       h('span', { class: 'label' }, 'Human gate'),
       statusBadge(gate.decision),
       gate.decision !== 'NOT_RECORDED' ? h('span', { class: 'small muted' }, `${gate.by || ''} ${fmtTime(gate.at)}${gate.valid ? '' : ' — STALE: outcome changed since'}`) : null),
+    ps ? h('div', { class: 'gate-preview mt8' },
+      h('span', { class: 'label' }, 'Gate consequence '),
+      h('span', { class: 'mono' }, ps.recommendation),
+      ps.complete ? '' : ' (incomplete)',
+      ` · Publish preview: ${consequenceText}`,
+      h('span', { class: 'muted mono' }, ` · context ${d.validation.context_id}`)) : null,
     d.validation ? h('div', { class: 'row mt8' },
       note,
       h('button', { class: 'btn', onclick: decide('approved') }, 'Approve'),
@@ -555,6 +579,7 @@ function prActions(d) {
       h('a', { class: 'btn', href: `#/publish/${d.id}` }, local ? 'Preview draft…' : 'Publish…'),
       h('button', { class: 'btn', onclick: () => startJob(api('POST', `/api/prs/${encodeURIComponent(d.id)}/validate`, {}), 'Validate') }, 'Re-validate'),
       h('button', { class: 'btn', onclick: rerun }, local ? 'Re-run (new snapshot)' : 'Re-run (refresh)')) : null,
+    confirmHost,
     local ? h('div', { class: 'small muted mt8' }, `Local review of ${local.dir} (${local.mode}, base ${local.base}). There is no pull request yet, so it cannot be published.`) : null,
     d.published ? h('div', { class: 'small muted mt8' },
       `Published ${fmtTime(d.published.at)}: ${d.published.inline.length} inline + ${d.published.summary_only.length} summary${(d.published.omitted || []).length ? `, ${d.published.omitted.length} left out (rejected before)` : ''}`,
@@ -662,9 +687,39 @@ function buildFixPrompt(d, meta) {
   return lines.join('\n\n');
 }
 
+function findingBucketOf(x) {
+  if (x && x.ui_bucket) return x.ui_bucket;
+  if (x && (x.bucket === 'pre_existing' || x.pre_existing)) return x.in_touched_flow ? 'advisory_preexisting' : 'preexisting';
+  if (x && (x.bucket === 'question' || (x.detail && x.detail.category === 'question'))) return 'question';
+  if (x && (x.bucket === 'suggestion' || (x.detail && x.detail.category === 'suggestion'))) return 'suggestion';
+  return 'blocking';
+}
+
+const BUCKET_META = [
+  ['all', 'All'],
+  ['blocking', 'Blocking'],
+  ['advisory_preexisting', 'Advisory: Pre-existing in touched flow'],
+  ['preexisting', 'Other pre-existing'],
+  ['question', 'Questions'],
+  ['suggestion', 'Suggestions'],
+];
+
 function findingsView(d) {
   const f = state.filters;
   const TIERS = ['CORROBORATED', 'SINGLE_PASS', 'UNPROVEN', 'DISPUTED'];
+  const bucketCounts = new Map();
+  for (const x of d.findings) {
+    if (!f.showWithdrawn && x.state === 'withdrawn') continue;
+    if (f.hideDupes && (x.duplicate_of || x.canonical === false)) continue;
+    const b = findingBucketOf(x);
+    bucketCounts.set(b, (bucketCounts.get(b) || 0) + 1);
+  }
+  const bucketBar = h('div', { class: 'filters' }, BUCKET_META
+    .filter(([k]) => k === 'all' || k === 'blocking' || bucketCounts.get(k) || f.bucket === k)
+    .map(([k, lbl]) => {
+      const cnt = k === 'all' ? [...bucketCounts.values()].reduce((a, b) => a + b, 0) : (bucketCounts.get(k) || 0);
+      return h('button', { class: `filter${f.bucket === k ? ' on' : ''}`, onclick: () => { f.bucket = k; render(); } }, `${lbl} (${cnt})`);
+    }));
   const filterBar = h('div', { class: 'filters' },
     ['P1', 'P2', 'P3', 'P4'].map((s) => h('button', { class: `filter${f.sev.has(s) ? ' on' : ''}`, onclick: () => { f.sev.has(s) ? f.sev.delete(s) : f.sev.add(s); render(); } }, s)),
     h('span', { class: 'muted small' }, '·'),
@@ -673,14 +728,30 @@ function findingsView(d) {
     h('button', { class: `filter${f.hideDupes ? ' on' : ''}`, onclick: () => { f.hideDupes = !f.hideDupes; render(); } }, 'hide duplicates'),
     h('button', { class: `filter${f.showWithdrawn ? ' on' : ''}`, onclick: () => { f.showWithdrawn = !f.showWithdrawn; render(); } }, 'show withdrawn'));
   const rank = { P1: 1, P2: 2, P3: 3, P4: 4 };
+  const bucketRank = { blocking: 0, advisory_preexisting: 1, preexisting: 2, question: 3, suggestion: 4 };
   const list = d.findings
     .filter((x) => f.sev.has(x.severity))
     .filter((x) => f.showWithdrawn || x.state !== 'withdrawn')
     .filter((x) => x.state === 'withdrawn' || f.tier.has(trustTierOfMeta(x)))
+    .filter((x) => f.bucket === 'all' || findingBucketOf(x) === f.bucket)
     .filter((x) => !f.hideDupes || (!x.duplicate_of && x.canonical !== false))
-    .sort((a, b) => (a.state === 'withdrawn') - (b.state === 'withdrawn') || rank[a.severity] - rank[b.severity] || b.votes - a.votes);
+    .sort((a, b) => (a.state === 'withdrawn') - (b.state === 'withdrawn') || bucketRank[findingBucketOf(a)] - bucketRank[findingBucketOf(b)] || rank[a.severity] - rank[b.severity] || b.votes - a.votes);
   const dupesOf = (id) => d.findings.filter((x) => x.duplicate_of === id || (x.cluster_id && x.cluster_id === (d.findings.find((y) => y.id === id) || {}).cluster_id && x.id !== id));
-  return [filterBar, list.length ? list.map((x) => findingCard(d, x, dupesOf(x.id))) : h('p', { class: 'muted' }, 'No findings match the filters.')];
+  const distinctBuckets = new Set(list.map(findingBucketOf));
+  let bodyNodes;
+  if (!list.length) {
+    bodyNodes = [h('p', { class: 'muted' }, 'No findings match the filters.')];
+  } else if (f.bucket === 'all' && distinctBuckets.size > 1) {
+    bodyNodes = [];
+    for (const [bKey, bLbl] of BUCKET_META.slice(1)) {
+      const group = list.filter((x) => findingBucketOf(x) === bKey);
+      if (!group.length) continue;
+      bodyNodes.push(h('h3', { class: 'bucket-heading' }, `${bLbl} (${group.length})`), ...group.map((x) => findingCard(d, x, dupesOf(x.id))));
+    }
+  } else {
+    bodyNodes = list.map((x) => findingCard(d, x, dupesOf(x.id)));
+  }
+  return [bucketBar, filterBar, ...bodyNodes];
 }
 
 function advisorView(d) {
@@ -762,14 +833,17 @@ const STATE_TEXT = { preliminary: 'preliminary — not validated yet', stands: '
 function findingCard(d, meta, dupes) {
   const f = meta.detail;
   const tier = trustTierOfMeta(meta);
+  const bkt = findingBucketOf(meta);
   const card = h('details', { class: `finding${meta.state === 'withdrawn' ? ' withdrawn' : ''}`, 'data-finding-id': meta.id },
     h('summary', {},
       h('span', { class: `badge ${meta.severity}` }, meta.severity),
       h('span', { class: 'title' }, meta.title),
       h('span', { class: `badge ${meta.state === 'stands' ? 'bad' : meta.state === 'withdrawn' ? 'ok' : 'warn'}` }, STATE_TEXT[meta.state] || meta.state),
       trustTierBadge(tier),
+      bkt === 'advisory_preexisting' || bkt === 'preexisting' ? h('span', { class: 'badge warn' }, 'pre-existing') : null,
+      meta.in_touched_flow ? h('span', { class: 'chip' }, 'touched flow') : null,
       h('span', { class: 'badge' }, `votes ${meta.votes}`),
-      meta.rejected ? h('span', { class: 'badge warn', title: meta.rejected.reason }, meta.rejected.same ? 'rejected' : 'rejected before') : null,
+      meta.rejected ? h('span', { class: 'badge warn', title: meta.rejected.reason }, `${meta.rejected.same ? 'rejected' : 'rejected before'}${meta.rejected.kind ? ` (${meta.rejected.kind})` : ''}`) : null,
       threadBadge(d.feedback && d.feedback.findings.find((x) => x.id === meta.id)),
       h('span', { class: 'muted small mono' }, meta.id)));
   if (!f) return card;
@@ -818,6 +892,7 @@ function rejectPanel(d, meta) {
   };
   const note = r ? h('div', { class: 'notice' },
     r.same ? 'You rejected this finding' : `Looks like a finding rejected earlier (${r.how || 'similar'}, ${r.score})`,
+    r.kind ? [' ', h('span', { class: 'badge' }, r.kind)] : null,
     `: ${r.reason} — ${r.source || ''} ${fmtTime(r.at)}. `,
     meta.publish_action === 'omit' ? 'It is left out of the published draft. ' : 'It is still published because of its severity. ',
     h('button', { type: 'button', class: 'linkbtn', onclick: forget }, r.same ? 'Undo' : 'Forget that rejection')) : null;
@@ -937,7 +1012,7 @@ function inlineSourceToggle(prId, { path: filePath, start_line: startLine, end_l
 // & Blocking Findings (with corroboration badges and inline source preview),
 // then Decisions & Gaps, then What this PR does & Before/After spec situations,
 // then Affected callers & Reading order. Every line shows its source id.
-function briefView(b, d = null, onJumpFinding = null) {
+function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null) {
   if (!b) return [h('p', { class: 'muted' }, 'No brief: the run has no validation yet.')];
   if (b.error) return [h('div', { class: 'notice' }, `The brief could not be built: ${b.error}`)];
   const src = (s) => h('span', { class: 'mono small muted' }, `${s} `);
@@ -994,6 +1069,13 @@ function briefView(b, d = null, onJumpFinding = null) {
     ])));
     if (b.behaviour.passed.length) out.push(h('p', {}, src(b.behaviour.passed.join(', ')), `${b.behaviour.passed.length} situations behave as the spec expects.`));
     if (!base) out.push(h('p', { class: 'small muted' }, 'Behaviour at base is not recorded: this compares the code at head with the spec, not before with after.'));
+  }
+  const fg = d && d.flow_graph;
+  const fgCount = fg ? ((fg.flows && fg.flows.length) || 0) + ((fg.witness_flows && fg.witness_flows.length) || 0) : 0;
+  if (fgCount) {
+    out.push(h('h2', {}, 'Touched execution flows'),
+      h('p', {}, `${fg.entrypoints || fgCount} entrypoint(s) reached (mode: ${fg.fanout_mode || 'full'}${(d.touched_flow_files || []).length ? `, ${d.touched_flow_files.length} touched flow file(s)` : ''}). `,
+        onJumpFlows ? h('button', { type: 'button', class: 'linkbtn', onclick: onJumpFlows }, 'Open Flow Graph →') : null));
   }
   out.push(h('h2', {}, 'Who else is affected'), list([
     ...(Object.keys(b.affected.counts).length ? [[src('impact'), `callers of the changed code: ${Object.entries(b.affected.counts).map(([k, n]) => `${k} ${n}`).join(' · ')}`]] : []),
@@ -1150,7 +1232,10 @@ function costView(d) {
   ];
 }
 
-function flowsView(d) {
+function flowsView(d, onJumpFinding = null) {
+  if (typeof window !== 'undefined' && typeof window.renderFlowGraphView === 'function') {
+    return window.renderFlowGraphView(d, { h, put, onJumpFinding, inlineSourceToggle });
+  }
   const fg = d && d.flow_graph;
   if (!fg) return [h('p', { class: 'muted' }, 'No flow graph for this run. Re-run with ARW_FULL_FLOW=auto to trace flows.')];
   const allFlows = [...(fg.flows || []), ...(fg.witness_flows || [])];
@@ -2313,7 +2398,7 @@ async function memoryPanel() {
     entries.length
       ? table(['Id', 'Repository', 'Finding', 'Reason', 'By', ''], entries.map((e) => [
         h('span', { class: 'mono small' }, e.id), e.scope,
-        h('div', {}, h('span', { class: `badge ${e.severity}` }, e.severity), ` ${e.title}`, e.path ? h('div', { class: 'mono small muted' }, e.path) : null),
+        h('div', {}, h('span', { class: `badge ${e.severity}` }, e.severity), e.kind ? [' ', h('span', { class: 'badge' }, e.kind)] : null, ` ${e.title}`, e.path ? h('div', { class: 'mono small muted' }, e.path) : null),
         e.reason, h('span', { class: 'small muted' }, `${e.source} ${fmtTime(e.at)}`),
         h('button', { type: 'button', class: 'btn', onclick: forget(e.id) }, 'Forget')]))
       : h('p', { class: 'muted small' }, 'Nothing rejected yet.'));

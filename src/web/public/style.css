@@ -252,3 +252,26 @@ ul.evidence.plain pre.code { max-width: 640px; }
 .flow-sink-tx { border-color: var(--warn); }
 .advisor-card { border-left: 3px solid var(--accent); }
 .handoff-bar { justify-content: space-between; align-items: center; }
+
+/* Wave 2.5: Flow Graph SVG, Bucket Triage, Gate Consequence Preview */
+.flow-svg-wrap { overflow-x: auto; padding: 4px 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.flow-svg { display: block; }
+.fsvg-edge { stroke: var(--muted); stroke-width: 1.5; }
+.fsvg-arrow { fill: var(--muted); }
+.fsvg-node { cursor: pointer; }
+.fsvg-node:focus { outline: none; }
+.fsvg-node:focus-visible .fsvg-box, .fsvg-node.active .fsvg-box { stroke: var(--accent); stroke-width: 2.2; }
+.fsvg-box { fill: var(--panel); stroke: var(--border); stroke-width: 1.3; }
+.fsvg-ep .fsvg-box { stroke: var(--ok); }
+.fsvg-changed .fsvg-box { stroke: var(--bad); stroke-width: 2; }
+.fsvg-sink .fsvg-box { stroke: var(--warn); }
+.fsvg-title { fill: var(--text); font-family: var(--mono); font-size: 12px; font-weight: 600; }
+.fsvg-sub { fill: var(--muted); font-family: var(--mono); font-size: 10.5px; }
+.fsvg-meta { fill: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: .03em; }
+.fsvg-changed .fsvg-meta { fill: var(--bad); }
+.fsvg-fbadge { fill: var(--bad); }
+.fsvg-fbadge-txt { fill: #fff; font-size: 10.5px; font-weight: 700; }
+.flow-node-detail:empty { display: none; }
+.bucket-heading { margin: 16px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.gate-preview { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); font-size: 12.5px; }
+.gate-confirm { padding: 8px 10px; border-radius: 6px; border-left: 3px solid var(--accent); background: var(--panel-2); }

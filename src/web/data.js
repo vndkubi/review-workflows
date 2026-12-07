@@ -356,11 +356,45 @@ function prLiveFindings(id) {
   };
 }
 
+function computePublishSummary(dir, validation, findings) {
+  const maxPreRaw = Number(process.env.ARW_PREEXISTING_MAX ?? 3);
+  const maxPre = Number.isFinite(maxPreRaw) && maxPreRaw >= 0 ? Math.trunc(maxPreRaw) : 3;
+  try {
+    const rev = require('../lib/publish').buildReview(dir);
+    const shownPre = (rev.preExisting || []).filter((m) => ['P1', 'P2'].includes(m.severity)).slice(0, maxPre).length;
+    return {
+      inline: rev.comments.length,
+      summary_only: rev.summaryOnly.length,
+      needs_verification: rev.needsVerification.length,
+      omitted: rev.omitted.length,
+      advisory_preexisting: shownPre,
+      recommendation: validation.recommendation,
+      complete: Boolean(validation.complete),
+    };
+  } catch {
+    const open = (findings || []).filter((f) => f.state !== 'withdrawn' && !f.duplicate_of && f.canonical !== false);
+    const omitted = open.filter((f) => f.publish_action === 'omit').length;
+    const blocking = open.filter((f) => f.ui_bucket === 'blocking' && ['P1', 'P2', 'P3'].includes(f.severity) && f.publish_action !== 'omit').length;
+    const advPre = open.filter((f) => (f.ui_bucket === 'advisory_preexisting' || f.ui_bucket === 'preexisting') && ['P1', 'P2'].includes(f.severity)).length;
+    return {
+      inline: blocking,
+      summary_only: 0,
+      needs_verification: 0,
+      omitted,
+      advisory_preexisting: Math.min(advPre, maxPre),
+      recommendation: validation.recommendation,
+      complete: Boolean(validation.complete),
+    };
+  }
+}
+
 function prDetail(id) {
   const { dir } = prDirFromId(id);
   const run = readJsonIfExists(path.join(dir, 'run.json'));
   if (!run) throw httpError(404, 'no such PR run');
   const validation = currentValidation(dir);
+  const staticData = readJsonIfExists(path.join(dir, 'static.json'));
+  const touchedFlowFiles = (staticData && Array.isArray(staticData.touched_flow_files)) ? staticData.touched_flow_files : [];
   const out = {
     id,
     identity: run.identity,
@@ -369,10 +403,12 @@ function prDetail(id) {
     units: (run.review && run.review.units) || [],
     plan: fs.existsSync(path.join(dir, 'pr-review-plan.md')) ? fs.readFileSync(path.join(dir, 'pr-review-plan.md'), 'utf8') : null,
     published: readJsonIfExists(path.join(dir, 'published.json')),
-    static: readJsonIfExists(path.join(dir, 'static.json')),
+    static: staticData,
     flow_graph: readJsonIfExists(path.join(dir, 'flow-graph.json'), null),
+    touched_flow_files: touchedFlowFiles,
     advisor: null,
     validation: null,
+    publish_summary: null,
     verification: { unverified: 0, cannot_determine: 0, gaps: 0 },
     findings: [],
     overview: null,
@@ -408,14 +444,21 @@ function prDetail(id) {
   const scope = memory.memoryScope(run.identity);
   const ctxSource = (readJsonIfExists(path.join(rdir, 'context.json')) || {}).source || null;
   const entries = memory.loadMemory().entries;
+  const touchedSet = new Set(touchedFlowFiles);
   out.findings = validation.findings.map((meta) => {
     const rebuttalId = meta.rebuttal_from || meta.id;
     const rebuttal = readJsonIfExists(path.join(rdir, 'rebuttals', `${rebuttalId}.json`));
     const detail = full.get(meta.id) || null;
     const rejected = detail ? memory.matchRejected(detail, { scope, run: id, source: ctxSource }, entries) : null;
     const trust_tier = meta.trust_tier || trustTierOf(meta);
-    return { ...meta, trust_tier, duplicate_of: aliasOf.get(meta.id) || null, detail, rebuttal, rejected, publish_action: detail ? memory.publishAction(detail, rejected) : null };
+    const in_touched_flow = Boolean(detail && (detail.evidence || []).some((ev) => ev && ev.kind === 'code' && touchedSet.has(ev.path)));
+    let ui_bucket = 'blocking';
+    if (meta.bucket === 'pre_existing' || meta.pre_existing) ui_bucket = in_touched_flow ? 'advisory_preexisting' : 'preexisting';
+    else if (meta.bucket === 'question' || (detail && detail.category === 'question')) ui_bucket = 'question';
+    else if (meta.bucket === 'suggestion' || (detail && detail.category === 'suggestion')) ui_bucket = 'suggestion';
+    return { ...meta, trust_tier, in_touched_flow, ui_bucket, duplicate_of: aliasOf.get(meta.id) || null, detail, rebuttal, rejected, publish_action: detail ? memory.publishAction(detail, rejected) : null };
   });
+  out.publish_summary = computePublishSummary(dir, validation, out.findings);
   out.feedback = readJsonIfExists(path.join(dir, 'feedback.json'));
   // Refactor suggestions (ARW_REFACTOR) & Solution advisor (ARW_SOLUTION_ADVISOR):
   // validated and triaged again on read; null when not run for this context.
