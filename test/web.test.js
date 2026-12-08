@@ -477,6 +477,20 @@ test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, hand
     authority: { kind: 'inferred', id: 'engineering-judgement' },
     trigger: { given: 'negative total', when: 'discount called', then: 'negative output' },
   };
+  const findingAliased = {
+    id: 'T1-technical-F3',
+    severity: 'P4',
+    category: 'defect',
+    confidence: 'LIKELY',
+    title: 'Duplicate threshold edge note',
+    asis: 'Uses strict > comparison',
+    tobe: 'Use >= 1,000,000',
+    impact: 'Boundary check',
+    evidence: [{ kind: 'code', path: ORDER, start_line: 8, end_line: 8, quote: orderLines[7] }],
+    fix: { kind: 'code_change', asis: orderLines[7], tobe: orderLines[7].replace('> 0', '>= 0'), reason: 'Fix comparison' },
+    authority: { kind: 'inferred', id: 'engineering-judgement' },
+    trigger: { given: 'exact threshold', when: 'discount called', then: '0 returned' },
+  };
   writeJsonAtomic(path.join(rdir, 'packets', 'technical', 'T1.json'), {
     schema_version: '1.0',
     context_digest: ctxDigest,
@@ -486,10 +500,14 @@ test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, hand
     dependency_refs: [],
     coverage: [],
     item_verdicts: [],
-    findings: [findingCor, findingSpUnv],
+    findings: [findingCor, findingSpUnv, findingAliased],
     recommendation: 'findings',
   });
-  writeJsonAtomic(path.join(rdir, 'synthesis.json'), { overview: [], unverified: [], aliases: [] });
+  writeJsonAtomic(path.join(rdir, 'synthesis.json'), {
+    overview: [],
+    unverified: [],
+    aliases: [{ id: 'T1-technical-F3', duplicate_of: 'T1-technical-F1', reason: 'Same boundary condition check' }],
+  });
   const jobs = [{ unit_id: 'T1', role: 'technical', status: 'EXECUTED_PASS', errors: [] }];
   const validation = {
     context_id: ctxId,
@@ -501,6 +519,7 @@ test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, hand
     findings: [
       { ...findingCor, bucket: 'defect', state: 'stands', votes: 2, corroborated: true, trust_tier: 'CORROBORATED', canonical: true, suggestion: false },
       { ...findingSpUnv, bucket: 'defect', state: 'unverified', votes: 1, corroborated: false, trust_tier: 'SINGLE_PASS', canonical: true, suggestion: false },
+      { ...findingAliased, bucket: 'defect', state: 'not_challenged', votes: 1, corroborated: false, trust_tier: 'SINGLE_PASS', canonical: false, suggestion: false },
     ],
     jobs,
     gaps: [],
@@ -579,6 +598,9 @@ test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, hand
   assert.equal(pr.json.flow_graph.flows.length, 1);
   assert.equal(pr.json.advisor.status, 'EXECUTED_PASS');
   assert.equal(pr.json.advisor.clusters[0].recommended_option_id, 'OPT1');
+  const aliasedMeta = pr.json.findings.find((f) => f.id === 'T1-technical-F3');
+  assert.equal(aliasedMeta.duplicate_of, 'T1-technical-F1');
+  assert.equal(aliasedMeta.alias_reason, 'Same boundary condition check');
 
   const prevPreview = process.env.ARW_TRUST_TIER_INLINE;
   process.env.ARW_TRUST_TIER_INLINE = 'on';

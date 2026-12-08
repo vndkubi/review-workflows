@@ -275,3 +275,7 @@ ul.evidence.plain pre.code { max-width: 640px; }
 .bucket-heading { margin: 16px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 4px; }
 .gate-preview { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); font-size: 12.5px; }
 .gate-confirm { padding: 8px 10px; border-radius: 6px; border-left: 3px solid var(--accent); background: var(--panel-2); }
+.cluster-aliases { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; background: var(--bg); }
+.cluster-aliases summary { cursor: pointer; font-weight: 500; word-break: break-word; }
+.cluster-alias-list { margin: 6px 0 2px 16px; padding: 0; }
+.cluster-alias-list li { margin: 4px 0; line-height: 1.45; word-break: break-word; }

@@ -522,18 +522,24 @@ async function runModelJob(env, spec) {
         ...canonicalizeCandidate(candidate, env.sources, spec.unit || null),
       ];
       let errors = spec.validate(candidate);
-      // The last attempt still rejected: keep the packet with what is lost
-      // recorded, rather than lose it to one small error.
-      if (errors.length && attempt === modes.length - 1) {
-        const salvaged = salvageCandidate(candidate);
-        if (salvaged.length) {
-          changes.push(...salvaged);
-          errors = spec.validate(candidate);
+      // After at least one standard repair turn, salvage purely mechanical
+      // failures (prose in fix.tobe, or unverified coverage quotes) instead of
+      // burning extra retries, while keeping attempt 0 strictly repairable.
+      if (errors.length && attempt >= 1) {
+        const isFinal = attempt === modes.length - 1;
+        const onlyProseFix = errors.every((e) => /fix\.tobe: must be replacement code, not prose/.test(e));
+        const onlyCoverageErrs = errors.every((e) => /^\$\.coverage\[/.test(e));
+        if (isFinal || onlyProseFix) {
+          const salvaged = salvageCandidate(candidate);
+          if (salvaged.length) {
+            changes.push(...salvaged);
+            errors = spec.validate(candidate);
+          }
         }
         // A wrong quote in a coverage row or a verdict carries no finding: keep
         // the packet and report the row as unverified instead of losing all of
         // its findings (the dominant failure in `arw retro`).
-        if (errors.length && spec.salvage) {
+        if (errors.length && spec.salvage && (isFinal || onlyCoverageErrs)) {
           const kept = spec.salvage(candidate);
           if (kept.length) {
             changes.push(...kept);

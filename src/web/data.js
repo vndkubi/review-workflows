@@ -441,6 +441,7 @@ function prDetail(id) {
   out.viewpoints = viewpointView(validation.checks, packets, checklistText);
   const synthesis = validation.synthesis && validation.synthesis.valid ? readJsonIfExists(path.join(rdir, 'synthesis.json')) : null;
   const aliasOf = new Map((synthesis ? synthesis.aliases : []).map((a) => [a.id, a.duplicate_of]));
+  const aliasReasonOf = new Map((synthesis ? synthesis.aliases : []).map((a) => [a.id, a.reason || '']));
   const scope = memory.memoryScope(run.identity);
   const ctxSource = (readJsonIfExists(path.join(rdir, 'context.json')) || {}).source || null;
   const entries = memory.loadMemory().entries;
@@ -456,7 +457,7 @@ function prDetail(id) {
     if (meta.bucket === 'pre_existing' || meta.pre_existing) ui_bucket = in_touched_flow ? 'advisory_preexisting' : 'preexisting';
     else if (meta.bucket === 'question' || (detail && detail.category === 'question')) ui_bucket = 'question';
     else if (meta.bucket === 'suggestion' || (detail && detail.category === 'suggestion')) ui_bucket = 'suggestion';
-    return { ...meta, trust_tier, in_touched_flow, ui_bucket, duplicate_of: aliasOf.get(meta.id) || null, detail, rebuttal, rejected, publish_action: detail ? memory.publishAction(detail, rejected) : null };
+    return { ...meta, trust_tier, in_touched_flow, ui_bucket, duplicate_of: aliasOf.get(meta.id) || null, alias_reason: aliasReasonOf.get(meta.id) || null, detail, rebuttal, rejected, publish_action: detail ? memory.publishAction(detail, rejected) : null };
   });
   out.publish_summary = computePublishSummary(dir, validation, out.findings);
   out.feedback = readJsonIfExists(path.join(dir, 'feedback.json'));

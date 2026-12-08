@@ -8,6 +8,23 @@ const { collapse } = require('./validate');
 
 const BLOCKING = new Set(['P1', 'P2']);
 const SUGGESTION = new Set(['test_gap', 'process']);
+const TEST_ONLY_PATH_RE = /(?:^|\/)(?:__tests__|tests?|test-framework|spec|fixtures?)\/|(?:^|\/)test_[^/]+\.[^/]+$|(?:Test|Tests|Spec)\.(?:java|kt|scala|cs|go|php|rb)$|\.(?:test|spec)\.[jt]sx?$/i;
+const SECRET_TEXT_RE = /\b(secret|password|passwd|api[_-]?key|private[_-]?key|credential|bearer|token)\b/i;
+
+function testPathNonBlocking(env = process.env) {
+  return String((env && env.ARW_TEST_PATH_NONBLOCKING) || 'on').trim().toLowerCase() !== 'off';
+}
+
+function isTestOnlyFinding(f) {
+  if (!f || !Array.isArray(f.evidence)) return false;
+  const code = f.evidence.filter((e) => e && e.kind === 'code' && e.revision !== 'base' && !e.repo && typeof e.path === 'string');
+  if (!code.length) return false;
+  if (!code.every((e) => TEST_ONLY_PATH_RE.test(e.path.replace(/\\/g, '/')))) return false;
+  // Never demote genuine secret or credential leaks even inside test paths.
+  const text = `${f.title || ''} ${f.asis || ''}`;
+  if (SECRET_TEXT_RE.test(text) && /\b(leak|hardcod|expos|commit|log|plaintext)\b/i.test(text)) return false;
+  return true;
+}
 
 function changedLinesByPath(patch) {
   if (!patch) return null;
@@ -134,12 +151,14 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   const changedMap = changedLinesByPath(patch);
   const rtAction = redteamAction(env);
   const unresBlocks = unresolvedBlocks(env);
+  const testNonBlock = testPathNonBlocking(env);
 
   for (const { unit_id, role, packet } of packets) {
     for (const f of packet.findings) {
       const cluster = clusterOf.get(f.id);
       const own = rebuttals.get(f.id);
       const preExisting = isPreExisting(f, { changedMap, sources });
+      const testOnly = isTestOnlyFinding(f);
       let bucket = bucketOf(f, { preExisting });
       let state;
       let rebuttalFrom = null;
@@ -178,6 +197,9 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       if (!unresBlocks && state === 'unresolved' && bucket === 'defect') {
         bucket = 'question';
       }
+      if (testNonBlock && testOnly && bucket === 'defect') {
+        bucket = 'question';
+      }
       const corroborated = state === 'stands' && (votes >= 2 || toolLead);
       const trust_tier = trustTierOf(state, corroborated);
       findings.push({
@@ -188,6 +210,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
         // Test and process remarks: shown as suggestions, never in the verdict.
         suggestion: SUGGESTION.has(f.category),
         pre_existing: preExisting,
+        ...(testOnly ? { test_only: true } : {}),
         bucket,
         tool_corroborated: toolLead,
         corroborated,
@@ -333,4 +356,4 @@ function effectiveAliases(synthesis, metas) {
   });
 }
 
-module.exports = { computeOutcome, redteamAction, unresolvedBlocks, trustTierOf, staticCorroborates, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, bucketOf, BLOCKING, SUGGESTION };
+module.exports = { computeOutcome, redteamAction, unresolvedBlocks, trustTierOf, staticCorroborates, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, isTestOnlyFinding, bucketOf, BLOCKING, SUGGESTION };

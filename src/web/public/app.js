@@ -841,6 +841,7 @@ function findingCard(d, meta, dupes) {
       h('span', { class: `badge ${meta.state === 'stands' ? 'bad' : meta.state === 'withdrawn' ? 'ok' : 'warn'}` }, STATE_TEXT[meta.state] || meta.state),
       trustTierBadge(tier),
       bkt === 'advisory_preexisting' || bkt === 'preexisting' ? h('span', { class: 'badge warn' }, 'pre-existing') : null,
+      meta.test_only ? h('span', { class: 'chip' }, 'test-only') : null,
       meta.in_touched_flow ? h('span', { class: 'chip' }, 'touched flow') : null,
       h('span', { class: 'badge' }, `votes ${meta.votes}`),
       meta.rejected ? h('span', { class: 'badge warn', title: meta.rejected.reason }, `${meta.rejected.same ? 'rejected' : 'rejected before'}${meta.rejected.kind ? ` (${meta.rejected.kind})` : ''}`) : null,
@@ -861,7 +862,22 @@ function findingCard(d, meta, dupes) {
     meta.rebuttal ? h('p', {}, h('span', { class: 'label' }, `Rebuttal ${meta.rebuttal.verdict}${meta.rebuttal_from && meta.rebuttal_from !== meta.id ? ` (from ${meta.rebuttal_from})` : ''} `), `Tried: ${meta.rebuttal.defense_attempted} ${meta.rebuttal.reason}`) : null,
     h('div', { class: 'label' }, 'Evidence'),
     h('ul', {}, f.evidence.map((ev) => evidenceItem(d, ev))),
-    dupes.length ? h('p', { class: 'small muted' }, `Same defect also reported by: ${dupes.map((x) => x.id).join(', ')}`) : null,
+    dupes.length
+      ? h('details', { class: 'cluster-aliases mt8' },
+          h('summary', { class: 'small muted' }, `Merged reports in cluster (${dupes.length}): ${dupes.map((x) => x.id).join(', ')}`),
+          h('ul', { class: 'small cluster-alias-list' }, dupes.map((x) => {
+            const ev0 = x.detail && Array.isArray(x.detail.evidence) ? x.detail.evidence.find((e) => e && e.kind === 'code') : null;
+            const loc = ev0 ? `${ev0.path}:${ev0.start_line}` : null;
+            const why = x.alias_reason ? ` — ${x.alias_reason}` : (x.cluster_id ? ` — runtime cluster ${x.cluster_id}` : '');
+            return h('li', {},
+              h('span', { class: `badge ${x.severity}` }, x.severity), ' ',
+              h('code', {}, x.id), ' ',
+              x.title || '',
+              loc ? [' (', h('code', {}, loc), ')'] : null,
+              why ? h('span', { class: 'muted' }, why) : null,
+            );
+          })))
+      : null,
     meta.state === 'preliminary' ? null : rejectPanel(d, meta),
   );
   add(card, body);

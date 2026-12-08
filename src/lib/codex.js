@@ -254,7 +254,24 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
     : codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images, ephemeral });
   const args = [...pre, ...cliArgs];
   const limit = timeoutMs || envInt('CODEX_TIMEOUT_MS', 30 * 60 * 1000);
-  const stallLimit = stallMs !== null && stallMs !== undefined ? Number(stallMs) : envInt('ARW_NETWORK_STALL_MS', 300000);
+  const explicitNetStall =
+    stallMs !== null && stallMs !== undefined
+      ? Number(stallMs)
+      : process.env.ARW_NETWORK_STALL_MS !== undefined && process.env.ARW_NETWORK_STALL_MS !== ''
+        ? Number(process.env.ARW_NETWORK_STALL_MS)
+        : null;
+  const explicitReasonStall =
+    process.env.ARW_REASONING_STALL_MS !== undefined && process.env.ARW_REASONING_STALL_MS !== ''
+      ? Number(process.env.ARW_REASONING_STALL_MS)
+      : null;
+  const firstByteStallLimit = explicitNetStall !== null && Number.isFinite(explicitNetStall) ? explicitNetStall : 180000;
+  // Preserve explicit ARW_NETWORK_STALL_MS / stallMs across both phases unless ARW_REASONING_STALL_MS is set.
+  const reasoningStallLimit =
+    explicitReasonStall !== null && Number.isFinite(explicitReasonStall)
+      ? explicitReasonStall
+      : explicitNetStall !== null && Number.isFinite(explicitNetStall)
+        ? explicitNetStall
+        : 600000;
   const started = Date.now();
   const relay = await acquireRelay();
   const proxyExtra = relay ? { HTTP_PROXY: relay.url, HTTPS_PROXY: relay.url } : {};
@@ -267,6 +284,8 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
       let stderrText = '';
       let timedOut = false;
       let stalled = false;
+      let stalledAfterMs = firstByteStallLimit;
+      let inReasoningPhase = false;
       let degenerate = false;
       let liveThreadId = resumeThreadId || null;
       let liveCmds = 0;
@@ -282,13 +301,16 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
         killTree(child);
       }, limit);
       let stallTimer = null;
+      const activeStallLimit = () => (inReasoningPhase ? reasoningStallLimit : firstByteStallLimit);
       const armStall = () => {
         if (stallTimer) clearTimeout(stallTimer);
-        if (stallLimit > 0) {
+        const ms = activeStallLimit();
+        if (ms > 0) {
           stallTimer = setTimeout(() => {
             stalled = true;
+            stalledAfterMs = ms;
             killTree(child);
-          }, stallLimit);
+          }, ms);
         }
       };
       armStall();
@@ -300,6 +322,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
           /* never fail the job on a progress logger */
         }
       };
+      const deepEffort = ['high', 'xhigh', 'max'].includes(String(effort || '').toLowerCase());
       const inspectLine = (line) => {
         if (!line.trim().startsWith('{')) return;
         let ev;
@@ -310,8 +333,13 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
         }
         if (!liveThreadId && typeof ev.thread_id === 'string' && ev.thread_id) liveThreadId = ev.thread_id;
         else if (!liveThreadId && ev.thread && typeof ev.thread.id === 'string' && ev.thread.id) liveThreadId = ev.thread.id;
+        if (!inReasoningPhase && liveThreadId && (deepEffort || resumeThreadId)) {
+          inReasoningPhase = true;
+          armStall();
+        }
         if (ev.type === 'item.completed' && ev.item && ev.item.type === 'command_execution') {
           liveCmds += 1;
+          if (!inReasoningPhase) inReasoningPhase = true;
           emitProgress({ kind: 'command', count: liveCmds, command: String(ev.item.command || '').replace(/\s+/g, ' ').trim() });
         } else if (ev.type === 'turn.completed') {
           liveTurns += 1;
@@ -356,7 +384,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
           errorMessage = 'response hit max_output_tokens (degenerate output); stopped early';
         } else if (stalled) {
           errorClass = 'stall';
-          errorMessage = `no output for ${stallLimit} ms (network/provider stall)`;
+          errorMessage = `no output for ${stalledAfterMs} ms (network/provider stall)`;
         } else if (timedOut) {
           errorClass = 'timeout';
           errorMessage = `killed after ${limit} ms`;
