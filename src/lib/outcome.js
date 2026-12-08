@@ -4,7 +4,7 @@
 // separate and recorded only by `arw gate`.
 
 const { parsePatch } = require('./patch');
-const { collapse } = require('./validate');
+const { collapse, parseRebuttalGates } = require('./validate');
 
 const BLOCKING = new Set(['P1', 'P2']);
 const SUGGESTION = new Set(['test_gap', 'process']);
@@ -124,6 +124,33 @@ function smartW3Enabled(env = process.env) {
   return String(env.ARW_SMART_W3 || 'on').trim().toLowerCase() !== 'off';
 }
 
+function singlePassBlocks(env = process.env) {
+  return String((env && env.ARW_SINGLE_PASS_BLOCKS) || 'off').trim().toLowerCase() === 'on';
+}
+
+const CLASS_I_DETERMINISTIC_RE = /\b(regex|regexp|regular expression|backtrack\w*|redos|truncat\w*|nullpointer|npe|null deref\w*|null pointer|undefined deref\w*|cannot read propert\w*|attributeerror|nonetype|nullreference|syntax error|compil\w*|missing import|wrong argument|argument count|signature mismatch|type mismatch|@override|sql injection|sqli|xss|cross-site script\w*|command injection|path traversal|hardcoded secret|credential leak|plaintext secret|race condition|lost update|deadlock|double[- ]spend|stale read|dirty read|non-atomic|read-modify-write|toctou|rollback|infinite loop|o\(n\^2\)|quadratic|resource leak|connection leak|memory leak|unclosed|never closed)\b/i;
+
+function isClassIDeterministic(finding) {
+  if (!finding || typeof finding !== 'object') return false;
+  if (/^F\d+-/.test(String(finding.id || ''))) return true;
+  if (finding.authority && finding.authority.kind === 'requirement') return true;
+  const codeEvs = (finding.evidence || []).filter((e) => e && e.kind === 'code' && !e.repo && e.path);
+  if (new Set(codeEvs.map((e) => e.path)).size >= 2) return true;
+  const hay = `${finding.title || ''} ${finding.asis || ''} ${finding.impact || ''}`;
+  return CLASS_I_DETERMINISTIC_RE.test(hay);
+}
+
+function effectiveRebuttalVerdict(reb) {
+  if (!reb) return { verdict: null, gates: null };
+  const gates = reb.defense_attempted ? parseRebuttalGates(reb.defense_attempted) : null;
+  if (gates && !gates.incomplete) {
+    const vals = [gates.reachable, gates.pr_introduced, gates.in_repo_contract, gates.concrete_harm];
+    const verdict = vals.includes('no') ? 'FINDING_WITHDRAWN' : vals.includes('unknown') ? 'UNRESOLVED' : 'FINDING_STANDS';
+    return { verdict, gates };
+  }
+  return { verdict: reb.verdict || null, gates: null };
+}
+
 function trustTierOf(stateOrMeta, corroborated) {
   if (stateOrMeta && typeof stateOrMeta === 'object') {
     const m = stateOrMeta;
@@ -152,6 +179,29 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   const rtAction = redteamAction(env);
   const unresBlocks = unresolvedBlocks(env);
   const testNonBlock = testPathNonBlocking(env);
+  const spBlocks = singlePassBlocks(env);
+  const unitById = new Map((units || []).map((u) => [u.id, u]));
+  const votersByFile = new Map();
+  for (const { unit_id, role, packet } of packets) {
+    const voter = `${unit_id}/${role}`;
+    const addFile = (p) => {
+      if (!p) return;
+      if (!votersByFile.has(p)) votersByFile.set(p, new Set());
+      votersByFile.get(p).add(voter);
+    };
+    const u = unitById.get(unit_id);
+    if (u && Array.isArray(u.covers)) {
+      for (const c of u.covers) if (typeof c === 'string' && c.startsWith('file:')) addFile(c.slice(5));
+    }
+    if (packet && Array.isArray(packet.coverage)) {
+      for (const row of packet.coverage) if (row && typeof row.id === 'string' && row.id.startsWith('file:')) addFile(row.id.slice(5));
+    }
+    if (packet && Array.isArray(packet.findings)) {
+      for (const pf of packet.findings) {
+        for (const ev of (pf && pf.evidence) || []) if (ev && ev.kind === 'code' && !ev.repo && ev.path) addFile(ev.path);
+      }
+    }
+  }
 
   for (const { unit_id, role, packet } of packets) {
     for (const f of packet.findings) {
@@ -163,17 +213,23 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       let state;
       let rebuttalFrom = null;
       let rebuttalSkipped = null;
+      let rebuttalGates = null;
       const votes = cluster ? cluster.votes : 1;
+      const primaryEv = (f.evidence || []).find((e) => e && e.kind === 'code' && !e.repo && e.revision !== 'base' && e.path);
+      const fileVoters = primaryEv && votersByFile.has(primaryEv.path) ? Math.max(votes, votersByFile.get(primaryEv.path).size) : votes;
       const toolLead = staticCorroborates(f, staticLinters);
       if (own) {
         const withdrawState = rtAction === 'withdraw' ? 'withdrawn' : 'disputed';
-        state = { FINDING_STANDS: 'stands', FINDING_WITHDRAWN: withdrawState, UNRESOLVED: 'unresolved' }[own.verdict];
+        const eff = effectiveRebuttalVerdict(own);
+        rebuttalGates = eff.gates;
+        state = { FINDING_STANDS: 'stands', FINDING_WITHDRAWN: withdrawState, UNRESOLVED: 'unresolved' }[eff.verdict];
         rebuttalFrom = f.id;
       } else if (!BLOCKING.has(f.severity)) {
-        const donor = cluster && cluster.members.find((id) => id !== f.id && rebuttals.get(id) && rebuttals.get(id).verdict === 'FINDING_STANDS');
+        const donor = cluster && cluster.members.find((id) => id !== f.id && effectiveRebuttalVerdict(rebuttals.get(id)).verdict === 'FINDING_STANDS');
         if (donor) {
           state = 'stands';
           rebuttalFrom = donor;
+          rebuttalGates = effectiveRebuttalVerdict(rebuttals.get(donor)).gates;
         } else if (smartW3Enabled(env) && votes >= 2 && toolLead && !preExisting && !SUGGESTION.has(f.category)) {
           state = 'stands';
           rebuttalSkipped = 'corroborated:multi+tool';
@@ -183,10 +239,11 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       } else {
         // A STANDS verdict covers the other blocking members of the cluster;
         // a withdrawal never propagates.
-        const donor = cluster && cluster.members.find((id) => id !== f.id && rebuttals.get(id) && rebuttals.get(id).verdict === 'FINDING_STANDS');
+        const donor = cluster && cluster.members.find((id) => id !== f.id && effectiveRebuttalVerdict(rebuttals.get(id)).verdict === 'FINDING_STANDS');
         if (donor) {
           state = 'stands';
           rebuttalFrom = donor;
+          rebuttalGates = effectiveRebuttalVerdict(rebuttals.get(donor)).gates;
         } else if (smartW3Enabled(env) && votes >= 2 && toolLead && !preExisting && !SUGGESTION.has(f.category)) {
           state = 'stands';
           rebuttalSkipped = 'corroborated:multi+tool';
@@ -202,6 +259,17 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       }
       const corroborated = state === 'stands' && (votes >= 2 || toolLead);
       const trust_tier = trustTierOf(state, corroborated);
+      if (
+        bucket === 'defect'
+        && BLOCKING.has(f.severity)
+        && !spBlocks
+        && (state === 'stands' || state === 'unverified')
+        && trust_tier === 'SINGLE_PASS'
+        && fileVoters >= 2
+        && !isClassIDeterministic(f)
+      ) {
+        bucket = 'needs_verification';
+      }
       findings.push({
         id: f.id,
         unit_id,
@@ -219,10 +287,12 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
         title: f.title,
         state,
         rebuttal_from: rebuttalFrom,
+        ...(rebuttalGates ? { rebuttal_gates: rebuttalGates } : {}),
         ...(rebuttalSkipped ? { rebuttal_skipped: rebuttalSkipped } : {}),
         cluster_id: cluster ? cluster.id : null,
         canonical: cluster ? cluster.canonical_id === f.id : true,
         votes,
+        file_voters: fileVoters,
       });
     }
   }
@@ -281,7 +351,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
     }
   }
 
-  const blockingOpen = findings.filter((f) => BLOCKING.has(f.severity) && f.state !== 'withdrawn' && !f.pre_existing && f.bucket !== 'question' && !f.suggestion);
+  const blockingOpen = findings.filter((f) => BLOCKING.has(f.severity) && f.state !== 'withdrawn' && (!f.bucket || f.bucket === 'defect') && !f.suggestion);
   let recommendation = 'no_blocking_findings';
   if (blockingOpen.length) recommendation = 'changes_requested';
   else if (gaps.length) recommendation = 'needs_investigation';
@@ -356,4 +426,4 @@ function effectiveAliases(synthesis, metas) {
   });
 }
 
-module.exports = { computeOutcome, redteamAction, unresolvedBlocks, trustTierOf, staticCorroborates, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, isTestOnlyFinding, bucketOf, BLOCKING, SUGGESTION };
+module.exports = { computeOutcome, redteamAction, unresolvedBlocks, smartW3Enabled, singlePassBlocks, isClassIDeterministic, effectiveRebuttalVerdict, trustTierOf, staticCorroborates, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, isTestOnlyFinding, bucketOf, BLOCKING, SUGGESTION };

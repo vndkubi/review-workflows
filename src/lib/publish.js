@@ -119,7 +119,7 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     (b.votes || 1) - (a.votes || 1) ||
     a.id.localeCompare(b.id);
   const metas = open
-    .filter((m) => bucketOfMeta(m) === 'defect' && SEVERITY_RANK[m.severity] <= SEVERITY_RANK[minSeverity])
+    .filter((m) => (bucketOfMeta(m) === 'defect' || bucketOfMeta(m) === 'needs_verification') && SEVERITY_RANK[m.severity] <= SEVERITY_RANK[minSeverity])
     .sort(rankMeta);
   const maxInline = envInt('ARW_MAX_INLINE_COMMENTS', 7);
   const trustTierInline = String(process.env.ARW_TRUST_TIER_INLINE || 'on').trim().toLowerCase() !== 'off';
@@ -143,11 +143,12 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     const ev = f.evidence.find((e) => e.kind === 'code' && e.revision !== 'base' && files.has(e.path));
     const lines = ev ? files.get(ev.path) : null;
     const line = lines ? [ev.end_line, ev.start_line].find((l) => lines.has(l)) : null;
-    // A3 Trust-Tier Gating:
+    // A3 Trust-Tier Gating + Wave 5A needs_verification bucket:
+    // - bucket === 'needs_verification' always moves to Needs verification
     // - CORROBORATED posts inline regardless of W3 state
     // - SINGLE_PASS P1/P2 that survived W3 (state === 'stands') posts inline
     // - Unverified SINGLE_PASS / UNPROVEN moves to "Needs verification" body section
-    const holdForVerification = trustTierInline && ((tier === 'SINGLE_PASS' && meta.state !== 'stands') || tier === 'UNPROVEN');
+    const holdForVerification = meta.bucket === 'needs_verification' || (trustTierInline && ((tier === 'SINGLE_PASS' && meta.state !== 'stands') || tier === 'UNPROVEN'));
     if (holdForVerification) {
       needsVerification.push({
         finding_id: f.id,

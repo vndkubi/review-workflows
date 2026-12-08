@@ -200,7 +200,9 @@ function renderReport(runDir, validation, identity) {
   out.push(`- runtime recommendation: **${validation.recommendation}** (${validation.complete ? 'complete' : 'INCOMPLETE'}) — not an approval`);
   if (identity.intent) out.push(`- intent: derived from the PR as ${identity.ticket} — **${identity.intent === 'confirmed' ? 'confirmed at the SPEC gate' : 'NOT confirmed: review items may grade against a misreading; check the spec'}**`);
   out.push(`- human gate REVIEW: **${validation.human_gate.recorded}**${validation.human_gate.bound_to_current_context ? '' : ' (not bound to this context)'}`);
-  const counts = ['P1', 'P2', 'P3', 'P4'].map((s) => `${s}: ${metas.filter((m) => m.severity === s && m.state !== 'withdrawn' && !aliased.has(m.id) && !m.suggestion).length}`);
+  const counts = ['P1', 'P2', 'P3', 'P4'].map((s) => `${s}: ${metas.filter((m) => m.severity === s && m.state !== 'withdrawn' && !aliased.has(m.id) && !m.suggestion && m.bucket !== 'needs_verification').length}`);
+  const nvCount = metas.filter((m) => m.bucket === 'needs_verification' && m.state !== 'withdrawn' && !aliased.has(m.id) && !m.suggestion).length;
+  if (nvCount) counts.push(`needs_verification: ${nvCount}`);
   counts.push(`suggestions: ${metas.filter((m) => m.suggestion && !aliased.has(m.id)).length}`);
   const disputedCount = metas.filter((m) => m.state === 'disputed' && !aliased.has(m.id)).length;
   const { trustTierOf } = require('./outcome');
@@ -300,6 +302,7 @@ function renderReport(runDir, validation, identity) {
   const entries = memory.loadMemory().entries;
   const suggestions = [];
   const questions = [];
+  const needsVerification = [];
   const preExisting = [];
   const preExistingInFlow = [];
   for (const meta of metas) {
@@ -308,6 +311,13 @@ function renderReport(runDir, validation, identity) {
     if (!f) continue;
     if (meta.state === 'withdrawn') continue;
     const bucket = meta.bucket || (meta.suggestion ? 'suggestion' : 'defect');
+    if (bucket === 'needs_verification') {
+      const gatesText = meta.rebuttal_gates
+        ? ` [gates R:${meta.rebuttal_gates.reachable} P:${meta.rebuttal_gates.pr_introduced} C:${meta.rebuttal_gates.in_repo_contract} H:${meta.rebuttal_gates.concrete_harm}]`
+        : '';
+      needsVerification.push(`- \`${meta.id}\` [${meta.severity}] (votes ${meta.votes}/${meta.file_voters || meta.votes}${gatesText}) ${f.title} — ${f.asis}`);
+      continue;
+    }
     if (bucket === 'suggestion') {
       const codeEv = (f.evidence || []).find((e) => e.kind === 'code');
       const dirKey = codeEv && codeEv.path && codeEv.path.includes('/') ? codeEv.path.slice(0, codeEv.path.lastIndexOf('/')) : '.';
@@ -333,6 +343,7 @@ function renderReport(runDir, validation, identity) {
     const dups = aliases.filter((a) => a.duplicate_of === meta.id).map((a) => a.id);
     if (dups.length) out.push(`_Duplicates: ${dups.join(', ')}_`, '');
   }
+  if (needsVerification.length) out.push('## Needs verification (single-pass, non-blocking)', '', ...needsVerification, '');
   if (questions.length) out.push('## Questions / decisions needed (not in the verdict)', '', ...questions, '');
   if (preExistingInFlow.length) out.push('## Advisory: Pre-existing in touched flow (not introduced by this PR — non-blocking)', '', ...preExistingInFlow, '');
   if (preExisting.length) out.push('## Pre-existing (not introduced by this PR)', '', ...preExisting, '');

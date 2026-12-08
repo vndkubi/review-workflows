@@ -23,7 +23,7 @@ Replace or extend this file with your team's own checklist; ids must stay unique
 
 ## Business correctness
 - CK-BZ-1: Boundary conditions match the requirement wording (inclusive/exclusive, "or more", "up to").
-- CK-BZ-2: Money uses exact decimal types and an explicit rounding mode; currency is carried with the amount.
+- CK-BZ-2: Money uses exact decimal types and an explicit rounding mode; currency is carried with the amount (unless the repository entities demonstrably use a single currency with no currency field — answer `not_applicable` citing an entity).
 - CK-BZ-3: Date and time logic states its time zone; comparisons use the same zone and precision.
 - CK-BZ-4: Null, empty and missing inputs have defined behaviour on every public entry point.
 
@@ -42,7 +42,7 @@ Replace or extend this file with your team's own checklist; ids must stay unique
 - CK-CP-4: Changed method signatures, return values and exceptions still fit every caller: callers compile and keep working.
 
 ## Security
-- CK-SC-1: Authorization is checked on the server side for every new or changed entry point.
+- CK-SC-1: Authorization is checked on the server side for every new or changed entry point (or enforced uniformly by repo-wide security config/middleware; when sibling endpoints and entities share no per-row owner auth, cite them and answer `not_applicable`).
 - CK-SC-2: Queries, commands and templates are built with parameters, never string concatenation of input.
 - CK-SC-3: Secrets and personal data are not logged or returned in errors.
 

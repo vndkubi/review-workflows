@@ -138,12 +138,13 @@ function compactEvidenceOverview(packText, maxChars = 3500) {
   const out = [];
   let section = 'header';
   let keptInSection = 0;
-  const CAPS = { header: 10, changed: 80, skipped: 20, profile: 25, flows: 60, gaps: 15, injection: 25 };
+  const CAPS = { header: 10, changed: 80, skipped: 20, profile: 25, implicit: 18, flows: 60, gaps: 15, injection: 25 };
   for (const line of lines) {
     if (line.startsWith('## ')) {
       if (/^## Changed files\b/i.test(line)) section = 'changed';
       else if (/^## Not reviewable\b/i.test(line)) section = 'skipped';
       else if (/^## Repository profile\b/i.test(line)) section = 'profile';
+      else if (/^## Implicit codebase spec\b/i.test(line)) section = 'implicit';
       else if (/^## Execution flow spines\b/i.test(line)) section = 'flows';
       else if (/^## Preprocessing capability gaps\b/i.test(line)) section = 'gaps';
       else if (/^## Instruction-like text\b/i.test(line)) section = 'injection';
@@ -191,6 +192,11 @@ function scopedUnitEvidence(packText, unitFiles, maxChars = envInt('ARW_UNIT_EVI
   for (const sec of sections) {
     if (!sec.heading || /^## (?:Changed files|Not reviewable|Repository profile|Execution flow spines|Preprocessing capability gaps|Instruction-like text|Notes)\b/i.test(sec.heading)) continue;
     const kept = [];
+    if (/^## Implicit codebase spec\b/i.test(sec.heading)) {
+      const capLines = sec.lines.filter((l) => l.trim()).slice(0, 8);
+      if (capLines.length) out.push(sec.heading, ...capLines, '');
+      continue;
+    }
     if (/^## Symbols\b/i.test(sec.heading)) {
       for (let i = 0; i < sec.lines.length; i += 1) {
         const l = sec.lines[i];
@@ -669,6 +675,19 @@ The lines above are the reviewed head, numbered with their real line numbers (ne
   } else {
     lines.push('item_verdicts: [] (this unit covers no review items).');
   }
+  let runIntent = null;
+  try {
+    const rj = JSON.parse(fs.readFileSync(path.join(runDir, 'run.json'), 'utf8'));
+    runIntent = rj && rj.identity ? rj.identity.intent : null;
+  } catch {
+    runIntent = null;
+  }
+  if (!unit.plain && (!itemIds.length || runIntent === 'unconfirmed')) {
+    lines.push(
+      'NO_SPEC_MODE (code-only / unconfirmed intent): verify defects against existing code contracts, schemas, callers, and repo conventions rather than inventing missing product features (e.g., never demand multi-currency in a single-currency repo, or per-row owner auth when entities have no owner field and 0/n siblings enforce it). HTTP status or exception-type polish (e.g., 400 vs 404/409, generic RuntimeException -> 500) without leaking sensitive data or breaking a cited client contract is at most P3 (never P2). For CK-BZ-2 or CK-SC-1, you may answer "not_applicable" when citing entity/sibling/config code proving repo-convention parity.'
+      + (runIntent === 'unconfirmed' ? ' Any PR-derived intent is unconfirmed advisory context only; do not invent extra rules beyond what the author wrote.' : ''),
+    );
+  }
   // Hunk anchors of the frozen patch: the sites below and DIFF ANCHORS cite them.
   const patchFile = path.join(revisionDir(runDir, context.context_id), 'review.patch');
   const anchors = fs.existsSync(patchFile) ? hunkAnchors(fs.readFileSync(patchFile, 'utf8')) : [];
@@ -880,7 +899,6 @@ function rebuttalPrompt(runDir, context, job) {
   const firstCode = f.evidence.find((ev) => ev.kind === 'code');
   const claim = {
     id: f.id,
-    severity: f.severity,
     title: f.title,
     claimed_current_behaviour: f.asis,
     claimed_expected_behaviour: f.tobe,
@@ -892,12 +910,18 @@ function rebuttalPrompt(runDir, context, job) {
     `JOB: red-team rebuttal of finding ${f.id}.`,
     `FINDING (blind mode — claim only): ${JSON.stringify(claim, null, 2)}`,
   ];
+  if (job.noSpecMode) {
+    lines.push('NO_SPEC_MODE: no confirmed ticket/spec exists; reject invented features contradicted by repo conventions/schema (set in_repo_contract=no and withdraw with counter_evidence). Universal defects — NPE/crash, data/state corruption, races, injection — always satisfy in_repo_contract=yes.');
+  }
   const callers = Array.isArray(job.callers) ? job.callers.slice(0, 5) : [];
   if (callers.length && firstCode) {
     lines.push(
       `KNOWN CALLERS OF ${firstCode.path} (deterministic impact index; check reachability and upstream guards):`,
       ...callers.map((c) => `- ${c.repo ? `[${c.repo}] ` : ''}${c.from.path}:${c.from.line} (${c.from.symbol || 'call'} -> ${c.to && c.to.symbol ? c.to.symbol : firstCode.path}, ${c.confidence || 'resolved'})`),
     );
+  }
+  if (job.implicitSpecSummary) {
+    lines.push(String(job.implicitSpecSummary).slice(0, 1000));
   }
   const extraCtx = formatRebuttalFlowAndCalleeBlocks({
     flowSpines: Array.isArray(job.flowSpines) ? job.flowSpines : [],
@@ -907,6 +931,7 @@ function rebuttalPrompt(runDir, context, job) {
   if (extraCtx) lines.push(extraCtx);
   lines.push(
     'INDEPENDENT EVIDENCE: for FINDING_STANDS, evidence must include at least one code quote outside the finding\'s own location lines (an upstream caller, callee definition, guard, config, test, or enclosing context) proving you checked reachability rather than re-quoting code_in_question. Use UNRESOLVED if reachability cannot be verified from the checkout.',
+    '4-GATE FORMAT (required): begin defense_attempted with "[GATES reachable=<yes|no|unknown> pr_introduced=<yes|no|unknown> in_repo_contract=<yes|no|unknown> concrete_harm=<yes|no|unknown>] <summary>". Any "no" -> FINDING_WITHDRAWN (cite guard/sibling/schema counter_evidence); else any "unknown" -> UNRESOLVED; all "yes" -> FINDING_STANDS.',
     'schema_version, context_digest, finding_id, finding_sha256 and role are filled in by the runtime. evidence must include at least one code evidence you found yourself.',
   );
   const diet = process.env.ARW_PROMPT_DIET !== 'off';

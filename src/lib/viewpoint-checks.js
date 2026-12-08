@@ -130,11 +130,16 @@ function appliesProject(rule, file) {
 
 // files: parsed patch entries of one unit. Returns checklist ids, in
 // checklist order, then the project's viewpoints in theirs, at most `max`.
-function selectChecks(files, checklistText, { max = maxChecks(), projectRules = [] } = {}) {
+const SPEC_ONLY_CHECKS = new Set(['CK-BZ-1', 'CK-TS-3']);
+
+function selectChecks(files, checklistText, { max = maxChecks(), projectRules = [], hasSpec = true } = {}) {
   const hit = new Set();
   const live = files.filter((f) => !f.binary);
-  for (const rule of RULES) if (live.some((f) => applies(rule, f))) hit.add(rule.id);
-  const shared = checklistIds(checklistText).filter((id) => hit.has(id));
+  for (const rule of RULES) {
+    if (!hasSpec && SPEC_ONLY_CHECKS.has(rule.id)) continue;
+    if (live.some((f) => applies(rule, f))) hit.add(rule.id);
+  }
+  const shared = checklistIds(checklistText).filter((id) => hit.has(id) && (hasSpec || !SPEC_ONLY_CHECKS.has(id)));
   const own = projectRules.filter((rule) => live.some((f) => appliesProject(rule, f))).map((rule) => rule.id);
   return [...shared, ...own].slice(0, max);
 }
@@ -143,11 +148,12 @@ function selectChecks(files, checklistText, { max = maxChecks(), projectRules = 
 // owns a file answers for it.
 const ANSWERING_KINDS = new Set(['business', 'technical', 'orphan']);
 
-function assignChecks(units, parsed, checklistText, projectRules = []) {
+function assignChecks(units, parsed, checklistText, projectRules = [], opts = {}) {
+  const hasSpec = !opts || opts.hasSpec !== false;
   const byPath = new Map(parsed.map((f) => [f.path, f]));
   for (const u of units) {
     const files = ANSWERING_KINDS.has(u.kind) ? u.covers.filter((c) => c.startsWith('file:')).map((c) => byPath.get(c.slice(5))).filter(Boolean) : [];
-    u.checks = files.length ? selectChecks(files, checklistText, { projectRules }) : [];
+    u.checks = files.length ? selectChecks(files, checklistText, { projectRules, hasSpec }) : [];
     const sites = {};
     for (const id of u.checks) {
       const rule = RULES.find((x) => x.id === id && x.site);

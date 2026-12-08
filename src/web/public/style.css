@@ -279,3 +279,9 @@ ul.evidence.plain pre.code { max-width: 640px; }
 .cluster-aliases summary { cursor: pointer; font-weight: 500; word-break: break-word; }
 .cluster-alias-list { margin: 6px 0 2px 16px; padding: 0; }
 .cluster-alias-list li { margin: 4px 0; line-height: 1.45; word-break: break-word; }
+.rebuttal-row { margin: 6px 0; }
+.gate-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.gate-pill { font-family: var(--mono); font-size: 11px; }
+.gate-yes { border-color: var(--bad); color: var(--bad); }
+.gate-no { border-color: var(--ok); color: var(--ok); }
+.gate-unknown { border-color: var(--warn); color: var(--warn); }

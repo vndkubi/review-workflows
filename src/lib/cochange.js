@@ -40,11 +40,11 @@ function parseGitLog(raw) {
 function analyzeCochange({ cwd, head = 'HEAD', reviewable = [], isSkipped = () => false, commits: limit = null, env = process.env }) {
   const maxCommits = limit != null ? limit : envInt('ARW_COCHANGE_COMMITS', 300);
   if (!maxCommits || maxCommits <= 0) {
-    return { skipped: true, reason: 'disabled (ARW_COCHANGE_COMMITS=0)', commits_scanned: 0, partners: [], hotspots: {} };
+    return { skipped: true, reason: 'disabled (ARW_COCHANGE_COMMITS=0)', commits_scanned: 0, partners: [], hotspots: {}, recent_fixes: [] };
   }
   const targetSet = new Set(reviewable);
   if (!targetSet.size) {
-    return { skipped: true, reason: 'no reviewable files', commits_scanned: 0, partners: [], hotspots: {} };
+    return { skipped: true, reason: 'no reviewable files', commits_scanned: 0, partners: [], hotspots: {}, recent_fixes: [] };
   }
   let raw = '';
   try {
@@ -57,18 +57,20 @@ function analyzeCochange({ cwd, head = 'HEAD', reviewable = [], isSkipped = () =
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (err) {
-    return { skipped: true, reason: `git log unavailable: ${String(err.message || err).split('\n')[0].slice(0, 120)}`, commits_scanned: 0, partners: [], hotspots: {} };
+    return { skipped: true, reason: `git log unavailable: ${String(err.message || err).split('\n')[0].slice(0, 120)}`, commits_scanned: 0, partners: [], hotspots: {}, recent_fixes: [] };
   }
 
   const history = parseGitLog(raw);
   if (history.length < MIN_HISTORY) {
-    return { skipped: true, reason: `shallow or short history (fewer than ${MIN_HISTORY} commits: ${history.length})`, commits_scanned: history.length, partners: [], hotspots: {} };
+    return { skipped: true, reason: `shallow or short history (fewer than ${MIN_HISTORY} commits: ${history.length})`, commits_scanned: history.length, partners: [], hotspots: {}, recent_fixes: [] };
   }
 
   const fileTouches = new Map();
   const fixTouches = new Map();
   const revertTouches = new Map();
   const coCounts = new Map(); // target -> Map(partner -> count)
+  const fixCountPerFile = new Map();
+  const recentFixes = [];
 
   for (const c of history) {
     const uniq = [...new Set(c.files.filter((f) => !isSkipped(f)))];
@@ -85,6 +87,17 @@ function analyzeCochange({ cwd, head = 'HEAD', reviewable = [], isSkipped = () =
     if (bulk) continue;
     const touchedTargets = uniq.filter((f) => targetSet.has(f));
     if (!touchedTargets.length) continue;
+    if (isFix && recentFixes.length < 5) {
+      const eligible = touchedTargets.filter((f) => (fixCountPerFile.get(f) || 0) < 3);
+      if (eligible.length) {
+        for (const f of eligible) fixCountPerFile.set(f, (fixCountPerFile.get(f) || 0) + 1);
+        recentFixes.push({
+          sha: String(c.sha || '').slice(0, 8),
+          subject: String(c.subject || '').trim().slice(0, 120),
+          files: eligible.slice(0, 5),
+        });
+      }
+    }
     for (const t of touchedTargets) {
       if (!coCounts.has(t)) coCounts.set(t, new Map());
       const m = coCounts.get(t);
@@ -128,6 +141,7 @@ function analyzeCochange({ cwd, head = 'HEAD', reviewable = [], isSkipped = () =
     partners: partners.slice(0, MAX_PARTNERS_TOTAL),
     partners_truncated: partners.length > MAX_PARTNERS_TOTAL,
     hotspots,
+    recent_fixes: recentFixes,
   };
 }
 

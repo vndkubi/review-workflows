@@ -8,6 +8,7 @@ const { renderProfileSummary } = require('./repo-profile');
 const { renderCochange } = require('./cochange');
 const { buildCalleeCards, renderCalleeCards } = require('./callees');
 const { buildFlowSpines, renderFlowSpines } = require('./flow-spine');
+const { extractImplicitSpec, renderImplicitSpec } = require('./implicit-spec');
 
 const LIMITS = { refsPerSymbol: 50, symbols: 40, signalsPerFile: 10, signals: 200 };
 
@@ -228,6 +229,13 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
       flows = null;
     }
   }
+  let implicitSpec = null;
+  try {
+    const revList = reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
+    implicitSpec = extractImplicitSpec({ cwd, head, reviewable: revList, sharedIndexes, flows, cochange });
+  } catch {
+    implicitSpec = null;
+  }
   return {
     reviewable,
     skipped,
@@ -240,9 +248,11 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
     cochange,
     callees,
     flows,
+    implicit_spec: implicitSpec,
     text: renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbolsTruncated: symbols.size > LIMITS.symbols, signals, signalsTruncated, cwd })
       + renderProfileSummary(profile)
       + renderCochange(cochange)
+      + renderImplicitSpec(implicitSpec)
       + renderCalleeCards(callees)
       + (impact && !impact.error ? renderImpact(impact) : '')
       + renderFlowSpines(flows),

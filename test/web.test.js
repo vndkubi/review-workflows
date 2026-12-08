@@ -518,7 +518,7 @@ test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, hand
     human_gate: { recorded: 'NOT_RECORDED', bound_to_current_context: false },
     findings: [
       { ...findingCor, bucket: 'defect', state: 'stands', votes: 2, corroborated: true, trust_tier: 'CORROBORATED', canonical: true, suggestion: false },
-      { ...findingSpUnv, bucket: 'defect', state: 'unverified', votes: 1, corroborated: false, trust_tier: 'SINGLE_PASS', canonical: true, suggestion: false },
+      { ...findingSpUnv, bucket: 'needs_verification', file_voters: 2, rebuttal_gates: { reachable: 'yes', pr_introduced: 'yes', in_repo_contract: 'yes', concrete_harm: 'yes' }, state: 'stands', votes: 1, corroborated: false, trust_tier: 'SINGLE_PASS', canonical: true, suggestion: false },
       { ...findingAliased, bucket: 'defect', state: 'not_challenged', votes: 1, corroborated: false, trust_tier: 'SINGLE_PASS', canonical: false, suggestion: false },
     ],
     jobs,
@@ -601,6 +601,10 @@ test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, hand
   const aliasedMeta = pr.json.findings.find((f) => f.id === 'T1-technical-F3');
   assert.equal(aliasedMeta.duplicate_of, 'T1-technical-F1');
   assert.equal(aliasedMeta.alias_reason, 'Same boundary condition check');
+  const nvMeta = pr.json.findings.find((f) => f.id === 'T1-technical-F2');
+  assert.equal(nvMeta.ui_bucket, 'needs_verification');
+  assert.equal(nvMeta.file_voters, 2);
+  assert.deepEqual(nvMeta.rebuttal_gates, { reachable: 'yes', pr_introduced: 'yes', in_repo_contract: 'yes', concrete_harm: 'yes' });
 
   const prevPreview = process.env.ARW_TRUST_TIER_INLINE;
   process.env.ARW_TRUST_TIER_INLINE = 'on';

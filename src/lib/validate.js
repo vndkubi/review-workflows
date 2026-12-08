@@ -935,6 +935,27 @@ function validatePacket(packet, env) {
   return errors;
 }
 
+const GATE_KEYS = ['reachable', 'pr_introduced', 'in_repo_contract', 'concrete_harm'];
+const GATE_VALS = new Set(['yes', 'no', 'unknown']);
+
+// Parse "[GATES reachable=... pr_introduced=... in_repo_contract=... concrete_harm=...]"
+// from defense_attempted. Returns null when absent (legacy rebuttals), { incomplete: true, gates }
+// when malformed, or the normalized 4-key object when valid.
+function parseRebuttalGates(defenseAttempted) {
+  const m = /^\s*\[GATES\s+([^\]]+)\]/i.exec(String(defenseAttempted || ''));
+  if (!m) return null;
+  const gates = {};
+  for (const part of m[1].trim().split(/\s+/)) {
+    const kv = /^([a-z_]+)=([a-z_]+)$/i.exec(part);
+    if (!kv) continue;
+    const key = kv[1].toLowerCase();
+    const val = kv[2].toLowerCase();
+    if (GATE_KEYS.includes(key)) gates[key] = val;
+  }
+  if (!GATE_KEYS.every((k) => GATE_VALS.has(gates[k]))) return { incomplete: true, gates };
+  return gates;
+}
+
 // Blind red-team defense of exactly one finding.
 function validateRebuttal(rebuttal, env) {
   const errors = validateAgainst('review', rebuttal, 'rebuttal');
@@ -944,6 +965,18 @@ function validateRebuttal(rebuttal, env) {
   if (rebuttal.finding_id !== finding.id) errors.push(`$.finding_id: must be "${finding.id}"`);
   const expected = sha256Value(finding);
   if (rebuttal.finding_sha256 !== expected) errors.push(`$.finding_sha256: must be ${expected}`);
+  const gates = parseRebuttalGates(rebuttal.defense_attempted);
+  if (gates) {
+    if (gates.incomplete) {
+      errors.push('$.defense_attempted: [GATES ...] header must define all four keys reachable, pr_introduced, in_repo_contract, concrete_harm as yes|no|unknown');
+    } else {
+      const vals = GATE_KEYS.map((k) => gates[k]);
+      const expectedVerdict = vals.includes('no') ? 'FINDING_WITHDRAWN' : vals.includes('unknown') ? 'UNRESOLVED' : 'FINDING_STANDS';
+      if (rebuttal.verdict !== expectedVerdict) {
+        errors.push(`$.verdict: GATES (${GATE_KEYS.map((k) => `${k}=${gates[k]}`).join(' ')}) require verdict "${expectedVerdict}", got "${rebuttal.verdict}"`);
+      }
+    }
+  }
   rebuttal.evidence.forEach((ev, i) => errors.push(...validateEvidence(ev, sources, `$.evidence[${i}]`)));
   const codeEvs = rebuttal.evidence.filter((ev) => ev.kind === 'code');
   if (!codeEvs.length) errors.push('$.evidence: needs at least one code evidence you found yourself');
@@ -973,11 +1006,11 @@ function validateRebuttal(rebuttal, env) {
     }
     if (rebuttal.verdict === 'FINDING_WITHDRAWN' && fRanges.length && !tinyOnly) {
       const reasonText = String(rebuttal.reason || '').replace(/\s+/g, '');
-      const hasGuardSyntax = codeEvs.some((ev) => /\b(if|assert|require|check|validate|try|catch|null|None|Optional|instanceof|isinstance|return|throw|raise)\b|@(?:NotNull|NonNull|PreAuthorize|Secured|RolesAllowed|Valid)\b/.test(ev.quote || ''));
+      const hasGuardSyntax = codeEvs.some((ev) => /\b(if|assert|require|check|validate|try|catch|null|None|Optional|instanceof|isinstance|return|throw|raise)\b|@(?:NotNull|NonNull|PreAuthorize|Secured|RolesAllowed|Valid|Entity|Column|Table|ControllerAdvice|RestControllerAdvice|ExceptionHandler|Transactional)\b/.test(ev.quote || ''));
       const hasIndependent = codeEvs.some((ev) => !overlapsFinding(ev));
       if (reasonText.length < 20 || (!hasIndependent && !hasGuardSyntax)) {
         errors.push(
-          '$.evidence: FINDING_WITHDRAWN requires substantive counter-evidence (a concrete explanation >= 20 chars and code evidence quoting the guard, caller, callee, or validation that prevents the defect)',
+          '$.evidence: FINDING_WITHDRAWN requires substantive counter-evidence (a concrete explanation >= 20 chars and code evidence quoting the guard, sibling controller, entity/schema, caller, or validation that prevents or disproves the defect)',
         );
       }
     }
@@ -1075,6 +1108,7 @@ module.exports = {
   validateEvidence,
   validatePacket,
   validateRebuttal,
+  parseRebuttalGates,
   validateSynthesis,
   looksLikeCode,
   coverageIds,

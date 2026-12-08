@@ -180,7 +180,7 @@ function buildBrief({ identity, validation, plan, items = [], specMd = '', findi
 
   const aliased = new Set(effectiveAliases(synthesis && synthesis.aliases ? synthesis : null, validation.findings || []).map((a) => a.id));
   const open = (validation.findings || []).filter((m) => m.state !== 'withdrawn' && !aliased.has(m.id));
-  const blocking = open.filter((m) => BLOCKING.has(m.severity) && !m.suggestion).map((m) => {
+  const blocking = open.filter((m) => BLOCKING.has(m.severity) && !m.suggestion && (!m.bucket || m.bucket === 'defect')).map((m) => {
     const f = findings.get(m.id) || {};
     const code = (f.evidence || []).find((e) => e.kind === 'code');
     const a = f.authority || {};
@@ -201,9 +201,11 @@ function buildBrief({ identity, validation, plan, items = [], specMd = '', findi
       against: a.kind === 'inferred' ? 'reviewer judgement' : a.id || null,
     };
   }).sort((a, b) => a.severity.localeCompare(b.severity) || (b.votes - a.votes));
+  const nvCount = open.filter((m) => m.bucket === 'needs_verification').length;
   const others = {
-    P3: open.filter((m) => m.severity === 'P3' && !m.suggestion).length,
-    P4: open.filter((m) => m.severity === 'P4' && !m.suggestion).length,
+    ...(nvCount ? { needs_verification: nvCount } : {}),
+    P3: open.filter((m) => m.severity === 'P3' && !m.suggestion && m.bucket !== 'needs_verification').length,
+    P4: open.filter((m) => m.severity === 'P4' && !m.suggestion && m.bucket !== 'needs_verification').length,
     suggestions: open.filter((m) => m.suggestion).length,
   };
   const unchecked = [];
@@ -281,7 +283,7 @@ function renderBrief(b) {
   out.push('', `**Verdict** — runtime recommendation **${v.recommendation}** (${v.complete ? 'complete' : 'incomplete'}), not an approval`, '');
   for (const f of v.blocking) out.push(`- \`${f.source}\` [${f.severity}] ${f.text}${f.where ? ` — ${f.where}` : ''}${f.against ? ` · against ${f.against}` : ''}`);
   if (!v.blocking.length) out.push('- `findings` no open P1/P2 finding.');
-  out.push(`- \`findings\` also open: P3 ${v.others.P3} · P4 ${v.others.P4} · suggestions ${v.others.suggestions}`);
+  out.push(`- \`findings\` also open: ${v.others.needs_verification ? `needs verification ${v.others.needs_verification} · ` : ''}P3 ${v.others.P3} · P4 ${v.others.P4} · suggestions ${v.others.suggestions}`);
   if (v.undecided.length) out.push(`- \`${v.undecided.join(', ')}\` ${v.undecided.length} situation(s) the code does not meet or nobody decided: see the table above.`);
   for (const u of v.unchecked) out.push(`- \`${u.source}\` not checked: ${cell(u.text, 240)}`);
   if (b.reading.length) {

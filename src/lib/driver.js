@@ -18,6 +18,7 @@ const { outputSchema, stripNulls } = require('./schema');
 const { validationDigest } = require('./artifacts');
 const { ProviderBreaker } = require('./provider-breaker');
 const { cleanupSession } = require('./codex');
+const { selectImplicitSpecForFinding } = require('./implicit-spec');
 
 const TIMEOUT_RESUME_PROMPT =
   'Continue exactly where you left off using the files and evidence you already read. Finish any remaining required check quickly and reply now with ONLY the final valid JSON object matching the schema.';
@@ -743,7 +744,8 @@ function selectRebuttalContext(finding, { flowGraph, staticDoc }) {
     return [...evPaths].some((p) => loc.includes(p)) || (symShort && symShort.length >= 3 && hay.includes(symShort));
   }).slice(0, 4);
 
-  return { flowSpines, globalGuards, calleeCards };
+  const implicitSpecSummary = selectImplicitSpecForFinding(staticDoc && staticDoc.implicit_spec, finding, { maxChars: 1000 });
+  return { flowSpines, globalGuards, calleeCards, implicitSpecSummary };
 }
 
 function smartW3Enabled() {
@@ -829,6 +831,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       return votes === 1 && !toolHit ? 0 : 1;
     };
 
+    const noSpecMode = !(grading && grading.items && grading.items.length) || Boolean(run && run.identity && run.identity.intent === 'unconfirmed');
     const runSingleRebuttal = async (finding) => {
       const id = finding.id;
       const findingSha256 = sha256Value(finding);
@@ -836,7 +839,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       const callers = fCode
         ? staticImpactEdges.filter((e) => e && e.to && e.to.path === fCode.path && e.from && e.from.path !== fCode.path).slice(0, 5)
         : [];
-      const { flowSpines, globalGuards, calleeCards } = selectRebuttalContext(finding, { flowGraph, staticDoc });
+      const { flowSpines, globalGuards, calleeCards, implicitSpecSummary } = selectRebuttalContext(finding, { flowGraph, staticDoc });
       return runModelJob(env, {
         label: `rebuttal-${id}`,
         outRel: `rebuttals/${id}.json`,
@@ -844,7 +847,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         effort: effortFor('rebuttal', null, models.effort),
         outputSchema: outputSchema('review', 'rebuttal'),
         fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, finding_id: id, finding_sha256: findingSha256, role: 'red-team' }),
-        buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, flowSpines, globalGuards, calleeCards, repair, ...opts }),
+        buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, flowSpines, globalGuards, calleeCards, implicitSpecSummary, noSpecMode, repair, ...opts }),
         validate: (candidate) => validateRebuttal(candidate, { sources: env.sources, finding }),
       });
     };

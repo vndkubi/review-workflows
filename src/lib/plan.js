@@ -180,7 +180,10 @@ function buildUnits(plan, reviewableFiles, items, { singleRole = false, risks = 
     if (u.kind === 'technical' && u.items.length) errors.push(`unit ${u.id}: only business (B*) units may cover review items`);
     for (const f of u.files) if (!fileSet.has(f)) errors.push(`unit ${u.id}: "${f}" is not a reviewable changed file`);
     for (const id of u.items) if (!itemIds.has(id)) errors.push(`unit ${u.id}: ${id} is not a review item id`);
-    const roles = u.kind === 'business' ? (singleRole ? ['business'] : ['business', 'technical']) : ['technical'];
+    const hasUnitItems = Array.isArray(u.items) && u.items.length > 0;
+    const roles = u.kind === 'business'
+      ? (hasUnitItems ? (singleRole ? ['business'] : ['business', 'technical']) : ['technical'])
+      : ['technical'];
     units.push({
       id: u.id,
       kind: u.kind,

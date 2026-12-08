@@ -453,11 +453,28 @@ function prDetail(id) {
     const rejected = detail ? memory.matchRejected(detail, { scope, run: id, source: ctxSource }, entries) : null;
     const trust_tier = meta.trust_tier || trustTierOf(meta);
     const in_touched_flow = Boolean(detail && (detail.evidence || []).some((ev) => ev && ev.kind === 'code' && touchedSet.has(ev.path)));
+    const { parseRebuttalGates } = require('../lib/validate');
+    const parsedGates = meta.rebuttal_gates || (rebuttal && rebuttal.defense_attempted ? parseRebuttalGates(rebuttal.defense_attempted) : null);
+    const rebuttal_gates = parsedGates && !parsedGates.incomplete ? parsedGates : null;
     let ui_bucket = 'blocking';
     if (meta.bucket === 'pre_existing' || meta.pre_existing) ui_bucket = in_touched_flow ? 'advisory_preexisting' : 'preexisting';
+    else if (meta.bucket === 'needs_verification') ui_bucket = 'needs_verification';
     else if (meta.bucket === 'question' || (detail && detail.category === 'question')) ui_bucket = 'question';
     else if (meta.bucket === 'suggestion' || (detail && detail.category === 'suggestion')) ui_bucket = 'suggestion';
-    return { ...meta, trust_tier, in_touched_flow, ui_bucket, duplicate_of: aliasOf.get(meta.id) || null, alias_reason: aliasReasonOf.get(meta.id) || null, detail, rebuttal, rejected, publish_action: detail ? memory.publishAction(detail, rejected) : null };
+    return {
+      ...meta,
+      file_voters: meta.file_voters || meta.votes || 1,
+      ...(rebuttal_gates ? { rebuttal_gates } : {}),
+      trust_tier,
+      in_touched_flow,
+      ui_bucket,
+      duplicate_of: aliasOf.get(meta.id) || null,
+      alias_reason: aliasReasonOf.get(meta.id) || null,
+      detail,
+      rebuttal,
+      rejected,
+      publish_action: detail ? memory.publishAction(detail, rejected) : null,
+    };
   });
   out.publish_summary = computePublishSummary(dir, validation, out.findings);
   out.feedback = readJsonIfExists(path.join(dir, 'feedback.json'));

@@ -236,6 +236,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, flows: pack.flows, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
   staticRecord.impact = pack.impact; // call graph of the changed declarations, for reachability hints
+  if (pack.implicit_spec) staticRecord.implicit_spec = pack.implicit_spec;
   if (pack.flows) {
     staticRecord.touched_flow_files = [...new Set([...(pack.flows.flows || []), ...(pack.flows.witness_flows || [])].flatMap((f) => f.files || []).filter(Boolean))];
     writeJsonAtomic(path.join(runDir, 'flow-graph.json'), {
@@ -360,6 +361,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const project = loadProject(run.identity.repo);
   const projectRules = project ? project.rules : [];
   const testSources = (staticRecord.tests && staticRecord.tests.sources) || [];
+  const hasConfirmedSpec = Boolean(items && items.length && !(run.identity && run.identity.intent === 'unconfirmed'));
   const annotateUnits = (units) => {
     for (const u of units) {
       delete u.checks;
@@ -368,7 +370,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
       delete u.collusion_pairs;
       delete u.boost;
     }
-    assignChecks(units, parsed, checklistText, projectRules);
+    assignChecks(units, parsed, checklistText, projectRules, { hasSpec: hasConfirmedSpec });
     assignImpacts(units, pack.impact);
     assignLeads(units, staticRecord);
     for (const u of units) {

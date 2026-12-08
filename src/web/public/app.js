@@ -690,6 +690,7 @@ function buildFixPrompt(d, meta) {
 function findingBucketOf(x) {
   if (x && x.ui_bucket) return x.ui_bucket;
   if (x && (x.bucket === 'pre_existing' || x.pre_existing)) return x.in_touched_flow ? 'advisory_preexisting' : 'preexisting';
+  if (x && x.bucket === 'needs_verification') return 'needs_verification';
   if (x && (x.bucket === 'question' || (x.detail && x.detail.category === 'question'))) return 'question';
   if (x && (x.bucket === 'suggestion' || (x.detail && x.detail.category === 'suggestion'))) return 'suggestion';
   return 'blocking';
@@ -698,6 +699,7 @@ function findingBucketOf(x) {
 const BUCKET_META = [
   ['all', 'All'],
   ['blocking', 'Blocking'],
+  ['needs_verification', 'Needs verification (non-blocking)'],
   ['advisory_preexisting', 'Advisory: Pre-existing in touched flow'],
   ['preexisting', 'Other pre-existing'],
   ['question', 'Questions'],
@@ -728,7 +730,7 @@ function findingsView(d) {
     h('button', { class: `filter${f.hideDupes ? ' on' : ''}`, onclick: () => { f.hideDupes = !f.hideDupes; render(); } }, 'hide duplicates'),
     h('button', { class: `filter${f.showWithdrawn ? ' on' : ''}`, onclick: () => { f.showWithdrawn = !f.showWithdrawn; render(); } }, 'show withdrawn'));
   const rank = { P1: 1, P2: 2, P3: 3, P4: 4 };
-  const bucketRank = { blocking: 0, advisory_preexisting: 1, preexisting: 2, question: 3, suggestion: 4 };
+  const bucketRank = { blocking: 0, needs_verification: 1, advisory_preexisting: 2, preexisting: 3, question: 4, suggestion: 5 };
   const list = d.findings
     .filter((x) => f.sev.has(x.severity))
     .filter((x) => f.showWithdrawn || x.state !== 'withdrawn')
@@ -840,10 +842,11 @@ function findingCard(d, meta, dupes) {
       h('span', { class: 'title' }, meta.title),
       h('span', { class: `badge ${meta.state === 'stands' ? 'bad' : meta.state === 'withdrawn' ? 'ok' : 'warn'}` }, STATE_TEXT[meta.state] || meta.state),
       trustTierBadge(tier),
+      bkt === 'needs_verification' ? h('span', { class: 'badge warn' }, 'needs verification') : null,
       bkt === 'advisory_preexisting' || bkt === 'preexisting' ? h('span', { class: 'badge warn' }, 'pre-existing') : null,
       meta.test_only ? h('span', { class: 'chip' }, 'test-only') : null,
       meta.in_touched_flow ? h('span', { class: 'chip' }, 'touched flow') : null,
-      h('span', { class: 'badge' }, `votes ${meta.votes}`),
+      h('span', { class: 'badge' }, `votes ${meta.votes}${meta.file_voters && meta.file_voters > 1 ? `/${meta.file_voters}` : ''}`),
       meta.rejected ? h('span', { class: 'badge warn', title: meta.rejected.reason }, `${meta.rejected.same ? 'rejected' : 'rejected before'}${meta.rejected.kind ? ` (${meta.rejected.kind})` : ''}`) : null,
       threadBadge(d.feedback && d.feedback.findings.find((x) => x.id === meta.id)),
       h('span', { class: 'muted small mono' }, meta.id)));
@@ -859,7 +862,12 @@ function findingCard(d, meta, dupes) {
     f.fix.kind === 'code_change'
       ? [h('div', { class: 'label' }, 'Suggested fix'), h('p', { class: 'small' }, f.fix.reason), diffView(f.fix.asis, f.fix.tobe)]
       : h('p', {}, h('span', { class: 'label' }, 'Decision needed '), f.fix.reason),
-    meta.rebuttal ? h('p', {}, h('span', { class: 'label' }, `Rebuttal ${meta.rebuttal.verdict}${meta.rebuttal_from && meta.rebuttal_from !== meta.id ? ` (from ${meta.rebuttal_from})` : ''} `), `Tried: ${meta.rebuttal.defense_attempted} ${meta.rebuttal.reason}`) : null,
+    meta.rebuttal ? h('div', { class: 'rebuttal-row' },
+      h('p', {}, h('span', { class: 'label' }, `Rebuttal ${meta.rebuttal.verdict}${meta.rebuttal_from && meta.rebuttal_from !== meta.id ? ` (from ${meta.rebuttal_from})` : ''} `), `Tried: ${meta.rebuttal.defense_attempted} ${meta.rebuttal.reason}`),
+      meta.rebuttal_gates ? h('div', { class: 'gate-pills' },
+        [['R', meta.rebuttal_gates.reachable, 'reachable'], ['P', meta.rebuttal_gates.pr_introduced, 'pr_introduced'], ['C', meta.rebuttal_gates.in_repo_contract, 'in_repo_contract'], ['H', meta.rebuttal_gates.concrete_harm, 'concrete_harm']]
+          .map(([short, val, full]) => h('span', { class: `badge gate-pill gate-${val}`, title: `${full}: ${val}` }, `${short}:${val}`)),
+      ) : null) : null,
     h('div', { class: 'label' }, 'Evidence'),
     h('ul', {}, f.evidence.map((ev) => evidenceItem(d, ev))),
     dupes.length
