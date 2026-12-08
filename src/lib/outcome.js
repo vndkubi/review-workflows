@@ -256,6 +256,14 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       }
       if (testNonBlock && testOnly && bucket === 'defect') {
         bucket = 'question';
+        if (!own && state === 'unverified') {
+          state = 'not_challenged';
+          rebuttalSkipped = 'non_blocking:test_only';
+        }
+      }
+      if (!own && bucket === 'question' && (state === 'unverified' || state === 'not_challenged') && !rebuttalSkipped) {
+        state = 'not_challenged';
+        rebuttalSkipped = 'non_blocking:question';
       }
       const corroborated = state === 'stands' && (votes >= 2 || toolLead);
       const trust_tier = trustTierOf(state, corroborated);
@@ -426,4 +434,4 @@ function effectiveAliases(synthesis, metas) {
   });
 }
 
-module.exports = { computeOutcome, redteamAction, unresolvedBlocks, smartW3Enabled, singlePassBlocks, isClassIDeterministic, effectiveRebuttalVerdict, trustTierOf, staticCorroborates, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, isTestOnlyFinding, bucketOf, BLOCKING, SUGGESTION };
+module.exports = { computeOutcome, redteamAction, unresolvedBlocks, smartW3Enabled, singlePassBlocks, testPathNonBlocking, isClassIDeterministic, effectiveRebuttalVerdict, trustTierOf, staticCorroborates, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, isTestOnlyFinding, bucketOf, BLOCKING, SUGGESTION };

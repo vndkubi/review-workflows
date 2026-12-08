@@ -37,6 +37,7 @@ const ENV_SETTINGS = [
   ['ARW_FLOW_INVARIANTS', 'static', 'enum', 'on', 'Zero-token Wave 4 flow-invariant leads (missing sibling auth/tx, HTTP/un-outboxed event inside transaction) routed into lead triage.', ['on', 'off']],
   ['ARW_IMPLICIT_SPEC', 'static', 'enum', 'on', 'Zero-token Wave 5A implicit codebase spec miner (negative guardrails, sibling parity, entity nullability, recent fix commits) fed into prompts and W3.', ['on', 'off']],
   ['ARW_EVAL_TIMEOUT_MS', 'executor', 'number', '3600000', 'Timeout per eval case subprocess in arw eval run / resume (ms).', null, [60000, 14400000]],
+  ['ARW_EVAL_REPO_MAP', 'review', 'string', '', 'Optional local repo path remapping for portable arw eval cases/run (e.g. keycloak-greptile=D:\\path\\keycloak;mt5-trade=D:\\path\\mt5-trade or JSON object).'],
   ['ARW_CACHE_WARM', 'review', 'enum', 'off', 'Opt-in: run one lightweight non-hunt W1 job alone before fanning out parallel workers to prime the provider prefix cache.', ['off', 'on']],
   ['ARW_REBUTTAL_SEVERITY', 'review', 'enum', 'P3', 'Lowest severity challenged by blind red-team in W3 (excluding suggestions and pre-existing findings).', ['P2', 'P3']],
   ['ARW_MAX_INLINE_COMMENTS', 'review', 'number', '7', 'Maximum defect comments posted inline on GitHub (ranked by corroboration, severity and votes; overflow goes to a collapsible summary). 0 = unlimited.', null, [0, 100]],

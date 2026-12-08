@@ -170,12 +170,57 @@ function validateCase(c, { gitCheck = null } = {}) {
   return errors;
 }
 
+function parseRepoMap(raw) {
+  if (!raw || typeof raw !== 'string' || !raw.trim()) return [];
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const obj = JSON.parse(trimmed);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        return Object.entries(obj).filter(([, v]) => typeof v === 'string' && v.trim());
+      }
+    } catch {
+      return [];
+    }
+  }
+  const pairs = [];
+  for (const part of trimmed.split(/[;,]/)) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k && v) pairs.push([k, v]);
+  }
+  return pairs;
+}
+
+function resolveCaseRepo(repo, env = process.env) {
+  if (!repo || typeof repo !== 'string') return repo;
+  const pairs = parseRepoMap(env && env.ARW_EVAL_REPO_MAP);
+  if (!pairs.length) return repo;
+  const norm = (s) => String(s || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const cmp = (s) => (process.platform === 'win32' ? norm(s).toLowerCase() : norm(s));
+  const target = cmp(repo);
+  const base = path.posix.basename(target);
+  for (const [k, v] of pairs) if (cmp(k) === target) return path.resolve(v);
+  for (const [k, v] of pairs) {
+    const kc = cmp(k);
+    if (kc && target.startsWith(`${kc}/`)) {
+      return path.resolve(path.join(v, norm(repo).slice(norm(k).length + 1)));
+    }
+  }
+  for (const [k, v] of pairs) if (cmp(k) === base) return path.resolve(v);
+  return repo;
+}
+
 function readRawCases({ only } = {}) {
   const dir = casesDir();
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => {
     const file = path.join(dir, f);
-    return { file, c: readJson(file) };
+    const c = readJson(file);
+    if (c && typeof c === 'object' && c.repo) c.repo = resolveCaseRepo(c.repo);
+    return { file, c };
   }).filter(({ c }) => !only || (c && only.includes(c.id)));
 }
 
@@ -230,7 +275,15 @@ function reviewFindings(runDir) {
   for (const meta of validation.findings) {
     const f = byId.get(meta.id);
     if (!f || aliased.has(meta.id) || meta.canonical === false) continue;
-    (meta.state === 'withdrawn' ? withdrawn : shown).push({ ...f, label: meta.label, state: meta.state });
+    (meta.state === 'withdrawn' ? withdrawn : shown).push({
+      ...f,
+      label: meta.label,
+      state: meta.state,
+      bucket: meta.bucket || (meta.suggestion ? 'suggestion' : 'defect'),
+      pre_existing: Boolean(meta.pre_existing),
+      test_only: Boolean(meta.test_only),
+      trust_tier: meta.trust_tier || null,
+    });
   }
   return { validation, shown, withdrawn };
 }
@@ -347,6 +400,7 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
       unlabelled: 0,
       clean_false_alarms: 0,
       clean_alarm: false,
+      needs_verification: 0,
       precision: null,
       gap: 'no review result: the case was not scored',
       evidence: null,
@@ -386,7 +440,10 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
   });
   const tp = findings.filter((f) => f.verdict === 'tp').length;
   const fp = findings.filter((f) => f.verdict === 'fp').length;
-  const cleanFalseAlarms = clean ? shown.filter((f) => f.category !== 'test_gap' && f.category !== 'process').length : 0;
+  const cleanFalseAlarms = clean
+    ? shown.filter((f) => (!f.bucket || f.bucket === 'defect') && !f.pre_existing && f.category !== 'test_gap' && f.category !== 'process').length
+    : 0;
+  const needsVerification = shown.filter((f) => f.bucket === 'needs_verification').length;
   const found = expected.filter((e) => e.found).length;
   const u = validation.usage || {};
   const plan = u.plan || {};
@@ -418,6 +475,7 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     unlabelled: findings.length - tp - fp,
     clean_false_alarms: cleanFalseAlarms,
     clean_alarm: clean && cleanFalseAlarms > 0,
+    needs_verification: needsVerification,
     // Precision needs at least one known false positive label to have a
     // denominator that means something. With zero not_expected labels it is
     // not measurable, not 100%.
@@ -531,6 +589,7 @@ function aggregate(scores) {
     clean_alarm_cases: cleanAlarmCases,
     clean_false_alarms: cleanFalseAlarms,
     clean_false_alarm_rate: ratio(cleanAlarmCases, cleanScored.length),
+    needs_verification: sum('needs_verification'),
     ...(Object.keys(byArch).length ? { by_archetype: byArch } : {}),
     ...precisionBounds(tp, fp, sum('unlabelled')),
     gaps: scores.filter((s) => s.status === 'NO_RESULT').length,
@@ -625,6 +684,7 @@ function renderScorecard(card) {
     `- cost ${t.usd == null ? `USD unknown${t.unpriced && t.unpriced.length ? ` (no price for ${t.unpriced.join(', ')})` : ''}` : `$${t.usd} · $${t.usd_per_tp == null ? '–' : t.usd_per_tp} per true positive`}${card.prices && card.prices.date ? ` · prices of ${card.prices.date}` : ''}`,
     ...(t.f05 != null || t.f2 != null || t.recall_ci || t.fdr != null ? [`- F0.5 ${pct(t.f05)} · F2 ${pct(t.f2)}${t.fdr != null ? ` · FDR ${pct(t.fdr)}` : ''}${t.effective_precision != null && t.precision == null ? ` · effective precision ${pct(t.effective_precision)} (${t.tp} TP, ${t.effective_fp} FP incl. clean alarms)` : ''}${t.recall_ci ? ` · recall 95% Wilson CI [${pct(t.recall_ci.lo)}, ${pct(t.recall_ci.hi)}]` : ''}${t.precision_ci ? ` · precision 95% Wilson CI [${pct(t.precision_ci.lo)}, ${pct(t.precision_ci.hi)}]` : ''}`] : []),
     ...(t.clean_cases ? [`- clean negative-control PRs: ${t.clean_alarm_cases}/${t.clean_cases} triggered false alarms (${pct(t.clean_false_alarm_rate)} false-alarm rate, ${t.clean_false_alarms} finding(s))`] : []),
+    ...(t.needs_verification ? [`- non-blocking needs_verification findings: ${t.needs_verification}`] : []),
     `- fabricated quotes: final ${t.evidence ? `${t.evidence.final.fabricated}/${t.evidence.final.quotes} (${t.evidence.final.unchecked || 0} unchecked)` : '–'} · in all model attempts ${t.evidence ? `${t.evidence.attempts.fabricated}/${t.evidence.attempts.quotes} (${t.evidence.attempts.unchecked || 0} unchecked)` : '–'}`,
     `- time per case p50/p95 (s): wall ${secs(t.wall_ms)} · model ${secs(t.model_ms)} · execution ${secs(t.exec_ms)} · rate-limit waiting ${secs(t.wait_ms)}`,
     ...(card.quota_waits && card.quota_waits.length ? [`- usage limit waited out ${card.quota_waits.length} time(s): ${card.quota_waits.map((w) => `${w.case} until ${w.until}`).join(', ')}`] : []),
@@ -1453,4 +1513,4 @@ function corpusHealth(cases, { minClean = 15 } = {}) {
   };
 }
 
-module.exports = { runMatrix, resolveConfigFlags, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+module.exports = { runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, matches, hitsLabel, nearMisses, assignProse, keywordsOf };

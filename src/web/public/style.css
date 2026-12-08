@@ -47,7 +47,7 @@ h1 { font-size: 20px; margin: 0 0 4px; }
 h2 { font-size: 16px; margin: 20px 0 8px; }
 h3 { font-size: 14px; margin: 14px 0 6px; }
 
-.topbar { display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
+.topbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
 .brand { font-weight: 700; font-size: 16px; color: var(--text); }
 .spacer { flex: 1; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -285,3 +285,12 @@ ul.evidence.plain pre.code { max-width: 640px; }
 .gate-yes { border-color: var(--bad); color: var(--bad); }
 .gate-no { border-color: var(--ok); color: var(--ok); }
 .gate-unknown { border-color: var(--warn); color: var(--warn); }
+
+@media (max-width: 768px) {
+  .topbar { padding: 6px 10px; gap: 6px; }
+  .topbar .spacer { display: none; }
+  .topbar .btn, .topbar .jobs-indicator { padding: 4px 8px; font-size: 12px; }
+  .layout { grid-template-columns: 1fr; height: auto; min-height: calc(100vh - 49px); }
+  .sidebar { max-height: 220px; border-right: none; border-bottom: 1px solid var(--border); }
+  .main { padding: 12px 14px 40px; overflow-x: hidden; }
+}

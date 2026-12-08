@@ -438,12 +438,16 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
   if (tickets.evidence) inputs.push({ id: 'ticket-evidence', kind: 'untrusted', content: tickets.evidence });
   if (process.env.ARW_KNOWLEDGE_BANK !== 'off' && run.identity && run.identity.repo) {
     const kbGaps = [];
+    const memory = require('./memory');
+    const rejScope = memory.memoryScope(run.identity);
+    const rejectedForRepo = (memory.loadMemory().entries || []).filter((e) => e && e.scope === rejScope);
     const kbText = runOptionalEnrichment(
       'knowledge-bank',
       () => renderKbOrientation({
         repo: run.identity.repo,
         changedFiles: planned.changed,
         distilled: loadKnowledge(run.identity.repo),
+        rejected: rejectedForRepo,
       }),
       null,
       kbGaps,

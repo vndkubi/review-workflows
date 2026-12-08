@@ -130,7 +130,7 @@ function matchesAnyPath(patterns, filePaths) {
   return patterns.some((pat) => filePaths.some((fp) => globMatch(pat, fp)));
 }
 
-function renderKbOrientation({ repo, changedFiles = [], distilled = null, projectsRoot, maxChars } = {}) {
+function renderKbOrientation({ repo, changedFiles = [], distilled = null, rejected = [], projectsRoot, maxChars } = {}) {
   const cap = maxChars !== undefined ? Number(maxChars) : envInt('ARW_KB_MAX_CHARS', 8000);
   if (cap <= 0) return '';
   const files = normalizeChangedPaths(changedFiles);
@@ -181,6 +181,25 @@ function renderKbOrientation({ repo, changedFiles = [], distilled = null, projec
     if (distLines.length) {
       sections.push(`## Distilled Repository Memory (0-token, ${distilled.runs_distilled || 0} run(s))\n${distLines.join('\n')}`);
     }
+  }
+
+  const rejList = Array.isArray(rejected)
+    ? rejected
+      .filter((e) => e && ['false_positive', 'wontfix_style', 'out_of_scope'].includes(e.kind || 'false_positive'))
+      .map((e) => {
+        const p = e.anchor && e.anchor.path ? String(e.anchor.path).replace(/\\/g, '/') : null;
+        return { e, p, touched: Boolean(p && files.includes(p)) };
+      })
+      .sort((a, b) => (b.touched - a.touched) || String(b.e.at || '').localeCompare(String(a.e.at || '')))
+      .slice(0, 8)
+    : [];
+  if (rejList.length) {
+    const rejLines = rejList.map(({ e, p }) => {
+      const kind = e.kind || 'false_positive';
+      const reason = String(e.reason || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      return `- [${kind}] ${p ? `\`${p}\`: ` : ''}${String(e.title || '').slice(0, 120)}${reason ? ` — reason: ${reason}` : ''}`;
+    });
+    sections.push(`## Previously rejected false-positive patterns (orientation — verify before suppressing)\n${rejLines.join('\n')}`);
   }
 
   if (!sections.length) return '';

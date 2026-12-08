@@ -11,7 +11,7 @@ const { sha256, sha256Value, writeJsonAtomic, readJson, readJsonIfExists, parseM
 const { loadContext, verifyContext, revisionDir, reviewDir, readInput } = require('./freeze');
 const { makeSources, canonicalizeCandidate, canonicalizeSynthesis, salvageCandidate, salvagePacket, validatePacket, validateRebuttal, validateSynthesis, validatePlain } = require('./validate');
 const { findingClusters, SEVERITY_RANK } = require('./cluster');
-const { computeOutcome, changedLinesByPath, isPreExisting, staticCorroborates, BLOCKING, SUGGESTION } = require('./outcome');
+const { computeOutcome, changedLinesByPath, isPreExisting, isTestOnlyFinding, testPathNonBlocking, bucketOf, staticCorroborates, BLOCKING, SUGGESTION } = require('./outcome');
 const { effortFor } = require('./effort');
 const prompts = require('./prompts');
 const { outputSchema, stripNulls } = require('./schema');
@@ -881,12 +881,19 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     const jobOrder = new Map(w1.map((j, idx) => [`${j.unit.id}/${j.role}`, idx]));
     const unitPendingRoles = new Map();
     for (const { unit } of w1) unitPendingRoles.set(unit.id, (unitPendingRoles.get(unit.id) || 0) + 1);
+    const nonBlockingSkipReason = (f, m = null) => {
+      if (!f) return null;
+      if (testPathNonBlocking() && isTestOnlyFinding(f)) return 'non-blocking:test_only';
+      if ((m && m.bucket === 'question') || bucketOf(f, { preExisting: Boolean(m && m.pre_existing) }) === 'question') return 'non-blocking:question';
+      return null;
+    };
     const isChallengeableFinding = (f) =>
       Boolean(
         f &&
         SEVERITY_RANK[f.severity] <= SEVERITY_RANK[sevLimit] &&
         !SUGGESTION.has(f.category) &&
-        !isPreExisting(f, { changedMap, sources: env.sources }),
+        !isPreExisting(f, { changedMap, sources: env.sources }) &&
+        !nonBlockingSkipReason(f),
       );
     const queueStreamedRebuttals = (enqueue) => {
       if (!streamW3 || !enqueue) return;
@@ -908,7 +915,14 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         // withdrawn/unresolved) is handled by the post-W2 W3 sweep.
         if (c.members.some((id) => queuedRebuttals.has(id))) continue;
         const targetId = c.members.find((id) => isChallengeableFinding(streamedFindingById.get(id)));
-        if (!targetId) continue;
+        if (!targetId) {
+          const skipReason = c.members.map((id) => nonBlockingSkipReason(streamedFindingById.get(id))).find(Boolean);
+          if (skipReason && !c.members.every((id) => queuedRebuttals.has(id))) {
+            for (const id of c.members) queuedRebuttals.add(id);
+            log(`W3 skip ${c.id || c.members[0]} (${skipReason})`);
+          }
+          continue;
+        }
         if (isRedundantMultiTool(c, (id) => streamedFindingById.get(id))) {
           for (const id of c.members) queuedRebuttals.add(id);
           log(`W3 smart-skip ${c.id || targetId} (corroborated:multi+tool)`);
@@ -1060,7 +1074,13 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       const challengeable = (id) => {
         const f = state.findingById.get(id);
         const m = metaById.get(id);
-        return Boolean(f && SEVERITY_RANK[f.severity] <= SEVERITY_RANK[sevLimit] && !SUGGESTION.has(f.category) && !(m && m.pre_existing));
+        return Boolean(
+          f &&
+          SEVERITY_RANK[f.severity] <= SEVERITY_RANK[sevLimit] &&
+          !SUGGESTION.has(f.category) &&
+          !(m && m.pre_existing) &&
+          !nonBlockingSkipReason(f, m),
+        );
       };
       const targets = state.clusters
         .filter(
