@@ -619,13 +619,20 @@ function attachAndBuildFlowUnits(units, flowData, { env = process.env } = {}) {
     return attachedByFlow;
   };
 
+  const hasCrossBoundaryContext = (f) => Boolean(
+    f &&
+    ((Array.isArray(f.entity_siblings) && f.entity_siblings.length > 0) ||
+      (Array.isArray(f.async_consumers) && f.async_consumers.length > 0) ||
+      (Array.isArray(f.downstream_repos) && f.downstream_repos.length > 0)),
+  );
+
   if (flowData.fanout_capped) {
     const witnesses = Array.isArray(flowData.witness_flows) ? flowData.witness_flows : [];
     if (!witnesses.length) return { units, added: 0 };
     const attachedByFlow = attachList(witnesses);
     const eligibleW = witnesses.filter((wf) => {
       const depIds = attachedByFlow.get(wf.id) || [];
-      return depIds.length && (mode === 'on' || depIds.length >= 2 || wf.crosses_outside_diff === true);
+      return depIds.length && (mode === 'on' || depIds.length >= 2 || wf.crosses_outside_diff === true || hasCrossBoundaryContext(wf));
     });
     if (!eligibleW.length) return { units, added: 0 };
     const files = [...new Set(eligibleW.flatMap((f) => f.files || []).filter(Boolean))];
@@ -663,7 +670,7 @@ function attachAndBuildFlowUnits(units, flowData, { env = process.env } = {}) {
   for (const flow of flowData.flows) {
     const depIds = attachedByFlow.get(flow.id) || [];
     if (!depIds.length) continue;
-    if (mode === 'on' || depIds.length >= 2 || flow.crosses_outside_diff === true) {
+    if (mode === 'on' || depIds.length >= 2 || flow.crosses_outside_diff === true || hasCrossBoundaryContext(flow)) {
       eligible.push({ ...flow, _depIds: depIds });
     }
   }

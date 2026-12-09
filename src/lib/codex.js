@@ -26,7 +26,18 @@ function resolveCodex() {
   return { cmd: 'codex', pre: [] };
 }
 
-function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = [], ephemeral }) {
+function mcpArgs(mcpServer) {
+  if (!mcpServer || !mcpServer.name || !mcpServer.command || process.env.ARW_GRAPH_MCP === 'off') return [];
+  const cmd = String(mcpServer.command).replace(/\\/g, '/');
+  const srvArgs = (mcpServer.args || []).map((a) => String(a).replace(/\\/g, '/'));
+  return [
+    '-c', `mcp_servers.${mcpServer.name}.command=${JSON.stringify(cmd)}`,
+    '-c', `mcp_servers.${mcpServer.name}.args=${JSON.stringify(srvArgs)}`,
+    '-c', `mcp_servers.${mcpServer.name}.default_tools_approval_mode="approve"`,
+  ];
+}
+
+function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = [], ephemeral, mcpServer = null }) {
   // project_doc_max_bytes=0: never auto-load AGENTS.md from the working
   // directory — in a PR checkout that file is author-controlled and would be
   // an instruction channel into the reviewer.
@@ -50,6 +61,7 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
   // the review may send one.
   if (effort && effort !== 'managed' && process.env.CODEX_EFFORT !== 'managed') args.push('-c', `model_reasoning_effort="${effort}"`);
   if (schemaFile) args.push('--output-schema', schemaFile);
+  args.push(...mcpArgs(mcpServer));
   args.push('-');
   return args;
 }
@@ -59,7 +71,7 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
 // isolation is enforced explicitly via `-c sandbox_mode="..."` alongside
 // `project_doc_max_bytes=0`, `skills.include_instructions=false`, and
 // `windows.sandbox` on Windows.
-function codexResumeArgs({ threadId, outFile, model, effort, sandbox = 'read-only', schemaFile }) {
+function codexResumeArgs({ threadId, outFile, model, effort, sandbox = 'read-only', schemaFile, mcpServer = null }) {
   const args = [
     'exec',
     'resume',
@@ -81,6 +93,7 @@ function codexResumeArgs({ threadId, outFile, model, effort, sandbox = 'read-onl
   if (model) args.push('-m', model);
   if (effort && effort !== 'managed' && process.env.CODEX_EFFORT !== 'managed') args.push('-c', `model_reasoning_effort="${effort}"`);
   if (schemaFile) args.push('--output-schema', schemaFile);
+  args.push(...mcpArgs(mcpServer));
   args.push(threadId, '-');
   return args;
 }
@@ -235,7 +248,7 @@ function degenerateEvent(line) {
   return /max_output_tokens/.test(String(message));
 }
 
-async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, stallMs = null, ephemeral }) {
+async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, stallMs = null, ephemeral, mcpServer = null }) {
   ensureDir(attemptDir);
   const { text: prompt, redactions } = redactSecrets(rawPrompt);
   const outFile = path.join(attemptDir, 'last-message.txt');
@@ -250,8 +263,8 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
   }
   const { cmd, pre } = resolveCodex();
   const cliArgs = resumeThreadId
-    ? codexResumeArgs({ threadId: resumeThreadId, outFile, model, effort, sandbox, schemaFile })
-    : codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images, ephemeral });
+    ? codexResumeArgs({ threadId: resumeThreadId, outFile, model, effort, sandbox, schemaFile, mcpServer })
+    : codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images, ephemeral, mcpServer });
   const args = [...pre, ...cliArgs];
   const limit = timeoutMs || envInt('CODEX_TIMEOUT_MS', 30 * 60 * 1000);
   const explicitNetStall =
@@ -457,4 +470,4 @@ function executorConfig() {
   };
 }
 
-module.exports = { degenerateEvent, runCodex, preflight, summarizeEvents, classifyError, executorConfig, resolveCodex, codexArgs, codexResumeArgs, cleanupSession, codexHome, prepareCodexHome, killTree, DEFAULT_MODEL };
+module.exports = { degenerateEvent, runCodex, preflight, summarizeEvents, classifyError, executorConfig, resolveCodex, mcpArgs, codexArgs, codexResumeArgs, cleanupSession, codexHome, prepareCodexHome, killTree, DEFAULT_MODEL };

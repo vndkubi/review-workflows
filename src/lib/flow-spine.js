@@ -49,6 +49,9 @@ const ENTITY_NAME_RE = /\b([A-Z][A-Za-z0-9]*(?:Repository|Repo|Store|Dao|Entity|
 const WRITE_OR_VALID_CALL_RE = /\.(?:save|saveAll|saveAndFlush|saveOrUpdate|delete|deleteBy\w*|update|insert|persist|merge|create|import|remove|validate|setStatus|transition)\s*\(/;
 const NON_GET_ENTRY_RE = /@(?:Post|Put|Delete|Patch|POST|PUT|DELETE|PATCH|KafkaListener|RabbitListener|JmsListener|SqsListener|EventListener|StreamListener|Scheduled|Cron)\b/;
 const RISKY_PATH_RE = /(?:pay|billing|order|ledger|transfer|wallet|auth|user|admin|resource|permission|token|checkout|refund)/i;
+const TERMINAL_STATE_WRITE_RE = /\.(?:setStatus|setState|transitionTo|markAs)\s*\([^)]*\b(PAID|COMPLETED|CANCELLED|CANCELED|CLOSED|REFUNDED|ARCHIVED|SHIPPED|FINALIZED|SETTLED|DELETED)\b|\b(?:status|state)\s*=\s*['"]?(PAID|COMPLETED|CANCELLED|CANCELED|CLOSED|REFUNDED|ARCHIVED|SHIPPED|FINALIZED|SETTLED|DELETED)\b/i;
+const SIBLING_MUTATOR_RE = /\b(?:POST|PUT|DELETE|PATCH)\b|\.(?:save|saveAll|saveAndFlush|saveOrUpdate|delete|deleteBy\w*|update|insert|persist|merge|remove)\s*\(/i;
+const STATUS_GUARD_RE = /\b(?:getStatus|getState|status|state|PAID|COMPLETED|CANCELLED|CANCELED|CLOSED|REFUNDED|ARCHIVED|SHIPPED|FINALIZED|SETTLED|DELETED)\b/i;
 
 function isTestPath(p) {
   return TEST_RE.test(String(p || ''));
@@ -872,6 +875,56 @@ function detectFlowInvariants(flowData, { parsed = [], readFileText = () => null
             line: citeLine,
             rule: 'arw.flow.event-in-tx-no-outbox',
             message: `Event publish (${eventInTx.symbol} at ${eventInTx.path}:${eventInTx.line}) shares a transaction with DB writes without @TransactionalEventListener / afterCommit / transactional outbox`,
+          });
+        }
+      }
+    }
+
+    // 5. arw.flow.unprotected-state-mutation: PR writes a terminal lifecycle state
+    // while unchanged entity-sibling mutator(s) mutate the aggregate/child entity without checking status.
+    const entSibs = Array.isArray(flow.entity_siblings) ? flow.entity_siblings : [];
+    if (flowHasChange && entSibs.length) {
+      const flowFiles = new Set(flow.files || []);
+      let stateHit = null;
+      for (const pf of parsed || []) {
+        if (!pf || !pf.path || isTestPath(pf.path) || !flowFiles.has(pf.path)) continue;
+        for (const h of pf.hunks || []) {
+          for (const l of h.lines || []) {
+            if (l.type !== '+') continue;
+            const m = TERMINAL_STATE_WRITE_RE.exec(l.text || '');
+            if (m) {
+              stateHit = { path: pf.path, line: l.new_line, state: (m[1] || m[2]).toUpperCase() };
+              break;
+            }
+          }
+          if (stateHit) break;
+        }
+        if (stateHit) break;
+      }
+      if (stateHit) {
+        const changedSet = new Set(flow.changed_files || []);
+        const unguarded = [];
+        for (const es of entSibs) {
+          if (!es || !es.path || !Number.isInteger(es.line) || isTestPath(es.path) || changedSet.has(es.path)) continue;
+          const sibText = readFileText(es.path);
+          if (!sibText) continue;
+          const sibLines = linesOf(sibText);
+          const sLo = Math.max(0, es.line - 4);
+          const sHi = Math.min(sibLines.length, es.line + 32);
+          const bodySlice = sibLines.slice(sLo, sHi).join('\n');
+          const isMutator = SIBLING_MUTATOR_RE.test(es.label || '') || SIBLING_MUTATOR_RE.test(bodySlice);
+          if (!isMutator) continue;
+          if (!STATUS_GUARD_RE.test(bodySlice)) {
+            unguarded.push(`${es.symbol || es.label || 'sibling'} at ${es.path}:${es.line}`);
+            if (unguarded.length >= 3) break;
+          }
+        }
+        if (unguarded.length) {
+          pushLead({
+            path: stateHit.path,
+            line: stateHit.line,
+            rule: 'arw.flow.unprotected-state-mutation',
+            message: `PR writes terminal state (${stateHit.state}) while unchanged entity sibling mutator(s) (${unguarded.join('; ')}) appear to mutate the entity without checking status/state; verify whether service, DB, or role guards prevent post-${stateHit.state} mutation`,
           });
         }
       }

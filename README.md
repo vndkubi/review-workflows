@@ -522,6 +522,10 @@ Every refs entry is resolved to a sha; impact analysis reads the first one.
 - `ARW_KNOWLEDGE_BANK=on|off` (default `on`), `ARW_KB_MAX_CHARS` (default `8000`): combines optional curated ontology (`config/projects/<owner>/<name>/kb/`) with 0-token distilled run memory (`runs/knowledge/<owner>__<name>.json`, excluding withdrawn and rejected findings) into a non-citable `PRODUCT KNOWLEDGE BANK` orientation block (marked volatile for incremental carry-over).
 - `ARW_PROXY_ROUTES` (e.g. `http://corp-proxy:8080,DIRECT`), `ARW_PROXY_ALLOW_HOSTS`: opt-in loopback (`127.0.0.1`) HTTP `CONNECT` failover relay for LLM worker calls only (TLS end-to-end, strict provider host allowlist).
 - `ARW_SOLUTION_ADVISOR=off|on` (default `off`): opt-in non-blocking post-review lane proposing structured remediation options (`minimal_patch`, `refactor`, `contract_change`, `design_change`), effort/risk trade-offs, plan steps, and follow-up PR guidance per standing defect cluster in `report.md` without altering the verdict.
+- `ARW_RUNTIME_GROUNDER=on|off` (default `on`): 0-token runtime quote grounder and diff-anchor coverage canonicalizer (recovers UTF-8 mojibake/truncated quotes cleanly against `git show` while keeping strict verbatim verification).
+- `ARW_GRAPH_PLANNER=auto|on|off` (default `auto`), `ARW_MAX_COMMUNITIES` (default `6`), `ARW_MAX_COMMUNITY_FILES` (default `14`): 0-token size-bounded graph community planner (caller/flow/local-import/cochange/dir cohesion) replacing the `W0` LLM planner on PRs without a confirmed formal SPEC, capping large PRs to disjoint communities (`0` seams).
+- `ARW_SKIP_SYNTHESIS=on|off` (default `on`): skips the blocking `W4` LLM synthesis job and relies on deterministic runtime `outcome.json`/`report.md` generation (`off` restores coordinator synthesis).
+- `ARW_GRAPH_MCP=on|off` (default `on`): attaches the local read-only `arw-graph-mcp` stdio server (`arw_read_lines`, `arw_diff_hunk`, `arw_find_callers`, `arw_find_callees`, `arw_flow_trace`, `arw_scoped_grep`) to `codex` workers under `--ignore-user-config` and read-only sandbox with `readOnlyHint: true`.
 
 ## Tests
 

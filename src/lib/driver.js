@@ -364,6 +364,7 @@ async function runModelJob(env, spec) {
             sandbox: 'read-only',
             outputSchema: useSchema ? spec.outputSchema : undefined,
             images: spec.images,
+            ...(env.mcpServer ? { mcpServer: env.mcpServer } : {}),
             ...(resumeId ? { resumeThreadId: resumeId } : {}),
             ...(onProgress ? { onProgress } : {}),
           });
@@ -756,6 +757,10 @@ function parallelFlowEnabled(env = process.env) {
   return String((env && env.ARW_PARALLEL_FLOW) || 'on').trim().toLowerCase() !== 'off';
 }
 
+function skipSynthesisEnabled(env = process.env) {
+  return String((env && env.ARW_SKIP_SYNTHESIS) || 'on').trim().toLowerCase() === 'on';
+}
+
 async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), skipSeams = false, skipRebuttals = false, skipSynthesis = false, maxRebuttalRounds = 3, models = {} }) {
   const release = acquireLock(runDir);
   const log = makeLogger(runDir);
@@ -771,12 +776,27 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     const receipts = readJsonIfExists(receiptsFile, {});
     const jobsFile = path.join(dir, 'jobs.json');
     const jobsState = readJsonIfExists(jobsFile, {});
+    let mcpServer = null;
+    if (String(process.env.ARW_GRAPH_MCP || 'on').trim().toLowerCase() !== 'off' && (process.env.ARW_EXECUTOR || 'codex').trim().toLowerCase() === 'codex') {
+      const manifestPath = path.join(dir, 'mcp-manifest.json');
+      writeJsonAtomic(manifestPath, {
+        checkout: context.source.checkout,
+        head_sha: context.source.head_sha,
+        base_sha: context.source.base_sha,
+        static_json: path.join(runDir, 'static.json'),
+        flow_graph_json: path.join(runDir, 'flow-graph.json'),
+        patch_file: path.join(dir, 'review.patch'),
+        reviewable: context.source.reviewable || [],
+      });
+      mcpServer = { name: 'arw_graph', command: process.execPath, args: [path.join(__dirname, 'mcp-graph-server.js'), manifestPath] };
+    }
     const env = {
       runDir,
       context,
       executor,
       log,
       receipts,
+      mcpServer,
       flushReceipts: () => writeJsonAtomic(receiptsFile, receipts),
       sources: makeSources(runDir, context),
       breaker: new ProviderBreaker(),
@@ -1105,11 +1125,13 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       });
     }
 
-    // W4: synthesis over the final packet set.
+    // W4: synthesis over the final packet set (skipped by default when
+    // ARW_SKIP_SYNTHESIS=on; runtime deterministic outcome/report already suffices).
     state = collectState(runDir, context, review, grading);
     let outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters });
+    const effectiveSkipSynthesis = Boolean(skipSynthesis || skipSynthesisEnabled());
     const synth = synthesisCheck(runDir, context, state, outcome);
-    if (!skipSynthesis && state.packets.length && !synth.valid) {
+    if (!effectiveSkipSynthesis && state.packets.length && !synth.valid) {
       const packetRefs = state.packets.map((p) => p.ref);
       const rebuttalOutcomes = outcome.findings.filter((f) => BLOCKING.has(f.severity)).map((f) => ({ id: f.id, state: f.state, rebuttal_from: f.rebuttal_from }));
       const multi = state.clusters.filter((c) => c.members.length > 1);
@@ -1129,7 +1151,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       setJob('synthesis', res);
     }
     log('batch done');
-    return finish(runDir, { skipSeams, skipRebuttals, skipSynthesis });
+    return finish(runDir, { skipSeams, skipRebuttals, skipSynthesis: effectiveSkipSynthesis });
   } finally {
     release();
   }

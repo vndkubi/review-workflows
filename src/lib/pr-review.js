@@ -12,6 +12,7 @@ const { parsePatch } = require('./patch');
 const { buildEvidencePack } = require('./evidence-pack');
 const { validateAgainst, outputSchema } = require('./schema');
 const { buildUnits, coalesceSmallUnits, attachAndBuildFlowUnits, singleAgentUnits, freeReviewUnits, smallPrUnits, isSmallPr, renderPlanMarkdown } = require('./plan');
+const { graphPlannerMode, planGraphCommunities } = require('./graph-plan');
 const { assignChecks } = require('./viewpoint-checks');
 const { assignImpacts } = require('./impact-checks');
 const { assignLeads } = require('./lead-checks');
@@ -318,6 +319,28 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     log(`small PR (${reviewable.length} file(s)): one unit and the free review, no planner`);
     plan = small.plan;
     built = small;
+  }
+  const gpMode = graphPlannerMode();
+  const hasConfirmedFormalSpec = Boolean(items && items.length && !(run.identity && run.identity.intent === 'unconfirmed'));
+  if (!built && (gpMode === 'on' || (gpMode === 'auto' && !hasConfirmedFormalSpec))) {
+    const graphBuilt = planGraphCommunities({
+      reviewable,
+      parsed,
+      impact: pack.impact,
+      flows: pack.flows,
+      cochange,
+      checkout,
+      head,
+      items,
+      risks,
+      singleRole,
+    });
+    if (!graphBuilt.errors.length && graphBuilt.units.length) {
+      built = graphBuilt;
+      plan = graphBuilt.plan;
+      log(`graph planner (0-token): ${reviewable.length} file(s) -> ${graphBuilt.meta.communities} community unit(s) [${graphBuilt.meta.sizes.join(', ')}], 0 seams`);
+      writeJsonAtomic(planFile, { head_sha: head, items_sha: JSON.stringify(items), reviewable, plan });
+    }
   }
   if (!built) {
     const res = await runLooseJob({

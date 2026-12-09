@@ -10,6 +10,7 @@ const git = require('./git');
 const { readInput, revisionDir } = require('./freeze');
 const { checkRole, guaranteeOf, siteRef } = require('./viewpoint-checks');
 const { resolveAnchor, hunkAnchors } = require('./anchors');
+const { grounderEnabled, groundCodeEvidence, autoAnchorCoverageRow } = require('./grounder');
 
 // Finding categories that are advice, not defects (see canonicalizeCandidate).
 const SUGGESTION = new Set(['test_gap', 'process']);
@@ -306,6 +307,7 @@ function findingOverlapsViewpoint(f, v, unit) {
 // is never altered. Returns the list of changes made.
 function canonicalizeCandidate(candidate, sources, unit = null) {
   const changes = [];
+  const groundedPreQuotes = new Map();
   const fixEvidence = (ev, at) => {
     if (!ev || typeof ev !== 'object') return;
     if ((ev.kind === 'code' || ev.kind === 'input') && 'sha256' in ev) {
@@ -402,6 +404,20 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
       changes.push(`${at}: re-anchored ${ev.start_line}-${ev.end_line} -> ${hits[0]}-${hits[0] + height - 1} (canonicalized)`);
       ev.start_line = hits[0];
       ev.end_line = hits[0] + height - 1;
+      return;
+    }
+    if (grounderEnabled() && ev.kind === 'code' && !ev.repo) {
+      const grounded = groundCodeEvidence(ev, lines);
+      if (grounded.ok) {
+        const oldQuote = ev.quote;
+        const oldStart = ev.start_line;
+        const oldEnd = ev.end_line;
+        ev.start_line = grounded.start_line;
+        ev.end_line = grounded.end_line;
+        ev.quote = grounded.quote;
+        groundedPreQuotes.set(ev, oldQuote);
+        changes.push(`${at}: grounded ${oldStart}-${oldEnd} -> ${grounded.start_line}-${grounded.end_line} (token-anchored verbatim)`);
+      }
     }
   };
   const list = (arr, at) => (Array.isArray(arr) ? arr.forEach((ev, i) => fixEvidence(ev, `${at}[${i}]`)) : null);
@@ -424,7 +440,36 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
   };
   if (!candidate || typeof candidate !== 'object') return changes;
   list(candidate.evidence, '$.evidence');
-  (candidate.coverage || []).forEach((c, i) => anchored(c && c.evidence, `$.coverage[${i}].evidence`));
+  if (grounderEnabled() && unit && Array.isArray(candidate.coverage)) {
+    const allowed = new Set(coverageIds(unit));
+    candidate.coverage = candidate.coverage.filter((c) => {
+      if (c && typeof c.id === 'string' && /^viewpoint:(?:CK|PRJ)-/i.test(c.id) && !allowed.has(c.id)) {
+        changes.push(`$.coverage: dropped spurious checklist id "${c.id}" (checklist viewpoints belong in viewpoint_verdicts)`);
+        return false;
+      }
+      return true;
+    });
+  }
+  (candidate.coverage || []).forEach((c, i) => {
+    anchored(c && c.evidence, `$.coverage[${i}].evidence`);
+    if (grounderEnabled() && anchors && c && c.disposition === 'reviewed' && typeof c.id === 'string' && c.id.startsWith('file:')) {
+      const file = c.id.slice(5);
+      const hasValidFileEv =
+        Array.isArray(c.evidence) &&
+        c.evidence.some((ev) => {
+          if (!ev || ev.kind !== 'code' || ev.repo || ev.path !== file || typeof ev.quote !== 'string') return false;
+          const lines = linesFor(ev, sources);
+          return Boolean(lines && quoteMatchesAt(lines, ev.start_line, ev.end_line, ev.quote).ok);
+        });
+      if (!hasValidFileEv) {
+        const auto = autoAnchorCoverageRow(c, anchors, sources);
+        if (auto.ok) {
+          c.evidence = [auto.evidence];
+          changes.push(`$.coverage[${i}]: auto-anchored to ${auto.anchorId} (${auto.evidence.path}:${auto.evidence.start_line})`);
+        }
+      }
+    }
+  });
   (candidate.item_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.item_verdicts[${i}].evidence`));
   // Gap and contradiction items have no expected result: a pass or fail on
   // one is read as "cannot_determine", note and evidence kept.
@@ -448,6 +493,25 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
       f.severity = 'P4';
     }
     list(f.evidence, `$.findings[${i}].evidence`);
+    if (
+      f.fix &&
+      f.fix.kind === 'code_change' &&
+      typeof f.fix.asis === 'string' &&
+      f.fix.asis.trim() &&
+      Array.isArray(f.evidence)
+    ) {
+      const syncedSource = f.evidence.find((ev) => {
+        const oldQ = groundedPreQuotes.get(ev);
+        return typeof oldQ === 'string' && oldQ.trim() === f.fix.asis.trim();
+      });
+      if (syncedSource) {
+        const reg = regionText(syncedSource, sources);
+        if (reg != null && !quoteMatchesAt(splitLines(reg), 1, splitLines(reg).length, f.fix.asis).ok) {
+          f.fix.asis = syncedSource.quote;
+          changes.push(`$.findings[${i}].fix.asis: synced with verbatim grounded evidence`);
+        }
+      }
+    }
     if (Array.isArray(f.evidence) && f.evidence.length > 1) {
       const hasOtherSubstantive = (skipIdx) =>
         f.evidence.some((o, idx) => idx !== skipIdx && o && o.kind === 'code' && typeof o.quote === 'string' && hasSubstance(o.quote));
