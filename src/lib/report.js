@@ -212,11 +212,22 @@ function renderReport(runDir, validation, identity) {
   const u = validation.usage;
   const p = u.plan || { calls: 0, input_tokens: 0, output_tokens: 0 };
   const co = validation.carried_over;
-  if (co && !co.skipped) out.push(`- incremental: ${co.packets.length} packet(s) and ${co.rebuttals} rebuttal(s) carried over unchanged from context \`${co.from_context_id}\` (re-validated here)`);
-  else if (co) out.push(`- full re-review: ${co.skipped}`);
+  if (co && !co.skipped) {
+    const graphNote = co.invalidated_by_graph && co.invalidated_by_graph.length ? ` · 1-hop graph invalidated: ${co.invalidated_by_graph.join(', ')}` : '';
+    out.push(`- incremental: ${co.packets.length} packet(s) and ${co.rebuttals} rebuttal(s) carried over unchanged from context \`${co.from_context_id}\` (re-validated here${graphNote})`);
+  } else if (co) {
+    out.push(`- full re-review: ${co.skipped}`);
+  }
   out.push(`- review calls ${u.calls} (${u.repair_calls} repairs) · tokens in ${u.input_tokens} (cached ${u.cached_input_tokens}) / out ${u.output_tokens} · planning calls ${p.calls}, tokens in ${p.input_tokens} / out ${p.output_tokens}`);
   // What a person reads first: the brief, assembled from the same artifacts.
   out.push('', brief.renderBrief(brief.loadBrief(runDir, validation, identity)), '', '---', '', '# Details');
+  const df = validation.delta_findings;
+  if (df) {
+    out.push('', `## Delta since previous push (\`${df.from_context_id}\`)`, '');
+    out.push(`- Resolved (${df.resolved.length}) · Still open (${df.persisting.length}) · New (${df.newly_introduced.length})`);
+    for (const r of df.resolved.slice(0, 8)) out.push(`- **Resolved** \`${r.id}\` [${r.severity}] ${r.title}${r.path ? ` (\`${r.path}\`)` : ''}`);
+    for (const n of df.newly_introduced.slice(0, 8)) out.push(`- **New** \`${n.id}\` [${n.severity}] ${n.title}${n.path ? ` (\`${n.path}\`)` : ''}`);
+  }
   if (validation.warnings && validation.warnings.length) {
     out.push('', `## ⚠ Instruction-like text aimed at AI reviewers (${validation.warnings.length})`, '', 'The PR content contains text that tries to steer an automated reviewer. It was treated as data; check whether it is intentional.', '');
     out.push(...validation.warnings.map((w) => `- \`${w.where}\` [${w.kind}] ${w.text}`));

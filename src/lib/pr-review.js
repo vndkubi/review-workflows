@@ -234,10 +234,42 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   );
   const pack = buildEvidencePack({ cwd: checkout, base, head, changed, parsed, related, profile, cochange });
   // CI results, linter hits and test impact: frozen with the pack as leads.
-  const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, flows: pack.flows, log });
+  const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, flows: pack.flows, dbSchema: pack.db_schema, implicitSpec: pack.implicit_spec, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
   staticRecord.impact = pack.impact; // call graph of the changed declarations, for reachability hints
+  if (pack.callees) staticRecord.callees = pack.callees;
+  if (pack.db_schema) staticRecord.db_schema = pack.db_schema;
   if (pack.implicit_spec) staticRecord.implicit_spec = pack.implicit_spec;
+  staticRecord.graph_metrics = (() => {
+    const imp = pack.impact || {};
+    const edges = Array.isArray(imp.edges) ? imp.edges : [];
+    const totalSrc = (imp.index && imp.index.total) || imp.scanned || 0;
+    const indexed = imp.scanned || 0;
+    const astCount = edges.filter((e) => e && (e.confidence === 'ast' || e.confidence === 'ast-dispatch')).length;
+    const resolvedCount = edges.filter((e) => e && ['typed', 'interface', 'resolved'].includes(e.confidence)).length;
+    const nameOnlyCount = edges.filter((e) => e && e.confidence === 'name-only').length;
+    const bs = pack.brain_stats || null;
+    const bsTotal = bs ? (bs.cache_hits || 0) + (bs.cache_misses || 0) : 0;
+    return {
+      total_src: totalSrc,
+      indexed,
+      indexed_pct: totalSrc ? Math.round((indexed / totalSrc) * 1000) / 10 : null,
+      brain_backend: bs ? bs.backend : null,
+      brain_cache_hits: bs ? bs.cache_hits : 0,
+      brain_cache_misses: bs ? bs.cache_misses : 0,
+      brain_cache_hit_pct: bsTotal ? Math.round((bs.cache_hits / bsTotal) * 1000) / 10 : null,
+      javac_scope_mode: imp.javac_scope_mode || 'none',
+      javac_scoped_files: imp.javac_scoped_files || 0,
+      javac_cached: Boolean(imp.javac_cached),
+      edges_total: edges.length,
+      ast_edges_pct: edges.length ? Math.round((astCount / edges.length) * 1000) / 10 : null,
+      resolved_edges_pct: edges.length ? Math.round((resolvedCount / edges.length) * 1000) / 10 : null,
+      name_only_pct: edges.length ? Math.round((nameOnlyCount / edges.length) * 1000) / 10 : null,
+      truncated: Boolean(imp.truncated),
+      db_constraints_count: pack.db_schema && !pack.db_schema.skipped ? (pack.db_schema.total_constraints || (pack.db_schema.constraints || []).length) : 0,
+      pre_freeze_ms: pack.pre_freeze_ms || null,
+    };
+  })();
   if (pack.flows) {
     staticRecord.touched_flow_files = [...new Set([...(pack.flows.flows || []), ...(pack.flows.witness_flows || [])].flatMap((f) => f.files || []).filter(Boolean))];
     writeJsonAtomic(path.join(runDir, 'flow-graph.json'), {

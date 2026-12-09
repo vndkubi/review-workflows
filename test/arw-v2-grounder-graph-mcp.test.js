@@ -322,7 +322,7 @@ test('A2.2: pr-review with ARW_GRAPH_PLANNER=auto and ARW_SKIP_SYNTHESIS=on skip
   );
 });
 
-test('A4.1: mcp-graph-server serves all 6 read-only tools over stdio, rejects path traversal, and exits cleanly on stdin EOF', async () => {
+test('A4.1: mcp-graph-server serves all 8 read-only tools over stdio, rejects path traversal, and exits cleanly on stdin EOF', async () => {
   const repo = makeRepo();
   const dir = tmpDir('arw-v2-mcp-');
   const patchFile = path.join(dir, 'review.patch');
@@ -392,7 +392,7 @@ test('A4.1: mcp-graph-server serves all 6 read-only tools over stdio, rejects pa
 
   assert.equal(byId.get(1).result.serverInfo.name, 'arw-graph-mcp');
   const tools = byId.get(2).result.tools;
-  assert.equal(tools.length, 6);
+  assert.equal(tools.length, 8);
   for (const t of tools) assert.equal(t.annotations.readOnlyHint, true);
 
   assert.match(byId.get(3).result.content[0].text, /THRESHOLD/);

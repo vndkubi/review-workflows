@@ -12,7 +12,8 @@ Read the root `AGENTS.md` first. This file holds what is specific to editing `sr
 ## Load order
 - The old `repro` require cycle was removed; lazy requires inside functions remain where load-order
   isolation is still needed: `refactor.js` (`require('./driver')`), `refactor.js` (`require('./prompts')`),
-  `prompts.js` (`require('./worker-env')`), `index-cache.js` (`require('./freeze')`). Keep them there;
+  `prompts.js` (`require('./worker-env')`), `index-cache.js` (`require('./freeze')`),
+  `java-ast.js` (`require('./host-env')`). Keep them there;
   moving one to the top of the file can create a partial-export cycle.
 - `runs.js` reads `ARW_RUNS_DIR` once, when it is first required. A test sets
   `process.env.ARW_RUNS_DIR` before it requires anything from `src/lib` (see `test/audit-regression.test.js`).

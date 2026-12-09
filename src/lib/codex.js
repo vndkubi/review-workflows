@@ -192,6 +192,7 @@ function summarizeEvents(jsonl) {
   const errors = [];
   let turns = 0;
   let commands = 0;
+  let mcpCalls = 0;
   let threadId = null;
   for (const line of String(jsonl).split('\n')) {
     if (!line.trim().startsWith('{')) continue;
@@ -210,11 +211,12 @@ function summarizeEvents(jsonl) {
       errors.push((ev.error && ev.error.message) || 'turn failed');
     } else if (ev.type === 'error') {
       errors.push(ev.message || 'error');
-    } else if (ev.type === 'item.completed' && ev.item && ev.item.type === 'command_execution') {
-      commands += 1;
+    } else if (ev.type === 'item.completed' && ev.item) {
+      if (ev.item.type === 'command_execution') commands += 1;
+      else if (ev.item.type === 'mcp_tool_call') mcpCalls += 1;
     }
   }
-  return { usage, errors, turns, commands, thread_id: threadId };
+  return { usage, errors, turns, commands, mcp_calls: mcpCalls, thread_id: threadId };
 }
 
 function killTree(child) {
@@ -416,6 +418,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
           usage: summary.usage,
           turns: summary.turns,
           commands: summary.commands,
+          mcp_calls: summary.mcp_calls || 0,
           thread_id: summary.thread_id || liveThreadId || null,
           error_class: errorClass,
           error_message: errorMessage,

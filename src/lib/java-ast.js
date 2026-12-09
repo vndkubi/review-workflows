@@ -7,21 +7,18 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { spawnSync } = require('node:child_process');
-const { envInt } = require('./util');
+const { ROOT, envInt, sha256, ensureDir } = require('./util');
+const git = require('./git');
 
 const INDEXER = path.join(__dirname, 'JavaIndex.java');
 const infoCache = new Map();
+const TEST_JAVA_RE = /(^|\/)(test|tests|__tests__|spec|testsuite)\/|Tests?\.java$|IT\.java$/;
+let memoIndexerHash = null;
 
-// The java launcher to use: ARW_JAVA_HOME/bin/java, else `java` on PATH.
-function javaBin() {
-  const home = process.env.ARW_JAVA_HOME;
-  return home ? path.join(home, 'bin', process.platform === 'win32' ? 'java.exe' : 'java') : 'java';
-}
-
-// { bin, version (major) | null, compiler (has jdk.compiler) , error }.
-function javaInfo() {
-  const bin = javaBin();
+// Probe a single `java` binary for version and `jdk.compiler` module.
+function probeJavaBin(bin) {
   if (infoCache.has(bin)) return infoCache.get(bin);
   const info = { bin, version: null, compiler: false, error: null };
   try {
@@ -40,14 +37,63 @@ function javaInfo() {
   return info;
 }
 
+// Pick the best JDK without modifying user JAVA_HOME / PATH:
+// 1. Explicit ARW_JAVA_HOME always wins (no fallback if invalid).
+// 2. Otherwise use `java` on PATH when it is >= 11, has jdk.compiler, and meets projectJavaLevel.
+// 3. Otherwise auto-pick a suitable installed JDK via host-env.findJdks() (smallest >= level, or newest >= 11).
+function resolveJava({ cwd = null, requiredLevel = null, env = process.env, findJdks = null, probe = probeJavaBin } = {}) {
+  const exe = process.platform === 'win32' ? 'java.exe' : 'java';
+  const explicitHome = env && env.ARW_JAVA_HOME ? String(env.ARW_JAVA_HOME).trim() : '';
+  if (explicitHome) {
+    return { ...probe(path.join(explicitHome, 'bin', exe)), home: explicitHome, source: 'ARW_JAVA_HOME' };
+  }
+  const pathInfo = probe('java');
+  const pathUsable = Boolean(pathInfo.version >= 11 && pathInfo.compiler);
+  const rawLevel = requiredLevel != null ? Number(requiredLevel) : (cwd ? projectJavaLevel(cwd) : null);
+  const level = rawLevel != null && Number.isFinite(rawLevel) && rawLevel > 0 ? rawLevel : null;
+  const needsUpgrade = !pathUsable || (level != null && pathInfo.version < level);
+
+  if (needsUpgrade) {
+    // Lazy require inside function: host-env imports projectJavaLevel from this module.
+    const jdks = (typeof findJdks === 'function' ? findJdks() : require('./host-env').findJdks({ env })) || [];
+    const eligible = jdks.filter((j) => j && j.home && Number(j.version) >= 11);
+    let ordered = [];
+    if (level != null) {
+      const matching = eligible.filter((j) => j.version >= Math.max(11, level)).sort((a, b) => a.version - b.version);
+      if (matching.length) ordered = matching;
+      else if (!pathUsable) ordered = [...eligible].sort((a, b) => b.version - a.version);
+    } else {
+      ordered = [...eligible].sort((a, b) => b.version - a.version);
+    }
+    for (const cand of ordered) {
+      const info = probe(path.join(cand.home, 'bin', exe));
+      if (info.version >= 11 && info.compiler) {
+        return { ...info, home: cand.home, source: 'auto' };
+      }
+    }
+  }
+  return { ...pathInfo, home: null, source: 'PATH' };
+}
+
+// The java launcher to use: ARW_JAVA_HOME/bin/java, else auto-picked JDK, else `java` on PATH.
+function javaBin(opts = {}) {
+  return resolveJava(opts).bin;
+}
+
+// { bin, version (major) | null, compiler (has jdk.compiler), error, home, source }.
+function javaInfo(opts = {}) {
+  return resolveJava(opts);
+}
+
 // Major version if this JDK can run the indexer (11+ with javac), else null.
-function javaVersion() {
-  const i = javaInfo();
+function javaVersion(opts = {}) {
+  const i = javaInfo(opts);
   return i.version >= 11 && i.compiler ? i.version : null;
 }
 
-function enabled() {
-  return process.env.ARW_JAVA_AST !== 'off' && javaVersion() != null;
+function enabled(opts = {}) {
+  const env = (opts && opts.env) || process.env;
+  return env.ARW_JAVA_AST !== 'off' && javaVersion(opts) != null;
 }
 
 // The Java language level a project builds with, from pom.xml or Gradle
@@ -78,14 +124,177 @@ function projectJavaLevel(dir) {
   return null;
 }
 
-// { types: Map(fqn -> { supers, file, line }), calls: Map('file:line' -> [{ name, owner, params, in }]), ms } or { error }.
-function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH || '', timeoutMs = envInt('ARW_JAVA_AST_TIMEOUT_MS', 180000) } = {}) {
-  if (!files.length) return { types: new Map(), calls: new Map(), ms: 0 };
+function indexerHash() {
+  if (!memoIndexerHash) memoIndexerHash = sha256(fs.readFileSync(INDEXER));
+  return memoIndexerHash;
+}
+
+function javaAstCacheDir(env = process.env) {
+  const runsDir = env && env.ARW_RUNS_DIR ? path.resolve(env.ARW_RUNS_DIR) : path.join(ROOT, 'runs');
+  return path.join(runsDir, 'cache', 'java-ast');
+}
+
+function astCacheKey(cwd, files, classpath, env = process.env, jdkVer = null) {
+  if (!cwd || (env && env.ARW_INDEX_CACHE === 'off')) return null;
+  try {
+    const dirty = git.dirtyFiles(cwd);
+    for (const f of files) if (dirty.has(f)) return null;
+    const tree = git.treeEntries(cwd, 'HEAD');
+    const entries = [];
+    for (const f of [...files].sort()) {
+      const e = tree.get(f);
+      if (!e || !e.sha) return null;
+      entries.push(`${f}:${e.sha}`);
+    }
+    const ver = jdkVer || javaVersion({ cwd, env }) || 0;
+    return sha256(`v1|jdk=${ver}|idx=${indexerHash()}|cp=${classpath || ''}\n${entries.join('\n')}`).slice(0, 24);
+  } catch {
+    return null;
+  }
+}
+
+function readAstCache(cacheFile) {
+  if (!cacheFile || !fs.existsSync(cacheFile)) return null;
+  try {
+    const raw = JSON.parse(zlib.gunzipSync(fs.readFileSync(cacheFile)).toString('utf8'));
+    if (!raw || raw.v !== 1) return null;
+    return {
+      types: new Map(raw.types || []),
+      calls: new Map(raw.calls || []),
+      parseErrors: raw.parseErrors || [],
+      ambiguous: new Set(raw.ambiguous || []),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeAstCache(cacheFile, graph) {
+  if (!cacheFile || !graph) return;
+  try {
+    ensureDir(path.dirname(cacheFile));
+    const payload = {
+      v: 1,
+      types: [...graph.types.entries()],
+      calls: [...graph.calls.entries()],
+      parseErrors: graph.parseErrors || [],
+      ambiguous: [...(graph.ambiguous || [])],
+    };
+    const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'), { level: 1 });
+    const tmp = `${cacheFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, gz);
+    fs.renameSync(tmp, cacheFile);
+  } catch {
+    /* best-effort cache */
+  }
+}
+
+// Select a PR-scoped closure of Java files for mega-repos exceeding ARW_JAVA_AST_MAX_FILES
+// so javac runs in 1-5s on ~200-1500 related files instead of aborting to T0.
+function selectScopedJavaFiles({ indexes = [], changedFiles = [], changedDecls = [], graphCtx = null, maxFiles = 1500 } = {}) {
+  const cap = Math.max(50, Number(maxFiles) || 1500);
+  const javaByPath = new Map();
+  const javaByType = new Map();
+  const javaByPkg = new Map();
+  for (const idx of indexes || []) {
+    if (!idx || idx.lang !== 'java' || !idx.path) continue;
+    javaByPath.set(idx.path, idx);
+    for (const t of idx.types || []) {
+      if (!javaByType.has(t.name)) javaByType.set(t.name, []);
+      javaByType.get(t.name).push(idx.path);
+    }
+    if (idx.pkg) {
+      if (!javaByPkg.has(idx.pkg)) javaByPkg.set(idx.pkg, []);
+      javaByPkg.get(idx.pkg).push(idx.path);
+    }
+  }
+  const selected = new Set();
+  const addFile = (p) => {
+    if (!p || selected.size >= cap || !javaByPath.has(p) || selected.has(p)) return false;
+    selected.add(p);
+    return true;
+  };
+  const addTypeFiles = (typeName, prodOnly = false) => {
+    for (const p of javaByType.get(typeName) || []) {
+      if (prodOnly && TEST_JAVA_RE.test(p)) continue;
+      addFile(p);
+    }
+  };
+
+  const seeds = [];
+  for (const p of changedFiles || []) {
+    if (addFile(p)) seeds.push(javaByPath.get(p));
+  }
+  for (const d of changedDecls || []) {
+    if (d && d.path && addFile(d.path)) seeds.push(javaByPath.get(d.path));
+  }
+
+  // 1-hop imports + supers + field types from seed files
+  for (const idx of seeds) {
+    if (!idx) continue;
+    for (const imp of idx.imports || []) {
+      if (imp.endsWith('.*')) {
+        const pkg = imp.slice(0, -2);
+        for (const p of (javaByPkg.get(pkg) || []).slice(0, 25)) {
+          if (!TEST_JAVA_RE.test(p)) addFile(p);
+        }
+      } else {
+        const simple = imp.split('.').pop();
+        addTypeFiles(simple, true);
+      }
+    }
+    if (idx.pkg) {
+      for (const p of (javaByPkg.get(idx.pkg) || []).slice(0, 25)) addFile(p);
+    }
+    for (const t of idx.types || []) {
+      for (const s of t.supers || []) addTypeFiles(s, true);
+      if (graphCtx && graphCtx.hierarchyMaps) {
+        for (const sub of graphCtx.hierarchyMaps.concreteSubtypes.get(t.name) || []) addTypeFiles(sub, true);
+      }
+    }
+    if (idx.vars instanceof Map) {
+      for (const typeSet of idx.vars.values()) {
+        for (const tn of typeSet) addTypeFiles(tn, true);
+      }
+    }
+  }
+
+  // 2. Inverted-index caller candidates of changed declarations (prod first, then tests)
+  if (graphCtx && graphCtx.inverted) {
+    const names = [...new Set((changedDecls || []).flatMap((d) => [d.name, d.owner]).filter(Boolean))];
+    if (typeof graphCtx.inverted.prefetch === 'function') graphCtx.inverted.prefetch(names);
+    const prodCands = [];
+    const testCands = [];
+    for (const name of names) {
+      for (const idx of graphCtx.inverted.lookup(name) || []) {
+        if (!idx || idx.lang !== 'java' || !idx.path || selected.has(idx.path)) continue;
+        if (TEST_JAVA_RE.test(idx.path)) testCands.push(idx.path);
+        else prodCands.push(idx.path);
+      }
+    }
+    for (const p of prodCands) if (!addFile(p) && selected.size >= cap) break;
+    for (const p of testCands) if (!addFile(p) && selected.size >= cap) break;
+  }
+
+  return { files: [...selected], totalJava: javaByPath.size, scoped: javaByPath.size > selected.size };
+}
+
+// { types: Map(fqn -> { supers, file, line }), calls: Map('file:line' -> [{ name, owner, params, in }]), ms, cached, jdkVersion, jdkSource, jdkHome } or { error }.
+function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH || '', timeoutMs = envInt('ARW_JAVA_AST_TIMEOUT_MS', 180000), env = process.env, findJdks = null } = {}) {
+  if (!files.length) return { types: new Map(), calls: new Map(), parseErrors: [], ambiguous: new Set(), ms: 0, cached: false };
   if (files.length > envInt('ARW_JAVA_AST_MAX_FILES', 8000)) return { error: `${files.length} Java files is above ARW_JAVA_AST_MAX_FILES` };
+  const jdk = resolveJava({ cwd, env, findJdks });
+  if (!(jdk.version >= 11 && jdk.compiler)) return { error: jdk.error || 'JDK 11+ with javac not found' };
+  const started = Date.now();
+  const key = astCacheKey(cwd, files, classpath, env, jdk.version);
+  const cacheFile = key ? path.join(javaAstCacheDir(env), `${key}.json.gz`) : null;
+  if (cacheFile) {
+    const cached = readAstCache(cacheFile);
+    if (cached) return { ...cached, ms: Date.now() - started, cached: true, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
+  }
   const list = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'arw-javaidx-')), 'files.txt');
   fs.writeFileSync(list, `${files.join('\n')}\n`);
-  const started = Date.now();
-  const r = spawnSync(javaBin(), [INDEXER, cwd, list, classpath], { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024, windowsHide: true });
+  const r = spawnSync(jdk.bin, [INDEXER, cwd, list, classpath], { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024, windowsHide: true });
   fs.rmSync(path.dirname(list), { recursive: true, force: true });
   if (r.error || r.status !== 0) return { error: (r.error ? r.error.message : `exit ${r.status}: ${String(r.stderr || '').trim().split('\n').pop()}`).slice(0, 300) };
   const types = new Map();
@@ -108,12 +317,14 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
       if (types.has(x.fqn) && types.get(x.fqn).file !== x.file) ambiguous.add(x.fqn);
       types.set(x.fqn, { supers: x.supers, file: x.file, line: x.line });
     } else if (x.k === 'call') {
-      const key = `${x.file}:${x.line}`;
-      if (!calls.has(key)) calls.set(key, []);
-      calls.get(key).push({ name: x.name, owner: x.owner, params: x.params, in: x.in });
+      const key2 = `${x.file}:${x.line}`;
+      if (!calls.has(key2)) calls.set(key2, []);
+      calls.get(key2).push({ name: x.name, owner: x.owner, params: x.params, in: x.in });
     }
   }
-  return { types, calls, parseErrors, ambiguous, ms: Date.now() - started };
+  const res = { types, calls, parseErrors, ambiguous, ms: Date.now() - started, cached: false, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
+  if (cacheFile) writeAstCache(cacheFile, res);
+  return res;
 }
 
 // Is `fqn` the same as, or a subtype of, `ancestor` in the javac hierarchy?
@@ -136,4 +347,4 @@ function fqnOf(graph, file, simpleName) {
   return null;
 }
 
-module.exports = { enabled, javaBin, javaInfo, javaVersion, projectJavaLevel, javaCallGraph, isSubtypeFqn, fqnOf, INDEXER };
+module.exports = { enabled, javaBin, javaInfo, javaVersion, resolveJava, projectJavaLevel, javaCallGraph, selectScopedJavaFiles, isSubtypeFqn, fqnOf, INDEXER };

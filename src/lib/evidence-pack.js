@@ -2,13 +2,15 @@
 // Deterministic evidence pack built at freeze time (no model). Workers use it
 // for caller/consumer lookups instead of free filesystem search, which was
 // measured at 3-7.5 minutes per command in the system this one is modelled on.
-const { grepFiles, showFile } = require('./git');
+const git = require('./git');
+const { grepFiles, showFile } = git;
 const { analyzeImpact, renderImpact, indexAll } = require('./impact');
 const { renderProfileSummary } = require('./repo-profile');
 const { renderCochange } = require('./cochange');
 const { buildCalleeCards, renderCalleeCards } = require('./callees');
 const { buildFlowSpines, renderFlowSpines } = require('./flow-spine');
 const { extractImplicitSpec, renderImplicitSpec } = require('./implicit-spec');
+const { extractDbSchema, renderDbSchemaSummary } = require('./schema-reader');
 
 const LIMITS = { refsPerSymbol: 50, symbols: 40, signalsPerFile: 10, signals: 200 };
 
@@ -136,8 +138,15 @@ function languageOf(path) {
   return Object.keys(LANGUAGES).find((name) => LANGUAGES[name].match.test(path)) || null;
 }
 
+const INDEXED_SRC_EXT_RE = /\.(java|py|tsx?|jsx?|mjs|cjs|go|kts?|swift|rs)$/i;
+
+function nonIndexedConfigSpecs(pathspecs) {
+  return (pathspecs || []).filter((g) => !INDEXED_SRC_EXT_RE.test(g.replace(/^\*/, 'x')));
+}
+
 // parsed: output of parsePatch; changed: output of git.changedFiles.
 function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], profile = null, cochange = null }) {
+  const startedAt = Date.now();
   const byPath = new Map(parsed.map((f) => [f.path, f]));
   const reviewable = changed.filter((f) => !isSkipped(f.path));
   const skipped = changed.filter((f) => isSkipped(f.path));
@@ -185,14 +194,8 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
     }
   }
 
-  const symbolRows = [];
-  for (const [name, info] of [...symbols.entries()].slice(0, LIMITS.symbols)) {
-    const { files, truncated } = grepFiles(cwd, head, name, LANGUAGES[info.language].pathspecs, LIMITS.refsPerSymbol);
-    symbolRows.push({ name, language: info.language, declared_in: [...info.declared_in], referenced_in: files, truncated });
-  }
-
-  // Call sites of the changed declarations, from a structural index that
-  // ignores comments and strings (ARW_IMPACT=off skips it).
+  // Run impact analysis first so symbolRows reuses the persistent Brain posting index
+  // instead of spawning 40 sequential `git grep` subprocesses across huge repositories.
   let impact = null;
   let sharedIndexes = null;
   if (process.env.ARW_IMPACT !== 'off') {
@@ -200,6 +203,55 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
       impact = analyzeImpact({ cwd, base, parsed, related, onIndexes: (list) => { sharedIndexes = list; } });
     } catch (err) {
       impact = { error: err.message, scanned: 0, changed: [], edges: [], truncated: false };
+    }
+  }
+
+  const symbolList = [...symbols.entries()].slice(0, LIMITS.symbols);
+  const symbolRows = [];
+  if (sharedIndexes && sharedIndexes.length) {
+    const graphIndex = require('./graph/graph-index');
+    const inv = graphIndex.buildInvertedIndex(sharedIndexes);
+    if (typeof inv.prefetch === 'function') inv.prefetch(symbolList.map(([name]) => name));
+    // Batched lookup for non-indexed config extensions (e.g. Spring XML, YAML/TOML)
+    const cfgMatchesBySym = new Map();
+    const cfgSpecs = [...new Set(symbolList.flatMap(([, info]) => nonIndexedConfigSpecs(LANGUAGES[info.language].pathspecs)))];
+    if (cfgSpecs.length && symbolList.length) {
+      const symArgs = [];
+      for (const [name] of symbolList) {
+        symArgs.push('-e', name);
+      }
+      const cfgFilesRaw = git.git(cwd, ['grep', '-l', '-F', ...symArgs, head, '--', ...cfgSpecs], { allowFail: true });
+      const headPrefix = `${head}:`;
+      const cfgFiles = String(cfgFilesRaw || '')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => (l.startsWith(headPrefix) ? l.slice(headPrefix.length) : l))
+        .slice(0, 80);
+      if (cfgFiles.length) {
+        const cfgBlobs = git.readBlobs(cwd, head, cfgFiles);
+        for (const [name] of symbolList) cfgMatchesBySym.set(name, []);
+        for (const f of cfgFiles) {
+          const content = cfgBlobs.get(f);
+          if (!content) continue;
+          for (const [name] of symbolList) {
+            if (content.includes(name)) cfgMatchesBySym.get(name).push(f);
+          }
+        }
+      }
+    }
+    for (const [name, info] of symbolList) {
+      const langRe = LANGUAGES[info.language].match;
+      const codeHits = inv.lookup(name).filter((idx) => idx && idx.path && langRe.test(idx.path)).map((idx) => idx.path);
+      const cfgHits = cfgMatchesBySym.get(name) || [];
+      const merged = [...new Set([...codeHits, ...cfgHits])];
+      const truncated = merged.length > LIMITS.refsPerSymbol;
+      symbolRows.push({ name, language: info.language, declared_in: [...info.declared_in], referenced_in: merged.slice(0, LIMITS.refsPerSymbol), truncated });
+    }
+  } else {
+    for (const [name, info] of symbolList) {
+      const { files, truncated } = grepFiles(cwd, head, name, LANGUAGES[info.language].pathspecs, LIMITS.refsPerSymbol);
+      symbolRows.push({ name, language: info.language, declared_in: [...info.declared_in], referenced_in: files, truncated });
     }
   }
   let callees = null;
@@ -229,10 +281,16 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
       flows = null;
     }
   }
+  const revPaths = reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
+  let dbSchema = null;
+  try {
+    dbSchema = extractDbSchema({ cwd, head, reviewable: revPaths });
+  } catch {
+    dbSchema = null;
+  }
   let implicitSpec = null;
   try {
-    const revList = reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
-    implicitSpec = extractImplicitSpec({ cwd, head, reviewable: revList, sharedIndexes, flows, cochange });
+    implicitSpec = extractImplicitSpec({ cwd, head, reviewable: revPaths, sharedIndexes, flows, cochange, dbSchema });
   } catch {
     implicitSpec = null;
   }
@@ -248,10 +306,14 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
     cochange,
     callees,
     flows,
+    db_schema: dbSchema,
     implicit_spec: implicitSpec,
+    brain_stats: sharedIndexes && sharedIndexes._brainStats ? sharedIndexes._brainStats : null,
+    pre_freeze_ms: Date.now() - startedAt,
     text: renderPack({ base, head, reviewable, skipped, byPath, symbolRows, symbolsTruncated: symbols.size > LIMITS.symbols, signals, signalsTruncated, cwd })
       + renderProfileSummary(profile)
       + renderCochange(cochange)
+      + renderDbSchemaSummary(dbSchema, { reviewable: revPaths })
       + renderImplicitSpec(implicitSpec)
       + renderCalleeCards(callees)
       + (impact && !impact.error ? renderImpact(impact) : '')

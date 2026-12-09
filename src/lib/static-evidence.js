@@ -185,7 +185,7 @@ function addedLineSet(parsed) {
   return out;
 }
 
-function runLinters({ checkout, head = 'HEAD', files, repoCfg, parsed, callees = null, flows = null, log = () => {} }) {
+function runLinters({ checkout, head = 'HEAD', files, repoCfg, parsed, callees = null, flows = null, dbSchema = null, implicitSpec = null, log = () => {} }) {
   const timeout = envInt('ARW_STATIC_TIMEOUT_MS', 120000);
   const added = addedLineSet(parsed);
   const results = [];
@@ -215,7 +215,7 @@ function runLinters({ checkout, head = 'HEAD', files, repoCfg, parsed, callees =
       }
       return git.showFile(checkout, head, relPath);
     };
-    const flowHits = require('./flow-spine').detectFlowInvariants(flows, { parsed, readFileText });
+    const flowHits = require('./flow-spine').detectFlowInvariants(flows, { parsed, readFileText, dbSchema, implicitSpec });
     if (flowHits.length) {
       log(`static: flow-invariants ${flowHits.length} lead(s) on added lines`);
       results.push({ tool: 'flow-invariants', hits: flowHits.slice(0, MAX_HITS), total: flowHits.length });
@@ -452,7 +452,7 @@ function renderMarkdown(s) {
   return `${lines.join('\n')}\n`;
 }
 
-function collectStatic({ repo, checkout, base, head, changed: changedFiles, reviewable, parsed, local, repoCfg, api, impact = null, callees = null, flows = null, log = () => {} }) {
+function collectStatic({ repo, checkout, base, head, changed: changedFiles, reviewable, parsed, local, repoCfg, api, impact = null, callees = null, flows = null, dbSchema = null, implicitSpec = null, log = () => {} }) {
   // git.changedFiles entries ({status, path}); deleted files have no head side.
   const changed = changedFiles.filter((f) => typeof f === 'string' || f.status !== 'D').map((f) => (typeof f === 'string' ? f : f.path));
   const s = {
@@ -460,7 +460,7 @@ function collectStatic({ repo, checkout, base, head, changed: changedFiles, revi
     head,
     base,
     ci: local ? null : ciChecks({ repo, head, files: changed, api, log }),
-    linters: process.env.ARW_STATIC === 'off' ? [] : runLinters({ checkout, head, files: reviewable, repoCfg, parsed, callees, flows, log }),
+    linters: process.env.ARW_STATIC === 'off' ? [] : runLinters({ checkout, head, files: reviewable, repoCfg, parsed, callees, flows, dbSchema, implicitSpec, log }),
     tests: testImpact({ checkout, head, changed, impact }),
   };
   s.markdown = renderMarkdown(s);

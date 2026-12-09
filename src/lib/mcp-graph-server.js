@@ -81,16 +81,42 @@ const TOOLS = [
   },
   {
     name: 'arw_scoped_grep',
-    description: 'Fast read-only fixed-string git grep at head_sha inside the checkout (capped at 40 hits).',
+    description: 'Fast read-only git grep at head_sha inside the checkout with optional surrounding context lines (capped at 40 hits).',
     inputSchema: {
       type: 'object',
       properties: {
         pattern: { type: 'string', description: 'Exact text (or ERE pattern when regex=true) to search.' },
         path_prefix: { type: 'string', description: 'Optional repo-relative directory/file filter.' },
         regex: { type: 'boolean', description: 'Use extended regex instead of fixed-string search.' },
+        context_lines: { type: 'integer', description: 'Number of context lines before/after each match (0-5, default 0).' },
         max_hits: { type: 'integer', description: 'Max matching lines (default 25, max 40).' },
       },
       required: ['pattern'],
+    },
+    annotations: READ_ONLY_ANNOTATIONS,
+  },
+  {
+    name: 'arw_list_files',
+    description: 'List tracked files at head_sha filtered by optional directory prefix or substring/glob pattern (max 100 paths).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path_prefix: { type: 'string', description: 'Optional repo-relative directory prefix (empty = whole repository).' },
+        pattern: { type: 'string', description: 'Optional filename substring or simple * wildcard filter.' },
+        max_hits: { type: 'integer', description: 'Max paths to return (default 50, max 100).' },
+      },
+    },
+    annotations: READ_ONLY_ANNOTATIONS,
+  },
+  {
+    name: 'arw_schema_facts',
+    description: 'Query frozen DB/Liquibase/SQL/Prisma constraints and implicit repo specs (nullability, exception mappers, owner fields) from static.json.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Table, entity, column, or exception substring (empty returns overview).' },
+        max_hits: { type: 'integer', description: 'Max facts to return (default 20, max 40).' },
+      },
     },
     annotations: READ_ONLY_ANNOTATIONS,
   },
@@ -127,6 +153,7 @@ function createHandler(manifest) {
   let staticCache;
   let flowCache;
   let patchCache;
+  let treeFilesCache;
 
   const getStatic = () => {
     if (staticCache === undefined) staticCache = readJsonSafe(manifest && manifest.static_json) || {};
@@ -143,6 +170,17 @@ function createHandler(manifest) {
         : '';
     }
     return patchCache;
+  };
+  const getTreeFiles = () => {
+    if (treeFilesCache !== undefined) return treeFilesCache;
+    if (!checkout) { treeFilesCache = []; return treeFilesCache; }
+    try {
+      const raw = execFileSync('git', ['-C', checkout, 'ls-tree', '-r', '--name-only', headSha], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      treeFilesCache = raw.replace(/\r\n/g, '\n').split('\n').filter(Boolean);
+    } catch {
+      treeFilesCache = [];
+    }
+    return treeFilesCache;
   };
 
   const gitShow = (sha, rel) => {
@@ -188,7 +226,10 @@ function createHandler(manifest) {
       const q = String(args.symbol || '').trim().toLowerCase();
       if (!q) return { error: 'symbol is required' };
       const cap = Math.max(1, Math.min(40, Number.isInteger(args.max_hits) ? args.max_hits : 25));
-      const edges = (getStatic().impact && Array.isArray(getStatic().impact.edges)) ? getStatic().impact.edges : [];
+      const impact = getStatic().impact || {};
+      const edges = Array.isArray(impact.edges) ? impact.edges : [];
+      const tiers = impact.tiers ? Object.entries(impact.tiers).map(([k, v]) => `${k}:${v}`).join(', ') : 'unknown';
+      const covHeader = `[graph coverage: engine=${impact.engine || 'structural'}, tiers=${tiers}, truncated=${Boolean(impact.truncated)}]`;
       const matches = [];
       for (const e of edges) {
         const toSym = String((e.to && e.to.symbol) || '').toLowerCase();
@@ -200,7 +241,12 @@ function createHandler(manifest) {
         );
         if (matches.length >= cap) break;
       }
-      return { text: matches.length ? matches.join('\n') : `(no callers matching "${args.symbol}" in static.json)` };
+      if (!matches.length) {
+        return {
+          text: `${covHeader}\nWARNING: 0 static callers matching "${args.symbol}" in static.json. Absence of static graph edges NEVER proves dead or unreachable code (dynamic dispatch, DI/reflection, Spring/XML/config wiring, or external callers may still invoke it). Verify with arw_scoped_grep or arw_list_files before claiming unreachable.`,
+        };
+      }
+      return { text: clampBytes(`${covHeader}\n${matches.join('\n')}`, 14000) };
     }
 
     if (name === 'arw_find_callees') {
@@ -257,12 +303,13 @@ function createHandler(manifest) {
       if (!pattern || pattern.length > 200) return { error: 'pattern is required (<= 200 chars)' };
       if (!checkout) return { error: 'no checkout configured' };
       const cap = Math.max(1, Math.min(40, Number.isInteger(args.max_hits) ? args.max_hits : 25));
+      const ctx = Number.isInteger(args.context_lines) ? Math.max(0, Math.min(5, args.context_lines)) : 0;
       let scope = null;
       if (args.path_prefix) {
         scope = safeRelPath(args.path_prefix);
         if (!scope) return { error: `Invalid path_prefix: ${JSON.stringify(args.path_prefix)}` };
       }
-      const gitArgs = ['-C', checkout, 'grep', '-n', '-I', args.regex ? '-E' : '-F', '--', pattern, headSha];
+      const gitArgs = ['-C', checkout, 'grep', '-n', '-I', args.regex ? '-E' : '-F', ...(ctx > 0 ? [`-C${ctx}`] : []), '--', pattern, headSha];
       if (scope) gitArgs.push('--', scope);
       let out = '';
       try {
@@ -272,8 +319,70 @@ function createHandler(manifest) {
         return { error: `git grep failed: ${(err && err.stderr) || err.message}` };
       }
       const prefix = `${headSha}:`;
-      const hitLines = out.replace(/\r\n/g, '\n').split('\n').filter(Boolean).slice(0, cap).map((l) => (l.startsWith(prefix) ? l.slice(prefix.length) : l));
-      return { text: clampBytes(hitLines.join('\n') || '(no matches)', 8192) };
+      const lineCap = ctx > 0 ? Math.min(250, cap * (ctx * 2 + 2)) : cap;
+      const hitLines = out.replace(/\r\n/g, '\n').split('\n').filter(Boolean).slice(0, lineCap).map((l) => (l.startsWith(prefix) ? l.slice(prefix.length) : l));
+      return { text: clampBytes(hitLines.join('\n') || '(no matches)', 12288) };
+    }
+
+    if (name === 'arw_list_files') {
+      const cap = Math.max(1, Math.min(100, Number.isInteger(args.max_hits) ? args.max_hits : 50));
+      let scope = '';
+      if (args.path_prefix) {
+        scope = safeRelPath(args.path_prefix);
+        if (!scope) return { error: `Invalid path_prefix: ${JSON.stringify(args.path_prefix)}` };
+      }
+      const files = getTreeFiles();
+      let filtered = scope ? files.filter((f) => f === scope || f.startsWith(`${scope}/`)) : files;
+      const pat = String(args.pattern || '').trim();
+      if (pat) {
+        if (pat.includes('*')) {
+          const re = new RegExp(pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*'), 'i');
+          filtered = filtered.filter((f) => re.test(f));
+        } else {
+          const low = pat.toLowerCase();
+          filtered = filtered.filter((f) => f.toLowerCase().includes(low));
+        }
+      }
+      const total = filtered.length;
+      const shown = filtered.slice(0, cap);
+      if (!shown.length) return { text: `(no files matching prefix="${scope || '*'}" pattern="${pat || '*'}")` };
+      const header = `Files (${shown.length} of ${total} matching):`;
+      return { text: clampBytes(`${header}\n${shown.join('\n')}`, 12288) };
+    }
+
+    if (name === 'arw_schema_facts') {
+      const q = String(args.query || '').trim().toLowerCase();
+      const cap = Math.max(1, Math.min(40, Number.isInteger(args.max_hits) ? args.max_hits : 20));
+      const st = getStatic();
+      const lines = [];
+      const db = st.db_schema;
+      if (db && !db.skipped && Array.isArray(db.constraints)) {
+        const matched = q
+          ? db.constraints.filter((c) => `${c.table} ${(c.columns || []).join(' ')} ${c.kind} ${c.path}`.toLowerCase().includes(q))
+          : db.constraints;
+        for (const c of matched.slice(0, cap)) {
+          lines.push(`[DB ${c.kind.toUpperCase()}] ${c.table}(${(c.columns || []).join(', ')}) @ ${c.path}:${c.line}${c.ref_table ? ` -> ${c.ref_table}` : ''}`);
+        }
+      }
+      const spec = st.implicit_spec;
+      if (spec && !spec.skipped) {
+        const ng = spec.negative_guardrails || {};
+        if (ng.currency && ng.currency.single_currency_repo && (!q || 'currency'.includes(q))) {
+          lines.push(`[IMPLICIT] Single-currency repo (0 currency fields across ${ng.currency.domain_files_scanned} domain files)`);
+        }
+        for (const e of (ng.entities_without_owner || []).slice(0, 5)) {
+          if (!q || `${e.entity} ${e.path}`.toLowerCase().includes(q)) {
+            lines.push(`[IMPLICIT] Entity ${e.entity} (${e.path}) has NO owner/user field`);
+          }
+        }
+        for (const m of (ng.exception_mappers || []).slice(0, 6)) {
+          if (!q || `${m.path} ${m.detail || ''} exception`.toLowerCase().includes(q)) {
+            lines.push(`[EXCEPTION_MAPPER] ${m.path}:${m.line} — ${m.detail || ''}`);
+          }
+        }
+      }
+      if (!lines.length) return { text: `(no schema/implicit facts matching "${args.query || ''}")` };
+      return { text: clampBytes(lines.slice(0, cap).join('\n'), 12288) };
     }
 
     return { error: `Unknown tool: ${name}` };

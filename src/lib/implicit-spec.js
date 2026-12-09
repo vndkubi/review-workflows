@@ -43,15 +43,35 @@ function simpleName(filePath) {
 
 function loadCorpus({ cwd, head = 'HEAD', reviewable = [], sharedIndexes = null }) {
   const byPath = new Map();
+  const revPaths = [...new Set((reviewable || []).map(normPath).filter(Boolean))];
+  const revSet = new Set(revPaths);
   if (Array.isArray(sharedIndexes)) {
+    const selected = [];
     for (const idx of sharedIndexes) {
-      if (!idx || !idx.path || typeof idx.text !== 'string') continue;
+      if (!idx || !idx.path) continue;
       const p = normPath(idx.path);
       if (TEST_PATH_RE.test(p)) continue;
-      byPath.set(p, { path: p, text: idx.text, index: idx });
+      if (idx.flags) {
+        if (!revSet.has(p) && !idx.flags.domain && !idx.flags.controller && !idx.flags.exc_advice) continue;
+      } else if (typeof idx.text !== 'string') {
+        continue;
+      }
+      selected.push({ p, idx });
+    }
+    const prio = (x) => (revSet.has(x.p) ? 0 : (x.idx.flags && (x.idx.flags.exc_advice || x.idx.flags.domain)) ? 1 : 2);
+    selected.sort((a, b) => prio(a) - prio(b) || a.p.localeCompare(b.p));
+    const capped = selected.slice(0, Math.max(MAX_FALLBACK_FILES * 2, revPaths.length));
+    if (capped.length && cwd) {
+      try {
+        require('./repo-brain').hydrateTexts(capped.map((x) => x.idx), { cwd, rev: head });
+      } catch {
+        /* fallback to lazy getter */
+      }
+    }
+    for (const { p, idx } of capped) {
+      if (typeof idx.text === 'string') byPath.set(p, { path: p, text: idx.text, index: idx });
     }
   }
-  const revPaths = [...new Set((reviewable || []).map(normPath).filter(Boolean))];
   const missing = [];
   if (cwd) {
     if (!byPath.size) {
@@ -323,7 +343,7 @@ function analyzeNullability(targetDomainDocs) {
   return constraints.slice(0, 12);
 }
 
-function extractImplicitSpec({ cwd, head = 'HEAD', reviewable = [], sharedIndexes = null, flows = null, cochange = null, env = process.env } = {}) {
+function extractImplicitSpec({ cwd, head = 'HEAD', reviewable = [], sharedIndexes = null, flows = null, cochange = null, dbSchema = null, env = process.env } = {}) {
   if (!enabled(env)) {
     return { skipped: true, reason: 'disabled (ARW_IMPLICIT_SPEC=off)' };
   }
@@ -341,6 +361,7 @@ function extractImplicitSpec({ cwd, head = 'HEAD', reviewable = [], sharedIndexe
   const siblingParity = analyzeSiblingParity(docs, reviewableSet, flows);
   const nullability = analyzeNullability(targetDomains);
   const recentFixes = (cochange && Array.isArray(cochange.recent_fixes) ? cochange.recent_fixes : []).slice(0, 5);
+  const dbConstraints = dbSchema && !dbSchema.skipped && Array.isArray(dbSchema.constraints) ? dbSchema.constraints.slice(0, 40) : [];
 
   return {
     skipped: false,
@@ -353,6 +374,7 @@ function extractImplicitSpec({ cwd, head = 'HEAD', reviewable = [], sharedIndexe
     },
     sibling_parity: siblingParity,
     nullability,
+    db_constraints: dbConstraints,
     recent_fixes: recentFixes,
   };
 }
@@ -421,6 +443,14 @@ function selectImplicitSpecForFinding(spec, finding, { maxChars = 1000 } = {}) {
   const matchedNull = (spec.nullability || []).filter((n) => paths.has(n.path) || hay.includes(simpleName(n.path)) || hay.includes(n.field));
   if (matchedNull.length) {
     lines.push(`- Entity constraints: ${matchedNull.slice(0, 4).map((n) => `${simpleName(n.path)}.${n.field}=${n.constraint} (${n.path}:${n.line})`).join('; ')}`);
+  }
+  const hayLow = hay.toLowerCase();
+  const matchedDb = (spec.db_constraints || []).filter((c) => {
+    const tbl = String(c.table || '').toLowerCase();
+    return (tbl && hayLow.includes(tbl.replace(/_/g, ''))) || (tbl && hayLow.includes(tbl)) || (c.columns || []).some((col) => col.length >= 4 && hayLow.includes(col.toLowerCase()));
+  });
+  if (matchedDb.length) {
+    lines.push(`- DB schema constraints: ${matchedDb.slice(0, 4).map((c) => `${c.kind.toUpperCase()} ${c.table}(${(c.columns || []).join(',')}) @ ${c.path}:${c.line}`).join('; ')}`);
   }
   const matchedFixes = (spec.recent_fixes || []).filter((rf) => (rf.files || []).some((f) => paths.has(f)));
   if (matchedFixes.length) {

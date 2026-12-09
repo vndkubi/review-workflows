@@ -402,6 +402,7 @@ async function runModelJob(env, spec) {
             usage: res.usage,
             turns: res.turns,
             commands: res.commands,
+            mcp_calls: res.mcp_calls || 0,
             ...(res.thread_id ? { thread_id: res.thread_id } : {}),
             error_class: res.error_class,
             error_message: res.error_message,
@@ -463,6 +464,7 @@ async function runModelJob(env, spec) {
         usage: res.usage,
         turns: res.turns,
         commands: res.commands,
+        mcp_calls: res.mcp_calls || 0,
         ...(res.thread_id ? { thread_id: res.thread_id } : {}),
         error_class: res.error_class,
         error_message: res.error_message,
@@ -860,6 +862,12 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         ? staticImpactEdges.filter((e) => e && e.to && e.to.path === fCode.path && e.from && e.from.path !== fCode.path).slice(0, 5)
         : [];
       const { flowSpines, globalGuards, calleeCards, implicitSpecSummary } = selectRebuttalContext(finding, { flowGraph, staticDoc });
+      const oracleCards = require('./oracle-cards').buildPositiveOracleCards({
+        finding,
+        staticData: staticDoc,
+        flowData: flowGraph,
+        checkout: context && context.source ? context.source.checkout : null,
+      }).text;
       return runModelJob(env, {
         label: `rebuttal-${id}`,
         outRel: `rebuttals/${id}.json`,
@@ -867,7 +875,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         effort: effortFor('rebuttal', null, models.effort),
         outputSchema: outputSchema('review', 'rebuttal'),
         fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, finding_id: id, finding_sha256: findingSha256, role: 'red-team' }),
-        buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, flowSpines, globalGuards, calleeCards, implicitSpecSummary, noSpecMode, repair, ...opts }),
+        buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, flowSpines, globalGuards, calleeCards, implicitSpecSummary, oracleCards, noSpecMode, repair, ...opts }),
         validate: (candidate) => validateRebuttal(candidate, { sources: env.sources, finding }),
       });
     };
@@ -1176,7 +1184,13 @@ function carriedOver(dir, state) {
   const carried = readJsonIfExists(path.join(dir, 'carried.json'));
   if (!carried) return null;
   const valid = new Set(state.packets.map((p) => `${p.unit_id}/${p.role}`));
-  return { from_context_id: carried.from_context_id, packets: carried.packets.filter((k) => valid.has(k)), rebuttals: carried.rebuttals.length, skipped: carried.skipped };
+  return {
+    from_context_id: carried.from_context_id,
+    packets: carried.packets.filter((k) => valid.has(k)),
+    rebuttals: carried.rebuttals.length,
+    invalidated_by_graph: Array.isArray(carried.invalidated_by_graph) ? carried.invalidated_by_graph : [],
+    skipped: carried.skipped,
+  };
 }
 
 // Model-free: re-validate all artifacts, compute the outcome, write
@@ -1208,6 +1222,19 @@ function finish(runDir, optOuts = {}) {
       .map((p) => ({ unit_id: p.unit_id, role: p.role, path: p.ref.path, sha256: p.ref.sha256 }))
       .sort((a, b) => `${a.unit_id}/${a.role}`.localeCompare(`${b.unit_id}/${b.role}`)),
   };
+  const carriedInfo = carriedOver(dir, state);
+  let deltaFindings = null;
+  if (carriedInfo && carriedInfo.from_context_id) {
+    try {
+      deltaFindings = require('./carry-over').computeFindingDelta({
+        runDir,
+        fromContextId: carriedInfo.from_context_id,
+        toValidation: { context_id: context.context_id, jobs: state.jobs, findings: outcome.findings },
+      });
+    } catch {
+      deltaFindings = null;
+    }
+  }
   const validation = {
     schema_version: '1.0',
     context_id: context.context_id,
@@ -1229,7 +1256,8 @@ function finish(runDir, optOuts = {}) {
     findings: outcome.findings,
     synthesis: synth,
     opt_outs: Object.entries(optOuts).filter(([, v]) => v).map(([k]) => k),
-    carried_over: carriedOver(dir, state),
+    carried_over: carriedInfo,
+    ...(deltaFindings ? { delta_findings: deltaFindings } : {}),
     size: run.review.size || null,
     split: run.review.split || null,
     usage,

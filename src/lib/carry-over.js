@@ -114,9 +114,37 @@ function citedFilesUnchanged(artifact, changed) {
   return allEvidence(artifact).every((e) => !e || e.kind !== 'code' || !(e.revision === 'base' ? changed.base : changed.head).has(e.path));
 }
 
-// Returns { packets: [keys], rebuttals: [ids], skipped: reason|null }.
+function buildOneHopNeighbors(staticDoc) {
+  const map = new Map();
+  const edges = (staticDoc && staticDoc.impact && Array.isArray(staticDoc.impact.edges)) ? staticDoc.impact.edges : [];
+  const add = (a, b) => {
+    if (!a || !b || a === b) return;
+    if (!map.has(a)) map.set(a, new Set());
+    map.get(a).add(b);
+  };
+  for (const e of edges) {
+    if (!e || e.repo || !e.from || !e.to) continue;
+    add(e.from.path, e.to.path);
+    add(e.to.path, e.from.path);
+  }
+  return map;
+}
+
+function unitHasChangedGraphNeighbor(unit, changed, neighborsByFile) {
+  if (!neighborsByFile || !neighborsByFile.size) return false;
+  for (const f of unitFiles(unit)) {
+    const neigh = neighborsByFile.get(f);
+    if (!neigh) continue;
+    for (const n of neigh) {
+      if (changed.head.has(n) || changed.base.has(n)) return true;
+    }
+  }
+  return false;
+}
+
+// Returns { packets: [keys], rebuttals: [ids], invalidated_by_graph: [unitId], skipped: reason|null }.
 function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
-  const result = { from_context_id: from.context_id, at: nowIso(), packets: [], rebuttals: [], skipped: null };
+  const result = { from_context_id: from.context_id, at: nowIso(), packets: [], rebuttals: [], invalidated_by_graph: [], skipped: null };
   const done = (reason) => {
     if (reason) result.skipped = reason;
     writeJsonAtomic(path.join(revisionDir(runDir, to.context_id), 'carried.json'), result);
@@ -136,6 +164,8 @@ function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
   const changed = { head: changedBetween(cwd, from.source.head_sha, to.source.head_sha), base: changedBetween(cwd, from.source.base_sha, to.source.base_sha) };
   if (!changed.head || !changed.base) return done('the previous commits are not in the repository');
 
+  const staticDoc = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
+  const neighborsByFile = buildOneHopNeighbors(staticDoc);
   const oldUnits = new Map(oldReview.units.map((u) => [u.id, u]));
   const passed = new Set(oldValidation.jobs.filter((j) => j.status === 'EXECUTED_PASS').map((j) => `${j.unit_id}/${j.role}`));
   const newDir = revisionDir(runDir, to.context_id);
@@ -148,6 +178,11 @@ function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
     const old = oldUnits.get(unit.id);
     if (!old || unitKey(old) !== unitKey(unit)) continue;
     if (unitFiles(unit).some((f) => changed.head.has(f) || changed.base.has(f))) continue;
+    if (unitHasChangedGraphNeighbor(unit, changed, neighborsByFile)) {
+      result.invalidated_by_graph.push(unit.id);
+      log(`not carried ${unit.id}: 1-hop caller/callee neighbor changed`);
+      continue;
+    }
     for (const role of unit.roles) {
       const rel = `packets/${role}/${unit.id}.json`;
       if (!passed.has(`${unit.id}/${role}`) || !fs.existsSync(path.join(oldDir, rel))) continue;
@@ -187,4 +222,90 @@ function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
   return done(null);
 }
 
-module.exports = { carryOver, changedBetween, unitKey, impactSig, remapImpactVerdicts, VOLATILE };
+function titleTokens(s) {
+  return new Set(String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(/\s+/).filter((w) => w.length >= 3));
+}
+
+function tokenOverlap(a, b) {
+  const sa = titleTokens(a);
+  const sb = titleTokens(b);
+  if (!sa.size || !sb.size) return 0;
+  let hit = 0;
+  for (const w of sa) if (sb.has(w)) hit += 1;
+  return hit / Math.min(sa.size, sb.size);
+}
+
+function loadOpenFindingsForContext(runDir, contextId, validation) {
+  if (!validation || !Array.isArray(validation.findings)) return [];
+  const dir = revisionDir(runDir, contextId);
+  const detailMap = new Map();
+  for (const job of validation.jobs || []) {
+    if (job.status !== 'EXECUTED_PASS') continue;
+    const pkt = readJsonIfExists(path.join(dir, 'packets', job.role, `${job.unit_id}.json`));
+    for (const f of (pkt && pkt.findings) || []) detailMap.set(f.id, f);
+  }
+  const out = [];
+  for (const m of validation.findings) {
+    if (!m || m.state === 'withdrawn' || m.suggestion || m.canonical === false) continue;
+    const f = detailMap.get(m.id);
+    const code = f && Array.isArray(f.evidence) ? f.evidence.find((e) => e && e.kind === 'code') : null;
+    out.push({
+      id: m.id,
+      severity: m.severity,
+      title: (f && f.title) || m.id,
+      path: code ? code.path : null,
+      start_line: code ? code.start_line : 0,
+    });
+  }
+  return out;
+}
+
+function findingsExactMatch(a, b) {
+  if (a.id && b.id && a.id === b.id && (!a.path || !b.path || a.path === b.path)) return true;
+  if (a.path && b.path && a.path === b.path && tokenOverlap(a.title, b.title) >= 0.65) return true;
+  return false;
+}
+
+function findingsFuzzyMatch(a, b) {
+  if (!a.path || !b.path || a.path !== b.path) return false;
+  if (tokenOverlap(a.title, b.title) >= 0.45) return true;
+  if (a.start_line && b.start_line && Math.abs(a.start_line - b.start_line) <= 2) return true;
+  return false;
+}
+
+function computeFindingDelta({ runDir, fromContextId, toValidation }) {
+  if (!fromContextId || !toValidation) return null;
+  const oldDir = revisionDir(runDir, fromContextId);
+  const oldValidation = readJsonIfExists(path.join(oldDir, 'validation.json'));
+  if (!oldValidation) return null;
+  const oldOpen = loadOpenFindingsForContext(runDir, fromContextId, oldValidation);
+  const newOpen = loadOpenFindingsForContext(runDir, toValidation.context_id, toValidation);
+  const matchedNew = new Set();
+  const matchedOld = new Set();
+  const persisting = [];
+  // Pass 1: exact (id+path) or strong title overlap first so nearby findings cannot steal matches.
+  oldOpen.forEach((ofnd, oi) => {
+    const matchIdx = newOpen.findIndex((nf, i) => !matchedNew.has(i) && findingsExactMatch(ofnd, nf));
+    if (matchIdx >= 0) {
+      matchedOld.add(oi);
+      matchedNew.add(matchIdx);
+      persisting.push({ old_id: ofnd.id, id: newOpen[matchIdx].id, severity: newOpen[matchIdx].severity, title: newOpen[matchIdx].title, path: newOpen[matchIdx].path });
+    }
+  });
+  // Pass 2: fuzzy anchor/title match for re-numbered findings.
+  const resolved = [];
+  oldOpen.forEach((ofnd, oi) => {
+    if (matchedOld.has(oi)) return;
+    const matchIdx = newOpen.findIndex((nf, i) => !matchedNew.has(i) && findingsFuzzyMatch(ofnd, nf));
+    if (matchIdx >= 0) {
+      matchedNew.add(matchIdx);
+      persisting.push({ old_id: ofnd.id, id: newOpen[matchIdx].id, severity: newOpen[matchIdx].severity, title: newOpen[matchIdx].title, path: newOpen[matchIdx].path });
+    } else {
+      resolved.push(ofnd);
+    }
+  });
+  const newly_introduced = newOpen.filter((_, i) => !matchedNew.has(i));
+  return { from_context_id: fromContextId, resolved, persisting, newly_introduced };
+}
+
+module.exports = { carryOver, changedBetween, unitKey, impactSig, remapImpactVerdicts, buildOneHopNeighbors, computeFindingDelta, VOLATILE };

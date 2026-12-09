@@ -249,7 +249,24 @@ function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces =
     : (owner && hierarchy && hierarchy.supersOf ? (hierarchy.supersOf.get(owner) || []).slice(0, maxInterfaces) : []);
   const candidateTypes = new Set([owner, ...supertypes].filter(Boolean));
   const callRe = new RegExp(`(^|[^\\w$])(${escapeRe(methodName)})\\s*\\(`, 'g');
-  const candidates = inverted ? inverted.lookup(methodName) : indexes;
+  const rawCands = (inverted ? inverted.lookup(methodName) : indexes).filter((idx) => idx && idx.path && !isTestPath(idx.path));
+  let candidates = rawCands;
+  if (rawCands.length > 150) {
+    const prio = [];
+    const rest = [];
+    for (const idx of rawCands) {
+      const impHit = [...candidateTypes].some((t) => (idx.imports || []).some((im) => {
+        const s = typeof im === 'string' ? im : (im && (im.from || im.module || ''));
+        return s && s.includes(t);
+      }));
+      if (impHit || idx.path === node.path) prio.push(idx);
+      else rest.push(idx);
+    }
+    candidates = [...prio, ...rest.slice(0, Math.max(0, 150 - prio.length))];
+  }
+  if (candidates !== indexes && candidates.length) {
+    require('./repo-brain').hydrateTexts(candidates);
+  }
   const out = [];
   const seen = new Set();
 
@@ -585,9 +602,12 @@ function extractGlobalGuards(indexes, readFileText = () => null) {
   };
 
   const GLOBAL_GUARD_HINT_RE = /SecurityFilterChain|HttpSecurity|@EnableMethodSecurity|@(?:Rest)?ControllerAdvice\b|(?:app|router)\.use\s*\(|APP_GUARD|useGlobalGuards|useGlobalFilters|APIRouter\s*\(|add_middleware\s*\(|MIDDLEWARE\s*=|DEFAULT_PERMISSION_CLASSES/;
-  for (const idx of indexes || []) {
+  const guardCandidates = (indexes || []).filter((idx) => idx && idx.path && !isTestPath(idx.path) && (idx.flags ? idx.flags.guard : true));
+  if (guardCandidates.length && guardCandidates.length <= 200) {
+    require('./repo-brain').hydrateTexts(guardCandidates);
+  }
+  for (const idx of guardCandidates) {
     if (guards.length >= MAX_GUARDS) break;
-    if (!idx || !idx.path || isTestPath(idx.path)) continue;
     if (idx.text && !GLOBAL_GUARD_HINT_RE.test(idx.text)) continue;
     const raw = (readFileText && readFileText(idx.path)) || idx.text || '';
     if (!raw) continue;
@@ -734,12 +754,12 @@ function collectDownstreamRepos(impact, chainNodes, entry) {
   return out;
 }
 
-// Wave 4 0-token Flow-Invariant detector: emits added-line leads into lead_verdicts triage.
-function detectFlowInvariants(flowData, { parsed = [], readFileText = () => null } = {}) {
+// Wave 4 + Phase 2 0-token Flow-Invariant detector: emits added-line leads into lead_verdicts triage.
+function detectFlowInvariants(flowData, { parsed = [], readFileText = () => null, dbSchema = null, implicitSpec = null } = {}) {
   const MAX_LEADS = 10;
   if (!flowData) return [];
   const allFlows = [...(flowData.flows || []), ...(flowData.witness_flows || [])];
-  if (!allFlows.length) return [];
+  if (!allFlows.length && !(parsed && parsed.length)) return [];
 
   const addedByFile = new Map();
   for (const f of parsed || []) {
@@ -929,6 +949,83 @@ function detectFlowInvariants(flowData, { parsed = [], readFileText = () => null
         }
       }
     }
+
+    // 6. arw.flow.auth-ownership-parity: changed mutation endpoint touches an entity with owner/userId field,
+    // lacks endpoint auth and body ownership/auth check while sibling endpoints in scope enforce auth.
+    const ownedEntities = (implicitSpec && !implicitSpec.skipped && implicitSpec.negative_guardrails && Array.isArray(implicitSpec.negative_guardrails.entities_with_owner))
+      ? implicitSpec.negative_guardrails.entities_with_owner
+      : [];
+    const parityGroups = (implicitSpec && !implicitSpec.skipped && implicitSpec.sibling_parity && Array.isArray(implicitSpec.sibling_parity.groups))
+      ? implicitSpec.sibling_parity.groups
+      : [];
+    if (epChanged && ep.kind === 'HTTP' && isMutation && !(ep.tags || []).includes('auth') && ownedEntities.length) {
+      const permitExplicit = flowGuards.some((g) => g.permit_all && routeCoveredByGuard(ep.routes, g));
+      const protectedGlobally = !permitExplicit && flowGuards.some((g) => !g.permit_all && routeCoveredByGuard(ep.routes, g));
+      if (!protectedGlobally) {
+        const epRaw = readFileText(ep.path) || '';
+        const epLines = linesOf(epRaw);
+        const bodySlice = epLines.slice(Math.max(0, (epStart || 1) - 1), Math.min(epLines.length, (epEnd || epStart || 1) + 25)).join('\n');
+        const hasBodyOwnerCheck = /SecurityUtils|SecurityContext|getCurrentUser|Principal\b|Authentication\b|current_user|req\.user|owner/i.test(bodySlice);
+        const touchedOwned = ownedEntities.find((oe) => epRaw.includes(oe.entity) || (oe.path && (flow.files || []).includes(oe.path)));
+        const epDir = path.posix.dirname(ep.path);
+        const group = parityGroups.find((g) => g.scope === `${epDir}/` || g.scope === ep.path);
+        const hasParity = group && group.total_endpoints >= 2 && (group.auth_annotated / group.total_endpoints) >= 0.5;
+        if (!hasBodyOwnerCheck && touchedOwned && hasParity) {
+          pushLead({
+            path: ep.path,
+            line: firstAddedInRange(ep.path, epStart, epEnd, ep.line),
+            rule: 'arw.flow.auth-ownership-parity',
+            message: `${ep.label || ep.symbol} mutates owner-scoped entity ${touchedOwned.entity} without endpoint auth or ownership check, while ${group.auth_annotated}/${group.total_endpoints} sibling endpoints in ${group.scope} enforce auth`,
+          });
+        }
+      }
+    }
+  }
+
+  // 7. arw.flow.check-then-act-race: added lines introduce read-check + write on same repository/entity
+  // without @Version, pessimistic @Lock, FOR UPDATE, explicit synchronization, or matching DB UNIQUE constraint.
+  const READ_CHECK_RE = /\b[A-Za-z_]\w*(?:Repository|Repo|Dao|Store)?\.(?:existsBy\w+|findBy\w+|findOneBy\w+|countBy\w+|getStock\w*|getBalance\w*|getQuantity\w*|checkBalance\w*|hasStock\w*)\s*\(/i;
+  const WRITE_ACT_RE = /\b([A-Za-z_]\w*(?:Repository|Repo|Dao|Store)?)\.(?:save|saveAll|saveAndFlush|update\w*|delete\w*|insert\w*|setStock\w*|setBalance\w*|setQuantity\w*|decrement\w*|deduct\w*)\s*\(/i;
+  const LOCK_GUARD_RE = /@Version\b|@Lock\s*\(|FOR\s+UPDATE|\bsynchronized\b|ReentrantLock|\bAtomic(?:Integer|Long|Reference)\b/i;
+  const dbUniqueList = (dbSchema && !dbSchema.skipped && Array.isArray(dbSchema.constraints))
+    ? dbSchema.constraints.filter((c) => c.kind === 'unique')
+    : [];
+
+  for (const pf of parsed || []) {
+    if (!pf || !pf.path || isTestPath(pf.path)) continue;
+    const raw = readFileText(pf.path);
+    if (!raw) continue;
+    const lines = linesOf(raw);
+    const addedSet = addedByFile.get(pf.path);
+    if (!addedSet || !addedSet.size) continue;
+    if (LOCK_GUARD_RE.test(raw)) continue;
+
+    // Scan windows around added write lines (method-scale +-18 lines).
+    for (const lineNo of [...addedSet].sort((a, b) => a - b)) {
+      const lineTxt = lines[lineNo - 1] || '';
+      if (/^\s*(?:\/\/|\/\*|\*|#)/.test(lineTxt)) continue;
+      const wm = WRITE_ACT_RE.exec(lineTxt);
+      if (!wm) continue;
+      const winLo = Math.max(0, lineNo - 18);
+      const winHi = Math.min(lines.length, lineNo + 4);
+      const windowSlice = lines.slice(winLo, winHi).join('\n');
+      const rm = READ_CHECK_RE.exec(windowSlice);
+      if (!rm || LOCK_GUARD_RE.test(windowSlice)) continue;
+      const targetHint = wm[1].replace(/(?:Repository|Repo|Dao|Store)$/i, '').toLowerCase();
+      const matchedUnique = targetHint.length >= 3 && dbUniqueList.some((c) => {
+        const tbl = String(c.table || '').replace(/_/g, '').toLowerCase();
+        const firstCol = c.columns && c.columns[0] ? String(c.columns[0]).replace(/_/g, '').toLowerCase() : '';
+        return Boolean(firstCol) && tbl.includes(targetHint) && windowSlice.toLowerCase().includes(`by${firstCol}`);
+      });
+      if (matchedUnique) continue;
+      pushLead({
+        path: pf.path,
+        line: lineNo,
+        rule: 'arw.flow.check-then-act-race',
+        message: `Added check-then-act sequence (${rm[0].replace(/\($/, '')} -> ${wm[0].replace(/\($/, '')}) has no visible @Version / pessimistic @Lock / FOR UPDATE or matching DB UNIQUE constraint; verify TOCTOU concurrency safety`,
+      });
+      break;
+    }
   }
   return leads.slice(0, MAX_LEADS);
 }
@@ -964,7 +1061,19 @@ function computeEntitySiblings({ parsed, indexes, readFileText, changedFiles }) 
 
   const siblings = [];
   const seen = new Set();
-  for (const idx of indexes) {
+  const inv = graphIndex.buildInvertedIndex(indexes);
+  if (typeof inv.prefetch === 'function') inv.prefetch(topEntities);
+  const candidateSet = new Set();
+  for (const ent of topEntities) {
+    for (const idx of inv.lookup(ent)) {
+      if (!idx || !idx.path || isTestPath(idx.path) || changedFiles.has(idx.path)) continue;
+      if (idx.flags && !idx.flags.write && !idx.flags.entry) continue;
+      candidateSet.add(idx);
+    }
+  }
+  const candidates = [...candidateSet];
+  if (candidates.length && candidates !== indexes) require('./repo-brain').hydrateTexts(candidates);
+  for (const idx of candidates) {
     if (siblings.length >= 5) break;
     if (!idx || !idx.path || isTestPath(idx.path) || changedFiles.has(idx.path)) continue;
     const text = idx.text || '';
@@ -1046,8 +1155,8 @@ function stitchAsyncConsumers({ chainNodes, indexes, readFileText, cwd = null, h
   if (!tokens.length) return [];
 
   // idx.text has string literals blanked by stripJava/stripPython, so first filter
-  // cheaply by EVENT_ENTRY_RE on idx.text, then read raw source only for listener files.
-  const listenerIdxs = indexes.filter((idx) => idx && idx.path && !isTestPath(idx.path) && EVENT_ENTRY_RE.test(idx.text || ''));
+  // cheaply by flags.event (or EVENT_ENTRY_RE) without hydrating non-listener blobs.
+  const listenerIdxs = indexes.filter((idx) => idx && idx.path && !isTestPath(idx.path) && (idx.flags ? idx.flags.event : EVENT_ENTRY_RE.test(idx.text || '')));
   if (!listenerIdxs.length) return [];
 
   const needRead = listenerIdxs.map((idx) => idx.path).filter((p) => readFileText(p) === null);
@@ -1314,14 +1423,36 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
   // Reverse BFS (<= ARW_FLOW_MAX_HOPS, default 5) from each changed declaration back to entrypoints.
   // Uses impact.edges first and falls back to bounded DI/index caller lookup when impact has no edge or depth >= 3.
   const inverted = graphIndex.buildInvertedIndex(indexes);
+  const prioritizedSeeds = [...changedNodes].sort((a, b) => {
+    const aMulti = !a.kind && a.lines && (a.lines[1] > a.lines[0]) ? 0 : 1;
+    const bMulti = !b.kind && b.lines && (b.lines[1] > b.lines[0]) ? 0 : 1;
+    if (aMulti !== bMulti) return aMulti - bMulti;
+    const aSpan = a.lines ? Math.max(0, (a.lines[1] || 0) - (a.lines[0] || 0)) : 0;
+    const bSpan = b.lines ? Math.max(0, (b.lines[1] || 0) - (b.lines[0] || 0)) : 0;
+    return bSpan - aSpan;
+  });
+  const maxBfsSeeds = Math.max(1, Number(process.env.ARW_FLOW_MAX_SEEDS || 25));
+  const bfsSeeds = prioritizedSeeds.length > maxBfsSeeds ? prioritizedSeeds.slice(0, maxBfsSeeds) : prioritizedSeeds;
+  const maxBfsVisits = Math.max(20, Number(process.env.ARW_FLOW_MAX_VISITS || 300));
+  let totalBfsVisits = 0;
+  let bfsBudgetTruncated = prioritizedSeeds.length > maxBfsSeeds;
   const chainsByEntry = new Map();
-  for (const ch of changedNodes) {
+  for (const ch of bfsSeeds) {
+    if (totalBfsVisits >= maxBfsVisits) {
+      bfsBudgetTruncated = true;
+      break;
+    }
     const start = (ch.lines && ch.lines[0]) || 1;
     const end = (ch.lines && ch.lines[1]) || start;
     const startNode = { path: ch.path, symbol: ch.symbol, line: start, start, end, changed: true };
     const queue = [{ node: startNode, pathNodes: [startNode], visited: new Set([`${ch.path}\0${ch.symbol}`]), depth: 0 }];
 
     while (queue.length) {
+      if (totalBfsVisits >= maxBfsVisits) {
+        bfsBudgetTruncated = true;
+        break;
+      }
+      totalBfsVisits += 1;
       const cur = queue.shift();
       const raw = readFileText(cur.node.path);
       const entry = detectEntrypoint(cur.node.path, raw, cur.node.start, cur.node.end, {
@@ -1380,6 +1511,9 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
   }
 
   const globalGuards = extractGlobalGuards(indexes, readFileText);
+  const truncNote = bfsBudgetTruncated
+    ? ` Flow seed scan capped at ${bfsSeeds.length}/${prioritizedSeeds.length} declarations (${totalBfsVisits}/${maxBfsVisits} BFS visits).`
+    : '';
   const totalEntrypoints = chainsByEntry.size;
   if (!totalEntrypoints) {
     const out = {
@@ -1389,8 +1523,12 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       fanout_capped: false,
       fanout_mode: 'no_entrypoint',
       max_entrypoints: cap,
+      seeds_total: prioritizedSeeds.length,
+      seeds_scanned: bfsSeeds.length,
+      bfs_visits: totalBfsVisits,
+      ...(bfsBudgetTruncated ? { seeds_truncated: true } : {}),
       global_guards: globalGuards,
-      note: `No static HTTP/event/scheduled entrypoint reached within ${maxHops} hops (may be internal, CLI, or behind dynamic DI/router).`,
+      note: `No static HTTP/event/scheduled entrypoint reached within ${maxHops} hops (may be internal, CLI, or behind dynamic DI/router).${truncNote}`,
     };
     out.graph_v3 = graphIndex.buildTypedGraph(impact, out);
     return out;
@@ -1511,8 +1649,12 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       fanout_capped: true,
       fanout_mode: 'contract_with_witness',
       max_entrypoints: cap,
+      seeds_total: prioritizedSeeds.length,
+      seeds_scanned: bfsSeeds.length,
+      bfs_visits: totalBfsVisits,
+      ...(bfsBudgetTruncated ? { seeds_truncated: true } : {}),
       global_guards: globalGuards,
-      note: `Flow expansion capped: changed declarations fan out to ${totalEntrypoints} entrypoints (limit ARW_FLOW_MAX_ENTRYPOINTS=${cap}); kept top ${witnessFlows.length} highest-risk witness flow(s) and review remaining callers via impact checks.`,
+      note: `Flow expansion capped: changed declarations fan out to ${totalEntrypoints} entrypoints (limit ARW_FLOW_MAX_ENTRYPOINTS=${cap}); kept top ${witnessFlows.length} highest-risk witness flow(s) and review remaining callers via impact checks.${truncNote}`,
     };
     out.graph_v3 = graphIndex.buildTypedGraph(impact, out);
     return out;
@@ -1525,7 +1667,20 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     flows.push(buildFlowObject(group, `FLOW-${idx}`));
   }
 
-  const out = { flows, witness_flows: [], entrypoints: totalEntrypoints, fanout_capped: false, fanout_mode: 'full', max_entrypoints: cap, global_guards: globalGuards };
+  const out = {
+    flows,
+    witness_flows: [],
+    entrypoints: totalEntrypoints,
+    fanout_capped: false,
+    fanout_mode: 'full',
+    max_entrypoints: cap,
+    seeds_total: prioritizedSeeds.length,
+    seeds_scanned: bfsSeeds.length,
+    bfs_visits: totalBfsVisits,
+    ...(bfsBudgetTruncated ? { seeds_truncated: true } : {}),
+    global_guards: globalGuards,
+    ...(truncNote ? { note: truncNote.trim() } : {}),
+  };
   out.graph_v3 = graphIndex.buildTypedGraph(impact, out);
   return out;
 }

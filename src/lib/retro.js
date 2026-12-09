@@ -61,9 +61,10 @@ function retrospective({ sinceDays } = {}) {
   const kinds = {};
   const patterns = new Map();
   const blocked = {};
-  const totals = { runs: runs.length, calls: 0, repairs: 0, input_tokens: 0, output_tokens: 0, elapsed_ms: 0, budget_stops: 0, findings: 0, withdrawn: 0 };
+  const totals = { runs: runs.length, calls: 0, repairs: 0, input_tokens: 0, output_tokens: 0, elapsed_ms: 0, budget_stops: 0, findings: 0, withdrawn: 0, shell_commands: 0, mcp_calls: 0 };
   const perRun = [];
   const producers = {};
+  const graphSamples = [];
   const kindOf = (k) => (kinds[k] = kinds[k] || { jobs: 0, calls: 0, repairs: 0, first_try: 0, failed: 0, input_tokens: 0 });
   const addPattern = (msg, kind, where) => {
     const key = errorPattern(msg);
@@ -97,6 +98,8 @@ function retrospective({ sinceDays } = {}) {
           runTokens += inTok;
           totals.output_tokens += (rc.usage && rc.usage.output_tokens) || 0;
           totals.elapsed_ms += rc.elapsed_ms || 0;
+          totals.shell_commands += Number(rc.commands) || 0;
+          totals.mcp_calls += Number(rc.mcp_calls) || 0;
           if (rc.error_class) blocked[rc.error_class] = (blocked[rc.error_class] || 0) + 1;
           for (const e of rc.errors || []) {
             sawErrors = true;
@@ -142,6 +145,8 @@ function retrospective({ sinceDays } = {}) {
         if (vd === 'dropped') p.dropped += 1;
       }
     }
+    const staticJson = readJsonIfExists(path.join(r.dir, 'static.json'));
+    if (staticJson && staticJson.graph_metrics) graphSamples.push(staticJson.graph_metrics);
     perRun.push({ id: r.id, at: r.at, calls: runCalls, input_tokens: runTokens, status: v ? v.status : 'NOT_VALIDATED', findings: v ? v.findings.length : 0 });
   }
   for (const k of Object.values(kinds)) {
@@ -150,10 +155,26 @@ function retrospective({ sinceDays } = {}) {
   }
   totals.repairs = Object.values(kinds).reduce((n, k) => n + k.repairs, 0);
   const rejections = memory.loadMemory().entries.filter((e) => !sinceDays || within(e.at, new Date(Date.now() - sinceDays * 86400000).toISOString()));
+  const avgOf = (arr, field) => {
+    const vals = arr.map((x) => x[field]).filter((v) => typeof v === 'number' && Number.isFinite(v));
+    return vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10 : null;
+  };
+  const totalTools = totals.mcp_calls + totals.shell_commands;
+  const graph_health = {
+    measured_runs: graphSamples.length,
+    avg_pre_freeze_ms: avgOf(graphSamples, 'pre_freeze_ms'),
+    avg_indexed_pct: avgOf(graphSamples, 'indexed_pct'),
+    avg_ast_edges_pct: avgOf(graphSamples, 'ast_edges_pct'),
+    avg_name_only_pct: avgOf(graphSamples, 'name_only_pct'),
+    mcp_tool_calls: totals.mcp_calls,
+    shell_commands: totals.shell_commands,
+    mcp_ratio_pct: totalTools ? Math.round((totals.mcp_calls / totalTools) * 1000) / 10 : null,
+  };
   const result = {
     at: nowIso(),
     since_days: sinceDays || null,
     totals,
+    graph_health,
     kinds,
     patterns: [...patterns.values()].sort((a, b) => b.count - a.count),
     blocked,
@@ -206,6 +227,13 @@ function suggestions(r) {
   for (const [cls, n] of Object.entries(r.blocked)) {
     if (['rate_limit', 'quota', 'auth', 'billing', 'config'].includes(cls)) out.push({ area: 'executor', text: `${n} call(s) failed with ${cls}.` });
   }
+  const gh = r.graph_health;
+  if (gh && gh.measured_runs >= 1 && gh.avg_name_only_pct != null && gh.avg_name_only_pct > 40) {
+    out.push({ area: 'graph', text: `${gh.avg_name_only_pct}% of edges across ${gh.measured_runs} run(s) fell back to name-only; check JDK level (ARW_JAVA_HOME) or scoped AST coverage.` });
+  }
+  if (gh && (gh.mcp_tool_calls + gh.shell_commands) >= 5 && gh.shell_commands > gh.mcp_tool_calls) {
+    out.push({ area: 'mcp', text: `Workers ran ${gh.shell_commands} shell command(s) vs ${gh.mcp_tool_calls} MCP call(s) (${gh.mcp_ratio_pct || 0}% MCP); verify ARW_GRAPH_MCP=on and MCP prompts.` });
+  }
   if (!out.length) out.push({ area: 'none', text: runs ? 'Nothing stands out yet. Suggestions appear once enough runs and feedback exist.' : 'No review runs found.' });
   return out;
 }
@@ -222,6 +250,11 @@ function renderRetro(r) {
     '## Suggestions',
     '',
     ...r.suggestions.map((s) => `- **${s.area}** — ${s.text}`),
+    '',
+    '## Graph & MCP Health',
+    '',
+    `- measured runs: ${r.graph_health ? r.graph_health.measured_runs : 0} · avg pre-freeze: ${r.graph_health && r.graph_health.avg_pre_freeze_ms != null ? `${r.graph_health.avg_pre_freeze_ms} ms` : '–'} · avg AST edges: ${r.graph_health && r.graph_health.avg_ast_edges_pct != null ? `${r.graph_health.avg_ast_edges_pct}%` : '–'} · avg name-only: ${r.graph_health && r.graph_health.avg_name_only_pct != null ? `${r.graph_health.avg_name_only_pct}%` : '–'}`,
+    `- tool calls: ${r.graph_health ? r.graph_health.mcp_tool_calls : 0} MCP vs ${r.graph_health ? r.graph_health.shell_commands : 0} shell (${r.graph_health && r.graph_health.mcp_ratio_pct != null ? `${r.graph_health.mcp_ratio_pct}% MCP` : '–'})`,
     '',
     '## Jobs',
     '',

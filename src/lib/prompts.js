@@ -61,10 +61,10 @@ function codeAtHead(context, text, { window = 20, limit = 60000 } = {}) {
 }
 
 const GLOBAL_RULES_SHELL_SEARCH = "- Search budget: use the evidence pack for callers and consumers. \"git grep -n <word>\" inside the checkout is fine for a targeted lookup. Never run a filesystem-wide find, a recursive grep outside the checkout, or scan ~/.m2, node_modules or site-packages. If the pack lacks a fact, read the listed files or record the gap.";
-const GLOBAL_RULES_MCP_SEARCH = "- TOOL ROUTING (MCP FIRST): For reading files, diff hunks, callers, callees, flow spines, or searching symbols, ALWAYS use the arw_graph MCP tools (arw_read_lines, arw_diff_hunk, arw_find_callers, arw_find_callees, arw_flow_trace, arw_scoped_grep) — they run in <1ms with clean UTF-8. Do NOT spawn shell/PowerShell commands for git show, git diff, or git grep unless an MCP tool errors or cannot answer. Never scan outside the checkout or ~/.m2, node_modules, site-packages.";
+const GLOBAL_RULES_MCP_SEARCH = "- TOOL ROUTING (MCP FIRST): For listing files, reading files/diff hunks, callers, callees, flow spines, DB/schema constraints, or searching symbols with context, ALWAYS use the arw_graph MCP tools (arw_list_files, arw_read_lines, arw_diff_hunk, arw_find_callers, arw_find_callees, arw_flow_trace, arw_schema_facts, arw_scoped_grep) — they run in <1ms with clean UTF-8. Do NOT spawn shell/PowerShell commands for ls/dir, git show, git diff, or git grep unless an MCP tool errors or cannot answer. Never scan outside the checkout or ~/.m2, node_modules, site-packages.";
 
 const GLOBAL_RULES_SHELL_READ = "Prefer the pre-provided SCOPED UNIT DOSSIER lines first; when reading other files or line ranges, use native UTF-8 git commands (\"git show <sha>:<path>\" or \"git grep -n -C 5 <pattern> <sha> -- <path>\") — avoid PowerShell Get-Content / ForEach-Object line-reading loops (slow and mangles UTF-8 under sandbox); if you see \"�\" or \"â€\", re-read.";
-const GLOBAL_RULES_MCP_READ = "Prefer the pre-provided SCOPED UNIT DOSSIER lines first, or call `arw_read_lines` / `arw_scoped_grep` via the arw_graph MCP server (avoid spawning PowerShell/git shell commands for file reads or greps).";
+const GLOBAL_RULES_MCP_READ = "Prefer the pre-provided SCOPED UNIT DOSSIER lines first, or call `arw_read_lines` / `arw_scoped_grep(context_lines)` / `arw_list_files` / `arw_schema_facts` via the arw_graph MCP server (avoid spawning PowerShell/git shell commands for file discovery, reads, or greps).";
 
 function graphMcpActive(env = process.env) {
   const mcpOn = String((env && env.ARW_GRAPH_MCP) || 'on').trim().toLowerCase() !== 'off';
@@ -614,7 +614,7 @@ function buildUnitDossier(runDir, context, unit, role, anchors = null, { reverse
 
   if (!blocks.length) return '';
   const followUp = graphMcpActive()
-    ? 'for any code, callees, callers, or flows not shown above, call the arw_graph MCP tools (arw_read_lines, arw_find_callers, arw_flow_trace, arw_scoped_grep) instead of spawning a shell command.'
+    ? 'for any files, code, callees, callers, schemas, or flows not shown above, call the arw_graph MCP tools (arw_list_files, arw_read_lines, arw_find_callers, arw_flow_trace, arw_schema_facts, arw_scoped_grep) instead of spawning a shell command.'
     : 'run a shell command only for code, callees, or callers it does not show.';
   return `${wrapUntrusted('scoped unit dossier', blocks.join('\n\n'))}\nThe lines above are the reviewed head, numbered with their real line numbers (never copy the "N| " prefix into a quote): quote from the code above; ${followUp}`;
 }
@@ -942,6 +942,9 @@ function rebuttalPrompt(runDir, context, job) {
   if (job.implicitSpecSummary) {
     lines.push(String(job.implicitSpecSummary).slice(0, 1000));
   }
+  if (job.oracleCards) {
+    lines.push(String(job.oracleCards).slice(0, 1200));
+  }
   const extraCtx = formatRebuttalFlowAndCalleeBlocks({
     flowSpines: Array.isArray(job.flowSpines) ? job.flowSpines : [],
     globalGuards: Array.isArray(job.globalGuards) ? job.globalGuards : [],
@@ -949,7 +952,7 @@ function rebuttalPrompt(runDir, context, job) {
   });
   if (extraCtx) lines.push(extraCtx);
   lines.push(
-    'INDEPENDENT EVIDENCE: for FINDING_STANDS, evidence must include at least one code quote outside the finding\'s own location lines (an upstream caller, callee definition, guard, config, test, or enclosing context) proving you checked reachability rather than re-quoting code_in_question. Use UNRESOLVED if reachability cannot be verified from the checkout.',
+    'INDEPENDENT EVIDENCE: for FINDING_STANDS, evidence must include at least one code quote outside the finding\'s own location lines (an upstream caller, callee definition, guard, config, test, or enclosing context) proving you checked reachability rather than re-quoting code_in_question. Use UNRESOLVED if reachability cannot be verified from the checkout. Never withdraw a finding solely because static callers are empty; withdrawal requires positive counter-evidence at an exact file:line.',
     '4-GATE FORMAT (required): begin defense_attempted with "[GATES reachable=<yes|no|unknown> pr_introduced=<yes|no|unknown> in_repo_contract=<yes|no|unknown> concrete_harm=<yes|no|unknown>] <summary>". Any "no" -> FINDING_WITHDRAWN (cite guard/sibling/schema counter_evidence); else any "unknown" -> UNRESOLVED; all "yes" -> FINDING_STANDS.',
     'schema_version, context_digest, finding_id, finding_sha256 and role are filled in by the runtime. evidence must include at least one code evidence you found yourself.',
   );

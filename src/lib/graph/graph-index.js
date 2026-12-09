@@ -27,11 +27,39 @@ const returnTypeCache = new WeakMap();
 
 function buildInvertedIndex(indexes) {
   if (Array.isArray(indexes) && invertedCache.has(indexes)) return invertedCache.get(indexes);
-  const inverted = new Map();
   const byPath = new Map();
+  const inverted = new Map();
   for (const idx of indexes || []) {
     if (!idx) continue;
-    byPath.set(idx.path, idx);
+    if (idx.path) byPath.set(idx.path, idx);
+    if (typeof idx._tokensText === 'string') {
+      const s = idx._tokensText;
+      let start = 0;
+      const n = s.length;
+      for (let i = 0; i <= n; i += 1) {
+        if (i === n || s.charCodeAt(i) === 32) {
+          if (i > start) {
+            const tok = s.slice(start, i);
+            let list = inverted.get(tok);
+            if (!list) { list = []; inverted.set(tok, list); }
+            list.push(idx);
+          }
+          start = i + 1;
+        }
+      }
+      continue;
+    }
+    if (Array.isArray(idx._tokens)) {
+      for (const tok of idx._tokens) {
+        let list = inverted.get(tok);
+        if (!list) {
+          list = [];
+          inverted.set(tok, list);
+        }
+        list.push(idx);
+      }
+      continue;
+    }
     const text = idx.text;
     if (!text) continue;
     const seen = new Set();
@@ -49,8 +77,9 @@ function buildInvertedIndex(indexes) {
       list.push(idx);
     }
   }
-  const lookup = (name) => (!name || name.length < 3 ? (indexes || []) : (inverted.get(name) || []));
-  const res = { inverted, byPath, lookup };
+  const { STOP_TOKENS } = require('../repo-brain');
+  const lookup = (name) => (!name || name.length < 3 || STOP_TOKENS.has(name) ? (indexes || []) : (inverted.get(name) || []));
+  const res = { inverted, byPath, lookup, prefetch: () => {} };
   if (Array.isArray(indexes)) invertedCache.set(indexes, res);
   return res;
 }
@@ -134,7 +163,12 @@ function buildMethodReturnTypes(indexes) {
   const pyRetRe = /def\s+([a-z_]\w*)\s*\([^()]*\)\s*->\s*([A-Z]\w*)/g;
 
   for (const idx of indexes || []) {
-    if (!idx || !idx.text) continue;
+    if (!idx) continue;
+    if (Array.isArray(idx.return_types)) {
+      for (const [owner, method, rt] of idx.return_types) addRet(owner || null, method, rt);
+      continue;
+    }
+    if (!idx.text) continue;
     const types = idx.types || [];
     if (!types.length && !(idx.methods || []).length) continue;
 

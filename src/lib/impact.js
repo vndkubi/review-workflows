@@ -11,6 +11,7 @@
 // Dynamic dispatch, reflection, DI wiring and other repositories stay unknown.
 const fs = require('node:fs');
 const path = require('node:path');
+const { envInt } = require('./util');
 const git = require('./git');
 const indexCache = require('./index-cache');
 const polyglot = require('./polyglot-index');
@@ -29,68 +30,82 @@ function blank(s) {
 }
 
 function stripJava(text) {
-  let out = '';
+  const chunks = [];
+  let run = 0;
   let i = 0;
   const n = text.length;
   while (i < n) {
     const c = text[i];
     const d = text[i + 1];
     if (c === '/' && d === '/') {
+      if (i > run) chunks.push(text.slice(run, i));
       const j = text.indexOf('\n', i);
       const end = j === -1 ? n : j;
-      out += blank(text.slice(i, end));
+      chunks.push(blank(text.slice(i, end)));
       i = end;
+      run = i;
     } else if (c === '/' && d === '*') {
+      if (i > run) chunks.push(text.slice(run, i));
       const j = text.indexOf('*/', i + 2);
       const end = j === -1 ? n : j + 2;
-      out += blank(text.slice(i, end));
+      chunks.push(blank(text.slice(i, end)));
       i = end;
+      run = i;
     } else if (c === '"' && text.startsWith('"""', i)) {
+      if (i > run) chunks.push(text.slice(run, i));
       const j = text.indexOf('"""', i + 3);
       const end = j === -1 ? n : j + 3;
-      out += `"${blank(text.slice(i + 1, end - 1))}"`;
+      chunks.push(`"${blank(text.slice(i + 1, end - 1))}"`);
       i = end;
+      run = i;
     } else if (c === '"' || c === "'") {
+      if (i > run) chunks.push(text.slice(run, i));
       let j = i + 1;
       while (j < n && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
       const closed = j < n && text[j] === c;
       const end = closed ? j + 1 : Math.min(j, n);
-      out += c + blank(text.slice(i + 1, closed ? j : end)) + (closed ? c : '');
+      chunks.push(c, blank(text.slice(i + 1, closed ? j : end)), closed ? c : '');
       i = end;
+      run = i;
     } else {
-      out += c;
       i += 1;
     }
   }
-  return out;
+  if (run < n) chunks.push(text.slice(run));
+  return chunks.join('');
 }
 
 function stripPython(text) {
-  let out = '';
+  const chunks = [];
+  let run = 0;
   let i = 0;
   const n = text.length;
   while (i < n) {
     const c = text[i];
     if (c === '#') {
+      if (i > run) chunks.push(text.slice(run, i));
       const j = text.indexOf('\n', i);
       const end = j === -1 ? n : j;
-      out += blank(text.slice(i, end));
+      chunks.push(blank(text.slice(i, end)));
       i = end;
+      run = i;
     } else if (c === '"' || c === "'") {
+      if (i > run) chunks.push(text.slice(run, i));
       const triple = text.startsWith(c.repeat(3), i);
       const q = triple ? c.repeat(3) : c;
       let j = i + q.length;
       while (j < n && !text.startsWith(q, j) && (triple || text[j] !== '\n')) j += text[j] === '\\' ? 2 : 1;
       const closed = j < n && text.startsWith(q, j);
       const end = closed ? j + q.length : Math.min(j, n);
-      out += q + blank(text.slice(i + q.length, closed ? j : end)) + (closed ? q : '');
+      chunks.push(q, blank(text.slice(i + q.length, closed ? j : end)), closed ? q : '');
       i = end;
+      run = i;
     } else {
-      out += c;
       i += 1;
     }
   }
-  return out;
+  if (run < n) chunks.push(text.slice(run));
+  return chunks.join('');
 }
 
 // index -> 1-based line, by binary search over line starts (cached per text).
@@ -368,14 +383,44 @@ function receiverTypes(idx, prev) {
   return idx.vars && idx.vars.get(r) ? idx.vars.get(r) : null;
 }
 
+// Bounded candidate filtering before hydrating blobs on mega-repos:
+// keeps 100% of same-package/importing/typed/AST files and caps name-only overflow.
+function filterAndHydrateCandidates(rawCandidates, target, indexes, ast = null) {
+  const family = rawCandidates.filter((idx) => idx && polyglot.sameLangFamily(idx.lang, target.index.lang));
+  let chosen = family;
+  if (family.length > 150) {
+    const tOwner = target.owner || '';
+    const tPkg = target.index && target.index.pkg ? target.index.pkg : '';
+    const likely = [];
+    const rest = [];
+    for (const idx of family) {
+      const impMatch = tOwner && (idx.imports || []).some((im) => {
+        const s = typeof im === 'string' ? im : (im && (im.from || im.module || (Array.isArray(im.names) ? im.names.join(',') : '')));
+        return s && (s.includes(tOwner) || (tPkg && s.startsWith(tPkg)));
+      });
+      const varMatch = tOwner && idx.vars && typeof idx.vars.values === 'function' && [...idx.vars.values()].some((s) => s && s.has(tOwner));
+      const samePkg = Boolean(tPkg && idx.pkg === tPkg);
+      const astHit = Boolean(ast && ast.types && idx.lang === 'java' && (samePkg || impMatch));
+      if (idx === target.index || samePkg || impMatch || varMatch || astHit) likely.push(idx);
+      else if (!TEST_PATH.test(idx.path)) rest.push(idx);
+    }
+    const extraCap = COMMON_NAMES.has(target.name) ? 0 : 120;
+    chosen = [...likely, ...rest.slice(0, extraCap)];
+  }
+  if (chosen !== indexes && chosen.length) require('./repo-brain').hydrateTexts(chosen);
+  return chosen;
+}
+
 // Reference sites of a changed field or enum constant across `indexes`.
 function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes), graphCtx = null) {
   const out = [];
   if (!target.name || target.name.length < 3 || COMMON_NAMES.has(target.name)) return out;
   const re = new RegExp(`(^|[^\\w$])(${target.name})(?![\\w$(])`, 'g');
-  const candidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
+  const rawCandidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
+  const candidates = rawCandidates === indexes
+    ? rawCandidates.filter((idx) => polyglot.sameLangFamily(idx.lang, target.index.lang))
+    : filterAndHydrateCandidates(rawCandidates, target, indexes, null);
   for (const idx of candidates) {
-    if (!polyglot.sameLangFamily(idx.lang, target.index.lang)) continue;
     for (const m of idx.text.matchAll(re)) {
       const at = m.index + m[1].length;
       const line = lineAt(idx.text, at);
@@ -423,9 +468,11 @@ function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null
   const re = new RegExp(`(^|[^\\w$])(${target.name})\\s*\\(`, 'g');
   const javaAst = require('./java-ast');
   const targetFqn = ast && target.index.lang === 'java' && target.owner ? javaAst.fqnOf(ast, target.path, target.owner) : null;
-  const candidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
+  const rawCandidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
+  const candidates = rawCandidates === indexes
+    ? rawCandidates.filter((idx) => polyglot.sameLangFamily(idx.lang, target.index.lang))
+    : filterAndHydrateCandidates(rawCandidates, target, indexes, ast);
   for (const idx of candidates) {
-    if (!polyglot.sameLangFamily(idx.lang, target.index.lang)) continue;
     for (const m of idx.text.matchAll(re)) {
       const at = m.index + m[1].length;
       const line = lineAt(idx.text, at);
@@ -523,7 +570,9 @@ function signatureMismatches(indexes, changed, baseIndexes, graphCtx = null) {
     if (decls.some((x) => x.varargs)) continue;
     const accepted = new Set(decls.map((x) => x.params));
     const re = new RegExp(`(^|[^\\w$])(${m.name})\\s*\\(`, 'g');
-    const candidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(m.name).filter((i) => i.lang === 'java') : java;
+    const rawCands = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(m.name).filter((i) => i.lang === 'java') : java;
+    const candidates = rawCands.length > 150 ? [...rawCands.filter((i) => !TEST_PATH.test(i.path)), ...rawCands.filter((i) => TEST_PATH.test(i.path))].slice(0, 150) : rawCands;
+    if (candidates.length && candidates !== indexes) require('./repo-brain').hydrateTexts(candidates);
     for (const idx of candidates) {
       for (const hit of idx.text.matchAll(re)) {
         const at = hit.index + hit[1].length;
@@ -546,7 +595,10 @@ function signatureMismatches(indexes, changed, baseIndexes, graphCtx = null) {
 // which hung on 100+ declaration PRs in 13k-file monorepos).
 function configAndReflectionAll(cwd, targets) {
   const out = [];
-  const jpTargets = (targets || []).filter((t) => (t.index.lang === 'java' || t.index.lang === 'python') && !t.kind);
+  const allJp = (targets || []).filter((t) => (t.index.lang === 'java' || t.index.lang === 'python') && !t.kind);
+  const jpTargets = allJp.length > 40
+    ? [...allJp.filter((t) => !TEST_PATH.test(t.path)), ...allJp.filter((t) => TEST_PATH.test(t.path))].slice(0, 40)
+    : allJp;
   if (!jpTargets.length) return out;
   const parseGrep = (raw) => String(raw || '').split('\n').filter(Boolean)
     .map((l) => { const m = /^(.*?):(\d+):(.*)$/.exec(l); return m ? { file: m[1], line: Number(m[2]), text: m[3] } : null; }).filter(Boolean);
@@ -724,73 +776,127 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
   const tree = git.treeEntries(cwd, targetRev);
   const dirty = rev ? new Set() : git.dirtyFiles(cwd);
   const useCache = indexCache.enabled(env);
-  const key = useCache ? indexCache.cacheKey() : null;
+  const repoBrain = useCache ? require('./repo-brain') : null;
   const repoId = useCache ? (git.git(cwd, ['rev-parse', '--git-common-dir'], { allowFail: true }) || path.resolve(cwd)).trim() : null;
-  const packMap = useCache ? indexCache.loadRepoPack(key, repoId, { env }) : new Map();
-  let packDirty = false;
-  const nextPack = useCache ? new Map() : null;
+  const session = useCache ? repoBrain.openBrainSession(repoId, { env }) : null;
 
   const kept = [];
   const needBlob = [];
   const needDisk = [];
-  all.forEach((rel, i) => {
-    if (i >= max) {
-      skip(rel, 'cap');
-      return;
-    }
-    const entry = !dirty.has(rel) ? tree.get(rel) : null;
-    if (entry) {
-      if (entry.bytes > MAX_FILE_BYTES) {
-        skip(rel, 'too_large');
-        return;
-      }
-      if (useCache && packMap.has(entry.sha)) {
-        const rawCached = packMap.get(entry.sha);
-        nextPack.set(entry.sha, rawCached);
-        kept.push({ rel, index: indexCache.deserializeIndex(rawCached, rel) });
-        return;
-      }
-      needBlob.push({ rel, sha: entry.sha });
-    } else if (rev) {
-      skip(rel, 'unreadable');
-    } else {
-      needDisk.push(rel);
-    }
-  });
+  const shaToIndexes = new Map();
+  const registerShaIdx = (sha, idx) => {
+    let list = shaToIndexes.get(sha);
+    if (!list) { list = []; shaToIndexes.set(sha, list); }
+    list.push(idx);
+  };
+  let cacheHits = 0;
 
-  if (needBlob.length) {
-    const blobs = git.readBlobs(cwd, targetRev, needBlob.map((x) => x.rel));
-    for (const { rel, sha } of needBlob) {
-      const text = blobs.get(rel);
-      if (text == null) {
+  try {
+    const cleanEntries = [];
+    all.forEach((rel, i) => {
+      if (i >= max) {
+        skip(rel, 'cap');
+        return;
+      }
+      const entry = !dirty.has(rel) ? tree.get(rel) : null;
+      if (entry) {
+        if (entry.bytes > MAX_FILE_BYTES) {
+          skip(rel, 'too_large');
+          return;
+        }
+        cleanEntries.push({ rel, entry });
+      } else if (rev) {
         skip(rel, 'unreadable');
-        continue;
+      } else {
+        needDisk.push(rel);
       }
-      if (Buffer.byteLength(text) > MAX_FILE_BYTES) {
-        skip(rel, 'too_large');
-        continue;
+    });
+
+    const cachedMap = useCache && cleanEntries.length
+      ? session.getBlobs([...new Set(cleanEntries.map((x) => x.entry.sha))])
+      : new Map();
+
+    for (const { rel, entry } of cleanEntries) {
+      const hit = cachedMap.get(entry.sha);
+      if (hit && hit.record) {
+        cacheHits += 1;
+        const idx = repoBrain.hydrateIndex(hit.record, rel, { cwd, rev: targetRev, rel, sha: entry.sha }, null);
+        if (idx) {
+          if (hit.tokensText) Object.defineProperty(idx, '_tokensText', { value: hit.tokensText, enumerable: false, configurable: true });
+          kept.push({ rel, index: idx });
+        } else {
+          needBlob.push({ rel, sha: entry.sha });
+        }
+      } else {
+        needBlob.push({ rel, sha: entry.sha });
       }
-      const idx = indexFile(rel, text);
-      if (idx) {
+    }
+
+    const keepInlineText = all.length <= 500;
+    const CHUNK = 500;
+    for (let i = 0; i < needBlob.length; i += CHUNK) {
+      const batch = needBlob.slice(i, i + CHUNK);
+      const blobs = git.readBlobs(cwd, targetRev, batch.map((x) => x.rel));
+      const toPut = [];
+      for (const { rel, sha } of batch) {
+        const text = blobs.get(rel);
+        if (text == null) {
+          skip(rel, 'unreadable');
+          continue;
+        }
+        if (Buffer.byteLength(text) > MAX_FILE_BYTES) {
+          skip(rel, 'too_large');
+          continue;
+        }
+        const idx = indexFile(rel, text);
+        if (!idx) {
+          skip(rel, 'unreadable');
+          continue;
+        }
+        const rawText = idx.text || '';
         if (useCache) {
-          nextPack.set(sha, indexCache.serializeIndex(idx));
-          packDirty = true;
+          const flags = repoBrain.extractFlags(rel, rawText);
+          const returnTypes = repoBrain.extractReturnTypesForFile(idx);
+          const tokensText = repoBrain.extractTokens(rawText).join(' ');
+          const rec = repoBrain.compactRecord(idx, { flags, returnTypes });
+          toPut.push({ sha, record: rec, tokensText });
+          idx.flags = flags;
+          idx.return_types = returnTypes;
+          Object.defineProperty(idx, '_tokensText', { value: tokensText, enumerable: false, configurable: true });
+          repoBrain.attachLazyText(idx, { cwd, rev: targetRev, rel, sha }, keepInlineText ? rawText : null);
         }
         kept.push({ rel, index: idx });
+      }
+      if (useCache && toPut.length) session.putBlobs(toPut);
+    }
+
+    for (const rel of needDisk) {
+      const { index, reason } = readIndex(cwd, rel);
+      if (index) {
+        if (repoBrain && index.text) {
+          index.flags = repoBrain.extractFlags(rel, index.text);
+          index.return_types = repoBrain.extractReturnTypesForFile(index);
+          Object.defineProperty(index, '_tokens', { value: repoBrain.extractTokens(index.text), enumerable: false, configurable: true });
+        }
+        kept.push({ rel, index });
       } else {
-        skip(rel, 'unreadable');
+        skip(rel, reason);
       }
     }
-  }
-  if (useCache && packDirty) indexCache.saveRepoPack(key, repoId, nextPack, { env });
-  for (const rel of needDisk) {
-    const { index, reason } = readIndex(cwd, rel);
-    if (index) kept.push({ rel, index });
-    else skip(rel, reason);
-  }
 
-  const byRel = new Map(kept.map((x) => [x.rel, x.index]));
-  for (const rel of all) if (byRel.has(rel)) indexes.push(byRel.get(rel));
+    const byRel = new Map(kept.map((x) => [x.rel, x.index]));
+    for (const rel of all) if (byRel.has(rel)) indexes.push(byRel.get(rel));
+
+    if (useCache && session) {
+      Object.defineProperty(indexes, '_brainStats', {
+        value: { backend: session.backend, cache_hits: cacheHits, cache_misses: needBlob.length, dirty: needDisk.length, total: indexes.length },
+        enumerable: false,
+        configurable: true,
+      });
+    }
+  } finally {
+    if (session) session.close();
+  }
   skipped.by_dir = [...dirs].map(([dir, n]) => ({ dir, n })).sort((a, b) => b.n - a.n || a.dir.localeCompare(b.dir));
   return { indexes, index: { total: all.length, indexed: indexes.length, skipped }, max };
 }
@@ -832,24 +938,65 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
   const returnTypes = graphIndex.buildMethodReturnTypes(indexes);
   const hierarchy = hierarchyMaps.supers;
   const graphCtx = { inverted, hierarchyMaps, returnTypes };
+  const baseIndexes = new Map();
+  const basePaths = [...new Set((parsed || []).map((f) => f.old_path || f.path).filter((rel) => INDEXABLE_RE.test(rel || '')))];
+  const baseBlobs = git.readBlobs(cwd, base, basePaths);
+  for (const rel of basePaths) {
+    const text = baseBlobs.get(rel);
+    if (text != null) baseIndexes.set(rel, indexFile(rel, text));
+  }
+  const changed = changedMethods(indexes, parsed, baseIndexes);
+
   // javac's call graph for the Java files, when a JDK 11+ is available.
+  // When repo exceeds ARW_JAVA_AST_MAX_FILES (or ARW_JAVA_AST_SCOPE=scoped),
+  // compile only the PR-scoped closure instead of aborting to T0 regex.
   const javaAst = require('./java-ast');
   let ast = null;
   let engine = 'structural';
   let astError = null;
+  let javacScopeMode = 'none';
+  let javacScopedFiles = 0;
+  let javacCached = false;
+  let usedJdkVersion = null;
+  let usedJdkSource = null;
   const javaFiles = indexes.filter((i) => i.lang === 'java').map((i) => i.path);
-  if (javaFiles.length && javaAst.enabled()) {
-    const g = javaAst.javaCallGraph(cwd, javaFiles);
-    if (g.error) astError = g.error;
-    else {
-      ast = g;
-      engine = `javac (JDK ${javaAst.javaVersion()}, ${g.ms} ms) + structural`;
+  if (javaFiles.length && javaAst.enabled({ cwd })) {
+    const scopePref = String(process.env.ARW_JAVA_AST_SCOPE || 'auto').trim().toLowerCase();
+    const maxJavaAll = envInt('ARW_JAVA_AST_MAX_FILES', 8000);
+    const scopeMax = envInt('ARW_JAVA_AST_SCOPE_MAX', 1500);
+    const useScoped = scopePref === 'scoped' || (scopePref === 'auto' && javaFiles.length > maxJavaAll);
+    let targetJavaFiles = javaFiles;
+    if (useScoped) {
+      const scoped = javaAst.selectScopedJavaFiles({
+        indexes,
+        changedFiles: (parsed || []).map((f) => f.path).filter(Boolean),
+        changedDecls: changed,
+        graphCtx,
+        maxFiles: scopeMax,
+      });
+      targetJavaFiles = scoped.files;
+      javacScopeMode = scoped.scoped ? 'scoped' : 'all';
+    } else {
+      javacScopeMode = 'all';
+    }
+    javacScopedFiles = targetJavaFiles.length;
+    if (targetJavaFiles.length) {
+      const g = javaAst.javaCallGraph(cwd, targetJavaFiles);
+      if (g.error) astError = g.error;
+      else {
+        ast = g;
+        javacCached = Boolean(g.cached);
+        usedJdkVersion = g.jdkVersion || javaAst.javaVersion({ cwd });
+        usedJdkSource = g.jdkSource || null;
+        const tag = javacScopeMode === 'scoped' ? `javac-scoped (${javacScopedFiles}/${javaFiles.length})` : 'javac';
+        engine = `${tag} (JDK ${usedJdkVersion}, ${g.ms} ms) + structural`;
+      }
     }
   }
   const astNotes = [];
   if (ast) {
     const level = javaAst.projectJavaLevel(cwd);
-    if (level && level > javaAst.javaVersion()) astNotes.push(`the project builds with Java ${level} but javac is JDK ${javaAst.javaVersion()}: newer syntax cannot be read (set ARW_JAVA_HOME to a JDK ${level}+)`);
+    if (level && usedJdkVersion && level > usedJdkVersion) astNotes.push(`the project builds with Java ${level} but javac is JDK ${usedJdkVersion}: newer syntax cannot be read (set ARW_JAVA_HOME to a JDK ${level}+)`);
     if (ast.parseErrors.length) astNotes.push(`javac could not parse ${ast.parseErrors.length} file(s); their calls use the structural match: ${ast.parseErrors.slice(0, 5).map((e) => `${e.file}:${e.line} (${e.msg})`).join('; ')}${ast.parseErrors.length > 5 ? '; ...' : ''}`);
     if (ast.ambiguous.size) astNotes.push(`declared in more than one file, so javac's answer is not used for them: ${[...ast.ambiguous].slice(0, 5).join(', ')}${ast.ambiguous.size > 5 ? ', ...' : ''}`);
   }
@@ -862,14 +1009,6 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
   if (cliRefined.tool && Object.keys(cliRefined.tiers).length) {
     engine = `${engine} + ${cliRefined.tool}`;
   }
-  const baseIndexes = new Map();
-  const basePaths = [...new Set((parsed || []).map((f) => f.old_path || f.path).filter((rel) => INDEXABLE_RE.test(rel || '')))];
-  const baseBlobs = git.readBlobs(cwd, base, basePaths);
-  for (const rel of basePaths) {
-    const text = baseBlobs.get(rel);
-    if (text != null) baseIndexes.set(rel, indexFile(rel, text));
-  }
-  const changed = changedMethods(indexes, parsed, baseIndexes);
   const mismatches = signatureMismatches(indexes, changed, baseIndexes, graphCtx);
   const edges = [];
   let truncated = false;
@@ -880,13 +1019,25 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
   const isEntryFile = (filePath) => {
     if (entryHintMemo.has(filePath)) return entryHintMemo.get(filePath);
     const fidx = inverted.byPath.get(filePath);
-    const hit = Boolean(fidx && fidx.text && ENTRYPOINT_HINT_RE.test(fidx.text));
+    const hit = Boolean(fidx && (fidx.flags ? fidx.flags.entry : (fidx.text && ENTRYPOINT_HINT_RE.test(fidx.text))));
     entryHintMemo.set(filePath, hit);
     return hit;
   };
   let frontier = changed;
-  const visited = new Set(changed.map((m) => `${m.path}#${label(m)}`));
+  let frontierCapped = 0;
+  if (changed.length > 60) {
+    const scoreDecl = (m) => {
+      const testPen = TEST_PATH.test(m.path) ? 10 : 0;
+      const accessorPen = (m.start === m.end || m.kind === 'field') ? 4 : 0;
+      const commonPen = COMMON_NAMES.has(m.name) ? 2 : 0;
+      return testPen + accessorPen + commonPen;
+    };
+    frontier = [...changed].sort((a, b) => scoreDecl(a) - scoreDecl(b)).slice(0, 60);
+    frontierCapped = changed.length - 60;
+  }
+  const visited = new Set(frontier.map((m) => `${m.path}#${label(m)}`));
   for (let level = 1; level <= depth && frontier.length; level += 1) {
+    if (typeof graphCtx.inverted.prefetch === 'function') graphCtx.inverted.prefetch(frontier.map((t) => t.name));
     const next = [];
     // Rank production callers strictly ahead of tests, favor entrypoint-annotated
     // files, and prevent single-target boilerplate noise from crowding out real flows.
@@ -1026,10 +1177,16 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
     ...(index.skipped.count ? { index_note: skippedText(index, max) } : {}),
     engine,
     tiers,
+    javac_scope_mode: javacScopeMode,
+    javac_scoped_files: javacScopedFiles,
+    javac_cached: javacCached,
+    ...(usedJdkVersion ? { javac_jdk_version: usedJdkVersion } : {}),
+    ...(usedJdkSource ? { javac_jdk_source: usedJdkSource } : {}),
     ...(astError ? { ast_error: astError } : {}),
     ...(astNotes.length ? { ast_notes: astNotes } : {}),
     related: scannedRepos,
     changed: changed.map((m) => ({ path: m.path, symbol: label(m), lines: [m.start, m.end], ...(m.kind ? { kind: m.kind } : {}) })),
+    ...(frontierCapped ? { frontier_capped: frontierCapped } : {}),
     edges,
     mismatches,
     truncated,

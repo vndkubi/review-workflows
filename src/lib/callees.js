@@ -183,7 +183,7 @@ function extractAddedTypes(parsed) {
   return [...names];
 }
 
-function resolveM2Contract({ fqn, methodName, deps, m2Repo }) {
+function resolveM2Contract({ fqn, methodName, deps, m2Repo, cwd = null }) {
   const entry = `${fqn.replace(/\./g, '/')}.java`;
   const classEntry = `${fqn.replace(/\./g, '/')}.class`;
   for (const d of deps || []) {
@@ -206,7 +206,8 @@ function resolveM2Contract({ fqn, methodName, deps, m2Repo }) {
     const binJar = path.join(baseDir, `${d.artifactId}-${d.version}.jar`);
     if (fs.existsSync(binJar) && readZipEntry(binJar, classEntry) != null) {
       try {
-        const javapBin = process.env.ARW_JAVA_HOME ? path.join(process.env.ARW_JAVA_HOME, 'bin', 'javap') : 'javap';
+        const jdk = require('./java-ast').resolveJava({ cwd });
+        const javapBin = jdk && jdk.home ? path.join(jdk.home, 'bin', process.platform === 'win32' ? 'javap.exe' : 'javap') : 'javap';
         const out = execFileSync(javapBin, ['-p', '-cp', binJar, fqn], { encoding: 'utf8', env: scrubbedEnv(), timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
         const matched = out.split(/\r?\n/).filter((l) => new RegExp(`\\b${methodName}\\s*\\(`).test(l)).map((l) => l.trim());
         if (matched.length) {
@@ -364,7 +365,7 @@ function buildCalleeCards({ cwd, head = 'HEAD', parsed = [], indexes = [], upstr
         const fqn = (callerIdx.imports || []).find((imp) => imp.endsWith(`.${typeName}`));
         if (!fqn) continue;
         m2Checks += 1;
-        const m2Card = resolveM2Contract({ fqn, methodName: call.name, deps: discovery.dependencies, m2Repo: m2Root });
+        const m2Card = resolveM2Contract({ fqn, methodName: call.name, deps: discovery.dependencies, m2Repo: m2Root, cwd });
         if (m2Card) {
           if (m2Card.traits) traitsByCall.push({ file: call.file, line: call.line, receiver: call.receiver, name: call.name, location: m2Card.location, traits: m2Card.traits });
           pushCard({ symbol: `${typeName}.${call.name}`, ...m2Card });

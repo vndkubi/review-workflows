@@ -246,3 +246,50 @@ test('javac: duplicated class names, unparsable files and a newer project level 
     process.env.ARW_JAVA_AST = 'off';
   }
 });
+
+test('javaAst.resolveJava: auto-picks a newer JDK for higher projectJavaLevel without overriding explicit ARW_JAVA_HOME', () => {
+  const probeMock = (bin) => {
+    if (bin === 'java') return { bin, version: 11, compiler: true, error: null };
+    if (bin.includes('jdk-17')) return { bin, version: 17, compiler: true, error: null };
+    if (bin.includes('jdk-25')) return { bin, version: 25, compiler: true, error: null };
+    if (bin.includes('no-jdk')) return { bin, version: null, compiler: false, error: `${bin} not found` };
+    return { bin, version: null, compiler: false, error: 'missing' };
+  };
+  const fakeJdks = () => [
+    { home: '/jdks/jdk-11', version: 11 },
+    { home: '/jdks/jdk-17', version: 17 },
+    { home: '/jdks/jdk-25', version: 25 },
+  ];
+
+  // 1. Explicit ARW_JAVA_HOME wins strictly even if invalid (no fallback).
+  const explicitBad = javaAst.resolveJava({ requiredLevel: 21, env: { ARW_JAVA_HOME: '/no-jdk/bad' }, findJdks: fakeJdks, probe: probeMock });
+  assert.equal(explicitBad.source, 'ARW_JAVA_HOME');
+  assert.equal(explicitBad.version, null);
+
+  // 2. When ARW_JAVA_HOME is unset and project requires Java 21 while PATH has Java 11, auto-pick JDK 25.
+  const upgraded = javaAst.resolveJava({ requiredLevel: 21, env: {}, findJdks: fakeJdks, probe: probeMock });
+  assert.equal(upgraded.source, 'auto');
+  assert.equal(upgraded.version, 25);
+  assert.equal(upgraded.home, '/jdks/jdk-25');
+
+  // 3. When project requires Java 17 while PATH has Java 11, auto-pick smallest matching JDK 17 (not jumping to 25).
+  const smallest = javaAst.resolveJava({ requiredLevel: 17, env: {}, findJdks: fakeJdks, probe: probeMock });
+  assert.equal(smallest.source, 'auto');
+  assert.equal(smallest.version, 17);
+  assert.equal(smallest.home, '/jdks/jdk-17');
+
+  // 4. When PATH already meets requiredLevel (11 <= 11), keep PATH.
+  const onPath = javaAst.resolveJava({ requiredLevel: 11, env: {}, findJdks: fakeJdks, probe: probeMock });
+  assert.equal(onPath.source, 'PATH');
+  assert.equal(onPath.version, 11);
+
+  // 5. When PATH has no java at all, auto-pick newest installed JDK >= 11.
+  const missingPath = javaAst.resolveJava({
+    requiredLevel: null,
+    env: {},
+    findJdks: fakeJdks,
+    probe: (bin) => (bin === 'java' ? { bin, version: null, compiler: false, error: 'ENOENT' } : probeMock(bin)),
+  });
+  assert.equal(missingPath.source, 'auto');
+  assert.equal(missingPath.version, 25);
+});

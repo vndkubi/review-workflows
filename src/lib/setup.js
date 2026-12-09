@@ -131,7 +131,12 @@ function defaultProbe(id) {
     case 'jdk': {
       const ji = require('./java-ast').javaInfo();
       const ok = Boolean(ji.version >= 11 && ji.compiler);
-      return { ok, detail: ji.version ? `Java ${ji.version}${ji.compiler ? '' : ' (no javac: a JRE?)'}` : 'not found' };
+      let detail = ji.version ? `Java ${ji.version}${ji.compiler ? '' : ' (no javac: a JRE?)'}` : 'not found';
+      if (ok && !process.env.ARW_JAVA_HOME) {
+        const extra = [...new Set(require('./host-env').findJdks().map((j) => j.version).filter((v) => v > ji.version))];
+        if (extra.length) detail += ` (auto-pick available: Java ${extra.join(', ')})`;
+      }
+      return { ok, detail };
     }
     default:
       return { ok: false, detail: 'unknown check' };
