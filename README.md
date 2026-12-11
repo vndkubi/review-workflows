@@ -78,6 +78,10 @@ at the SPEC gate.
 
 ## Setup
 
+On a blank machine (nothing installed): get the repository (`git clone`, or Download ZIP when git is
+missing), run the setup script below, sign in to codex (`codex login` with a subscription, or a BYOK provider:
+[AI-SETUP.md](AI-SETUP.md) Step 3b), then let codex finish: `codex "Read AI-SETUP.md and set up this tool on my machine."`
+
 With a coding assistant: open it in a fresh clone and ask it to follow [AI-SETUP.md](AI-SETUP.md). It
 checks first, asks before every install, leaves sign-in to you and ends with a report of what it verified.
 
@@ -109,7 +113,7 @@ and the repositories; the rest is under **Advanced** and fine at its default.
 
 | Needed | For |
 |---|---|
-| Node ≥ 20 (npm comes with it), git, codex CLI + `codex login` | everything |
+| Node ≥ 20 (npm comes with it), git, codex CLI + `codex login` (or a BYOK provider: [AI-SETUP.md](AI-SETUP.md) Step 3b) | everything |
 | GitHub CLI + `gh auth login` | GitHub PR reviews and publishing (not local reviews or tickets from a file) |
 | JDK 11+ (optional) | precise Java impact analysis; without it a structural index is used (`ARW_JAVA_AST=off`) |
 

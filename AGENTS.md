@@ -1,5 +1,7 @@
 # Working agreement
 
+Setting ARW up on a machine (a user asks to install or set it up): follow `AI-SETUP.md`, not this file.
+
 For agents working on ARW itself. Review workers never read this file, nor any instruction or
 skill from the checkout they review or from the user's setup (how: `src/lib/AGENTS.md`).
 
