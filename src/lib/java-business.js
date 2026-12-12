@@ -61,4 +61,13 @@ function prompt(unit) {
   if (ids.length) lines.push('For a supported issue, describe the execution path and counter-evidence checked in asis, the impact and a concrete regression test in tobe. Cite verified source locations. Do not infer a defect from missing evidence or add schema fields.');
   return lines.join('\n');
 }
-module.exports = { questions, attach, prompt };
+function findingTrace(units, evidence) {
+  const matches = p => evidence.some(e => e.kind === 'code' && e.revision !== 'base' && e.path === p.file && e.start_line <= p.line && p.line <= e.end_line);
+  const links = new Set();
+  const at = p => String(p.file).replace(/[`\r\n]/g,'_') + ':' + p.line;
+  for (const unit of units) for (const e of unit.java_review?.links || []) {
+    if (matches(e.from) || matches(e.to)) links.add(`- ${e.confidence} ${e.kind} \`${at(e.from)}\` → \`${at(e.to)}\`${e.phase ? ' (' + e.phase + ')' : ''}`);
+  }
+  return links.size ? ['**Java execution hints at cited lines**', ...links].join('\n') : '';
+}
+module.exports = { questions, attach, prompt, findingTrace };

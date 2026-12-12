@@ -13,5 +13,10 @@ test('business checks follow Java dispatch but stay off unrelated units', () => 
   assert.match(prompt(units[0]), /CANDIDATE/);
   assert.match(prompt(units[0]), /counter-evidence/);
   assert.equal(prompt(units[1]), '');
+  const { findingTrace } = require('../src/lib/java-business');
+  const evidence = [{kind:'code', path:'A.java', start_line:1, end_line:2}];
+  assert.match(findingTrace(units, evidence), /CANDIDATE.*B.java/);
+  assert.equal(findingTrace(units, [{...evidence[0], start_line:10, end_line:11}]), '');
+  assert.equal(findingTrace(units, [{...evidence[0], revision:'base'}]), '');
   assert.deepEqual(questions({facts:[],edges:[],changed:['X.java'],parsed:[]}),[]);
 });

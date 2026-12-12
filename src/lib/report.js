@@ -308,7 +308,12 @@ function renderReport(runDir, validation, identity) {
   const staticRec = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
   const staticImpact = staticRec.impact || null;
   const touchedFlowFiles = new Set(staticRec.touched_flow_files || []);
-  const ctxSource = (readJsonIfExists(path.join(revisionDir(runDir, validation.context_id), 'context.json')) || {}).source || null;
+  const revDir = revisionDir(runDir, validation.context_id);
+  const ctx = readJsonIfExists(path.join(revDir, 'context.json'));
+  const ctxSource = ctx?.source || null;
+  const plan = staticSummary.java_evidence && readJsonIfExists(path.join(revDir, 'units.json'));
+  const javaUnits = ctx?.context_digest && ctx.context_digest === validation.context_digest && plan?.units &&
+    require('./freeze').planDigest(plan) === ctx.plan_sha256 ? plan.units : [];
   const scope = memory.memoryScope(identity);
   const entries = memory.loadMemory().entries;
   const suggestions = [];
@@ -347,6 +352,10 @@ function renderReport(runDir, validation, identity) {
       continue;
     }
     out.push(renderFinding(f, meta, rebuttal(meta.rebuttal_from || meta.id)), '');
+    if (javaUnits.length) {
+      const hints = require('./java-business').findingTrace(javaUnits, f.evidence);
+      if (hints) out.push(hints, '');
+    }
     const reach = reachability(f, staticImpact, ctxSource);
     if (reach && BLOCKING_SEVERITIES.has(f.severity)) out.push(`**Reachability** — ${reach}`, '');
     const match = memory.matchRejected(f, { scope, run: path.basename(runDir), source: (readJsonIfExists(path.join(revisionDir(runDir, validation.context_id), 'context.json')) || {}).source }, entries);

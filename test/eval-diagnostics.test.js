@@ -80,6 +80,36 @@ test('diagnose CLI returns JSON for one case including all repeats', () => {
   assert.deepEqual(JSON.parse(p.stdout).cases.map(c => c.repeat), [1, 2]);
 });
 
+test('stage signals expose rejected, hidden and rescored candidates without inventing an attribution', () => {
+  const runId = 'stages';
+  const expected = [
+    { id:'V', found:false, rejected_by:[{id:'F1',attempt:'attempts/T-1'}] },
+    { id:'S', found:false, aliased_by:['F2'] },
+    { id:'A', found:false, near:['F3'] },
+  ];
+  writeJsonAtomic(path.join(base,'runs',runId,'scorecard.json'), { id:runId, cases:[{id:'sample',expected:3,details:{expected}}] });
+  const report = evals.diagnoseEvalRun(runId);
+  const [v,s,a] = report.cases[0].misses;
+  assert.equal(v.attribution,'VALIDATION_LOSS');
+  assert.equal(s.attribution,'SYNTHESIS_LOSS');
+  assert.equal(a.attribution,'UNKNOWN');
+  assert.match(evals.renderDiagnosis(report), /attempts\/T-1/);
+});
+
+test('a validation error records the attempt but never awards a hit', () => {
+  const dir = path.join(base,'attempts-run');
+  const rev = path.join(dir,'review','revisions','abc');
+  writeJsonAtomic(path.join(dir,'review','context.json'),{context_id:'abc'});
+  writeJsonAtomic(path.join(rev,'validation.json'),{status:'EXECUTED_FAIL',jobs:[],findings:[]});
+  writeJsonAtomic(path.join(rev,'receipts.json'),{'packets/technical/T.json':[{attempt_dir:'attempts/T-1',validation_errors:1}]});
+  writeJsonAtomic(path.join(rev,'attempts','T-1','raw-candidate.txt'),{findings:[
+    {id:'F1',evidence:[{kind:'code',path:'x.java',start_line:2,end_line:2}]},
+  ]});
+  const score = evals.scoreCase({id:'demo',repo:dir,expected:[{id:'E',path:'x.java',lines:[2,2]}]},dir);
+  assert.equal(score.found,0);
+  assert.deepEqual(score.details.expected[0].rejected_by,[{id:'F1',attempt:'attempts/T-1'}]);
+});
+
 test('a renamed run keeps its directory ID and compares paths only at matching revisions', () => {
   const { sha256Value } = require('../src/lib/util');
   const { planDigest } = require('../src/lib/freeze');

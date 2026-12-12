@@ -23,6 +23,13 @@ function traceScope(dir, rev, id, def, misses) {
       path: file, reviewable: reviewable?.includes(file) ?? null,
       units: plan.units.filter(u => u.covers?.includes('file:' + file)).map(u => u.id),
     }));
+    // Scope signals are not proof that a reviewer never inspected a file.
+    if (m.current_scope.length && m.current_scope.every(s => s.reviewable === false)) m.signals.push('CONTEXT_MISSING');
+    if (m.current_scope.length && m.current_scope.every(s => s.reviewable && !s.units.length)) m.signals.push('PLAN_MISSING');
+    const units = new Set(m.current_scope.flatMap(s => s.units));
+    m.java_checks = [...new Set(plan.units.filter(u => units.has(u.id)).flatMap(u => u.java_review?.ids || []))];
+    if (label.anchors?.some(a => m.candidates.some(f => f.path === a.path && f.lines && a.lines &&
+        a.lines[0] <= f.lines[1] && f.lines[0] <= a.lines[1]))) m.signals.push('SCORING_MISS');
   }
   return { plan: 'MATCH', case_revision: 'MATCH', revision };
 }
@@ -35,7 +42,9 @@ function traceCase(root, c, def, misses) {
   if (rel.startsWith('..') || path.isAbsolute(rel)) return { status: 'OUTSIDE_RUN' };
   try {
     const raw = readJsonIfExists(path.join(dir, 'raw-review.json'));
-    if (raw) return { status: 'RAW', source: 'raw-review.json', review_status: raw.status };
+    if (raw) return { status: 'RAW', source: 'raw-review.json', review_status: raw.status,
+      revision: { base_sha:raw.base, head_sha:raw.head },
+      case_revision: !def || !raw.base || !raw.head ? 'UNKNOWN' : raw.base === def.base && raw.head === def.head ? 'MATCH' : 'MISMATCH' };
     const pointer = readJsonIfExists(path.join(dir, 'review', 'context.json'));
     if (!pointer) return { status: 'MISSING' };
     const id = pointer.context_id;
@@ -73,10 +82,18 @@ function diagnose(card, root, caseId, defs) {
       if (gap || e.found !== false) continue;
       const withdrawn = e.withdrawn_by || [];
       const near = e.near || [];
+      const hidden = e.aliased_by || [];
+      const rejected = e.rejected_by || [];
+      const signals = [];
+      if (withdrawn.length) signals.push('REDTEAM_LOSS');
+      if (hidden.length) signals.push('SYNTHESIS_LOSS');
+      if (rejected.length) signals.push('VALIDATION_LOSS');
+      const field = withdrawn.length ? 'withdrawn_by' : hidden.length ? 'aliased_by' : 'rejected_by';
       misses.push({
         label_id: e.id, approx: Boolean(e.approx), prose: e.prose || null,
-        attribution: withdrawn.length ? 'REDTEAM_LOSS' : 'UNKNOWN',
-        evidence: withdrawn.length ? 'scorecard.details.expected.withdrawn_by' : null,
+        attribution: signals.length === 1 ? signals[0] : 'UNKNOWN', signals,
+        evidence: signals.length === 1 ? 'scorecard.details.expected.' + field : null,
+        aliased_by: hidden, rejected_by: rejected,
         withdrawn_by: withdrawn, near,
         candidates: near.map(id => findings.get(id) || { id }),
       });
@@ -109,6 +126,10 @@ function renderDiagnosis(report) {
       if (m.prose) lines.push('    ' + m.prose);
       for (const s of m.current_scope || []) lines.push(`    ${s.path} reviewable=${s.reviewable ?? '?'} file units=${s.units.join(', ') || '-'}`);
       if (m.withdrawn_by.length) lines.push('    withdrawn_by: ' + m.withdrawn_by.join(', '));
+      if (m.signals.length) lines.push('    signals: ' + m.signals.join(', '));
+      if (m.java_checks?.length) lines.push('    Java checks: ' + m.java_checks.join(', '));
+      if (m.aliased_by.length) lines.push('    aliased_by: ' + m.aliased_by.join(', '));
+      for (const r of m.rejected_by) lines.push('    rejected candidate: ' + r.id + ' ' + r.attempt);
       for (const f of m.candidates) lines.push(`    near: ${f.id} ${f.title || ''}`);
     }
   }

@@ -297,7 +297,33 @@ function reviewFindings(runDir) {
     if (patch === null || sha256(patch) !== revision.diff_sha256) revision.diff_sha256 = null;
     else revision.comparable_sha256 = require('./eval-patch').comparableDiff(patch);
   }
-  return { validation, shown, withdrawn, revision };
+  const hidden = [...aliased].map(id => byId.get(id)).filter(Boolean);
+  return { validation, shown, withdrawn, revision, hidden, dir };
+}
+
+// Never adopt a rejected candidate. Keep only pointers to packet attempts
+// with recorded validator errors, separate from scored findings.
+function rejectedPackets(dir) {
+  if (!dir) return [];
+  const receipts = readJsonIfExists(path.join(dir, 'receipts.json'), {});
+  const out = [];
+  for (const [file, attempts] of Object.entries(receipts || {})) {
+    if (!file.startsWith('packets/') || !Array.isArray(attempts)) continue;
+    for (const r of attempts) {
+      if (!(r.validation_errors > 0) || !/^attempts\/[\w-]+$/.test(r.attempt_dir || '')) continue;
+      try {
+        const raw = fs.readFileSync(path.join(dir, r.attempt_dir, 'raw-candidate.txt'), 'utf8');
+        const packet = require('./util').parseModelJson(raw);
+        if (!Array.isArray(packet?.findings)) continue;
+        for (const f of packet.findings) {
+          if (!f || typeof f.id !== 'string' || !Array.isArray(f.evidence)) continue;
+          const evidence = f.evidence.filter(e => e?.kind === 'code' && typeof e.path === 'string' && Number.isInteger(e.start_line) && Number.isInteger(e.end_line));
+          out.push({ id:f.id, evidence, attempt:r.attempt_dir, title:String(f.title || ''), asis:String(f.asis || ''), tobe:String(f.tobe || '') });
+        }
+      } catch { /* missing or unparsable attempt cannot prove a candidate */ }
+    }
+  }
+  return out;
 }
 
 function matches(f, label) {
@@ -434,6 +460,9 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
   }
   const proseShown = assignProse(shown, c.expected || []);
   const proseWithdrawn = assignProse(withdrawn, c.expected || []);
+  const hidden = res.hidden || [];
+  const rejected = rejectedPackets(res.dir);
+  const proseHidden = assignProse(hidden, c.expected || []);
   const hitsOf = (list, assigned, e) => (e.approx ? list.filter((f) => (assigned[e.id] || []).includes(f.id)) : list.filter((f) => hitsLabel(f, e)));
   const taken = new Set();
   for (const e of c.expected || []) for (const f of hitsOf(shown, proseShown, e)) taken.add(f.id);
@@ -453,6 +482,11 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
       severity_ok: best ? !e.severity_at_least || SEVERITY_RANK[best.severity] <= SEVERITY_RANK[e.severity_at_least] : null,
       // The red team withdrew a real defect: a cost of the rebuttal stage.
       withdrawn_by: hitsOf(withdrawn, proseWithdrawn, e).map((f) => f.id),
+      ...(best ? {} : {
+        aliased_by: hitsOf(hidden, proseHidden, e).map(f => f.id),
+        rejected_by: rejected.filter(f => hitsOf([f], assignProse([f], c.expected || []), e).length)
+          .map(f => ({ id:f.id, attempt:f.attempt })),
+      }),
     };
   });
   const findings = shown.map((f) => {
