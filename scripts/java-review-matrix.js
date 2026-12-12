@@ -1,0 +1,107 @@
+'use strict';
+// Read-only unless --run is explicit. Ground truth is supplied by a human,
+// never inferred from framework names, repository names or model output.
+const families = ['core', 'javax', 'jakarta', 'spring'];
+function prepare(cases, phase) {
+  if (!['pilot','development','holdout'].includes(phase)) throw new Error('expected pilot, development or holdout');
+  const eligible = cases.filter(c => !c.errors?.length && c.java_eval?.verified === true &&
+    (c.source?.pr || c.source?.pr_url) && families.includes(c.java_eval.family));
+  const splits = new Map(), prs = new Set(), selected = [], gaps = [];
+  for (const c of eligible) {
+    const split = c.java_eval.split;
+    const repo = (c.java_eval.repository || c.repo).replace(/\\/g,'/').toLowerCase();
+    if (!['development','holdout'].includes(split)) throw new Error('missing split: ' + c.id);
+    if (splits.has(repo) && splits.get(repo) !== split) throw new Error('repository leakage: ' + repo);
+    splits.set(repo,split);
+    const pr = repo + '#' + (c.source.pr || c.source.pr_url);
+    if (prs.has(pr)) throw new Error('repeated PR: ' + pr);
+    prs.add(pr);
+  }
+  for (const family of families) {
+    const rows = eligible.filter(c=>c.java_eval.family===family);
+    for (const split of ['development','holdout']) {
+      if (phase === 'pilot' && split === 'holdout') continue;
+      const pool = rows.filter(c=>c.java_eval.split===split).sort((a,b)=>a.id.localeCompare(b.id));
+      const positive = pool.filter(c=>!c.clean && c.expected?.some(e=>!e.excluded));
+      const clean = pool.filter(c=>c.clean && !c.expected?.some(e=>!e.excluded));
+      const n = phase === 'pilot' ? 1 : 3, m = phase === 'pilot' ? 1 : 2;
+      if (positive.length<n || clean.length<m) gaps.push(family+' '+split+' positive '+positive.length+'/'+n+' clean '+clean.length+'/'+m);
+      if (phase === 'pilot' || phase === split) selected.push(...positive.slice(0,n),...clean.slice(0,m));
+    }
+  }
+  if (gaps.length) throw new Error('Incomplete verified Java corpus\n'+gaps.join('\n'));
+  return selected;
+}
+function cells(phase) {
+  const steps = phase === 'holdout' ? [0,4] : phase === 'pilot' ? [0,3] : [0,1,2,3];
+  return steps.map(i=>({
+    name:'E'+i, config:'multi-agent',
+    env:{
+      CODEX_MODEL:'gpt-6-luna', CODEX_REVIEW_MODEL:'gpt-6-luna', CODEX_PLAN_MODEL:'gpt-6-luna', CODEX_JUDGE_MODEL:'gpt-6-luna',
+      ARW_JAVA_CAPABILITIES:i>=1?'on':'off', ARW_JAVA_SEMANTIC_GRAPH:i>=2?'on':'off', ARW_JAVA_BUSINESS_CHECKS:i>=3?'on':'off',
+    },
+  }));
+}
+// Scope the existing paired comparison by family. Keep partial and mismatched
+// repeats in the exclusion list and never infer a rollout decision.
+function summarize(ev, rows, aId, bId, repeat) {
+  const a = ev.scoredNow(aId), b = ev.scoredNow(bId);
+  const pairs = ev.compare(aId,bId);
+  const key = s => s.id + '/' + (s.repeat || 1);
+  const eligible = new Set(pairs.rows.filter(s=>!s.excluded).map(key));
+  const exclusions = pairs.rows.filter(s=>s.excluded).map(s=>({case:key(s),reason:s.excluded}));
+  const summary = { baseline:aId, candidate:bId, exclusions, groups:{} };
+  for (const family of ['overall', ...families]) {
+    const selected = rows.filter(c=>family==='overall' || c.java_eval.family===family);
+    const ids = new Set(selected.map(c=>c.id));
+    const filter = card => ({...card, cases:card.cases.filter(s=>ids.has(s.id) && eligible.has(key(s)))});
+    const left = filter(a), right = filter(b);
+    const metrics = card => {
+      const t = ev.aggregate(card.cases);
+      return {
+        completed:t.completed, recall:t.recall, precision:t.precision, unlabelled:t.unlabelled,
+        clean_alarm_rate:t.clean_false_alarm_rate, evidence:t.evidence.final,
+        tokens_per_completed:t.completed ? t.input_tokens/t.completed : null,
+        p95_ms:t.wall_ms.p95,
+      };
+    };
+    summary.groups[family] = {
+      planned:ids.size*repeat, baseline:metrics(left), candidate:metrics(right),
+      paired:ev.pairedStats(left,right),
+      newly_missed:pairs.rows.filter(r=>ids.has(r.id) && r.newly_missed.length).map(r=>({case:key(r),labels:r.newly_missed})),
+    };
+  }
+  return summary;
+}
+
+async function main() {
+  const { loadEnv, parseArgs } = require('../src/lib/util');
+  loadEnv();
+  const args = parseArgs(process.argv.slice(2), ['run']);
+  const phase = args._[0] || 'pilot';
+  const ev = require('../src/lib/eval'), git = require('../src/lib/git');
+  const all = ev.loadCases();
+  console.log('Local cases passing validation: '+all.filter(c=>!c.errors.length).length+'/'+all.length);
+  const rows = prepare(all,phase);
+  const only = rows.map(c=>c.id);
+  for (const c of rows) console.log(c.java_eval.family,c.id,git.mergeBase(c.repo,c.base,c.head),c.head);
+  const repeat = phase==='holdout'?3:1;
+  if (args.baseline || args.candidate) {
+    if (!args.baseline || !args.candidate) throw new Error('expected --baseline and --candidate');
+    console.log(JSON.stringify(summarize(ev,rows,args.baseline,args.candidate,repeat),null,2));
+    return;
+  }
+  if (args.run !== true) return;
+  const budget = {};
+  for (const k of ['calls','hours','usd']) {
+    const value = args['budget'+k[0].toUpperCase()+k.slice(1)];
+    if (value == null) continue;
+    if (!(Number(value)>0) || !Number.isFinite(Number(value))) throw new Error('invalid budget '+k);
+    budget[k] = Number(value);
+  }
+  const result = await ev.runMatrix({cells:cells(phase),only,repeat,label:'java-'+phase,budget,log:console.log});
+  console.log(result.summary || result.cells.map(c=>c.card.id));
+  if (result.stopped || result.cells.some(c=>c.card.cases.length!==repeat*only.length || c.card.cases.some(s=>!s.complete))) process.exitCode=2;
+}
+if (require.main === module) main().catch(err=>{console.error(err.message);process.exitCode=2;});
+module.exports = {prepare,cells,summarize};
