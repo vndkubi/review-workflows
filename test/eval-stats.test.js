@@ -83,6 +83,17 @@ test('compare: McNemar and bootstrap CIs on the same labels; refused across tool
   assert.deepEqual([c.stats.mcnemar.b, c.stats.mcnemar.c], [0, 0]);
   assert.equal(c.stats.recall_diff.est, 0);
   assert.deepEqual(evals.compare(a.id, b.id).stats, c.stats, 'deterministic');
+  assert.equal(c.stats.cases, 1);
+  assert.equal(a.cases[0].inputs.diff_sha256, b.cases[0].inputs.diff_sha256);
+  assert.match(a.cases[0].inputs.labels_sha256, /^[a-f0-9]{64}$/);
+  const rawFile = path.join(process.env.ARW_EVAL_DIR, 'runs', a.id, a.cases[0].run_dir, 'raw-review.json');
+  const raw = JSON.parse(fs.readFileSync(rawFile, 'utf8'));
+  fs.writeFileSync(rawFile, JSON.stringify({ ...raw, base: 'f'.repeat(40) }));
+  const mixed = evals.compare(a.id, b.id);
+  assert.equal(mixed.stats.cases, 0);
+  assert.equal(mixed.rows[0].excluded, 'revision mismatch');
+  assert.deepEqual(mixed.rows[0].newly_missed, []);
+  fs.writeFileSync(rawFile, JSON.stringify(raw));
   // A run on other tool code is not compared statistically.
   const file = path.join(process.env.ARW_EVAL_DIR, 'runs', b.id, 'scorecard.json');
   const card = JSON.parse(fs.readFileSync(file, 'utf8'));

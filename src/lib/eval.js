@@ -257,7 +257,7 @@ function reviewFindings(runDir) {
       usage.output_tokens += (x.usage && x.usage.output_tokens) || 0;
       usage.elapsed_ms += x.elapsed_ms || 0;
     }
-    return { validation: { status: r.status, complete: r.status === 'EXECUTED_PASS', recommendation: null, usage }, shown: r.findings.map((f) => ({ ...f, label: null, state: null })), withdrawn: [] };
+    return { revision: { base: r.base, head: r.head, diff_sha256: r.diff_sha256 }, validation: { status: r.status, complete: r.status === 'EXECUTED_PASS', recommendation: null, usage }, shown: r.findings.map((f) => ({ ...f, label: null, state: null })), withdrawn: [] };
   }
   const pointer = readJsonIfExists(path.join(runDir, 'review', 'context.json'));
   if (!pointer) return null;
@@ -287,7 +287,11 @@ function reviewFindings(runDir) {
       trust_tier: meta.trust_tier || null,
     });
   }
-  return { validation, shown, withdrawn };
+  const ctx = readJsonIfExists(path.join(dir, 'context.json'));
+  const source = ctx?.source;
+  const revision = source && ctx.context_digest === pointer.context_digest && validation.context_digest === pointer.context_digest
+    ? { base: source.base_sha, head: source.head_sha, diff_sha256: source.patch_sha256 } : null;
+  return { validation, shown, withdrawn, revision };
 }
 
 function matches(f, label) {
@@ -411,6 +415,12 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     };
   }
   const { validation, shown, withdrawn } = res;
+  const inputs = { ...res.revision, labels_sha256: sha256(JSON.stringify([c.expected, c.not_expected, c.clean])) };
+  // Archived raw runs predate the patch hash. Only reconstruct it from pinned commits.
+  if (!inputs.diff_sha256 && inputs.base && inputs.head && !c.errors?.length &&
+      /^[0-9a-f]{40}$/.test(inputs.base) && /^[0-9a-f]{40}$/.test(inputs.head) && c.repo) {
+    try { inputs.diff_sha256 = sha256(git.diffPatch(c.repo, inputs.base, inputs.head)); } catch { /* unverified */ }
+  }
   const proseShown = assignProse(shown, c.expected || []);
   const proseWithdrawn = assignProse(withdrawn, c.expected || []);
   const hitsOf = (list, assigned, e) => (e.approx ? list.filter((f) => (assigned[e.id] || []).includes(f.id)) : list.filter((f) => hitsLabel(f, e)));
@@ -459,6 +469,7 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     clean,
     archetype,
     status: validation.status,
+    inputs,
     complete: validation.complete,
     recommendation: validation.recommendation,
     recommendation_ok: c.expected_recommendation ? c.expected_recommendation === validation.recommendation : null,
@@ -779,7 +790,7 @@ async function runOne(c, { outDir, arw = path.join(ROOT, 'src', 'cli', 'arw.js')
       const heads = !rawPrompt && Array.isArray(c.pushes) && c.pushes.length >= 2 ? c.pushes : [c.head];
       for (const h of heads) {
         const args = rawPrompt
-          ? [arw, 'raw-review', '--repo', c.repo, '--base', c.base, '--head', h, '--out', path.join(caseDir, 'raw')]
+          ? [arw, 'raw-review', '--repo', c.repo, '--base', git.mergeBase(c.repo, c.base, h), '--head', h, '--out', path.join(caseDir, 'raw')]
           : [arw, 'review', '--local', c.repo, '--base', c.base, '--head', h, ...(ticketKey ? ['--ticket', ticketKey] : [])];
         if (!rawPrompt) for (const k of FLAGS) if (flags[k]) args.push(`--${k.replace(/[A-Z]/g, (x) => `-${x.toLowerCase()}`)}`);
         code = await spawnStep(args, { env, timeoutMs, logFile });
@@ -840,6 +851,7 @@ function resolveConfigFlags(config = null, extraFlags = null) {
 async function runEval({ only, label, config = null, extraFlags = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), repeat = 1, shouldStop = null, now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (!Number.isInteger(repeat) || repeat < 1) throw new Error('--repeat: a positive integer');
   const configFlags = resolveConfigFlags(config, extraFlags);
+  const javaFeatures = Object.fromEntries(['ARW_JAVA_CAPABILITIES', 'ARW_JAVA_SEMANTIC_GRAPH', 'ARW_JAVA_BUSINESS_CHECKS'].map(k => [k, process.env[k] || 'off']));
   const cases = loadCases({ only });
   if (!cases.length) throw new Error(`no eval cases in ${casesDir()}${only ? ` matching ${only.join(', ')}` : ''}`);
   const bad = cases.filter((c) => c.errors.length);
@@ -859,6 +871,8 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
     effort: process.env.CODEX_EFFORT || null,
     executor: process.env.ARW_EXECUTOR_MODULE ? 'custom' : 'codex',
     config: config || 'per-case flags',
+    java_features: javaFeatures,
+    config_sha256: sha256(JSON.stringify([configFlags, javaFeatures, process.env.CODEX_MODEL, process.env.CODEX_EFFORT])),
     ...(extraFlags && Object.keys(extraFlags).length ? { config_flags: extraFlags } : {}),
     prices: pricesNote(measure.loadPrices()),
     repeat,
@@ -922,6 +936,9 @@ async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs =
   const outDir = path.join(runsDir(), runId);
   const baseConfig = card.config && CONFIGS[card.config] ? card.config : null;
   const configFlags = resolveConfigFlags(baseConfig, card.config_flags || null);
+  if (card.java_features && Object.entries(card.java_features).some(([k, v]) => (process.env[k] || 'off') !== v)) {
+    throw new Error('restore original Java feature settings before resuming this evaluation');
+  }
   const repeat = card.repeat || 1;
   const onlySet = only && only.length ? new Set(only) : null;
 
@@ -1094,18 +1111,39 @@ function scoredNow(id) {
 }
 
 // What changed between two eval runs, case by case, on the current labels.
+function exclusion(x, y) {
+  if (!x || !y) return 'unpaired repeat';
+  if ([x, y].some(s => s.status !== 'EXECUTED_PASS' || s.complete === false || s.gap)) return 'incomplete';
+  const a = x.inputs, b = y.inputs;
+  if (!a?.base || !a.head || !b?.base || !b.head) return 'unknown revision';
+  if (a.base !== b.base || a.head !== b.head) return 'revision mismatch';
+  if (!a.diff_sha256 || !b.diff_sha256) return 'unknown diff';
+  if (a.diff_sha256 !== b.diff_sha256) return 'diff mismatch';
+  if (!a.labels_sha256 || a.labels_sha256 !== b.labels_sha256) return 'unknown or different labels';
+  return null;
+}
+
 function compare(aId, bId, { allowToolDiff = false } = {}) {
   const a = scoredNow(aId);
   const b = scoredNow(bId);
-  const byId = new Map(a.cases.map((s) => [s.id, s]));
-  const rows = b.cases.map((s) => {
-    const o = byId.get(s.id);
+  const key = s => s.id + '\0' + (s.repeat || 1);
+  const left = new Map(a.cases.map(s => [key(s), s]));
+  const right = new Map(b.cases.map(s => [key(s), s]));
+  const pairedA = [], pairedB = [];
+  const rows = [...new Set([...left.keys(), ...right.keys()])].map(k => {
+    const o = left.get(k);
+    const s = right.get(k);
+    const excluded = exclusion(o, s);
+    if (excluded) return { id: (s || o).id, repeat: (s || o).repeat || 1, excluded, newly_missed: [], newly_found: [] };
+    pairedA.push(o);
+    pairedB.push(s);
     const foundIds = (x) => new Set(((x && x.details.expected) || []).filter((e) => e.found).map((e) => e.id));
     const before = foundIds(o);
     const after = foundIds(s);
     return {
       id: s.id,
       recall: [o ? o.recall : null, s.recall],
+      repeat: s.repeat || 1,
       precision: [o ? o.precision : null, s.precision],
       fp: [o ? o.fp : null, s.fp],
       calls: [o && o.cost ? o.cost.calls : null, s.cost ? s.cost.calls : null],
@@ -1113,7 +1151,8 @@ function compare(aId, bId, { allowToolDiff = false } = {}) {
       newly_found: [...after].filter((x) => !before.has(x)),
     };
   });
-  return { a: { id: a.id, totals: a.totals, model: a.model, config: a.config, tool: a.tool_sha256 }, b: { id: b.id, totals: b.totals, model: b.model, config: b.config, tool: b.tool_sha256 }, rows, stats: pairedStats(a, b, { allowToolDiff }) };
+  const summary = (card, cases) => ({ id: card.id, totals: aggregate(cases), model: card.model, config: card.config, tool: card.tool_sha256 });
+  return { a: summary(a, pairedA), b: summary(b, pairedB), rows, stats: pairedStats({ ...a, cases: pairedA }, { ...b, cases: pairedB }, { allowToolDiff }) };
 }
 
 // Per case, averaged over its repeats; per label, found by a majority of them.

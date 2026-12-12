@@ -446,6 +446,8 @@ async function cmdEval(argv) {
     const c = evals.compare(String(args._[0] || ''), String(args._[1] || ''), { allowToolDiff: Boolean(args.allowToolDiff) });
     console.log(`${c.a.id} -> ${c.b.id}\nrecall ${pct(c.a.totals.recall)} -> ${pct(c.b.totals.recall)} · precision ${evals.precisionText(c.a.totals)} -> ${evals.precisionText(c.b.totals)} · calls ${c.a.totals.calls} -> ${c.b.totals.calls}`);
     const st = c.stats;
+    for (const r of c.rows.filter(r => r.excluded)) console.log(`  excluded ${r.id} r${r.repeat}: ${r.excluded}`);
+    c.rows = c.rows.filter(r => !r.excluded);
     const ci = (d, f = pct) => (d && d.est != null ? `${f(d.est)} [${f(d.lo)}, ${f(d.hi)}]` : '-');
     if (st.tool_mismatch) console.log(`no paired statistics: ${st.tool_mismatch}`);
     else {
