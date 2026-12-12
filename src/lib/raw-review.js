@@ -32,7 +32,8 @@ async function runRawReview({ repo, base, head, outDir, executor, model = null, 
   ensureDir(outDir);
   const text = baseline != null ? baseline : fs.readFileSync(BASELINE, 'utf8');
   const prompt = buildPrompt(text, { base, head });
-  const diff_sha256 = sha256(git.diffPatch(repo, base, head));
+  const patch = git.diffPatch(repo, base, head);
+  const diff_sha256 = sha256(patch);
   // The model reads the PR head in its own worktree, like the harness's jobs.
   const wt = path.join(wtDir || path.join(outDir, 'wt'), `raw-${sha256(outDir).slice(0, 10)}`);
   git.git(repo, ['worktree', 'add', '--detach', '--force', wt, head]);
@@ -57,7 +58,7 @@ async function runRawReview({ repo, base, head, outDir, executor, model = null, 
     git.git(repo, ['worktree', 'remove', '--force', wt], { allowFail: true });
     git.git(repo, ['worktree', 'prune'], { allowFail: true });
   }
-  const out = { schema_version: '1.0', config: 'raw-prompt', base, head, diff_sha256, model, effort, prompt_sha256: sha256(prompt), status: findings ? 'EXECUTED_PASS' : 'EXECUTED_FAIL', findings: findings || [], receipts, at: nowIso() };
+  const out = { schema_version: '1.0', config: 'raw-prompt', base, head, diff_sha256, comparable_sha256: require('./eval-patch').comparableDiff(patch), model, effort, prompt_sha256: sha256(prompt), status: findings ? 'EXECUTED_PASS' : 'EXECUTED_FAIL', findings: findings || [], receipts, at: nowIso() };
   writeJsonAtomic(path.join(outDir, 'raw-review.json'), out);
   fs.writeFileSync(path.join(outDir, 'prompt.txt'), prompt);
   return out;

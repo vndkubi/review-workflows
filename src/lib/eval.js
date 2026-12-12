@@ -257,7 +257,7 @@ function reviewFindings(runDir) {
       usage.output_tokens += (x.usage && x.usage.output_tokens) || 0;
       usage.elapsed_ms += x.elapsed_ms || 0;
     }
-    return { revision: { base: r.base, head: r.head, diff_sha256: r.diff_sha256 }, validation: { status: r.status, complete: r.status === 'EXECUTED_PASS', recommendation: null, usage }, shown: r.findings.map((f) => ({ ...f, label: null, state: null })), withdrawn: [] };
+    return { raw: true, revision: { base: r.base, head: r.head, diff_sha256: r.diff_sha256, comparable_sha256: r.comparable_sha256 }, validation: { status: r.status, complete: r.status === 'EXECUTED_PASS', recommendation: null, usage }, shown: r.findings.map((f) => ({ ...f, label: null, state: null })), withdrawn: [] };
   }
   const pointer = readJsonIfExists(path.join(runDir, 'review', 'context.json'));
   if (!pointer) return null;
@@ -291,6 +291,12 @@ function reviewFindings(runDir) {
   const source = ctx?.source;
   const revision = source && ctx.context_digest === pointer.context_digest && validation.context_digest === pointer.context_digest
     ? { base: source.base_sha, head: source.head_sha, diff_sha256: source.patch_sha256 } : null;
+  if (revision) {
+    const patchFile = path.join(dir, 'review.patch');
+    const patch = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : null;
+    if (patch === null || sha256(patch) !== revision.diff_sha256) revision.diff_sha256 = null;
+    else revision.comparable_sha256 = require('./eval-patch').comparableDiff(patch);
+  }
   return { validation, shown, withdrawn, revision };
 }
 
@@ -417,9 +423,14 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
   const { validation, shown, withdrawn } = res;
   const inputs = { ...res.revision, labels_sha256: sha256(JSON.stringify([c.expected, c.not_expected, c.clean])) };
   // Archived raw runs predate the patch hash. Only reconstruct it from pinned commits.
-  if (!inputs.diff_sha256 && inputs.base && inputs.head && !c.errors?.length &&
+  if (res.raw && !inputs.diff_sha256 && inputs.base && inputs.head && !c.errors?.length &&
       /^[0-9a-f]{40}$/.test(inputs.base) && /^[0-9a-f]{40}$/.test(inputs.head) && c.repo) {
-    try { inputs.diff_sha256 = sha256(git.diffPatch(c.repo, inputs.base, inputs.head)); } catch { /* unverified */ }
+    try {
+      const patch = git.diffPatch(c.repo, inputs.base, inputs.head);
+      inputs.diff_sha256 = sha256(patch);
+      inputs.comparable_sha256 = require('./eval-patch').comparableDiff(patch);
+      inputs.reconstructed = true;
+    } catch { /* unverified */ }
   }
   const proseShown = assignProse(shown, c.expected || []);
   const proseWithdrawn = assignProse(withdrawn, c.expected || []);
@@ -1118,7 +1129,7 @@ function exclusion(x, y) {
   if (!a?.base || !a.head || !b?.base || !b.head) return 'unknown revision';
   if (a.base !== b.base || a.head !== b.head) return 'revision mismatch';
   if (!a.diff_sha256 || !b.diff_sha256) return 'unknown diff';
-  if (a.diff_sha256 !== b.diff_sha256) return 'diff mismatch';
+  if (a.diff_sha256 !== b.diff_sha256 && (!a.comparable_sha256 || a.comparable_sha256 !== b.comparable_sha256)) return 'diff mismatch';
   if (!a.labels_sha256 || a.labels_sha256 !== b.labels_sha256) return 'unknown or different labels';
   return null;
 }
