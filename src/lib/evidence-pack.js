@@ -288,7 +288,7 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
   let javaEvidence = null;
   if (javaFlags.enabled) {
     try {
-      javaEvidence = java.analyze({ cwd, head, changed: changed.map(f => f.path), ast: javaAst, scoped: impact?.javac_scope_mode === 'scoped' });
+      javaEvidence = java.analyze({ cwd, head, parsed, changed: changed.map(f => f.path), ast: javaAst, scoped: impact?.javac_scope_mode === 'scoped' });
     } catch (err) {
       javaEvidence = { modules: [], facts: [], edges: [], checks: [], gaps: ['Java analysis unavailable: ' + err.message] };
     }

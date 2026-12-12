@@ -67,7 +67,7 @@ function annotationKind(name) {
   return kinds.get(name.split('.').pop());
 }
 
-function analyze({ cwd, head, changed, ast, env = process.env, scoped = false }) {
+function analyze({ cwd, head, changed, ast, env = process.env, scoped = false, parsed = [] }) {
   const flags = features(env);
   if (!flags.enabled || !changed.some(p => p.endsWith('.java') || descriptorPath.test(p))) return null;
   const facts = [], gaps = new Set(), modules = new Map();
@@ -112,12 +112,14 @@ function analyze({ cwd, head, changed, ast, env = process.env, scoped = false })
   const relevant = facts.filter(f => scope.has(f.file) || (['xml','build'].includes(f.source) && activeModules.has(f.module)));
   return {
     modules: [...modules.values()].map(m => ({path:m.path, frameworks:[...m.frameworks].sort(), capabilities:[...m.capabilities].sort()})),
-    facts: relevant, gaps: [...gaps], edges: graph?.edges || [], checks: [],
+    facts: relevant, gaps: [...gaps], edges: graph?.edges || [],
+    checks: flags.checks ? require('./java-business').questions({ facts: relevant, edges: graph.edges, changed, parsed }) : [],
   };
 }
 function render(data, paths) {
   const lines = ['## Java execution evidence (static hints, verify before reporting)'];
   const scope = new Set(paths);
+  for (const check of data.checks) lines.push('- ' + check.id + ' ' + check.files.join(', '));
   for (const e of data.edges) {
     scope.add(e.from.file);
     scope.add(e.to.file);

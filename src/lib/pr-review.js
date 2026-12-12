@@ -270,7 +270,10 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
       pre_freeze_ms: pack.pre_freeze_ms || null,
     };
   })();
-  if (pack.java_evidence) staticRecord.java_evidence = pack.java_evidence;
+  if (pack.java_evidence) {
+    staticRecord.java_evidence = pack.java_evidence;
+    preprocessingGaps.push(...pack.java_evidence.gaps);
+  }
   if (pack.flows) {
     staticRecord.touched_flow_files = [...new Set([...(pack.flows.flows || []), ...(pack.flows.witness_flows || [])].flatMap((f) => f.files || []).filter(Boolean))];
     writeJsonAtomic(path.join(runDir, 'flow-graph.json'), {
@@ -462,6 +465,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     }
   }
   // Size and risk: riskiest units run first; a large PR gets a split proposal.
+  if (pack.java_evidence) require('./java-business').attach(built.units, pack.java_evidence);
   const size = prSize(parsed, reviewable);
   // The riskiest unit reasons at a higher effort (effort.js).
   markBoost(built.units);
