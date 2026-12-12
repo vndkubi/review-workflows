@@ -92,6 +92,7 @@ test('compare: McNemar and bootstrap CIs on the same labels; refused across tool
   const mixed = evals.compare(a.id, b.id);
   assert.equal(mixed.stats.cases, 0);
   assert.equal(mixed.rows[0].excluded, 'revision mismatch');
+  assert.deepEqual(mixed.rows[0].recall,[null,null]);
   assert.deepEqual(mixed.rows[0].newly_missed, []);
   fs.writeFileSync(rawFile, JSON.stringify(raw));
   // A run on other tool code is not compared statistically.
@@ -123,6 +124,8 @@ test('blind export: every unlabelled finding shuffled with its source hidden; la
   const { card } = await evals.runEval({ config: 'raw-prompt', label: 'blind' });
   const out = tmpDir('arw-blind-');
   const res = evals.blindExport([card.id], { out });
+  const exported = JSON.parse(fs.readFileSync(path.join(out,'items.json'),'utf8'));
+  assert.ok(exported[0].evidence.every(e => e.revision === 'head' && e.commit === card.cases[0].inputs.head));
   assert.equal(res.items, 1, 'the rounding finding is unlabelled');
   const items = JSON.parse(fs.readFileSync(path.join(out, 'items.json'), 'utf8'));
   assert.deepEqual(Object.keys(items[0]).sort(), ['blind_id', 'case', 'evidence', 'impact', 'severity', 'title', 'asis', 'tobe'].sort(), 'the case gives the labeller its repository and commits; nothing names a model or config');

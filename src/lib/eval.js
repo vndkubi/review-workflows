@@ -896,6 +896,7 @@ function resolveConfigFlags(config = null, extraFlags = null) {
 async function runEval({ only, label, config = null, extraFlags = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), repeat = 1, shouldStop = null, now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (!Number.isInteger(repeat) || repeat < 1) throw new Error('--repeat: a positive integer');
   const configFlags = resolveConfigFlags(config, extraFlags);
+  require('./java-capabilities').features();
   const javaFeatures = Object.fromEntries(['ARW_JAVA_CAPABILITIES', 'ARW_JAVA_SEMANTIC_GRAPH', 'ARW_JAVA_BUSINESS_CHECKS'].map(k => [k, process.env[k] || 'off']));
   const cases = loadCases({ only });
   if (!cases.length) throw new Error(`no eval cases in ${casesDir()}${only ? ` matching ${only.join(', ')}` : ''}`);
@@ -917,7 +918,8 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
     executor: process.env.ARW_EXECUTOR_MODULE ? 'custom' : 'codex',
     config: config || 'per-case flags',
     java_features: javaFeatures,
-    config_sha256: sha256(JSON.stringify([configFlags, javaFeatures, process.env.CODEX_MODEL, process.env.CODEX_EFFORT])),
+    config_sha256: sha256(JSON.stringify([configFlags, javaFeatures, cases.map(c=>[c.id,c.flags]),
+      Object.keys(process.env).filter(k=>/^(CODEX|ARW)_\w*(MODEL|EFFORT)$/.test(k)).sort().map(k=>[k,process.env[k]])])),
     ...(extraFlags && Object.keys(extraFlags).length ? { config_flags: extraFlags } : {}),
     prices: pricesNote(measure.loadPrices()),
     repeat,
@@ -1179,7 +1181,10 @@ function compare(aId, bId, { allowToolDiff = false } = {}) {
     const o = left.get(k);
     const s = right.get(k);
     const excluded = exclusion(o, s);
-    if (excluded) return { id: (s || o).id, repeat: (s || o).repeat || 1, excluded, newly_missed: [], newly_found: [] };
+    if (excluded) return {
+      id: (s || o).id, repeat: (s || o).repeat || 1, excluded,
+      recall:[null,null], precision:[null,null], fp:[null,null], calls:[null,null], newly_missed: [], newly_found: [],
+    };
     pairedA.push(o);
     pairedB.push(s);
     const foundIds = (x) => new Set(((x && x.details.expected) || []).filter((e) => e.found).map((e) => e.id));
@@ -1332,7 +1337,10 @@ function blindExport(runIds, { out, seed = 1 } = {}) {
         const full = res.shown.find((x) => x.id === f.id);
         if (!full) continue;
         items.push({
-          item: { case: s.id, severity: full.severity, title: full.title, asis: full.asis, tobe: full.tobe, impact: full.impact || '', evidence: (full.evidence || []).filter((e) => e.kind === 'code').map((e) => ({ path: e.path, start_line: e.start_line, end_line: e.end_line, quote: e.quote })) },
+          item: { case: s.id, severity: full.severity, title: full.title, asis: full.asis, tobe: full.tobe, impact: full.impact || '', evidence: (full.evidence || []).filter((e) => e.kind === 'code').map((e) => ({
+            path: e.path, start_line: e.start_line, end_line: e.end_line, quote: e.quote,
+            revision: e.revision === 'base' ? 'base' : 'head', commit: res.revision?.[e.revision === 'base' ? 'base' : 'head'] || null,
+          })) },
           key: { run: id, case: s.id, repeat: s.repeat || 1, finding: f.id },
         });
       }
