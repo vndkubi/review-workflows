@@ -87,13 +87,21 @@ function analyze({ cwd, head, changed, ast, env = process.env, scoped = false, p
   }
   if (!ast) gaps.add('javac unavailable or disabled; structural analysis only');
   if (scoped) gaps.add('scoped javac index; sources outside scope may contain additional consumers');
-  for (const err of ast?.parseErrors || []) gaps.add(err.file + ': parse error');
-  for (const name of ast?.ambiguous || []) gaps.add(name + ': ambiguous type');
+  const invalid = new Set((ast?.parseErrors || []).map(e => e.file));
+  for (const file of invalid) gaps.add(file + ': parse error');
+  for (const name of ast?.ambiguous || []) if (name) gaps.add(name + ': ambiguous type');
+  const unresolved = new Map();
   for (const f of ast?.facts || []) {
+    if (invalid.has(f.file)) continue;
     const kind = f.source === 'annotation' ? annotationKind(f.name) : f.source === 'constructor' ? 'injection' : methods[f.name];
     if (kind) add({ ...f, kind, args: f.args ? redactSecrets(f.args).text : '' });
-    else if (kinds.has(f.name) && changed.includes(f.file)) gaps.add(f.file + ':' + f.line + ' unresolved annotation ' + f.name);
+    else if (kinds.has(f.name) && changed.includes(f.file)) {
+      const key = f.file + ': unresolved annotation ' + f.name;
+      if (!unresolved.has(key)) unresolved.set(key, []);
+      unresolved.get(key).push(f.line);
+    }
   }
+  for (const [key, lines] of unresolved) gaps.add(key + ' at lines ' + lines.join(','));
   const files = configs.filter(f => {
     if (tree.get(f).bytes <= 1024 * 1024) return true;
     gaps.add(f + ': large descriptor skipped');
@@ -123,9 +131,11 @@ function render(data, paths) {
   for (const e of data.edges) {
     scope.add(e.from.file);
     scope.add(e.to.file);
+    // The ordinary javac caller index already supplies direct call sites.
+    if (e.kind === 'static-call') continue;
     lines.push('- ' + e.confidence + ' ' + e.kind + ' ' + e.from.file + ':' + e.from.line + ' ' + e.from.symbol + ' -> ' + e.to.file + ':' + e.to.line + ' ' + e.to.symbol + (e.phase ? ' phase=' + e.phase : ''));
   }
-  for (const f of data.facts) if (scope.has(f.file) && f.kind !== 'java') lines.push(`- ${f.file}:${f.line} ${f.kind} ${f.name} ${f.args || f.value || ''}`.trimEnd());
+  for (const f of data.facts) if (f.kind !== 'java' && (scope.has(f.file) || f.source === 'xml')) lines.push(`- ${f.file}:${f.line} ${f.kind} ${f.name} ${f.args || f.value || ''}`.trimEnd());
   for (const gap of data.gaps) lines.push('- Coverage gap: ' + gap);
   return '\n' + lines.join('\n') + '\n';
 }

@@ -56,6 +56,8 @@ test('four Java families, six positive, four negative and two ambiguous sources 
     }
   }
   const extra = {
+    'store/Bridge.java':'package store; class Bridge { void publish() { events.publishEvent(new Created()); broker.send("orders", "ok"); } }',
+    'store/SpringListener.java':'package store; class SpringListener { @org.springframework.context.event.EventListener void receive(Created e){} @org.springframework.jms.annotation.JmsListener(destination="orders") void listen(String s){} }',
     'store/Resource.java':'package store; @jakarta.ws.rs.Path("/orders") class Resource { @jakarta.inject.Inject Service svc; @jakarta.ws.rs.POST void handle(){svc.send();} }',
     'store/Service.java':'package store; import jakarta.enterprise.event.Event; class Service { @jakarta.inject.Inject Event<Created> bus; @jakarta.transaction.Transactional void send(){bus.fire(new Created());} } class Created {}',
     'store/Listener.java':'package store; class Listener { void listen(@jakarta.enterprise.event.Observes Created c){db.persist(c);} Db db; } class Db { void persist(Created c){} }',
@@ -63,7 +65,7 @@ test('four Java families, six positive, four negative and two ambiguous sources 
   for (const [file, body] of Object.entries(extra)) write(cwd,file,body);
   sh(cwd,['add','--','core','javax','jakarta','spring','store']);
   sh(cwd,['commit','-qm','fixtures']);
-  const changed = rows.map(r=>r.file).concat('store/Resource.java');
+  const changed = rows.map(r=>r.file).concat('store/Resource.java','store/Bridge.java');
   const ast = javaCallGraph(cwd,[...new Set([...changed,...Object.keys(extra)])],{env});
   assert.ifError(ast.error);
   assert.deepEqual(ast.parseErrors,[]);
@@ -71,11 +73,13 @@ test('four Java families, six positive, four negative and two ambiguous sources 
   for (const {file,kind} of rows) await t.test(file+' '+(kind || 'negative'),()=>{
     const seen = result.facts.filter(f=>f.file===file && f.kind!=='java');
     if (!kind) assert.deepEqual(seen,[]);
-    else if (kind==='gap') assert.ok(result.gaps.some(g=>g.startsWith(file+':')));
+    else if (kind==='gap') assert.ok(result.gaps.some(g=>g.startsWith(file+': unresolved annotation')));
     else assert.ok(seen.some(f=>f.kind===kind),JSON.stringify(seen));
   });
   assert.ok(result.edges.some(e=>e.kind==='static-call' && e.to.symbol==='store.Service.send'));
   assert.ok(result.edges.some(e=>e.kind==='event' && e.to.symbol==='store.Listener.listen'));
+  assert.ok(result.edges.some(e=>e.kind==='spring-event' && e.to.symbol==='store.SpringListener.receive'));
+  assert.ok(result.edges.some(e=>e.kind==='messaging' && e.to.symbol==='store.SpringListener.listen'));
   assert.ok(result.facts.some(f=>f.file==='store/Listener.java' && f.kind==='persistence'));
   const fallback = analyze({cwd,head:'HEAD',changed,ast:null,env});
   assert.ok(fallback.gaps.some(g=>g.includes('javac')));

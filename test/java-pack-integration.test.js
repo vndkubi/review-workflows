@@ -1,0 +1,32 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { tmpDir, sh, write } = require('./helpers');
+const git = require('../src/lib/git');
+const { parsePatch } = require('../src/lib/patch');
+const { javaVersion } = require('../src/lib/java-ast');
+const { buildEvidencePack } = require('../src/lib/evidence-pack');
+
+test('a body-only Java edit reaches an unchanged CDI observer through the real evidence pack', {skip:javaVersion()<11}, () => {
+  const cwd = tmpDir('arw-java-integration-');
+  sh(cwd,['init','-q']);
+  const source = 'import jakarta.inject.Inject;\nimport jakarta.enterprise.event.Event;\nclass Service {\n @Inject Event<String> bus;\n void send(){\n  bus.fire("before");\n }\n}\n';
+  write(cwd,'Service.java',source);
+  write(cwd,'Handler.java','import jakarta.enterprise.event.Observes;\nclass Handler {\n void act(@Observes String data) {}\n}\n');
+  sh(cwd,['add','Service.java','Handler.java']);
+  sh(cwd,['commit','-qm','base']);
+  const base = git.revParse(cwd,'HEAD');
+  write(cwd,'Service.java',source.replace('before','after'));
+  sh(cwd,['commit','-qam','changed']);
+  const head = git.revParse(cwd,'HEAD');
+  const args = {cwd,base,head,changed:git.changedFiles(cwd,base,head),parsed:parsePatch(git.diffPatch(cwd,base,head))};
+  Object.assign(process.env,{ARW_JAVA_CAPABILITIES:'on',ARW_JAVA_SEMANTIC_GRAPH:'on',ARW_JAVA_BUSINESS_CHECKS:'on',ARW_JAVA_AST:'on',ARW_IMPACT:'on',ARW_RUNS_DIR:tmpDir('arw-cap-run-')});
+  const pack = buildEvidencePack(args);
+  assert.match(pack.text,/CANDIDATE event .*Handler.java/);
+  assert.ok(pack.java_evidence.checks.some(c=>c.id==='JV02'));
+  assert.ok(!pack.impact.edges.some(e=>e.confidence==='CANDIDATE'));
+  Object.assign(process.env,{ARW_JAVA_CAPABILITIES:'off',ARW_JAVA_SEMANTIC_GRAPH:'off',ARW_JAVA_BUSINESS_CHECKS:'off'});
+  const baseline = buildEvidencePack(args);
+  assert.equal(baseline.java_evidence,undefined);
+  assert.doesNotMatch(baseline.text,/Java execution evidence/);
+});

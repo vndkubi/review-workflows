@@ -152,6 +152,14 @@ public class JavaIndex {
             }
           }
           String param = type.contains("<") ? type.substring(type.indexOf('<')+1).replaceFirst(">$","") : "";
+          if (name.endsWith(".EventListener") || name.endsWith(".TransactionalEventListener")) {
+            for (TreePath p = getCurrentPath(); p != null; p = p.getParentPath()) {
+              if (!(p.getLeaf() instanceof MethodTree)) continue;
+              List<? extends VariableTree> parameters = ((MethodTree)p.getLeaf()).getParameters();
+              if (parameters.size() == 1) type = parameters.get(0).getType().toString();
+              break;
+            }
+          }
           out.println("{\"k\":\"fact\",\"file\":"+esc(rel)+",\"line\":"+u.getLineMap().getLineNumber(pos)
             +",\"owner\":"+esc(owner)+",\"method\":"+esc(method)+",\"variable\":"+esc(variable)
             +",\"type\":"+esc(qualify(type.replaceFirst("<.*","")))+",\"param\":"+esc(qualify(param))
@@ -172,7 +180,17 @@ public class JavaIndex {
             String name = sel.getIdentifier().toString();
             if (name.matches("fire|fireAsync|publishEvent|send|commit|rollback|setAutoCommit|persist|merge|save|executeUpdate|createNamedQuery|submit|schedule|scheduleAtFixedRate|execute|lock|unlock|registerSynchronization|sendEmail")) {
               String receiver = sel.getExpression().toString();
-              if (receiver.matches("[\\w$.]+")) fact(call, "invocation", name, receiver.replaceFirst("^this\\.", ""), "");
+              String hint = "";
+              if (!call.getArguments().isEmpty()) {
+                ExpressionTree first = call.getArguments().get(0);
+                if (name.equals("publishEvent") && first instanceof NewClassTree)
+                  hint = qualify(((NewClassTree)first).getIdentifier().toString());
+                if (name.equals("send") && first instanceof LiteralTree && call.getArguments().size() > 1) {
+                  Object value = ((LiteralTree)first).getValue();
+                  if (value instanceof String && ((String)value).matches("[\\w./:-]{1,128}")) hint = (String)value;
+                }
+              }
+              if (receiver.matches("[\\w$.]+")) fact(call, "invocation", name, receiver.replaceFirst("^this\\.", ""), hint);
             }
           }
           return super.visitMethodInvocation(call, v);

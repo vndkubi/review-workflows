@@ -10,11 +10,14 @@ function append(map, key, value) {
 }
 function connect(facts, ast, changed) {
   const types = ast?.types || new Map();
+  const invalid = new Set((ast?.parseErrors || []).map(e=>e.file));
   const assignments = new Map(), injections = new Map(), observers = new Map(), aliases = new Map();
-  const all = [], errors = [], pending = [];
+  const all = [], errors = [], pending = [], publishers = [];
+  const spring = new Map(), destinations = new Map();
   const issue = (f, reason) => errors.push({ file:f.file, message:f.file + ':' + f.line + ' ' + reason });
   const add = (kind, from, to, confidence, extra = {}) => all.push({ kind, from:point(from), to:point(to), confidence, ...extra });
   for (const [owner, t] of types) {
+    if (!owner || invalid.has(t.file) || ast?.ambiguous?.has(owner)) continue;
     const target = { ...t, owner };
     append(aliases, leaf(owner), owner);
     const seen = new Set(), queue = [owner];
@@ -30,7 +33,7 @@ function connect(facts, ast, changed) {
   for (const f of facts) {
     const n = leaf(f.name);
     if (f.source === 'constructor') {
-      for (const t of byType(f.type)) add('constructor', f, t, 'CANDIDATE');
+      for (const t of byType(f.type)) if (t.file !== f.file) add('constructor', f, t, 'CANDIDATE');
     }
     if (f.source === 'annotation' && ['Inject','Autowired','EJB','Resource'].includes(n) && f.variable) {
       append(injections, f.owner + '#' + f.variable, f);
@@ -46,8 +49,20 @@ function connect(facts, ast, changed) {
       if (target) add('descriptor', f, { ...target, owner:f.value }, 'CANDIDATE');
       else issue(f, 'unresolved descriptor class ' + f.value);
     }
-    if (f.kind === 'event' && n === 'publishEvent') issue(f, 'Spring event target requires runtime type verification');
-    if (f.kind === 'messaging' && n === 'send') issue(f, 'message destination not statically verified');
+    if (n === 'EventListener' || n === 'TransactionalEventListener') append(spring, f.type, f);
+    if (n === 'JmsListener' || n === 'KafkaListener') {
+      const destination = /(?:destination|topics)\s*=\s*"([\w./:-]+)"/.exec(f.args || '');
+      if (destination) append(destinations, destination[1], f);
+      else issue(f, 'dynamic listener destination');
+    }
+    if (n === 'MessageDriven') issue(f, 'check activation configuration and deployment destination');
+    if (f.source === 'invocation' && (n === 'send' || n === 'publishEvent')) publishers.push(f);
+  }
+  for (const f of publishers) {
+    const event = f.name === 'publishEvent';
+    const targets = f.args && (event ? spring : destinations).get(f.args);
+    if (!targets?.length) { issue(f, event ? 'Spring event target requires type verification' : 'message destination not statically verified'); continue; }
+    for (const target of targets) add(event ? 'spring-event' : 'messaging',f,target,'CANDIDATE');
   }
   for (const call of pending) {
     const keys = injections.get(call.owner + '#' + call.receiver) || [];
@@ -78,7 +93,7 @@ function connect(facts, ast, changed) {
     const file = key.slice(0,split), line = Number(key.slice(split+1));
     for (const c of calls) {
       const target = types.get(c.owner);
-      if (!target || ast.ambiguous?.has(c.owner) || target.file === file) continue;
+      if (!target || ast.ambiguous?.has(c.owner) || target.file === file || invalid.has(file) || invalid.has(target.file)) continue;
       add('static-call', {file,line,method:c.in}, {...target,owner:c.owner,method:c.name}, 'RESOLVED');
     }
   }

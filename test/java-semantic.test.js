@@ -11,6 +11,19 @@ function eventFacts(ns, qualifiers = '', observer = 'Observes') {
   ];
 }
 const link = (facts, types = []) => connect(facts, { types: new Map(types), calls:new Map(), ambiguous:new Set() }, ['A.java']);
+test('Spring event listeners and literal JMS destinations are scoped candidates', () => {
+  const base = {file:'A.java',owner:'A',line:1,source:'invocation'};
+  const consumer = {file:'B.java',owner:'B',line:2,source:'annotation'};
+  const graph = link([
+    {...base,name:'publishEvent',kind:'event',args:'p.Created'},
+    {...consumer,name:'org.springframework.context.event.EventListener',kind:'event',type:'p.Created'},
+    {...base,name:'send',kind:'messaging',args:'orders'},
+    {...consumer,name:'org.springframework.jms.annotation.JmsListener',kind:'messaging',args:'destination = "orders"'},
+    {...consumer,name:'org.springframework.jms.annotation.JmsListener',kind:'messaging',args:'destination = "other"'},
+  ]);
+  assert.deepEqual(graph.edges.map(e=>e.kind), ['spring-event','messaging']);
+  assert.ok(graph.edges.every(e=>e.confidence==='CANDIDATE'));
+});
 for (const ns of ['javax', 'jakarta']) {
   test(ns + ' CDI uses the receiver type, phase and notification mode', () => {
     const facts = eventFacts(ns);
