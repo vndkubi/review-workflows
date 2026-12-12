@@ -21,6 +21,8 @@ const { effectiveAliases } = require('./outcome');
 const git = require('./git');
 const measure = require('./eval-measure');
 const stats = require('./eval-stats');
+const { calibrate, renderCalibration } = require('./eval-calibration');
+const { diagnose, renderDiagnosis } = require('./eval-diagnose');
 const { lastUsageLimit } = require('./quota');
 
 const LINE_SLACK = 3;
@@ -1457,6 +1459,7 @@ function auditEvalRun(runId) {
     run_id: runId,
     totals: card.totals || {},
     near_misses: nearMissesList,
+    calibration: calibrate(card),
     by_unit: byUnit,
     redteam,
     repairs: {
@@ -1466,6 +1469,12 @@ function auditEvalRun(runId) {
   };
 }
 
+function diagnoseEvalRun(runId, caseId) {
+  const card = loadRun(runId);
+  const defs = new Map(readRawCases({ only: (card.cases || []).map(c => c.id) }).map(({ c }) => [c.id, c]));
+  return diagnose(card, path.join(runsDir(), runId), caseId, defs);
+}
+
 function renderAudit(audit) {
   const t = audit.totals || {};
   const lines = [
@@ -1473,6 +1482,8 @@ function renderAudit(audit) {
     `Recall: ${t.found ?? 0}/${t.expected ?? 0} (${t.recall != null ? `${(t.recall * 100).toFixed(1)}%` : '-'}) | Near: ${t.near_found ?? audit.near_misses.length} (upper ${t.recall_upper != null ? `${(t.recall_upper * 100).toFixed(1)}%` : '-'}) | Unlabelled: ${t.unlabelled ?? 0}`,
     `Red-team: ${audit.redteam.total} total — STANDS=${audit.redteam.FINDING_STANDS} (${audit.redteam.total ? `${((100 * audit.redteam.FINDING_STANDS) / audit.redteam.total).toFixed(1)}%` : '-'}), WITHDRAWN=${audit.redteam.FINDING_WITHDRAWN}, UNRESOLVED=${audit.redteam.UNRESOLVED}`,
     `Repairs: ${audit.repairs.repair_calls}/${audit.repairs.total_calls} calls (${(audit.repairs.repair_rate * 100).toFixed(1)}%) across ${audit.repairs.jobs} jobs`,
+    '',
+    ...renderCalibration(audit.calibration),
     '',
     'BY UNIT ROLE:',
     ...Object.entries(audit.by_unit)
@@ -1513,4 +1524,4 @@ function corpusHealth(cases, { minClean = 15 } = {}) {
   };
 }
 
-module.exports = { runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+module.exports = { runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, nearMisses, assignProse, keywordsOf };

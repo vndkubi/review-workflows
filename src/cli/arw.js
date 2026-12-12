@@ -42,7 +42,7 @@ What people did with the findings:
   arw memory [--repo owner/name] [--forget RJ-...]
 
 Measuring the reviewer:
-  arw eval cases | run | list | show | rescore | compare | label | add   (arw eval for details)
+  arw eval cases | run | list | show | rescore | compare | audit | diagnose | label | add   (arw eval for details)
   arw retro [--since 30] [--save]              where calls go, what the validator rejects, suggestions
   arw checklist propose | accept <id> [--text "..."] [--category BZ]
                                                checklist items mined from kept and rejected findings
@@ -477,6 +477,13 @@ async function cmdEval(argv) {
     console.log(`${applied.length} label(s) applied; re-score each run with: arw eval rescore <run>`);
     return 0;
   }
+  if (sub === 'diagnose') {
+    const id = args._[0];
+    if (!id || args.case === true) throw new Error('usage: arw eval diagnose <run> [--case <id>] [--json]');
+    const report = evals.diagnoseEvalRun(String(id), args.case ? String(args.case) : undefined);
+    console.log(args.json ? JSON.stringify(report, null, 2) : evals.renderDiagnosis(report));
+    return 0;
+  }
   if (sub === 'audit') {
     const id = args._[0];
     if (!id) throw new Error('usage: arw eval audit <eval run> [--json]');
@@ -548,7 +555,8 @@ async function cmdEval(argv) {
   arw eval resume <run> [--case a,b] [--timeout-ms N]
                                                   re-run NO_RESULT and unrun cases in the same case dir, reusing accepted packets
   arw eval list | show <run> | rescore <run> | compare <run A> <run B> | audit <run> [--json]
-                                                  compare: McNemar and bootstrap 95% CIs; audit: near misses, unit yield, red-team & repairs
+                                                  compare: McNemar and bootstrap 95% CIs; audit: matching overlap, near misses, unit yield, red-team & repairs
+  arw eval diagnose <run> [--case <id>] [--json]   trace missed labels and recorded job gaps without rescoring
   arw eval yield <run>... [--json]                per stage: calls, tokens, reads per job, findings, TP, labels only it found
   arw eval matrix --file cells.json [--repeat k] [--budget-usd x] [--budget-calls n] [--budget-hours h]
                                                   cells [{name, config, env}] one after another; stops cleanly at the budget
