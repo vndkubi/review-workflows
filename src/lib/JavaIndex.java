@@ -111,6 +111,26 @@ public class JavaIndex {
           return null;
         }
         String qualify(String n) { return imports.getOrDefault(n, n); }
+        @Override public Void visitMethod(MethodTree method, Void v) {
+          if (method.getReturnType() == null) {
+            for (VariableTree parameter : method.getParameters()) {
+              // Constructor parameters are candidates even without @Inject.
+              if (parameter.getModifiers().getAnnotations().isEmpty()) {
+                String type = qualify(parameter.getType().toString());
+                if (!type.isEmpty() && !type.startsWith("java.")) {
+                  Element e = trees.getElement(getCurrentPath().getParentPath());
+                  if (e instanceof TypeElement) {
+                    long p = trees.getSourcePositions().getStartPosition(u, parameter);
+                    if (p >= 0) out.println("{\"k\":\"fact\",\"source\":\"constructor\",\"name\":\"constructor\",\"file\":"+esc(rel)
+                      +",\"owner\":"+esc(((TypeElement)e).getQualifiedName().toString())+",\"type\":"+esc(type)
+                      +",\"line\":"+u.getLineMap().getLineNumber(p)+",\"variable\":"+esc(parameter.getName().toString())+"}");
+                  }
+                }
+              }
+            }
+          }
+          return super.visitMethod(method,v);
+        }
         void fact(Tree node, String source, String name, String receiver, String argsText) {
           long pos = trees.getSourcePositions().getStartPosition(u, node);
           if (pos < 0) return;

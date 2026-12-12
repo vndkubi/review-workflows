@@ -90,7 +90,7 @@ function analyze({ cwd, head, changed, ast, env = process.env, scoped = false })
   for (const err of ast?.parseErrors || []) gaps.add(err.file + ': parse error');
   for (const name of ast?.ambiguous || []) gaps.add(name + ': ambiguous type');
   for (const f of ast?.facts || []) {
-    const kind = f.source === 'annotation' ? annotationKind(f.name) : methods[f.name];
+    const kind = f.source === 'annotation' ? annotationKind(f.name) : f.source === 'constructor' ? 'injection' : methods[f.name];
     if (kind) add({ ...f, kind, args: f.args ? redactSecrets(f.args).text : '' });
     else if (kinds.has(f.name) && changed.includes(f.file)) gaps.add(f.file + ':' + f.line + ' unresolved annotation ' + f.name);
   }
@@ -105,14 +105,24 @@ function analyze({ cwd, head, changed, ast, env = process.env, scoped = false })
     d.facts.forEach(add);
   }
   for (const file of changed.filter(f => f.endsWith('.java'))) add({ file, line: 1, name: 'Java', kind: 'java', source: 'file' });
+  const graph = flags.graph ? require('./java-semantic').connect(facts, ast, changed) : null;
+  for (const gap of graph?.gaps || []) gaps.add(gap);
+  const scope = graph?.scope || new Set(changed);
+  const activeModules = new Set(facts.filter(f => scope.has(f.file)).map(f => f.module));
+  const relevant = facts.filter(f => scope.has(f.file) || (['xml','build'].includes(f.source) && activeModules.has(f.module)));
   return {
     modules: [...modules.values()].map(m => ({path:m.path, frameworks:[...m.frameworks].sort(), capabilities:[...m.capabilities].sort()})),
-    facts, gaps: [...gaps], edges: [], checks: [],
+    facts: relevant, gaps: [...gaps], edges: graph?.edges || [], checks: [],
   };
 }
 function render(data, paths) {
   const lines = ['## Java execution evidence (static hints, verify before reporting)'];
   const scope = new Set(paths);
+  for (const e of data.edges) {
+    scope.add(e.from.file);
+    scope.add(e.to.file);
+    lines.push('- ' + e.confidence + ' ' + e.kind + ' ' + e.from.file + ':' + e.from.line + ' ' + e.from.symbol + ' -> ' + e.to.file + ':' + e.to.line + ' ' + e.to.symbol + (e.phase ? ' phase=' + e.phase : ''));
+  }
   for (const f of data.facts) if (scope.has(f.file) && f.kind !== 'java') lines.push(`- ${f.file}:${f.line} ${f.kind} ${f.name} ${f.args || f.value || ''}`.trimEnd());
   for (const gap of data.gaps) lines.push('- Coverage gap: ' + gap);
   return '\n' + lines.join('\n') + '\n';
