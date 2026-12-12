@@ -198,9 +198,12 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
   // instead of spawning 40 sequential `git grep` subprocesses across huge repositories.
   let impact = null;
   let sharedIndexes = null;
+  let javaAst = null;
+  const java = require('./java-capabilities');
+  const javaFlags = java.features();
   if (process.env.ARW_IMPACT !== 'off') {
     try {
-      impact = analyzeImpact({ cwd, base, parsed, related, onIndexes: (list) => { sharedIndexes = list; } });
+      impact = analyzeImpact({ cwd, base, parsed, related, onIndexes: (list) => { sharedIndexes = list; }, onJava: ast => { javaAst = ast; } });
     } catch (err) {
       impact = { error: err.message, scanned: 0, changed: [], edges: [], truncated: false };
     }
@@ -282,6 +285,14 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
     }
   }
   const revPaths = reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
+  let javaEvidence = null;
+  if (javaFlags.enabled) {
+    try {
+      javaEvidence = java.analyze({ cwd, head, changed: changed.map(f => f.path), ast: javaAst, scoped: impact?.javac_scope_mode === 'scoped' });
+    } catch (err) {
+      javaEvidence = { modules: [], facts: [], edges: [], checks: [], gaps: ['Java analysis unavailable: ' + err.message] };
+    }
+  }
   let dbSchema = null;
   try {
     dbSchema = extractDbSchema({ cwd, head, reviewable: revPaths });
@@ -307,6 +318,7 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
     callees,
     flows,
     db_schema: dbSchema,
+    ...(javaEvidence ? { java_evidence: javaEvidence } : {}),
     implicit_spec: implicitSpec,
     brain_stats: sharedIndexes && sharedIndexes._brainStats ? sharedIndexes._brainStats : null,
     pre_freeze_ms: Date.now() - startedAt,
@@ -317,7 +329,8 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
       + renderImplicitSpec(implicitSpec)
       + renderCalleeCards(callees)
       + (impact && !impact.error ? renderImpact(impact) : '')
-      + renderFlowSpines(flows),
+      + renderFlowSpines(flows)
+      + (javaEvidence ? java.render(javaEvidence, revPaths) : ''),
   };
 }
 

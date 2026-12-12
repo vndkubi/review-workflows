@@ -270,6 +270,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
       pre_freeze_ms: pack.pre_freeze_ms || null,
     };
   })();
+  if (pack.java_evidence) staticRecord.java_evidence = pack.java_evidence;
   if (pack.flows) {
     staticRecord.touched_flow_files = [...new Set([...(pack.flows.flows || []), ...(pack.flows.witness_flows || [])].flatMap((f) => f.files || []).filter(Boolean))];
     writeJsonAtomic(path.join(runDir, 'flow-graph.json'), {

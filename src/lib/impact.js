@@ -930,7 +930,7 @@ function computeTiers(indexes, parsed, { hasJavac = false, cliTiers = {} } = {})
 
 // { changed: [...], edges: [...], truncated, scanned, related, tiers }
 // related: [{ name, dir, sha?, role?, resolved_refs? }]
-function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes = null }) {
+function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes = null, onJava = null }) {
   const { indexes, index, max } = indexAll(cwd);
   if (typeof onIndexes === 'function') onIndexes(indexes);
   const inverted = graphIndex.buildInvertedIndex(indexes);
@@ -993,6 +993,7 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
       }
     }
   }
+  if (onJava) onJava(ast);
   const astNotes = [];
   if (ast) {
     const level = javaAst.projectJavaLevel(cwd);

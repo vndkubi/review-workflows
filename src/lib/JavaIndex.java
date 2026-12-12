@@ -103,6 +103,61 @@ public class JavaIndex {
     // Pass 2: calls (and method references) resolved to those types.
     for (CompilationUnitTree u : all) {
       String rel = relPath(realRoot, u);
+      if (args.length > 3 && args[3].equals("facts")) new TreePathScanner<Void,Void>() {
+        final Map<String,String> imports = new HashMap<>();
+        @Override public Void visitImport(ImportTree i, Void v) {
+          String n = i.getQualifiedIdentifier().toString();
+          if (!i.isStatic()) imports.put(n.substring(n.lastIndexOf('.') + 1), n);
+          return null;
+        }
+        String qualify(String n) { return imports.getOrDefault(n, n); }
+        void fact(Tree node, String source, String name, String receiver, String argsText) {
+          long pos = trees.getSourcePositions().getStartPosition(u, node);
+          if (pos < 0) return;
+          String owner = "", method = "", variable = "", type = "", annotations = "";
+          for (TreePath p = getCurrentPath(); p != null; p = p.getParentPath()) {
+            Tree t = p.getLeaf();
+            if (t instanceof VariableTree && variable.isEmpty()) {
+              VariableTree field = (VariableTree)t;
+              variable = field.getName().toString();
+              type = String.valueOf(field.getType());
+              for (AnnotationTree a : field.getModifiers().getAnnotations())
+                annotations += qualify(a.getAnnotationType().toString()) + " ";
+            }
+            if (t instanceof MethodTree && method.isEmpty()) method = ((MethodTree)t).getName().toString();
+            if (t instanceof ClassTree) {
+              Element el = trees.getElement(p);
+              owner = el instanceof TypeElement ? ((TypeElement)el).getQualifiedName().toString() : ((ClassTree)t).getSimpleName().toString();
+              break;
+            }
+          }
+          String param = type.contains("<") ? type.substring(type.indexOf('<')+1).replaceFirst(">$","") : "";
+          out.println("{\"k\":\"fact\",\"file\":"+esc(rel)+",\"line\":"+u.getLineMap().getLineNumber(pos)
+            +",\"owner\":"+esc(owner)+",\"method\":"+esc(method)+",\"variable\":"+esc(variable)
+            +",\"type\":"+esc(qualify(type.replaceFirst("<.*","")))+",\"param\":"+esc(qualify(param))
+            +",\"annotations\":"+esc(annotations.trim())+",\"source\":"+esc(source)
+            +",\"name\":"+esc(name)+",\"receiver\":"+esc(receiver)+",\"args\":"+esc(argsText)+"}");
+        }
+        @Override public Void visitAnnotation(AnnotationTree a, Void v) {
+          String name = qualify(a.getAnnotationType().toString());
+          Element el = trees.getElement(new TreePath(getCurrentPath(), a.getAnnotationType()));
+          if (el instanceof TypeElement && el.asType().getKind() != TypeKind.ERROR) name = ((TypeElement)el).getQualifiedName().toString();
+          String value = name.matches(".*\\.(Path|WebServlet|ApplicationPath|TransactionAttribute|TransactionManagement|Transactional|Observes|Named|Qualifier|RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|JmsListener|KafkaListener|Interceptors|Schedule)") ? a.getArguments().toString() : "";
+          fact(a, "annotation", name, "", value.substring(0, Math.min(300, value.length())));
+          return super.visitAnnotation(a, v);
+        }
+        @Override public Void visitMethodInvocation(MethodInvocationTree call, Void v) {
+          if (call.getMethodSelect() instanceof MemberSelectTree) {
+            MemberSelectTree sel = (MemberSelectTree)call.getMethodSelect();
+            String name = sel.getIdentifier().toString();
+            if (name.matches("fire|fireAsync|publishEvent|send|commit|rollback|setAutoCommit|persist|merge|save|executeUpdate|createNamedQuery|submit|schedule|scheduleAtFixedRate|execute|lock|unlock|registerSynchronization|sendEmail")) {
+              String receiver = sel.getExpression().toString();
+              if (receiver.matches("[\\w$.]+")) fact(call, "invocation", name, receiver.replaceFirst("^this\\.", ""), "");
+            }
+          }
+          return super.visitMethodInvocation(call, v);
+        }
+      }.scan(new TreePath(u), null);
       new TreePathScanner<Void, Void>() {
         // pos: where the method's name ends, so a call spread over lines is
         // reported on the line of its name (as a text search would find it).
