@@ -52,6 +52,7 @@ Measuring the reviewer:
   arw kb scan | pause | resume | retry | coverage | graph | flows <system>
   arw kb sync <system> [--check] | history <system> | diff <system> --from <hash> --to <hash>
   arw kb analyze <system> --flow <id> --calls N --input N --output N
+  arw kb audit <system> | feedback <system> --snapshot <hash> --flow <id> --by <user> --subject <key> --basis <source> --decision <action> --text <value>
   arw eval cases | run | list | show | rescore | compare | audit | diagnose | label | add   (arw eval for details)
   arw retro [--since 30] [--save]              where calls go, what the validator rejects, suggestions
   arw checklist propose | accept <id> [--text "..."] [--category BZ]

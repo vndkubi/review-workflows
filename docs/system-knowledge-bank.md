@@ -75,3 +75,9 @@ Sau `kb sync shop`, chạy `kb flows shop` để đọc luồng từ entrypoint 
 Chỉ `kb analyze` khởi chạy model. Dùng `kb flows shop` chọn ID rồi chạy `node src/cli/arw.js kb analyze shop --flow <id> --calls 1 --input 20000 --output 3000`. Có thể thay `--flow <id>` bằng `--mode standard` cho flow có tác động đã nhận diện hoặc `--mode deep` cho tất cả ứng viên. Mỗi lần thử lại phải được người dùng khởi chạy. Ngân sách là tổng tích lũy cho snapshot và phiên bản reasoning, kể cả repair. Khi cần tăng ngân sách, chỉ tăng sau khi kiểm tra receipt. Trần token dùng để ngăn lần gọi tiếp theo, không bảo đảm cắt một response đang chạy.
 
 Dữ liệu nguồn chỉ là evidence. Kết quả COMPLETE cho biết job đã nhận được output hợp lệ về cấu trúc, chưa xác nhận tính đúng của diễn giải. Pilot với gpt-6-luna trên Appsmith 73c8458, HealthCheckControllerCE.getHealth, ghi nhận 1 call trong 13078 ms, 14606 input và 384 output token. Model chỉ ra bước đóng gói ResponseDTO, không tự gán đường dẫn khi thiếu định nghĩa URL. Đây là một flow hẹp, chưa đo recall thực tế. Đã chỉnh cách tính giới hạn output và cache sau pilot, kiểm tra bằng executor giả lập.
+
+## Phase 8 — kiểm tra bằng chứng
+
+`kb audit shop` đối chiếu Git blob, dòng, SHA, hash trích đoạn và flow. SOURCE_MATCHED xác minh trích đoạn, chưa chứng minh diễn giải. Mẫu số bằng 0 có ratio null. Mỗi luồng chưa chạy AI có AI_PENDING.
+
+`kb feedback shop --snapshot <hash> --flow <id> --by <user> --subject cancel-minutes --basis OBSERVED --decision confirm --text 15` ghi nhận ý kiến người dùng. Basis hỗ trợ SPECIFIED, OBSERVED, TEST_EXPECTED, CLIENT_EXPECTED, INFERRED. Dùng confirm, correct, reject hoặc retire. Audit so sánh giá trị văn bản mới nhất theo cùng flow và subject giữa các basis. Mâu thuẫn cần người kiểm tra, không tự quyết định đúng sai. Khi phụ thuộc thay đổi, quyết định cũ bị đánh dấu STALE. Thao tác này độc lập với gate SPEC và REVIEW.

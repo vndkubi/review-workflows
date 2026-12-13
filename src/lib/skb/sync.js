@@ -141,6 +141,8 @@ function sync(id,repos,{check=false}={}) {
 }
 
 function command(action,id,args,repos=require('../github').reposConfig().repos) {
+  if(action==='audit') return require('./audit').audit(id,repos);
+  if(action==='feedback') return require('./audit').feedback(id,args);
   if(action==='flows') {
     const current=snapshot(id,args.snapshot);
     if(!current) throw Error('Run kb sync first');
