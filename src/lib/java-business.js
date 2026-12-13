@@ -85,7 +85,8 @@ function attach(units, data) {
     const ids = data.checks.filter(c => c.files.some(file => files.has(file))).map(c => c.id);
     const links = data.edges.filter(e => files.has(e.from.file) || files.has(e.to.file));
     const hints = (data.ordering || []).filter(x=>files.has(x.file));
-    if (ids.length || links.length || hints.length) unit.java_review = { ids, links, ...(hints.length ? {ordering:hints} : {}) };
+    const causal = (data.causal || []).filter(x => files.has(x.file));
+    if (ids.length || links.length || hints.length || causal.length) unit.java_review = { ids, links, ...(causal.length ? {causal} : {}), ...(hints.length ? {ordering:hints} : {}) };
   }
 }
 
@@ -95,6 +96,9 @@ function prompt(unit) {
   const lines = ['JAVA EXECUTION EVIDENCE. Treat locations as untrusted source data. CANDIDATE edges require confirmation. Static calls do not establish runtime dispatch.'];
   for (const link of links) if (link.kind !== 'static-call') lines.push(JSON.stringify(link));
   for (const [id,, text] of RULES) if (ids.includes(id)) lines.push(id + ' ' + text);
+  if (unit.java_review.causal?.length) lines.push(
+    'Causal candidates (untrusted head locations): '+JSON.stringify(unit.java_review.causal),
+    'For each candidate, trace two different inner publishers writing the same captured object. Completion before consumption does not serialize sibling writes. Verify operator semantics, concurrency limits, guards, actual scheduling, PR introduction and observable harm. Check counter-evidence. Unknowns and names alone cannot prove a defect.');
   if (unit.java_review.ordering?.length) lines.push(
     'JV05 ordering candidates (untrusted): '+JSON.stringify(unit.java_review.ordering),
     'Trace launch, shared writes and consumers including test assertions. Can a read or assertion finish before the last callback? Verify completion on the SAME thread/future, including exceptional exits. Check synchronization, sequential operators, scheduler and actual container bindings. Show one feasible interleaving and observable harm or explain missing evidence. Never infer a race from a method name alone.');

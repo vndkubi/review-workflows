@@ -17,6 +17,7 @@ const ENV_SETTINGS = [
   ['ARW_JAVA_CAPABILITIES', 'static', 'enum', 'off', 'Index Java Core, Java EE, Jakarta EE and Spring evidence.', ['on', 'off']],
   ['ARW_JAVA_SEMANTIC_GRAPH', 'static', 'enum', 'off', 'Trace implicit Java execution. Requires ARW_JAVA_CAPABILITIES.', ['on', 'off']],
   ['ARW_JAVA_ASYNC_ORDERING', 'review', 'enum', 'off', 'Trace Java asynchronous ordering hints. Requires business checks.', ['on', 'off']],
+  ['ARW_JAVA_CAUSAL_TRACE', 'review', 'enum', 'off', 'Link Java callback writes to local declarations and consumers. Requires business checks.', ['on', 'off']],
   ['ARW_JAVA_REBUTTAL_FOLLOWUP', 'review', 'enum', 'off', 'One targeted follow-up on unresolved Java rebuttals. Requires business checks.', ['on', 'off']],
   ['ARW_JAVA_BUSINESS_CHECKS', 'review', 'enum', 'off', 'Ask scoped Java business questions. Requires ARW_JAVA_SEMANTIC_GRAPH.', ['on', 'off']],
   ['CODEX_MODEL', 'executor', 'string', 'gpt-6-luna', 'Model for planning and review jobs (codex exec -m).'],

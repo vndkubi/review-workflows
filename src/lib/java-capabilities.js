@@ -16,8 +16,9 @@ function features(env = process.env) {
   if (graph && !enabled) throw new Error('ARW_JAVA_SEMANTIC_GRAPH requires ARW_JAVA_CAPABILITIES=on');
   const ordering = flag('ARW_JAVA_ASYNC_ORDERING');
   const followup = flag('ARW_JAVA_REBUTTAL_FOLLOWUP');
-  if ((ordering || followup) && !checks) throw new Error('Java ordering and follow-up require ARW_JAVA_BUSINESS_CHECKS=on');
-  return { enabled, graph, checks, ordering, followup };
+  const causal = flag('ARW_JAVA_CAUSAL_TRACE');
+  if ((ordering || followup || causal) && !checks) throw new Error('Java ordering, causal trace and follow-up require ARW_JAVA_BUSINESS_CHECKS=on');
+  return { enabled, graph, checks, ordering, followup, causal };
 }
 
 const groups = {
@@ -121,7 +122,9 @@ function analyze({ cwd, head, changed, ast, env = process.env, scoped = false, p
   const scope = graph?.scope || new Set(changed);
   const activeModules = new Set(facts.filter(f => scope.has(f.file)).map(f => f.module));
   const relevant = facts.filter(f => scope.has(f.file) || (['xml','build'].includes(f.source) && activeModules.has(f.module)));
+  const causal = flags.causal ? require('./java-causal').trace(ast, changed, gaps) : null;
   return {
+    ...(causal ? { causal } : {}),
     modules: [...modules.values()].map(m => ({path:m.path, frameworks:[...m.frameworks].sort(), capabilities:[...m.capabilities].sort()})),
     facts: relevant, gaps: [...gaps], edges: graph?.edges || [],
     ...(flags.ordering ? {ordering: require('./java-business').ordering(parsed)} : {}),
@@ -145,6 +148,6 @@ function render(data, paths) {
 }
 function settings(env = process.env) {
   return Object.fromEntries(['ARW_JAVA_CAPABILITIES','ARW_JAVA_SEMANTIC_GRAPH','ARW_JAVA_BUSINESS_CHECKS',
-    'ARW_JAVA_ASYNC_ORDERING','ARW_JAVA_REBUTTAL_FOLLOWUP'].map(k => [k, env[k] || 'off']));
+    'ARW_JAVA_ASYNC_ORDERING','ARW_JAVA_REBUTTAL_FOLLOWUP','ARW_JAVA_CAUSAL_TRACE'].map(k => [k, env[k] || 'off']));
 }
 module.exports = { features, settings, descriptor, analyze, annotationKind, render };

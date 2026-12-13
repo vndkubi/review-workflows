@@ -161,6 +161,7 @@ function readAstCache(cacheFile) {
     return {
       types: new Map(raw.types || []),
       calls: new Map(raw.calls || []),
+      ...(raw.causal ? { causal: raw.causal } : {}),
       ...(raw.facts ? { facts: raw.facts } : {}),
       parseErrors: raw.parseErrors || [],
       ambiguous: new Set(raw.ambiguous || []),
@@ -178,6 +179,7 @@ function writeAstCache(cacheFile, graph) {
       v: 1,
       types: [...graph.types.entries()],
       calls: [...graph.calls.entries()],
+      ...(graph.causal ? { causal: graph.causal } : {}),
       ...(graph.facts ? { facts: graph.facts } : {}),
       parseErrors: graph.parseErrors || [],
       ambiguous: [...(graph.ambiguous || [])],
@@ -290,20 +292,21 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
   const started = Date.now();
   const key = astCacheKey(cwd, files, classpath, env, jdk.version);
   const withFacts = env.ARW_JAVA_CAPABILITIES === 'on';
-  const cacheFile = key ? path.join(javaAstCacheDir(env), key + (withFacts ? '.facts' : '') + '.json.gz') : null;
+  const withCausal = withFacts && env.ARW_JAVA_CAUSAL_TRACE === 'on';
+  const cacheFile = key ? path.join(javaAstCacheDir(env), key + (withCausal ? '.causal' : withFacts ? '.facts' : '') + '.json.gz') : null;
   if (cacheFile) {
     const cached = readAstCache(cacheFile);
     if (cached) return { ...cached, ms: Date.now() - started, cached: true, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
   }
   const list = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'arw-javaidx-')), 'files.txt');
   fs.writeFileSync(list, `${files.join('\n')}\n`);
-  const r = spawnSync(jdk.bin, [INDEXER, cwd, list, classpath, ...(withFacts ? ['facts'] : [])], { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024, windowsHide: true });
+  const r = spawnSync(jdk.bin, [INDEXER, cwd, list, classpath, ...(withFacts ? ['facts'] : []), ...(withCausal ? ['causal'] : [])], { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024, windowsHide: true });
   fs.rmSync(path.dirname(list), { recursive: true, force: true });
   if (r.error || r.status !== 0) return { error: (r.error ? r.error.message : `exit ${r.status}: ${String(r.stderr || '').trim().split('\n').pop()}`).slice(0, 300) };
   const types = new Map();
   const calls = new Map();
   const parseErrors = [];
-  const facts = [];
+  const facts = [], causal = [];
   // A fully qualified name declared in two files (two modules, or Java 8 and
   // 11 variants of one API): javac kept one of them, so its answers for that
   // name cannot be trusted.
@@ -317,6 +320,7 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
       continue;
     }
     if (x.k === 'parse_error') parseErrors.push({ file: x.file, line: x.line, msg: x.msg });
+    else if (x.k === 'causal') causal.push(x);
     else if (x.k === 'fact') facts.push(x);
     else if (x.k === 'type') {
       if (types.has(x.fqn) && types.get(x.fqn).file !== x.file) ambiguous.add(x.fqn);
@@ -328,6 +332,7 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
     }
   }
   const res = { types, calls, parseErrors, ambiguous, ms: Date.now() - started, cached: false, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
+  if (withCausal) res.causal = causal;
   if (withFacts) res.facts = facts;
   if (cacheFile) writeAstCache(cacheFile, res);
   return res;

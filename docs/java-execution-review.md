@@ -171,6 +171,70 @@ effect remains unmeasured. One approximate label had a near match in
 E3plus. It remains unconfirmed and receives no recall credit. Precision
 awaits blind adjudication. Keep both switches off.
 
+## Fast causal pilot
+
+`ARW_JAVA_CAUSAL_TRACE=on` requires business checks. Its default is off.
+The javac index links a method-local object to an `add` callback under
+`flatMap` or `concatMap` and a possible later argument use. It records
+`synchronizedList`, sequential operators and literal concurrency 1 as
+counter-evidence. Names, lexical scope and line order cannot prove scheduling,
+reachability or harm. Missing ASTs and parse errors are gaps. Keep the flag
+off to roll back and refresh older frozen contexts after a tool change.
+
+Point ARW_EVAL_DIR at the local Java study. Start with the offline tests.
+The target is the confirmed Appsmith development case. The optional clean
+control is Jersey. No other cases enter either pair.
+
+```powershell
+node scripts/test.js test/java-causal.test.js test/java-improvement.test.js
+node scripts/java-review-matrix.js fast-causal --trial t1
+node scripts/java-review-matrix.js fast-causal --trial t1 --run
+node scripts/java-review-matrix.js fast-causal --trial t1 --resume
+node scripts/java-review-matrix.js fast-causal --trial t1 --report --judgements <local-file>
+node scripts/java-review-matrix.js fast-causal --trial t1 --clean --run --judgements <local-file>
+```
+
+Use a new trial ID for a fresh pair. Resume only after a stopped run on the
+same tool, corpus and settings. Use the same trial and `--clean` to resume
+or report the clean pair. Quota stops are immediate. Both cells use the
+E3plus settings with Luna at max effort. Only B enables causal traces.
+The report under ARW_EVAL_DIR is named `java-fast-causal-<trial>-target.json`
+or `java-fast-causal-<trial>-clean.json`. Its key binds manual judgements to
+both scorecards. Keep judgements outside the repository. Replace placeholders
+with the report key and finding IDs and include all findings from both sides.
+
+```json
+{
+  "<target report key>": {
+    "A": {},
+    "B": {"<finding id>": {"value":"tp","root":"E1","reason":"<verified path, counter-evidence and consequence>"}}
+  }
+}
+```
+
+Use `tp` or `fp` and a reason after inspecting the frozen source, packets
+and rebuttals. Leave uncertain findings pending. Record E1 only for the
+confirmed root cause. Include the target entry when adding clean judgements
+under a second key. Never give labels or fixes to reviewers.
+
+Only a verified miss-to-hit with complete evidence opens the clean run.
+Both pairs must stay within +15% input tokens and +20% wall time, with zero
+verification gaps and no confirmed false positive from B. Missing artifacts
+or a missing target trace prevent a pass. Jersey checks general regressions.
+Use the fixed revision and offline fixtures to check similar safe callbacks.
+Even FAST_PILOT_PASSED cannot justify rollout or a population precision claim.
+
+### First Appsmith pair, 2026-12-13
+
+On the pinned development PR both cells missed E1 with four calls each.
+Control used 882,329 input tokens and 326,874 ms. With traces enabled the
+review used 1,074,925 input tokens and 443,763 ms (+21.83%, +35.76%).
+All three candidate units received the declaration, operator, write and
+consumer locations. One packet discussed concurrent writes but discounted
+the consequence because the hook was empty. That observation does not
+resolve whether the write itself can fail. The pilot stopped at OVER_BUDGET
+before Jersey. A single pair cannot establish typical overhead or precision.
+
 ## Interpreting diagnosis
 
 `eval diagnose` reports stored matches for withdrawals, rejected attempts and

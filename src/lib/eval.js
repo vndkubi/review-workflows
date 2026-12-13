@@ -900,6 +900,11 @@ function resolveConfigFlags(config = null, extraFlags = null) {
   return { ...(config ? CONFIGS[config] : {}), ...(extraFlags || {}) };
 }
 
+function configDigest(configFlags, javaFeatures, cases, env = process.env) {
+  return sha256(JSON.stringify([configFlags, javaFeatures, cases.map(c=>[c.id,c.flags]),
+    Object.keys(env).filter(k=>/^(CODEX|ARW)_\w*(MODEL|EFFORT)$/.test(k)).sort().map(k=>[k,env[k]])]));
+}
+
 function corpusDigest(cases) {
   return sha256(JSON.stringify(cases.map(c=>[c.id,c.base,c.head,c.source?.pr,c.java_eval,c.expected,c.not_expected,c.clean,c.ground_truth_confidence,c.fix_revision_available])));
 }
@@ -930,8 +935,7 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
     executor: process.env.ARW_EXECUTOR_MODULE ? 'custom' : 'codex',
     config: config || 'per-case flags',
     java_features: javaFeatures,
-    config_sha256: sha256(JSON.stringify([configFlags, javaFeatures, cases.map(c=>[c.id,c.flags]),
-      Object.keys(process.env).filter(k=>/^(CODEX|ARW)_\w*(MODEL|EFFORT)$/.test(k)).sort().map(k=>[k,process.env[k]])])),
+    config_sha256: configDigest(configFlags, javaFeatures, cases),
     ...(extraFlags && Object.keys(extraFlags).length ? { config_flags: extraFlags } : {}),
     prices: pricesNote(measure.loadPrices()),
     repeat,
@@ -993,7 +997,7 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
 async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const card = loadRun(runId);
   const outDir = path.join(runsDir(), runId);
-  if (card.label?.startsWith('java-pilot-improvement-') &&
+  if ((card.label?.startsWith('java-pilot-improvement-') || card.label?.startsWith('java-fast-causal-')) &&
       (card.tool_sha256 !== toolDigest() || card.corpus_sha256 !== corpusDigest(loadCases({only:card.planned_cases})))) {
     throw new Error('restore original tool and pilot cases before resuming');
   }
@@ -1633,4 +1637,4 @@ function corpusHealth(cases, { minClean = 15 } = {}) {
   };
 }
 
-module.exports = { corpusDigest, runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+module.exports = { configDigest, corpusDigest, runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, nearMisses, assignProse, keywordsOf };

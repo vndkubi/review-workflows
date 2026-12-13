@@ -34,6 +34,10 @@ function prepare(cases, phase) {
   return selected;
 }
 function cells(phase) {
+  if (phase === 'fast-causal') {
+    const base = cells('pilot-improvement')[1].env;
+    return ['off','on'].map((value,i)=>({name:i?'B':'A',config:'multi-agent',env:{...base,ARW_JAVA_CAUSAL_TRACE:value}}));
+  }
   const improvement = phase === 'pilot-improvement';
   const steps = improvement ? [3,5] : phase === 'holdout' ? [0,4] : phase === 'pilot' ? [0,3] : [0,1,2,3];
   return steps.map(i=>({
@@ -41,6 +45,7 @@ function cells(phase) {
     env:{
       ...(improvement ? {CODEX_EFFORT:'max'} : {}),
       CODEX_MODEL:'gpt-6-luna', CODEX_REVIEW_MODEL:'gpt-6-luna', CODEX_PLAN_MODEL:'gpt-6-luna', CODEX_JUDGE_MODEL:'gpt-6-luna',
+      ARW_JAVA_CAUSAL_TRACE:'off',
       ARW_JAVA_ASYNC_ORDERING:i===5?'on':'off', ARW_JAVA_REBUTTAL_FOLLOWUP:i===5?'on':'off',
       ARW_JAVA_CAPABILITIES:i>=1?'on':'off', ARW_JAVA_SEMANTIC_GRAPH:i>=2?'on':'off', ARW_JAVA_BUSINESS_CHECKS:i>=3?'on':'off',
     },
@@ -82,9 +87,11 @@ function summarize(ev, rows, aId, bId, repeat) {
 async function main() {
   const { loadEnv, parseArgs } = require('../src/lib/util');
   loadEnv();
-  const args = parseArgs(process.argv.slice(2), ['run','resume']);
+  const args = parseArgs(process.argv.slice(2), ['run','resume','clean','report']);
   const phase = args._[0] || 'pilot';
   const ev = require('../src/lib/eval'), git = require('../src/lib/git');
+  if (phase === 'fast-causal') return require('./java-fast-causal').main(args,ev,cells(phase));
+  if (args.clean) throw new Error('--clean requires fast-causal');
   const all = ev.loadCases();
   console.log('Local cases passing validation: '+all.filter(c=>!c.errors.length).length+'/'+all.length);
   const rows = prepare(all,phase);

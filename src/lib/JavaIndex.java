@@ -38,6 +38,89 @@ public class JavaIndex {
     }
   }
 
+  // Resolve only local variables. A missing classpath can leave callback
+  // bodies unattributed, so also track declarations by lexical block.
+  static class Captures extends TreePathScanner<Void,Void> {
+    final Trees trees;
+    final CompilationUnitTree unit;
+    final String file;
+    final PrintStream out;
+    final Deque<Map<String,VariableTree>> scopes = new ArrayDeque<>();
+
+    Captures(Trees trees, CompilationUnitTree unit, String file, PrintStream out) {
+      this.trees = trees;
+      this.unit = unit;
+      this.file = file;
+      this.out = out;
+    }
+    long pos(Tree t) { return trees.getSourcePositions().getStartPosition(unit,t); }
+    long line(Tree t) { return unit.getLineMap().getLineNumber(pos(t)); }
+    String method(MethodInvocationTree call) {
+      ExpressionTree s = call.getMethodSelect();
+      return s instanceof MemberSelectTree ? ((MemberSelectTree)s).getIdentifier().toString() : s.toString();
+    }
+    @Override public Void visitBlock(BlockTree block, Void v) {
+      scopes.push(new HashMap<>());
+      super.visitBlock(block,v);
+      scopes.pop();
+      return null;
+    }
+    @Override public Void visitVariable(VariableTree node, Void v) {
+      if (!scopes.isEmpty() && getCurrentPath().getParentPath().getLeaf() instanceof BlockTree)
+        scopes.peek().put(node.getName().toString(),node);
+      return super.visitVariable(node,v);
+    }
+    @Override public Void visitIdentifier(IdentifierTree id, Void v) {
+      String name = id.getName().toString();
+      VariableTree local = null;
+      for (Map<String,VariableTree> scope : scopes) {
+        local = scope.get(name);
+        if (local != null) break;
+      }
+      if (local == null || pos(local) < 0 || pos(id) <= pos(local)) return null;
+      ExpressionTree init = local.getInitializer();
+      boolean sync = init instanceof MethodInvocationTree && method((MethodInvocationTree)init).equals("synchronizedList");
+      if (!sync && !(init instanceof NewClassTree)) return null;
+      TreePath parent = getCurrentPath().getParentPath();
+      Tree use = parent.getLeaf();
+      boolean read = use instanceof MethodInvocationTree && ((MethodInvocationTree)use).getArguments().contains(id);
+      boolean write = use instanceof MemberReferenceTree && ((MemberReferenceTree)use).getName().contentEquals("add")
+        || use instanceof MemberSelectTree && ((MemberSelectTree)use).getIdentifier().contentEquals("add")
+          && parent.getParentPath().getLeaf() instanceof MethodInvocationTree;
+      if (!read && !write) return null;
+      Element symbol = trees.getElement(getCurrentPath());
+      if (symbol instanceof VariableElement && trees.getTree(symbol) != local) return null;
+      if (pos(id) < 0) return null;
+      String operator = "";
+      long launch = 0;
+      boolean serial = false;
+      Tree child = id;
+      for (TreePath p = parent; p != null; p = p.getParentPath()) {
+        Tree t = p.getLeaf();
+        if (t instanceof MethodTree || t instanceof ClassTree) {
+          if (pos(local) < pos(t)) return null;
+          break;
+        }
+        if (t instanceof MethodInvocationTree) {
+          MethodInvocationTree call = (MethodInvocationTree)t;
+          String op = method(call);
+          if (call.getArguments().contains(child) && (op.equals("flatMap") || op.equals("concatMap"))) {
+            operator = op;
+            launch = unit.getLineMap().getLineNumber(trees.getSourcePositions().getEndPosition(unit,call.getMethodSelect())-1);
+            serial = op.equals("flatMap") && call.getArguments().size() > 1 && call.getArguments().get(1).toString().equals("1");
+            break;
+          }
+        }
+        child = t;
+      }
+      if (write && operator.isEmpty()) return null;
+      out.println("{\"k\":\"causal\",\"file\":"+esc(file)+",\"symbol\":"+esc(name)+",\"key\":"+pos(local)
+        +",\"declaration\":"+line(local)+",\"line\":"+line(id)+",\"write\":"+write
+        +",\"operator\":"+esc(operator)+",\"launch\":"+launch+",\"sync\":"+sync+",\"serial\":"+serial+"}");
+      return null;
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     Path root = Paths.get(args[0]).toAbsolutePath();
     List<String> rels = Files.readAllLines(Paths.get(args[1]), StandardCharsets.UTF_8);
@@ -103,6 +186,7 @@ public class JavaIndex {
     // Pass 2: calls (and method references) resolved to those types.
     for (CompilationUnitTree u : all) {
       String rel = relPath(realRoot, u);
+      if (args.length > 4 && args[4].equals("causal")) new Captures(trees,u,rel,out).scan(new TreePath(u),null);
       if (args.length > 3 && args[3].equals("facts")) new TreePathScanner<Void,Void>() {
         final Map<String,String> imports = new HashMap<>();
         @Override public Void visitImport(ImportTree i, Void v) {
