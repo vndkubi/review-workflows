@@ -18,6 +18,15 @@ function validate(graph,paths=[]) {
       errors.push('UNVERIFIED_EDGE');
     edges.set(e.id,e);
   }
+  const facts=new Set(Object.values(graph.details||{}).flat().map(f=>f.id));
+  for(const e of graph.data_edges||[]) if(!facts.has(e.from)||!facts.has(e.to))errors.push('DANGLING_DATA_EDGE');
+  for(const p of graph.paths||[]){
+    if(p.nodes.length!==p.edges.length+1||p.nodes.some(n=>!nodes.has(n))) errors.push('INVALID_ROUTE');
+    p.edges.forEach((id,i)=>{
+      const e=edges.get(id);
+      if(!e||e.from!==p.nodes[i]||e.to!==p.nodes[i+1]) errors.push('PATH_EDGE_UNVERIFIED');
+    });
+  }
   for(const p of paths) {
     if(!p.nodes.length||p.nodes.length!==p.edges.length+1||p.nodes.some(n=>!nodes.has(n.id))) errors.push('PATH_EDGE_UNVERIFIED');
     p.edges.forEach((eid,i)=>{
@@ -68,7 +77,7 @@ function finish(out,impact,revision,gaps=[],indexes=[],semantic,analysis) {
   function add(n,kind='METHOD') {
     const id=n.id||nodeId(n);
     const prev=nodes.get(id);
-    if(!prev) nodes.set(id,{id,kind,path:n.path,symbol:n.symbol,line:n.start||n.line||1,changed:!!n.changed});
+    if(!prev) nodes.set(id,{id,kind,path:n.path,symbol:n.symbol,line:n.start||n.line||1,end:n.end||n.lines?.[1],changed:!!n.changed});
     else if(kind==='ENTRYPOINT') prev.kind=kind;
     if(n.changed) nodes.get(id).changed=true;
     return id;
@@ -138,7 +147,7 @@ function finish(out,impact,revision,gaps=[],indexes=[],semantic,analysis) {
     byPath.get(n.path).push(n);
   }
   for(const f of analysis?.facts||[]) {
-    const owners=(byPath.get(f.file)||[]).filter(n=>n.kind!=='SINK'&&f.method.split('(')[0].replace('#','.').endsWith(n.symbol));
+    const owners=(byPath.get(f.file)||[]).filter(n=>n.kind!=='SINK'&&f.method.split('(')[0].replace('#','.').endsWith(n.symbol)&&(!n.end||(f.line>=n.line&&f.line<=n.end)));
     if(owners.length===1) (graph.details[owners[0].id]??=[]).push(f);
   }
   graph.data_edges=dataEdges(graph.details,analysis);

@@ -15,7 +15,7 @@ const READ_ONLY_ANNOTATIONS = {
 
 const graphTools=['symbol','callers','callees','flow','impact','path','data','effects','gaps'].map(action=>({
   name:'arw_graph_'+action,description:'Read '+action+' from this frozen PR only. Start with symbol to obtain IDs. Execution unknown.',
-  annotations:READ_ONLY_ANNOTATIONS,inputSchema:{type:'object',properties:{query:{type:'string'},symbol:{type:'string'},to:{type:'string'},direction:{type:'string'}}}
+  annotations:READ_ONLY_ANNOTATIONS,inputSchema:{type:'object',properties:{query:{type:'string'},symbol:{type:'string'},to:{type:'string'},direction:{type:'string'},from:{type:'string'},depth:{type:'integer'},resolution:{type:'string'},offset:{type:'integer'},cursor:{type:'string'}}}
 }));
 const TOOLS = [
   {
@@ -200,8 +200,8 @@ function createHandler(manifest) {
     if(graphTools.some(t=>t.name===name)) {
       try {
         const result=require('./graph/query').query(getFlows().graph_v4,name.slice('arw_graph_'.length),{...args,limit:20});
-        const text=JSON.stringify(result);
-        return {text:text.length>16000?text.slice(0,15900)+' [RESULT_LIMIT]':text};
+        const {cursor,...params}=args;
+        return {text:require('./graph/page').page(result,JSON.stringify([name,params,result.revision]),cursor)};
       } catch(e) { return {error:e.message}; }
     }
     if (name === 'arw_read_lines') {
