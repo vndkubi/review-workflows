@@ -30,6 +30,32 @@ const categories={
   GUARD:'GUARD', RETURN_FLOW:'CONTRACT', THROW:'EXCEPTION',
   ASYNC_BOUNDARY:'ASYNC', SIDE_EFFECT:'EFFECT', WRITE:'STATE', MUTATION:'MUTATION',
 };
+// Match equal writes first. Unmatched runs between anchors are edits, additions
+// or removals. Bound quadratic work per storage location.
+function align(x,y,token){
+  const a=x.map(token),b=y.map(token);
+  if(a.length===b.length&&a.every((v,i)=>v===b[i]))return [];
+  if(a.length===b.length&&JSON.stringify([...a].sort())===JSON.stringify([...b].sort()))
+    return x.flatMap((f,i)=>a[i]===b[i]?[]:[[f,y[i],true]]);
+  if(!x.length)return y.map(f=>[null,f]);
+  if(!y.length)return x.map(f=>[f,null]);
+  if(a.length*b.length>65536)return null;
+  const lengths=Array.from({length:a.length+1},()=>new Uint32Array(b.length+1));
+  for(let i=a.length-1;i>=0;i--)for(let j=b.length-1;j>=0;j--)
+    lengths[i][j]=a[i]===b[j]?1+lengths[i+1][j+1]:Math.max(lengths[i+1][j],lengths[i][j+1]);
+  const out=[];
+  let i=0,j=0,p=0,q=0;
+  function emit(){
+    while(p<i||q<j)out.push([p<i?x[p++]:null,q<j?y[q++]:null]);
+  }
+  while(i<a.length&&j<b.length){
+    if(a[i]===b[j]){emit();p=++i;q=++j;}
+    else if(lengths[i+1][j]>=lengths[i][j+1])i++;
+    else j++;
+  }
+  i=a.length;j=b.length;emit();
+  return out;
+}
 function compare(before,after,changed,renames=new Map()) {
   const changes=[], gaps=new Set();
   function group(graph,base) {
@@ -37,20 +63,33 @@ function compare(before,after,changed,renames=new Map()) {
     for(const f of graph.facts) {
       const file=(base&&renames.get(f.file))||f.file;
       if(!changed.has(file)||!categories[f.kind]) continue;
-      const key=JSON.stringify([file,f.method,f.kind]);
+      const key=JSON.stringify([file,f.method,f.kind,...(f.field?[f.object_key,f.field]:[])]);
       if(!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(f);
     }
+    for(const list of groups.values())if(list[0].field)list.sort((a,b)=>a.line-b.line||a.position-b.position);
     return groups;
   }
   const a=group(before,true),b=group(after,false);
   const invalid=new Set([...before.summaries,...after.summaries].filter(s=>s.resolution!=='RESOLVED').map(s=>s.method));
   const token=f=>JSON.stringify([f.operation,f.condition,f.predicate,f.target,f.symbol?.replace(/@\d+$/,''),f.expression]);
-  const loc=f=>f?{file:f.file,line:f.line,end:f.end,operation:f.operation,condition:f.condition,...(f.predicate?{predicate:f.predicate}:{}),target:f.target,symbol:f.symbol,expression:f.expression}:null;
+  const loc=f=>f?{file:f.file,line:f.line,end:f.end,...(f.field?{field:f.field,object_key:f.object_key,origin:f.origin,setter:f.setter,fact_id:f.id,binding:f.resolution}:{}),operation:f.operation,condition:f.condition,...(f.predicate?{predicate:f.predicate}:{}),target:f.target,symbol:f.symbol,expression:f.expression}:null;
   for(const key of new Set([...a.keys(),...b.keys()])) {
     const [file,method,kind]=JSON.parse(key);
-    if(invalid.has(method)) {gaps.add(file+': unresolved method mapping '+method);continue;}
+    if(invalid.has(method)) {gaps.add(file+(method.includes('INITIALIZER')?': AMBIGUOUS_INITIALIZER_MAPPING ':': unresolved method mapping ')+method);continue;}
     const x=(a.get(key)||[]).slice(),y=(b.get(key)||[]).slice();
+    if((x[0]||y[0])?.field){
+      const pairs=align(x,y,token);
+      if(!pairs){gaps.add(file+': STATE_ALIGNMENT_LIMIT '+method);continue;}
+      for(const [i,[left,right,reorder]] of pairs.entries()){
+        const f=right||left,base=loc(left),head=loc(right);
+        changes.push({id:sha256(JSON.stringify([key,i,base,head])).slice(0,24),kind:'BEHAVIOR_CHANGE',file,method,
+          context_kind:f.context_kind,object_key:f.object_key,field:f.field,origin:f.origin,
+          category:'STATE_'+(reorder?'REORDERED':!left?'ADDED':!right?'REMOVED':'CHANGED'),
+          base,head,resolution:'CANDIDATE',intent:'UNKNOWN'});
+      }
+      continue;
+    }
     // Align an unchanged suffix across insertions without treating later facts as edits.
     if(x.length!==y.length){
       let suffix=0;
@@ -114,6 +153,7 @@ function select(graph,parsed,changed) {
     const src=index.get(f.source);
     const later=f.callback ? f.objects.flatMap(o=>(reads.get(o)||[]).filter(r=>r.file===f.file&&r.line>f.line).map(r=>r.line)) : [];
     evidence.push({id:f.id,kind:f.kind,file:f.file,line:f.line,operation:f.operation,condition:f.condition,
+      ...(f.field?{field:f.field,object_key:f.object_key,origin:f.origin,context_kind:f.context_kind}:{}),
       ...(later.length?{laterSourceReads:[...new Set(later)]}:{}),
       callback:f.callback,target:f.target,resolution:f.resolution,execution:'UNKNOWN',
       origins:(f.objects||[]).map(o=>allocations.get(o)).filter(Boolean).map(a=>[a.file,a.line,a.type]),

@@ -28,7 +28,23 @@ function build(pack,identity,items=[],behavior=null){
     facts.set(f.id,ref);link(ref,symbols.get(owner),'DEFINED_AT');
   }
   for(const e of g?.data_edges||[])link(facts.get(e.from),facts.get(e.to),e.kind);
-  for(const c of pack.java_evidence?.semantic?.changes||[])add('SEMANTIC_CHANGE',c.id,{path:c.file,line:c.head?.line||c.base?.line,revision:c.head?'reviewed':'base',category:c.category,program_id:c.id});
+  for(const c of pack.java_evidence?.semantic?.changes||[]){
+    const ref=add('SEMANTIC_CHANGE',c.id,{path:c.head?.file||c.base?.file||c.file,line:c.head?.line||c.base?.line,
+      revision:c.head?'reviewed':'base',category:c.category,program_id:c.id,
+      ...(c.field?{field:c.field,object_key:c.object_key,context_kind:c.context_kind,origin:c.origin,base:c.base,head:c.head}:{})});
+    if(!c.field)continue;
+    link(ref,facts.get(c.head?.fact_id),'SUPPORTED_BY');
+    for(const [revision,point] of [['base',c.base],['reviewed',c.head]])if(point){
+      for(const loc of [point,point.setter].filter(Boolean)){
+        const location={path:loc.file,line:loc.line,revision};
+        link(ref,add('SOURCE_LOCATION',location,{location}),'SUPPORTED_BY');
+      }
+    }
+  }
+  for(const r of behavior?.readers||[]){
+    const reader=add('DATA_FLOW',r,{...r,fact:'READ'});
+    link(reader,idForChange(r.change_id),'READS');
+  }
   for(const i of items||[])add('REQUIREMENT',i.id,{item:i.id});
   for(const gap of g?.coverage?.gaps||[])add('GAP',gap,{reason:gap.reason});
   for(const change of behavior?.changes||[])add('SEMANTIC_CHANGE',change.id,change);

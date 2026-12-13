@@ -138,6 +138,13 @@ function finish(out,impact,revision,gaps=[],indexes=[],semantic,analysis) {
 
   if(out.seeds_total>out.seeds_scanned) gap('SEED_LIMIT',null,{dropped:out.seeds_total-out.seeds_scanned});
   if(out.fanout_capped) gap('ENTRYPOINT_LIMIT',null,{dropped:out.entrypoints-out.witness_flows.length});
+  const initNodes=new Map();
+  const changedContexts=new Set((semantic?.changes||[]).map(c=>c.method));
+  for(const f of analysis?.facts||[])if(f.kind==='DECLARATION'&&!f.symbol&&f.context_kind?.endsWith('INITIALIZER')&&
+    f.resolution==='RESOLVED'&&changedContexts.has(f.method)){
+    const id=add({path:f.file,symbol:f.method,line:f.line,end:f.end,changed:true},f.context_kind);
+    initNodes.set(f.method,id);
+  }
   const graph={schema_version:'4.0',revision,nodes:[...nodes.values()],edges:[...edges.values()]};
   graph.details={};
   graph.paths=paths.map(p=>({id:p.id,nodes:p.nodes.map(n=>n.id),edges:p.edges,impact:p.impact}));
@@ -148,6 +155,8 @@ function finish(out,impact,revision,gaps=[],indexes=[],semantic,analysis) {
     byPath.get(n.path).push(n);
   }
   for(const f of analysis?.facts||[]) {
+    const init=initNodes.get(f.method);
+    if(init){(graph.details[init]??=[]).push(f);continue;}
     const owners=(byPath.get(f.file)||[]).filter(n=>n.kind!=='SINK'&&f.method.split('(')[0].replace('#','.').endsWith(n.symbol)&&(!n.end||(f.line>=n.line&&f.line<=n.end)));
     if(owners.length>1)gap('AMBIGUOUS_DISPATCH',f.method);
     if(owners.length===1) (graph.details[owners[0].id]??=[]).push(f);

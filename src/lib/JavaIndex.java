@@ -190,7 +190,12 @@ public class JavaIndex {
           Tree lhs=site.getLeaf() instanceof AssignmentTree ? ((AssignmentTree)site.getLeaf()).getVariable() : null;
           TreePath dest=lhs!=null ? new TreePath(site,lhs) : site.getLeaf() instanceof VariableTree ? site : null;
           if(dest!=null) allocation=variable(trees.getElement(dest)).replaceFirst("@[0-9]+$","");
-          owner=savedOwner+"$anonymous["+enclosing.replace('#','.')+":"+allocation+"]";
+          // A nested initializer already contains its owner's complete path.
+          // Append only the local context, or its size doubles at every level.
+          String local=enclosing;
+          if(local.startsWith("?"+savedOwner+"#")) local=local.substring(savedOwner.length()+1);
+          else if(local.startsWith(savedOwner+"#")) local=local.substring(savedOwner.length());
+          owner=savedOwner+"$anonymous["+local.replace('#','.')+":"+allocation+"]";
         } else owner=type instanceof TypeElement ? ((TypeElement)type).getQualifiedName().toString() : "";
         method=""; super.scan(t,v);
         method=saved; owner=savedOwner; allocation=savedAllocation; enclosing=savedEnclosing; return null;

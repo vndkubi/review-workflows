@@ -60,6 +60,13 @@ test('anonymous initialization and receiver changes stay distinct',{skip:!ast.en
  assert.ok(after.edges.some(e=>e.kind==='INITIALIZES'));
  const b=analyze({analysis:after,semantic:diff,boundary:{facts:[],prior:[],links:[]}}, {});
  assert.ok(b.readers.some(r=>r.binding==='EXACT'&&r.method.includes('#read(')));
+ const evidence=require('../src/lib/evidence-graph');
+ const pack={java_evidence:{semantic:diff}};
+ const graph=evidence.build(pack,{repo:'demo',head_sha:'a'},[],b);
+ const ref=graph.nodes.find(n=>n.kind==='SEMANTIC_CHANGE'&&n.origin==='SETTER');
+ assert.equal(graph.edges.filter(e=>e.from===ref.id&&e.kind==='SUPPORTED_BY').length,4);
+ assert.ok(graph.edges.some(e=>e.kind==='READS'));
+ assert.ok(!evidence.build(pack,{repo:'demo',head_sha:'a'}).edges.some(e=>e.kind==='READS'));
  assert.deepEqual(compare(after,index('\n\n'+source(true).replaceAll('=',' = ' ).replace('+ =','+=')),files).changes,[]);
 });
 
@@ -100,4 +107,14 @@ test('ambiguous setters and merged aliases cannot be resolved as exact writes',{
  const writes=g.facts.filter(f=>f.kind==='WRITE'&&f.method.includes('#run'));
  assert.equal(writes[0].resolution,'CANDIDATE');
  assert.deepEqual(writes.slice(1,3).map(f=>f.operation),['POSTFIX_INCREMENT','PREFIX_DECREMENT']);
+});
+
+test('nested anonymous identifiers grow linearly in nesting depth',{skip:!ast.enabled()},()=>{
+ const nested=depth=>depth?'new Blocks(){{ use('+nested(depth-1)+'); }}':'new Blocks()';
+ const g=index('class Blocks { static void use(Blocks x){} void run(){ Blocks x='+nested(8)+'; }}');
+ const contexts=g.summaries.filter(s=>s.context_kind==='ANONYMOUS_INITIALIZER');
+ assert.equal(contexts.length,8);
+ const sizes=contexts.map(s=>s.method.length);
+ assert.ok(Math.max(...sizes)<1024,JSON.stringify(sizes));
+ assert.ok(g.gaps.some(x=>x.includes('AMBIGUOUS_INITIALIZER_MAPPING')));
 });

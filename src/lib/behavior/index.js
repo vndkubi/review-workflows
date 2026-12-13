@@ -29,12 +29,16 @@ function analyze(input,env=process.env){
  const config=settings(env),start=performance.now();
  if(config.mode==='off')return null;
  const {analysis,semantic,head,base,repo}=input;
- const gaps=[],impacts=[],summaries=[],changes=[];
+ const gaps=[],impacts=[],summaries=[],changes=[],readers=[],byField=new Map();
  const boundary=input.boundary||boundaries(input,config,gaps);
  if(!analysis||!semantic)gaps.push({reason:'SEMANTIC_UNAVAILABLE'});
  if(semantic?.gaps?.length)gaps.push({reason:'SEMANTIC_PARTIAL',count:semantic.gaps.length});
  const methods=new Map(),incoming=new Map(),owners=new Map();
  for(const f of analysis?.facts||[]){
+   if(f.field&&f.kind==='READ'){
+     if(!byField.has(f.field))byField.set(f.field,[]);
+     byField.get(f.field).push(f);
+   }
    if(f.kind==='DECLARATION'&&!f.symbol)owners.set(f.method,(owners.get(f.method)||0)+1);
    if(!methods.has(f.method))methods.set(f.method,[]);
    methods.get(f.method).push(f);
@@ -64,7 +68,17 @@ function analyze(input,env=process.env){
  for(const c of semantic?.changes||[]){
    const kind=classify(c);
    const r=region(c);
-   changes.push({id:c.id,method:c.method,path:c.file,line:c.head?.line||c.base?.line,category:kind,region:r});
+   if(c.field&&c.head){
+     const candidates=byField.get(c.field)||[];
+     for(const f of candidates.slice().sort((a,b)=>Number(b.object_key===c.object_key)-Number(a.object_key===c.object_key)).slice(0,config.visits)){
+       const exact=c.object_key&&c.object_key===f.object_key&&c.head.binding==='RESOLVED'&&f.resolution==='RESOLVED'
+         && !c.object_key.endsWith('#this')&&(!c.object_key.includes('@')||c.method===f.method);
+       readers.push({change_id:c.id,method:f.method,path:f.file,line:f.line,field:f.field,object_key:f.object_key,
+         binding:exact?'EXACT':'FIELD_ONLY',execution:'UNKNOWN',source:f.id});
+     }
+     if(candidates.length>config.visits)gaps.push({reason:'READER_LIMIT',change_id:c.id,remaining:candidates.length-config.visits});
+   }
+   changes.push({id:c.id,...(c.field?{field:c.field,object_key:c.object_key,origin:c.origin,context_kind:c.context_kind,state_category:c.category,base:c.base,head:c.head}:{}),method:c.method,path:c.file,line:c.head?.line||c.base?.line,category:kind,region:r});
    if(!c.head){gaps.push({reason:'BASE_ONLY_CHANGE',change_id:c.id});continue;}
    const summary=summaryByMethod.get(c.method);
    if(!summary||summary.path!==c.file){gaps.push({reason:'AMBIGUOUS_MAPPING',change_id:c.id});continue;}
@@ -111,6 +125,6 @@ function analyze(input,env=process.env){
  if(boundary.links.length)gaps.push({reason:'RUNTIME_ROUTING_UNKNOWN'});
  if(boundary.facts.some(f=>f.kind==='TRANSACTION'))gaps.push({reason:'TRANSACTION_INTERCEPTION_UNKNOWN'});
  if(summaries.some(s=>s.async.length))gaps.push({reason:'ASYNC_SCHEDULING_UNKNOWN'});
- return {version:1,config,repo,base,head,execution:'UNKNOWN',summaries,changes,impacts,boundary,gaps,elapsed_ms:Math.round(performance.now()-start)};
+ return {version:1,config,repo,base,head,execution:'UNKNOWN',summaries,changes,impacts,readers,boundary,gaps,elapsed_ms:Math.round(performance.now()-start)};
 }
 module.exports={settings,analyze,asyncSignals};

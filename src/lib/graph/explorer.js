@@ -94,6 +94,7 @@ function index(repo,sha) {
       for(const f of decls.get(file)||[]) {
         const n=add(file,f.method,f.line,f.end,text);
         if(f.abstract) n.kind='ABSTRACT';
+        else if(f.context_kind?.endsWith('INITIALIZER'))n.kind=f.context_kind;
         byMethod.set(f.method,byMethod.has(f.method)?null:n);
       }
       const idx=require('../impact').indexFile(file,text);
