@@ -36,13 +36,13 @@ function source(args, repos) {
   const root = (args.root || '.').replace(/\\/g, '/');
   if (root !== '.' && (path.isAbsolute(root) || root.split('/').some(s => !s || s === '.' || s === '..' || /[:\0]/.test(s))))
     throw Error('Invalid source root');
-  const target = fs.realpathSync(path.join(dir, root));
-  const relative = path.relative(dir, target);
-  if (relative.startsWith('..') || path.isAbsolute(relative) || !fs.statSync(target).isDirectory()) throw Error('Source root escapes checkout');
   const remote = entry.remote || 'origin';
   validRef(remote);
   const ref = args.ref || git(dir, ['symbolic-ref','--short','refs/remotes/' + remote + '/HEAD'], { allowFail: true })?.trim()
     || git(dir, ['symbolic-ref','--short','HEAD'], { allowFail: true })?.trim() || 'HEAD';
+  // Validate the selected Git tree, including bare or sparse checkouts. Never follow a worktree symlink.
+  if (root !== '.' && git(dir, ['cat-file','-t',validRef(ref)+':'+root], {allowFail:true})?.trim() !== 'tree')
+    throw Error('Missing source tree at selected revision');
   const refs = Array.isArray(args.refs) ? args.refs : String(args.refs || '').split(',').filter(Boolean);
   return { id: key(args.id || args.repo.split('/').pop().toLowerCase().replace(/[^\w-]/g, '-')),
     repo: args.repo, root, role: args.role, tracking_ref: validRef(ref),

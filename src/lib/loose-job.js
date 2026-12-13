@@ -32,6 +32,12 @@ async function runLooseJob({ executor, label, workDir, cwd, model, effort, build
     if (budget && budget.calls && usedCalls() >= budget.calls) {
       return { ok: false, blocked:true, errors: [`budget exceeded: ${usedCalls()} model calls (limit ${budget.calls}) before ${label}`] };
     }
+    if (budget?.output) {
+      const prior = Object.values(receipts).flat();
+      if (prior.some(r=>!Number.isSafeInteger(r.usage?.output_tokens) || r.usage.output_tokens<0) ||
+          prior.reduce((n,r)=>n+r.usage.output_tokens,0)>=budget.output)
+        return { ok:false, blocked:true, errors:['budget: output exhausted or usage unavailable before '+label] };
+    }
     if (budget?.input && Object.values(receipts).flat().some(r=>!Number.isSafeInteger(r.usage?.input_tokens) || r.usage.input_tokens<0))
       return { ok:false, blocked:true, errors:['budget: missing token usage before '+label] };
     const estimate = Math.ceil(prompt.length / 3); // tokens, on the high side

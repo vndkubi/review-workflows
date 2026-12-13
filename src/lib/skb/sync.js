@@ -23,7 +23,12 @@ function lock(id,fn) {
     fs.mkdirSync(dir);
   }
   fs.writeFileSync(pidFile,'');
-  try { return fn(); } finally { fs.unlinkSync(pidFile); fs.rmdirSync(dir); }
+  const release=()=>{fs.unlinkSync(pidFile); fs.rmdirSync(dir);};
+  let result;
+  try { result=fn(); } catch(e) { release(); throw e; }
+  if(result?.then) return result.finally(release);
+  release();
+  return result;
 }
 
 function pinned(id,hash) {

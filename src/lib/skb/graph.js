@@ -55,6 +55,9 @@ function facts(file,text,index) {
     const mapped=/@(?:Path|RequestMapping)\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)"/.exec(raw);
     if (mapped) {
       if (inClass) route=mapped[1]; else prefix=mapped[1];
+    } else if (/@(?:Path|RequestMapping)\s*\(/.test(raw)) {
+      add('gap','DYNAMIC_ROUTE',line);
+      if (inClass) route='[unresolved]'; else prefix='[unresolved]';
     }
     if(type) {
       inClass=true;

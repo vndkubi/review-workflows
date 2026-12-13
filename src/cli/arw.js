@@ -51,6 +51,7 @@ Measuring the reviewer:
   arw kb list | init | sources | add-source | update-source | remove-source | status <system>
   arw kb scan | pause | resume | retry | coverage | graph | flows <system>
   arw kb sync <system> [--check] | history <system> | diff <system> --from <hash> --to <hash>
+  arw kb analyze <system> --flow <id> --calls N --input N --output N
   arw eval cases | run | list | show | rescore | compare | audit | diagnose | label | add   (arw eval for details)
   arw retro [--since 30] [--save]              where calls go, what the validator rejects, suggestions
   arw checklist propose | accept <id> [--text "..."] [--category BZ]
@@ -780,7 +781,10 @@ async function main(argv) {
     case 'kb': {
       const [action, id, ...options] = rest;
       const args = parseArgs(options, ['json', 'check', 'failed']);
-      const result = await require('../lib/skb/sync').command(action, id, args);
+      const result = action === 'analyze'
+        ? await require('../lib/skb/reason').reason(id,args,github.reposConfig().repos,executor)
+        : await require('../lib/skb/sync').command(action, id, args);
+      if (result?.status==='BLOCKED') process.exitCode=2;
       console.log(JSON.stringify(result, null, args.json ? 0 : 2));
       return;
     }

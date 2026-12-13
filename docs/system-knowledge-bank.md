@@ -69,3 +69,9 @@ Test với remote local kiểm tra ref tiến lên và quay lui, thay đổi phi
 ## Phase 6 — ứng viên luồng nghiệp vụ
 
 Sau `kb sync shop`, chạy `kb flows shop` để đọc luồng từ entrypoint tới tác động, chỉ mục ngược triggers, nhóm chu trình, độ phủ và gap. Dùng `--snapshot <hash>` để xem phiên bản cũ. Thuật toán gom các thành phần liên thông mạnh trước khi duyệt hai chiều. Cạnh trùng tên chưa chắc chắn có thể tạo ứng viên, không tự xác nhận business rule. Nhánh bị giới hạn giữ frontier trong TRAVERSAL_PENDING. UNEXPLAINED_EFFECT cho biết chưa tìm thấy tác nhân cho thao tác có tác động. Không diễn giải chỉ số mapped_effects thành độ phủ nghiệp vụ thực tế.
+
+## Phase 7 — phân tích do người dùng khởi chạy
+
+Chỉ `kb analyze` khởi chạy model. Dùng `kb flows shop` chọn ID rồi chạy `node src/cli/arw.js kb analyze shop --flow <id> --calls 1 --input 20000 --output 3000`. Có thể thay `--flow <id>` bằng `--mode standard` cho flow có tác động đã nhận diện hoặc `--mode deep` cho tất cả ứng viên. Mỗi lần thử lại phải được người dùng khởi chạy. Ngân sách là tổng tích lũy cho snapshot và phiên bản reasoning, kể cả repair. Khi cần tăng ngân sách, chỉ tăng sau khi kiểm tra receipt. Trần token dùng để ngăn lần gọi tiếp theo, không bảo đảm cắt một response đang chạy.
+
+Dữ liệu nguồn chỉ là evidence. Kết quả COMPLETE cho biết job đã nhận được output hợp lệ về cấu trúc, chưa xác nhận tính đúng của diễn giải. Pilot với gpt-6-luna trên Appsmith 73c8458, HealthCheckControllerCE.getHealth, ghi nhận 1 call trong 13078 ms, 14606 input và 384 output token. Model chỉ ra bước đóng gói ResponseDTO, không tự gán đường dẫn khi thiếu định nghĩa URL. Đây là một flow hẹp, chưa đo recall thực tế. Đã chỉnh cách tính giới hạn output và cache sau pilot, kiểm tra bằng executor giả lập.
