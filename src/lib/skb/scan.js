@@ -95,7 +95,7 @@ function scan(id,repos,{resume=false,stopAfter=Infinity,revisions=null}={}) {
   try {
     const rows=inputs.map(r=>{
       const dir=repos[r.repo]?.checkout;
-      if (!r.sha || !dir) return {...r,files:[],error:'MISSING_REVISION'};
+      if (!r.sha || !dir) return {...r,files:[],error:r.error||'MISSING_REVISION'};
       try {
         const files=inventory(dir,r);
         return {...r,files,...(!files.length?{error:'EMPTY_ROOT'}:{})};
@@ -153,4 +153,4 @@ function command(action,id,args,repos=require('../github').reposConfig().repos) 
   }
   return require('./store').registry(action,id,args,repos);
 }
-module.exports={scan,command,coverage,inventory,resolveSources,report,objects,extract};
+module.exports={scan,command,coverage,inventory,resolveSources,report,objects,extract,version};

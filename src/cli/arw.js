@@ -50,6 +50,7 @@ What people did with the findings:
 Measuring the reviewer:
   arw kb list | init | sources | add-source | update-source | remove-source | status <system>
   arw kb scan | pause | resume | retry | coverage | graph <system>
+  arw kb sync <system> [--check] | history <system> | diff <system> --from <hash> --to <hash>
   arw eval cases | run | list | show | rescore | compare | audit | diagnose | label | add   (arw eval for details)
   arw retro [--since 30] [--save]              where calls go, what the validator rejects, suggestions
   arw checklist propose | accept <id> [--text "..."] [--category BZ]
@@ -779,7 +780,7 @@ async function main(argv) {
     case 'kb': {
       const [action, id, ...options] = rest;
       const args = parseArgs(options, ['json', 'check', 'failed']);
-      const result = await require('../lib/skb/scan').command(action, id, args);
+      const result = await require('../lib/skb/sync').command(action, id, args);
       console.log(JSON.stringify(result, null, args.json ? 0 : 2));
       return;
     }

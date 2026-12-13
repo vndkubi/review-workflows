@@ -56,3 +56,12 @@ Lượt benchmark cũ chạy xuyên thời điểm thay mã scanner đã bị đ
 Graph tìm các ứng viên CONSUMES theo HTTP method và route. Phạm vi gồm một số dạng fetch, Axios, Retrofit, URLSession và đường dẫn ghép từ hằng. Trường hợp chưa nhận diện host hoặc phương thức cần xem gap. Trùng đường dẫn không chứng minh tương thích. Đối chiếu fixture cho 3 consumer tại HEAD và 4 tại v1, không dùng các tỷ lệ này để dự báo precision trên repo thực.
 
 Trích dẫn code từ repo liên quan có nhiều SHA phải kèm `source_ref_id` bằng SHA đầy đủ thuộc tập đã freeze. Trường `revision` dành riêng cho base và reviewed của repo chính. Một SHA vẫn chấp nhận packet cũ. Khi nâng runtime hoặc schema phải refresh context cũ.
+
+## Phase 5 — đồng bộ tĩnh
+
+- `kb sync shop --check` so SHA mục tiêu với snapshot. `kb sync shop` lấy phiên bản, dùng lại fact theo blob và dựng lại quan hệ trên tập revision mới. Không có job AI.
+- `kb history shop` liệt kê snapshot đã publish. `kb diff shop --from <sha256> --to <sha256>` cho biết node thêm, xóa, đổi và các node phụ thuộc theo đồ thị cũ lẫn mới.
+- Dùng `origin/master` để theo dõi remote. Tên nhánh không kèm remote, HEAD và tag được đọc cục bộ. Lệnh sync tạo ref riêng dưới refs/arw để giữ commit đã dùng khi nhánh đổi lịch sử. Không checkout hoặc pull. Ref và snapshot được giữ lại, cần dự trù dung lượng đĩa.
+- Remote không truy cập được sinh UNKNOWN và gap, không thay bằng HEAD cục bộ. Chỉ đọc snapshot đã công bố qua manifest. Khi tạm dừng, dùng `kb resume shop` rồi sync lại để phát hành snapshot mới. Không sửa dữ liệu trong runs.
+
+Test với remote local kiểm tra ref tiến lên và quay lui, thay đổi phiên bản client, mất remote, lock writer, pause, kiểm tra digest và đối chiếu graph với bản dựng mới.
