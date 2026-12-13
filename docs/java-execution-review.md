@@ -93,6 +93,30 @@ Use at most 15% more input tokens per completed PR and 20% more p95 wall time.
 Missing labels, missing artifacts or inconclusive intervals keep the decision open.
 No script changes the default or approves reviews.
 
+## Luna pilot on 2026-12-13
+
+The local checkout at `77c2c5c` included pending setup changes. Both cells
+used the same tool digest and ran once per PR with `gpt-6-luna` at max effort.
+E0 disabled all three Java features. E3 enabled all three. All eight pairs
+passed the revision, patch and label checks. Each family contributed one
+positive PR and one clean control.
+
+| Measure | E0 | E3 |
+| --- | ---: | ---: |
+| Overall label recall | 75% | 75% |
+| Core Java recall | 100% | 100% |
+| Java EE legacy recall | 100% | 100% |
+| Jakarta EE recall | 50% | 50% |
+| Spring recall | 0% | 0% |
+| Clean controls with alarms | 2/4 | 2/4 |
+| Unlabelled findings | 8 | 8 |
+| Mean input tokens per completed review | 1,188,151 | 1,179,496 |
+
+Keep the features opt-in. The pilot showed no recall gain. The Jakarta
+positive used approximate reference labels. Precision remains unknown
+pending human adjudication. One repeat per PR cannot establish a stable
+timing improvement. The separate holdout evaluation is still pending.
+
 ## Interpreting diagnosis
 
 `eval diagnose` reports stored matches for withdrawals, rejected attempts and
