@@ -10,20 +10,33 @@
 </head>
 <body>
   <header class="topbar">
+    <button type="button" id="nav-toggle" class="btn" aria-controls="sidebar" aria-label="Toggle navigation" aria-expanded="true">☰</button>
     <a class="brand" href="#/">arw</a>
-    <span class="chips" id="config"></span>
     <span class="spacer"></span>
-    <a class="btn" href="#/explore">Explorer</a>
-    <a class="btn" href="#/kb">Knowledge</a>
-    <a class="btn" href="#/insights">Insights</a>
-    <a class="btn" href="#/evals">Evals</a>
-    <a class="btn" href="#/settings">Settings</a>
-    <a class="btn" href="#/new-ticket">New ticket</a>
-    <a class="btn primary" href="#/new-review">New review</a>
     <a class="jobs-indicator" id="jobs-indicator" href="#/jobs">Jobs</a>
+    <a class="btn primary" href="#/new-review">+ New review</a>
   </header>
   <div class="layout">
-    <nav class="sidebar" id="sidebar" aria-label="Runs"></nav>
+    <nav class="sidebar" id="sidebar" aria-label="Dashboard">
+      <div class="side-title">Work</div>
+      <a href="#/">Review inbox</a>
+      <a href="#/tickets">Tickets</a>
+      <a href="#/jobs">Jobs</a>
+      <div class="side-title">Code</div>
+      <a href="#/explore">Explorer</a>
+      <a href="#/kb">Knowledge</a>
+      <div class="side-title">Quality</div>
+      <a href="#/insights">Insights</a>
+      <a href="#/evals">Evaluations</a>
+      <div class="side-title">System</div>
+      <a href="#/settings/workspace">Repositories &amp; health</a>
+      <a href="#/settings">Settings</a>
+      <a href="#/setup">Setup</a>
+      <details><summary>Review defaults</summary><div id="config" class="row"></div></details>
+      <details><summary>Recent reviews</summary><div id="recent-prs"></div></details>
+      <details><summary>Recent tickets</summary><div id="recent-tickets"></div></details>
+    </nav>
+    <button id="nav-dismiss" aria-label="Close navigation" hidden></button>
     <main class="main" id="main" tabindex="-1"></main>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

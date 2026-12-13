@@ -46,9 +46,8 @@ function currentValidation(dir) {
 // every required unit and still leave unverified work. Keep the three counts
 // separate so the home table and the review header cannot show a green pass
 // while any of them is non-zero.
-function verificationCounts(dir, validation) {
+function verificationCounts(validation, synthesis) {
   if (!validation) return { unverified: 0, cannot_determine: 0, gaps: 0 };
-  const synthesis = readJsonIfExists(path.join(revisionDir(dir, validation.context_id), 'synthesis.json'));
   return {
     unverified: synthesis && Array.isArray(synthesis.unverified) ? synthesis.unverified.length : 0,
     cannot_determine: (validation.items || []).filter((item) => item.result === 'cannot_determine').length,
@@ -85,7 +84,9 @@ function prSummary(pdir, id) {
   const run = readJsonIfExists(path.join(pdir, id, 'run.json'));
   if (!run || !run.identity) return null;
   const v = currentValidation(path.join(pdir, id));
-  const verification = verificationCounts(path.join(pdir, id), v);
+  const synthesis = v && readJsonIfExists(path.join(revisionDir(path.join(pdir,id),v.context_id),'synthesis.json'));
+  const verification = verificationCounts(v, synthesis);
+  const aliases = v?.synthesis?.valid ? synthesis?.aliases || [] : [];
   return {
     id,
     repo: run.identity.repo,
@@ -96,7 +97,7 @@ function prSummary(pdir, id) {
     validated: Boolean(v),
     recommendation: v ? v.recommendation : null,
     complete: v ? v.complete : null,
-    counts: v ? countBySeverity(v.findings) : null,
+    counts: v ? countBySeverity(v.findings, new Set(aliases.map(a => a.id))) : null,
     unverified: verification.unverified,
     cannot_determine: verification.cannot_determine,
     gaps: verification.gaps,
@@ -426,8 +427,9 @@ function prDetail(id) {
     out.preliminary = preliminaryFindings(dir);
     return out;
   }
-  out.verification = verificationCounts(dir, validation);
   const rdir = revisionDir(dir, validation.context_id);
+  const rawSynthesis = readJsonIfExists(path.join(rdir, 'synthesis.json'));
+  out.verification = verificationCounts(validation, rawSynthesis);
   const full = new Map();
   const packets = [];
   for (const job of validation.jobs) {
@@ -462,9 +464,9 @@ function prDetail(id) {
     }
   }catch{out.behavior={gaps:[{reason:'INVALID_BEHAVIOR_SNAPSHOT'}]};}
   out.viewpoints = viewpointView(validation.checks, packets, checklistText);
-  const synthesis = validation.synthesis && validation.synthesis.valid ? readJsonIfExists(path.join(rdir, 'synthesis.json')) : null;
-  const aliasOf = new Map((synthesis ? synthesis.aliases : []).map((a) => [a.id, a.duplicate_of]));
-  const aliasReasonOf = new Map((synthesis ? synthesis.aliases : []).map((a) => [a.id, a.reason || '']));
+  const synthesis = validation.synthesis?.valid ? rawSynthesis : null;
+  const aliasOf = new Map((synthesis?.aliases || []).map((a) => [a.id, a.duplicate_of]));
+  const aliasReasonOf = new Map((synthesis?.aliases || []).map((a) => [a.id, a.reason || '']));
   const scope = memory.memoryScope(run.identity);
   const ctxSource = (readJsonIfExists(path.join(rdir, 'context.json')) || {}).source || null;
   const entries = memory.loadMemory().entries;

@@ -174,6 +174,19 @@ test('listRuns caches each run by its files and notices every change', () => {
   assert.equal(second.prs.find((p) => p.id === 'acme__perf__1').gaps, 1);
   assert.equal(cache.stats().misses, misses + 1, 'only the changed run was recomputed');
 
+  const validation = JSON.parse(fs.readFileSync(pr1.validation, 'utf8'));
+  validation.findings = [{id:'first',severity:'P2'}, {id:'alias',severity:'P2'}];
+  writeJson(path.join(path.dirname(pr1.validation), 'synthesis.json'), {
+    aliases: [{id:'alias',duplicate_of:'first'}], unverified:['unknown'],
+  });
+  for (const valid of [true,false]) {
+    writeJson(pr1.validation, {...validation,synthesis:{valid}});
+    touch(pr1.validation);
+    const row = data.listRuns().prs.find(p => p.id === 'acme__perf__1');
+    assert.equal(row.counts.P2, valid ? 1 : 2, 'only validated aliases reduce inbox counts');
+    assert.equal(row.unverified, 1);
+  }
+
   // run.json
   const run = JSON.parse(fs.readFileSync(path.join(pr2.dir, 'run.json'), 'utf8'));
   run.identity.title = 'renamed';

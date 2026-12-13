@@ -5,7 +5,7 @@
 const TOKEN = document.querySelector('meta[name="arw-token"]').content;
 const $main = document.getElementById('main');
 const $sidebar = document.getElementById('sidebar');
-const state = { config: null, runs: { tickets: [], prs: [] }, jobs: [], route: '', viewTimer: null, streams: [], timers: [], filters: { sev: new Set(['P1', 'P2', 'P3', 'P4']), tier: new Set(['CORROBORATED', 'SINGLE_PASS', 'UNPROVEN', 'DISPUTED']), bucket: 'all', hideDupes: true, showWithdrawn: false } };
+const state = { config: null, runs: { tickets: [], prs: [] }, jobs: [], route: '', viewTimer: null, streams: [], timers: [], filters: { sev: new Set(['P1', 'P2', 'P3', 'P4']), tier: new Set(['CORROBORATED', 'SINGLE_PASS', 'UNPROVEN', 'DISPUTED']), bucket: 'all', group: 'open' } };
 
 // ---------- helpers ----------
 function h(tag, props, ...children) {
@@ -78,9 +78,19 @@ function fmtMs(ms) {
 
 // pending: work is still unverified, so a green badge turns yellow. A red one
 // stays red: unverified work never makes a failure look milder.
+function statusText(status) {
+  return ({
+    EXECUTED_PASS:'Run succeeded', EXECUTED_FAIL:'Run failed', AWAIT_GATE_SPEC:'Review requirements',
+    changes_requested:'Changes requested', no_blocking_findings:'No blocking findings',
+    needs_investigation:'Investigation needed', ENVIRONMENT_BLOCKED:'Environment blocked',
+    INCONCLUSIVE:'Inconclusive', NOT_RECORDED:'No decision', awaiting:'Awaiting decision',
+    succeeded:'Completed', AWAITING_INTENT:'Confirm intent',
+  })[status] || status || 'Unavailable';
+}
+
 function statusBadge(status, pending = false) {
   const cls = /PASS|READY|succeeded|approved|no_blocking/.test(status) ? 'ok' : /FAIL|BLOCKED|INVALID|EXCEEDED|failed|rejected|changes_requested/.test(status) ? 'bad' : 'warn';
-  return h('span', { class: `badge ${pending && cls === 'ok' ? 'warn' : cls}` }, status || '–');
+  return h('span', { class: `badge ${pending && cls === 'ok' ? 'warn' : cls}` , title:status }, statusText(status));
 }
 
 function verificationCountsOf(source) {
@@ -129,6 +139,59 @@ async function loadConfig() {
   );
 }
 
+function navigation() {
+  const narrow = window.matchMedia('(max-width: 860px)');
+  const toggle = document.getElementById('nav-toggle');
+  const dismiss = document.getElementById('nav-dismiss');
+  let collapsed = false;
+  try { collapsed = localStorage.getItem('nav-collapsed') === '1'; } catch {}
+  function display(open) {
+    $sidebar.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    $main.inert = false;
+    if (narrow.matches) {
+      dismiss.hidden = !open;
+      $main.inert = open;
+    } else dismiss.hidden = true;
+  }
+  function close() { display(false); toggle.focus(); }
+  toggle.onclick = () => {
+    const open = $sidebar.hidden;
+    display(open);
+    if (narrow.matches) {
+      if (open) $sidebar.querySelector('a').focus();
+    } else if (!location.hash.startsWith('#/workspace/')) {
+      collapsed = !open;
+      try { localStorage.setItem('nav-collapsed', collapsed ? '1' : '0'); } catch {}
+    }
+  };
+  dismiss.onclick = close;
+  $sidebar.onclick = e => { if (narrow.matches && e.target.closest('a')) close(); };
+  window.addEventListener('keydown',e => {
+    if (e.key === 'Escape' && !dismiss.hidden) close();
+  });
+  state.updateNav = () => {
+    const path = location.hash.split('/')[1] || '';
+    const page = ({pr:'',workspace:'',publish:'',ticket:'tickets','new-ticket':'tickets',job:'jobs',system:'settings/workspace',onboard:'setup'})[path] ?? path;
+    const active = location.hash === '#/settings/workspace' ? 'settings/workspace' : page;
+    for (const a of $sidebar.querySelectorAll(':scope > a')) {
+      if (a.hash === '#/'+active) a.setAttribute('aria-current','page');
+      else a.removeAttribute('aria-current');
+    }
+    display(!narrow.matches && !collapsed && path !== 'workspace');
+  };
+  narrow.addEventListener('change',state.updateNav);
+  state.updateNav();
+}
+
+function renderTickets() {
+  put($main,h('div',{class:'row'},h('h1',{},'Tickets'),h('span',{class:'spacer'}),
+    h('a',{class:'btn primary',href:'#/new-ticket'},'+ New ticket')),
+    h('p',{class:'muted'},'Check requirements and decide whether to continue analysis.'),
+    state.runs.tickets.length ? state.runs.tickets.map(t => h('article',{class:'panel row'},
+      h('a',{href:'#/ticket/'+t.key},t.key),statusBadge(t.state),t.items+' items')) : h('p',{},'No tickets yet.'));
+}
+
 async function refreshSidebar() {
   try {
     state.runs = await api('GET', '/api/runs');
@@ -137,23 +200,22 @@ async function refreshSidebar() {
   }
   state.refreshInbox?.();
   const route = location.hash;
-  const prItems = state.runs.prs.map((p) =>
+  const signature = JSON.stringify([route, state.runs]);
+  if (signature === state.sidebarSignature) return;
+  state.sidebarSignature = signature;
+  if (route === '#/tickets') renderTickets();
+  const prItems = state.runs.prs.slice(0,8).map((p) =>
     h('a', { class: `side-item${route === `#/pr/${p.id}` ? ' active' : ''}`, href: `#/pr/${p.id}` },
       h('div', { class: 'line1' }, `${p.repo}#${p.pr}`, sevCounts(p.counts)),
-      h('div', { class: 'line2' }, p.recommendation ? `${p.recommendation} · ` : '', p.title || '')),
+      h('div', { class: 'line2' }, p.recommendation ? `${statusText(p.recommendation)} · ` : '', p.title || '')),
   );
-  const ticketItems = state.runs.tickets.map((t) =>
+  const ticketItems = state.runs.tickets.slice(0,8).map((t) =>
     h('a', { class: `side-item${route === `#/ticket/${t.key}` ? ' active' : ''}`, href: `#/ticket/${t.key}` },
       h('div', { class: 'line1' }, t.key),
-      h('div', { class: 'line2' }, `${t.state} · ${t.items} items`)),
+      h('div', { class: 'line2' }, `${statusText(t.state)} · ${t.items} items`)),
   );
-  put($sidebar,
-    !route || route === '#/' ? h('a', { class: 'side-item active', href: '#/' }, 'Review inbox · ' + prItems.length) : [
-      h('div', { class: 'side-title' }, 'Pull requests'),
-      prItems.length ? prItems : h('div', { class: 'side-empty' }, 'No reviews yet.')],
-    h('div', { class: 'side-title' }, 'Tickets'),
-    ticketItems.length ? ticketItems : h('div', { class: 'side-empty' }, 'No tickets yet.'),
-  );
+  put(document.getElementById('recent-prs'),prItems.length ? prItems : 'No reviews yet.');
+  put(document.getElementById('recent-tickets'),ticketItems.length ? ticketItems : 'No tickets yet.');
 }
 
 async function refreshJobs() {
@@ -164,7 +226,8 @@ async function refreshJobs() {
     const queued = state.jobs.filter((j) => j.status === 'queued').length;
     const ind = document.getElementById('jobs-indicator');
     ind.classList.toggle('running', Boolean(running));
-    ind.textContent = running ? `Running: ${running.kind} ${running.title}${queued ? ` (+${queued})` : ''}` : queued ? `Jobs (${queued} queued)` : 'Jobs';
+    ind.title = running ? running.kind+' '+running.title : 'View jobs';
+    ind.textContent = running || queued ? 'Jobs ('+(queued+Number(Boolean(running)))+')' : 'Jobs';
     for (const j of state.jobs) {
       const prev = before.get(j.id);
       if (prev && prev !== j.status && !['queued', 'running'].includes(j.status)) {
@@ -214,11 +277,21 @@ async function render() {
   clearInterval(state.viewTimer);
   closeStreams();
   const hash = location.hash || '#/';
+  if (hash.startsWith('#/pr/') && state.reviewRoute !== hash) {
+    state.reviewRoute = hash;
+    Object.assign(state.filters, {group:'open',bucket:'all',sev:new Set(['P1','P2','P3','P4']),tier:new Set(Object.keys(TIER_META))});
+  }
+  if (state.route !== hash) {
+    state.updateNav?.();
+    $main.scrollTop = 0;
+    window.scrollTo(0,0);
+  }
   state.route = hash;
   const [, view, arg] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [];
   refreshSidebar();
   try {
-    if(view==='workspace')await renderWorkspace(arg);
+    if(view==='tickets') renderTickets();
+    else if(view==='workspace')await renderWorkspace(arg);
     else if(view==='kb')await renderKnowledge(arg||'');
     else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
     else if (view === 'pr') await renderPr(decodeURIComponent(arg));
@@ -236,15 +309,21 @@ async function render() {
     else renderHome();
   } catch (err) {
     if ((location.hash || '#/') !== hash) return;
-    put($main, h('div', { class: 'notice bad' }, err.message));
+    put($main, h('div', { class: 'notice bad',role:'alert' }, err.message,
+      h('button',{class:'btn',onclick:()=>render()},'Try again')));
   }
   if ((location.hash || '#/') !== hash) return;
-  $main.focus({ preventScroll: true });
+  const focus = state.tabFocus;
+  state.tabFocus = null;
+  const tab = focus?.hash === hash && document.getElementById(focus.id);
+  if (tab) tab.focus();
+  else if (!$main.contains(document.activeElement)) $main.focus({ preventScroll: true });
 }
 
 function reviewMatches(p, query, mode) {
   if (query && ![p.repo + '#' + p.pr, p.title, p.ticket, p.id].join(' ').toLowerCase().includes(query.trim().toLowerCase())) return false;
   const unchecked = p.validated === false || verificationIssues(p) > 0;
+  if (mode === 'completed') return Boolean(p.complete && p.validated !== false && !activeJobFor('pr',p.id));
   if (mode === 'active') return Boolean(activeJobFor('pr', p.id));
   if (mode === 'unchecked') return unchecked;
   if (mode === 'attention') return unchecked || p.status !== 'EXECUTED_PASS' || !p.complete ||
@@ -258,7 +337,7 @@ function renderHome() {
   const results = h('div', {});
   const totals = h('span', { class: 'small muted', role: 'status' });
   const summary = h('div', { class: 'row small muted' });
-  const modes = [['all', 'All'], ['attention', 'Needs attention'], ['unchecked', 'Verification pending'], ['active', 'Running or queued']];
+  const modes = [['all', 'All'], ['attention', 'Needs attention'], ['unchecked', 'Verification pending'], ['active', 'Running or queued'], ['completed','Completed']];
   const buttons = modes.map(([key]) => h('button', { class: 'filter', onclick: () => { prefs.mode = key; update(); } }));
   function update() {
     const prs = state.runs.prs;
@@ -281,8 +360,10 @@ function renderHome() {
   put($main,
     h('div', { class: 'row' }, h('h1', {}, 'Review inbox'), totals, h('span', { class: 'spacer' }),
       summary),
+    h('div',{class:'row my10'},h('a',{class:'btn',href:'#/new-ticket'},'+ New ticket'),h('a',{href:'#/setup'},'Set up a repository')),
     !state.config.repos.length ? h('div', { class: 'notice' }, 'No repositories configured. ', h('a', { href: '#/setup' }, 'Open setup')) : null,
-    h('div', { class: 'filters' }, search, buttons),
+    h('div', { class: 'filters' }, search, buttons,
+      h('button',{class:'linkbtn',onclick:()=>{ prefs.mode='all'; prefs.query=search.value=''; update(); search.focus(); }},'Clear filters')),
     results, acceptance);
   update();
   const snapshot = () => JSON.stringify([state.runs.prs, state.runs.tickets.length, state.jobs.map(j => [j.id, j.status])]);
@@ -318,6 +399,10 @@ function stat(n, label) {
 function prTable(prs) {
   return h('div', { class: 'inbox-list' }, prs.map(p => {
     const pending = p.validated === false || verificationIssues(p) > 0 || p.complete === false;
+    const checkRun = p.validated === false || !p.complete || p.status !== 'EXECUTED_PASS';
+    const [action,target] = checkRun ? ['Check run','Progress']
+      : p.counts?.P1 || p.counts?.P2 ? ['Inspect findings','Findings']
+      : pending ? ['Review gaps','Verification'] : ['View summary','Brief'];
     const job = activeJobFor('pr', p.id);
     const counts = ['P1', 'P2', 'P3', 'P4'].filter(key => p.counts?.[key]);
     return h('article', { class: 'inbox-item' },
@@ -326,10 +411,15 @@ function prTable(prs) {
         job ? h('a', { href: '#/job/' + job.id }, job.status) : null,
         h('span', { class: 'spacer' }), h('span', { class: 'muted small' }, fmtTime(p.updated_at))),
       h('div', { class: 'row' },
-        statusBadge(p.recommendation, pending),
+        statusBadge(p.recommendation, pending || p.status !== 'EXECUTED_PASS'),
         counts.map(key => h('span', { class: 'badge ' + key }, key + ' ' + p.counts[key])),
         h('span', { class: 'status-pair' }, h('span', { class: 'muted small' }, 'Execution'), statusBadge(p.status, pending)),
         h('span', { class: 'status-pair' }, h('span', { class: 'muted small' }, 'Verification'), verificationBadge(p)),
+        h('span',{class:'spacer'}),
+        job ? null : h('a',{class:'btn',href:'#/pr/'+p.id,onclick:()=>{
+          if (target === 'Findings') state.reviewRoute = null;
+          sessionStorage.setItem('pr-tab:'+p.id,target);
+        }},action),
         p.usage ? h('details', { class: 'small fold' }, h('summary', {}, fmtNum(p.usage.calls) + ' calls'),
           fmtNum(p.usage.tokens_in) + ' tokens in · ' + fmtNum(p.usage.tokens_out) + ' out') : null));
   }));
@@ -341,7 +431,7 @@ const PR_VIEWS = [
   { id: 'Findings', subs: null },
   { id:'Code & Impact',subs:['Flows','Impact'] },
   { id: 'Spec & Coverage', subs: ['Spec', 'Verification', 'Items', 'Viewpoints'] },
-  { id: 'Diagnostics', subs: ['Progress', 'Calls', 'Timeline', 'Overview', 'Plan', 'Cost', 'Logs'] },
+  { id: 'Diagnostics', subs: ['Progress', 'Timeline', 'Overview', 'Plan', 'Calls', 'Cost', 'Logs'] },
 ];
 
 const LEGACY_TAB_MAP = {
@@ -368,6 +458,31 @@ const LEGACY_TAB_MAP = {
 
 function resolvePrView(raw) {
   return raw && LEGACY_TAB_MAP[raw] ? LEGACY_TAB_MAP[raw] : null;
+}
+
+function tabList(prefix, label, names, selected, choose) {
+  const sub = prefix === 'sub';
+  const groups = {Progress:'Execution',Calls:'Model usage',Logs:'Technical'};
+  const buttons = names.map((name,i) => {
+    const id = (prefix || 'primary')+'-'+i;
+    const active = name === selected;
+    const activate = () => {
+      if (active) return;
+      state.tabFocus = {hash:location.hash,id};
+      choose(name);
+    };
+    return h('button',{type:'button',id,role:'tab',class:prefix+'tab'+(active?' active':''),
+      'aria-selected':String(active),'aria-controls':sub?'review-content':'review-panel',
+      tabindex:active?0:-1,onclick:activate,onkeydown:e=>{
+        const next = {Home:0,End:names.length-1,ArrowLeft:(i+names.length-1)%names.length,ArrowRight:(i+1)%names.length}[e.key];
+        if (!Number.isInteger(next)) return;
+        e.preventDefault();
+        buttons[next].focus();
+        buttons[next].click();
+      }},label(name));
+  });
+  return h('div',{class:sub?'subtabs':'tabs',role:'tablist','aria-label':sub?'Sections':'Review'},
+    buttons.map((button,i) => groups[names[i]] ? [h('span',{class:'small muted','aria-hidden':'true'},groups[names[i]]),button] : button));
 }
 
 async function renderPr(id) {
@@ -409,18 +524,18 @@ async function renderPr(id) {
     }
     render();
   };
+  const firstOpen = v && workspaceStart(d.findings);
+  const firstDetail = firstOpen || d.findings?.find(x => x.detail);
   const openFindingsCount = v
-    ? d.findings.filter((x) => x.state !== 'withdrawn' && !x.duplicate_of && x.canonical !== false).length
+    ? d.findings.filter(x => inFindingGroup(x)).length
     : (d.preliminary ? d.preliminary.findings.length : 0);
-  const body = h('div', {});
-  const tabBar = h('div', { class: 'tabs', role: 'tablist' }, PR_VIEWS.map((view) =>
-    h('button', { class: `tab${view.id === primary ? ' active' : ''}`, role: 'tab', onclick: () => selectView(view.id) },
-      view.id === 'Findings' && openFindingsCount ? `${view.id} (${openFindingsCount})` : ({'Brief & Decide':'Summary','Spec & Coverage':'Coverage'})[view.id]||view.id)));
-  const subBar = viewSpec.subs
-    ? h('div', { class: 'subtabs', role: 'tablist', 'aria-label': `${primary} sections` }, viewSpec.subs.map((s) =>
-      h('button', { type: 'button', class: `subtab${s === sub ? ' active' : ''}`, role: 'tab', onclick: () => selectView(primary, s) }, s)))
-    : null;
-
+  const tabBar = tabList('',name => name === 'Findings' && openFindingsCount ? 'Findings ('+openFindingsCount+')'
+    : ({'Brief & Decide':'Summary','Spec & Coverage':'Coverage'})[name] || name,
+    PR_VIEWS.map(view => view.id),primary,name => selectView(name));
+  const subBar = viewSpec.subs ? tabList('sub',name => name,viewSpec.subs,sub,name => selectView(primary,name)) : null;
+  const body = h('div',subBar ? {role:'tabpanel',id:'review-content','aria-labelledby':'sub-'+viewSpec.subs.indexOf(sub),tabindex:0} : {});
+  const panel = h('div',{role:'tabpanel',id:'review-panel','aria-labelledby':'primary-'+PR_VIEWS.indexOf(viewSpec),tabindex:0},
+    subBar,body);
   put($main,
     h('a', { href: '#/', class: 'small' }, '← Review inbox'),
     h('h1', {}, idn.title || `${idn.repo}#${idn.pr}`),
@@ -442,13 +557,12 @@ async function renderPr(id) {
     d.intent && d.intent.error ? h('div', { class: 'notice' }, `No intent: ${d.intent.error}. The review graded the code without requirement items.`) : null,
     v && awaiting ? h('div', { class: 'notice' }, 'The results below are from an earlier review that did not use a confirmed intent. They are replaced when you review again after confirming it.') : null,
     v ? prSummary(d, selectView) : job || awaiting ? null : h('div', { class: 'notice' }, 'This review has no validation yet.'),
-    v?h('div',{class:'row panel'},h('strong',{},'Execution · ',v.status),h('span',{},'Recommendation · ',v.recommendation),
-      h('span',{},'Verification issues · ',verificationIssues(d.verification)),h('span',{},'Evidence gaps · ',v.evidence_gaps?.length||0),
-      d.findings?.length?h('a',{class:'btn',href:workspaceLink(d,d.findings[0].id)},'Finding workspace'):null):null,
+    v && firstDetail ? h('div',{class:'row my10'},
+      firstOpen ? null : h('span', {class:'muted'}, 'No open findings with details.'),
+      h('a',{class:'btn',href:workspaceLink(d,firstDetail.id,firstOpen ? {} : {group:'all'})},firstOpen ? 'Finding workspace' : 'View finding history'),
+      h('span',{class:'small muted'}, openFindingsCount+' open of '+d.findings.length+' total · '+(v.evidence_gaps?.length||0)+' evidence gaps')) : null,
     prActions(d),
-    tabBar,
-    subBar,
-    body,
+    tabBar, panel,
   );
   const current = sub || primary;
   if (current === 'Verification' && v) {
@@ -463,8 +577,16 @@ async function renderPr(id) {
   if (current === 'Spec') return add(body, await prSpecView(intent, d));
   if (current === 'Logs') return add(body, await prLogsView(id));
   // Progress, calls and timeline are useful while a run is still going.
-  if (current === 'Progress') return add(body, await prProgressView(id));
-  if (current === 'Calls') return add(body, await callsView(id));
+  if (current === 'Progress' || current === 'Calls') {
+    put(body,h('p',{role:'status'},'Loading '+current.toLowerCase()+'…'));
+    try {
+      put(body, await (current === 'Progress' ? prProgressView(id) : callsView(id)));
+    } catch (err) {
+      put(body,h('p',{class:'notice bad',role:'alert'},current+' unavailable. '+err.message,
+        h('button',{class:'btn',onclick:()=>render()},'Retry')));
+    }
+    return;
+  }
   if (current === 'Timeline') return add(body, timelineView(d));
   if (current === 'Plan') return add(body, h('pre', { class: 'code' }, d.plan || 'No plan yet.'));
   // The impact and flow graphs exist from planning on, before any verdict.
@@ -490,8 +612,7 @@ async function renderPr(id) {
         state.filters.bucket = 'all';
         state.filters.sev.add(target.severity);
         state.filters.tier.add(trustTierOfMeta(target));
-        if (target.state === 'withdrawn') state.filters.showWithdrawn = true;
-        if (target.duplicate_of || target.canonical === false) state.filters.hideDupes = false;
+        state.filters.group = inFindingGroup(target) ? 'open' : 'all';
       }
     }
     add(body, findingsView(d), advisorView(d), refactorView(d));
@@ -555,6 +676,12 @@ async function prLogsView(id) {
 
 // Errors only (stack traces included) and a download of what the logs show.
 function logTools(pres, name) {
+  const search = h('input',{type:'search','aria-label':'Search logs',placeholder:'Search logs…',oninput:()=>{
+    for (const pre of pres) {
+      pre.dataset.query = search.value.toLowerCase();
+      for (const line of pre.children) line.hidden = !line.textContent.toLowerCase().includes(pre.dataset.query);
+    }
+  }});
   const errorsOnly = h('input', { type: 'checkbox', onchange: (e) => pres.forEach((p) => p.classList.toggle('log-errors-only', e.target.checked)) });
   const download = () => {
     const text = pres.map((p) => [...p.childNodes].map((n) => n.textContent).join('\n')).join('\n\n----\n\n');
@@ -563,7 +690,7 @@ function logTools(pres, name) {
     a.click();
     a.remove();
   };
-  return h('div', { class: 'row' }, h('label', {}, errorsOnly, ' Errors only'), h('button', { class: 'btn', onclick: download }, 'Download logs'));
+  return h('div', { class: 'row' }, search, h('label', {}, errorsOnly, ' Errors only'), h('button', { class: 'btn', onclick: download }, 'Download logs'));
 }
 
 // Each count belongs to one runtime source. An issue may have more than one cause.
@@ -623,11 +750,13 @@ function prSummary(d, selectView) {
   const c = v.counts;
   const verification = d.verification || verificationCountsOf(v);
   const pending = verificationIssues(verification) > 0;
-  const flagged = pending || !v.complete || Boolean(v.drift?.length);
+  const flagged = pending || !v.complete || v.status !== 'EXECUTED_PASS' || Boolean(v.drift?.length);
   const blocking = d.brief?.verdict?.blocking || [];
   const hypotheses=d.hypotheses||[];
   const resolved=hypotheses.filter(o=>!['not_answered','cannot_determine'].includes(o.verdict));
   return h('div', { class: 'panel decision' },
+    h('div',{class:'small muted'},'Review decision · ',d.gate?.decision && d.gate.decision !== 'NOT_RECORDED' && !d.gate.valid ? 'Stale decision' : statusText(d.gate?.decision || 'NOT_RECORDED'),
+      ' · ',verificationIssues(verification),' verification issues'),
     hypotheses.length ? h('details',{},h('summary',{},'Hypothesis coverage '+resolved.length+' / '+hypotheses.length),
       hypotheses.map(o=>h('details',{},h('summary',{},o.rule+' · '+o.path+':'+o.line+' · '+o.verdict),
         h('p',{},o.trigger),h('p',{},o.counter_evidence),h('p',{},o.impact),
@@ -644,6 +773,10 @@ function prSummary(d, selectView) {
       h('span', { class: 'small muted' }, 'Execution'), statusBadge(v.status, flagged),
       h('span', { class: 'badge ' + (flagged ? 'warn' : 'ok') }, v.complete ? (pending ? 'execution complete' : 'complete') : 'incomplete'),
       h('span', { class: 'small muted' }, 'Verification'), verificationBadge(verification)),
+    h('p',{class:'small'},v.drift?.length ? 'The reviewed inputs changed. Refresh before deciding.'
+      : !v.complete || v.status !== 'EXECUTED_PASS' ? 'Check Diagnostics for unfinished or failed steps before deciding.'
+      : pending ? 'Review the gaps before relying on this recommendation.'
+      : v.recommendation === 'changes_requested' ? 'Inspect the open findings before approving.' : 'Review the evidence before recording your decision.'),
     h('div', { class: 'row' },
       selectView && blocking.length ? h('button', { class: 'btn primary', onclick: () => {
         state.focusFindingId = blocking[0].source;
@@ -702,15 +835,15 @@ function prActions(d) {
   const decide = (decision) => () => {
     const label = decision === 'approved' ? 'Approve' : 'Reject';
     put(confirmHost, h('div', { class: 'gate-confirm row small' },
-      h('strong', {}, `${label} review bound to ${d.validation.context_id}?`),
-      consequenceText ? h('span', { class: 'muted' }, `Will publish: ${consequenceText}`) : null,
+      h('strong', {}, `${label} ${repo}#${pr} for ${d.validation.context_id}? This records a local decision.`),
+      consequenceText ? h('span', { class: 'muted' }, `If you publish later: ${consequenceText}`) : null,
       h('button', { type: 'button', class: `btn ${decision === 'approved' ? 'primary' : 'danger'}`, onclick: () => submitDecision(decision) }, `Confirm ${label}`),
       h('button', { type: 'button', class: 'btn', onclick: () => put(confirmHost) }, 'Cancel')));
   };
   return h('div', { class: 'panel' },
     h('div', { class: 'row' },
       h('span', { class: 'label' }, 'Human gate'),
-      statusBadge(gate.decision),
+      statusBadge(gate.decision, !gate.valid),
       gate.decision !== 'NOT_RECORDED' ? h('span', { class: 'small muted' }, `${gate.by || ''} ${fmtTime(gate.at)}${gate.valid ? '' : ' — STALE: outcome changed since'}`) : null),
     ps ? h('div', { class: 'gate-preview mt8' },
       h('span', { class: 'label' }, 'Gate consequence '),
@@ -862,6 +995,27 @@ const BUCKET_META = [
   ['suggestion', 'Suggestions'],
 ];
 
+function inFindingGroup(x, group = 'open') {
+  const duplicate = Boolean(x.duplicate_of || x.canonical === false);
+  if (group === 'all') return true;
+  if (group === 'withdrawn') return x.state === 'withdrawn';
+  if (group === 'duplicates') return duplicate;
+  return x.state !== 'withdrawn' && !duplicate;
+}
+
+function workspaceStart(rows) {
+  return rows.filter(x => x.detail && inFindingGroup(x))
+    .sort((a,b) => a.severity.localeCompare(b.severity))[0];
+}
+
+function findingScope(rows, group, change) {
+  return h('label', {class:'row small'}, 'Status',
+    h('select', {onchange:e => change(e.target.value)},
+      ['open','all','withdrawn','duplicates'].map(key => h('option', {
+        value:key, selected:group === key,
+      }, key[0].toUpperCase()+key.slice(1)+' ('+rows.filter(x => inFindingGroup(x,key)).length+')'))));
+}
+
 function findingsView(d) {
   const f = state.filters;
   const briefBlockers = d.brief?.verdict?.blocking;
@@ -870,8 +1024,7 @@ function findingsView(d) {
   const TIERS = ['CORROBORATED', 'SINGLE_PASS', 'UNPROVEN', 'DISPUTED'];
   const bucketCounts = new Map();
   for (const x of d.findings) {
-    if (!f.showWithdrawn && x.state === 'withdrawn') continue;
-    if (f.hideDupes && (x.duplicate_of || x.canonical === false)) continue;
+    if (!inFindingGroup(x, f.group)) continue;
     const b = groupOf(x);
     bucketCounts.set(b, (bucketCounts.get(b) || 0) + 1);
   }
@@ -887,16 +1040,14 @@ function findingsView(d) {
     h('span', { class: 'muted small' }, '·'),
     TIERS.map((t) => h('button', { class: `filter${f.tier.has(t) ? ' on' : ''}`, onclick: () => { f.tier.has(t) ? f.tier.delete(t) : f.tier.add(t); render(); } }, t)),
     h('span', { class: 'muted small' }, '·'),
-    h('button', { class: `filter${f.hideDupes ? ' on' : ''}`, onclick: () => { f.hideDupes = !f.hideDupes; render(); } }, 'hide duplicates'),
-    h('button', { class: `filter${f.showWithdrawn ? ' on' : ''}`, onclick: () => { f.showWithdrawn = !f.showWithdrawn; render(); } }, 'show withdrawn'));
+    findingScope(d.findings, f.group, group => { f.group = group; f.bucket = 'all'; render(); }));
   const rank = { P1: 1, P2: 2, P3: 3, P4: 4 };
   const bucketRank = Object.fromEntries(BUCKET_META.map(([key], i) => [key, i]));
   const list = d.findings
     .filter((x) => f.sev.has(x.severity))
-    .filter((x) => f.showWithdrawn || x.state !== 'withdrawn')
+    .filter(x => inFindingGroup(x, f.group))
     .filter((x) => x.state === 'withdrawn' || f.tier.has(trustTierOfMeta(x)))
     .filter((x) => f.bucket === 'all' || groupOf(x) === f.bucket)
-    .filter((x) => !f.hideDupes || (!x.duplicate_of && x.canonical !== false))
     .sort((a, b) => (a.state === 'withdrawn') - (b.state === 'withdrawn') || bucketRank[groupOf(a)] - bucketRank[groupOf(b)] || rank[a.severity] - rank[b.severity] || b.votes - a.votes);
   const dupesOf = (id) => d.findings.filter((x) => x.duplicate_of === id || (x.cluster_id && x.cluster_id === (d.findings.find((y) => y.id === id) || {}).cluster_id && x.id !== id));
   const distinctBuckets = new Set(list.map(groupOf));
@@ -1594,12 +1745,41 @@ function flowsView(d, onJumpFinding = null) {
   return out;
 }
 
+// Only the latest successful preview can authorize its own options in the UI.
+function previewGuard() {
+  let current, accepted;
+  return {
+    begin(key) { accepted = null; return current = {key}; },
+    current(request) { return request === current; },
+    accept(request) {
+      if (request !== current) return false;
+      accepted = request;
+      return true;
+    },
+    ready(key) { return Boolean(accepted && accepted.key === key); },
+  };
+}
+
 async function openPublish(d) {
-  const min = h('select', {}, ['P1', 'P2', 'P3', 'P4'].map((s) => h('option', { value: s, selected: s === 'P3' }, `${s} and above`)));
+  const guard = previewGuard();
+  const publish = h('button',{class:'btn primary',disabled:true,onclick:async () => {
+    if (d.identity.local || !guard.ready(min.value)) return;
+    if (!confirm('Create a pending GitHub review for '+d.identity.repo+'#'+d.identity.pr+' at '+min.value+' and above?')) return;
+    guard.begin(null);
+    publish.disabled = min.disabled = true;
+    await startJob(api('POST','/api/prs/'+encodeURIComponent(d.id)+'/publish',{minSeverity:min.value}),'Publish');
+    min.disabled = false;
+    if (publish.isConnected && location.hash.startsWith('#/publish/')) load();
+  }},'Create pending review');
+  const min = h('select', {'aria-label':'Minimum severity'}, ['P1', 'P2', 'P3', 'P4'].map((s) => h('option', { value: s, selected: s === 'P3' }, `${s} and above`)));
   const preview = h('div', {}, h('p', { class: 'muted' }, 'Loading preview…'));
   const load = async () => {
+    const request = guard.begin(min.value);
+    publish.disabled = true;
+    put(preview,'Loading preview…');
     try {
       const r = await api('GET', `/api/prs/${encodeURIComponent(d.id)}/publish-preview?min=${min.value}`);
+      if (!guard.current(request)) return;
       const nv = r.needs_verification || [];
       put(preview,
         h('p', {}, `${r.comments.length} inline comment(s), ${r.summary_only.length} in the summary${nv.length ? `, ${nv.length} in Needs verification` : ''}. It is created as a PENDING review: only you see it until you submit it on GitHub.`),
@@ -1612,8 +1792,10 @@ async function openPublish(d) {
         (r.refactor_comments || []).length ? h('p', {}, `${r.refactor_comments.length} refactor suggestion(s) verified by tests go inline as GitHub suggestions; they are not findings.`) : null,
         ...(r.refactor_comments || []).map((c) => [h('h3', { class: 'mono' }, `${c.path}:${c.start_line ? `${c.start_line}-` : ''}${c.line}`), h('pre', { class: 'log' }, c.body)]),
       );
+      if (guard.accept(request)) publish.disabled = false;
     } catch (err) {
-      put(preview, h('div', { class: 'notice bad' }, err.message));
+      if (guard.current(request)) put(preview, h('div', { class: 'notice bad' }, err.message,
+        h('button',{class:'btn',onclick:load},'Retry preview')));
     }
   };
   min.addEventListener('change', load);
@@ -1623,7 +1805,7 @@ async function openPublish(d) {
     h('div', { class: 'row' }, min,
       d.identity.local
         ? h('span', { class: 'muted small' }, 'Local review: preview only. Open a PR and review it to publish.')
-        : h('button', { class: 'btn primary', onclick: () => { if (confirm('Create a pending review on GitHub as you?')) startJob(api('POST', `/api/prs/${encodeURIComponent(d.id)}/publish`, { minSeverity: min.value }), 'Publish'); } }, 'Create pending review')),
+        : publish),
     preview,
   );
   load();
@@ -1655,21 +1837,22 @@ async function renderTicket(key) {
   const advance = (redo) => () => startJob(api('POST', `/api/tickets/${encodeURIComponent(key)}/advance`, { repo: repo.value || undefined, redo }), 'Ticket');
   const s = t.spec;
   put($main,
-    h('a', { href: '#/', class: 'small' }, '← Review inbox'),
+    h('a', { href: '#/tickets', class: 'small' }, '← Tickets'),
     h('h1', {}, key),
     h('div', { class: 'row' }, statusBadge(t.state), s ? h('span', { class: `badge ${s.clean ? 'ok' : 'warn'}` }, s.clean ? 'spec clean' : 'spec needs a decision') : null,
       h('span', { class: 'muted small' }, `model calls ${t.usage.calls} · ${fmtNum(t.usage.input_tokens)} input tokens`)),
+    t.state === 'AWAIT_GATE_SPEC' ? h('p',{class:'notice'},'Check the requirements below. Approve this version or explain what to rebuild.') : null,
     t.stages.intake && t.stages.intake.intent === 'pr'
       ? h('div', { class: 'notice' }, `No ticket: this intent was read from ${t.stages.intake.source.replace(/^github-pr:/, '')} — the description, linked issues, commit messages and the comments and test names its author added, never the code. It is the author's claim. Approving the spec confirms that this is what the change should do; no policy approves it for you.`)
       : null,
+    job ? livePanel(job) : null,
+    s ? specGate(key, t) : null,
     h('div', { class: 'panel' },
       h('div', { class: 'row' }, h('span', { class: 'label' }, 'Pipeline'), repo,
         h('button', { class: 'btn primary', onclick: advance() }, 'Continue'),
         h('button', { class: 'btn', onclick: advance('spec') }, 'Rebuild spec'),
         h('button', { class: 'btn', onclick: advance('analysis') }, 'Redo analysis')),
       h('p', { class: 'small muted' }, 'Stops at the SPEC gate. After approval the analysis reads the repository (read-only) for every review item.')),
-    job ? livePanel(job) : null,
-    s ? specGate(key, t) : null,
     s ? specView(s) : section('Spec', h('p', { class: 'muted' }, 'Not built yet.')),
     handoffView(t),
     t.analysis ? analysisView(t.analysis, s) : [],
@@ -1685,7 +1868,7 @@ function specGate(key, t) {
   const note = h('textarea', { class: 'wide', placeholder: 'Rejection note: what is wrong or missing. It is sent to the model to rebuild the spec.' });
   const decide = (decision) => async () => {
     if (decision === 'rejected' && !note.value.trim()) return toast('Write what is wrong first: the note drives the rebuild.');
-    if (!confirm(`${decision === 'approved' ? 'Approve' : 'Reject'} the spec as yourself? Approval binds to the current spec.json.`)) return;
+    if (!confirm(`${decision === 'approved' ? 'Approve' : 'Reject'} the requirements for ${key}? ${decision === 'approved' ? 'Approval applies to this version.' : 'A model will rebuild them using your note.'}`)) return;
     try {
       await api('POST', `/api/tickets/${encodeURIComponent(key)}/gate`, { gate: 'SPEC', decision, note: note.value });
       toast(`SPEC ${decision}`);
@@ -1696,7 +1879,7 @@ function specGate(key, t) {
     }
   };
   return h('div', { class: 'panel' },
-    h('div', { class: 'row' }, h('span', { class: 'label' }, 'Gate SPEC'), statusBadge(g.decision),
+    h('div', { class: 'row' }, h('span', { class: 'label' }, 'Requirements decision'), statusBadge(g.decision, !g.valid),
       g.decision !== 'NOT_RECORDED' ? h('span', { class: 'small muted' }, `${g.by || ''} ${fmtTime(g.at)}${g.valid ? '' : ' — not bound to the current spec'}`) : null),
     g.note ? h('p', { class: 'small' }, h('span', { class: 'label' }, 'Last note '), g.note) : null,
     note,
@@ -1778,15 +1961,22 @@ function repoSelect(optional) {
     state.config.repos.map((r) => h('option', { value: r }, r)));
 }
 
+function reviewScope(raw, ticket, local) {
+  const numbers = [...new Set(raw.split(/[\s,]+/).filter(Boolean).map(Number))];
+  const batch = !local && numbers.length > 1;
+  return { numbers, batch, warn: batch && Boolean(ticket.trim()) };
+}
+
 function renderNewReview() {
   const repo = repoSelect(false);
   // One PR, or several to queue ("12, 15, 20"): one review job each, run one after another.
   const pr = h('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9][0-9, ]*', placeholder: 'PR number, or several to queue: 12, 15, 20', required: true });
-  const prNumbers = () => [...new Set(pr.value.split(/[\s,]+/).filter(Boolean).map(Number))];
+  const prNumbers = () => reviewScope(pr.value, '', false).numbers;
   const togglePr = (n, on) => {
     const list = prNumbers().filter((x) => x !== n);
     if (on) list.push(n);
     pr.value = list.join(', ');
+    updateScope();
   };
   const ticket = h('input', { type: 'text', placeholder: 'optional, e.g. ACME-7 (taken from title/branch otherwise)' });
   const workers = h('input', { type: 'number', min: '1', max: '8', value: String(state.config.workers) });
@@ -1798,10 +1988,10 @@ function renderNewReview() {
   const quickRadio = h('input', { type: 'radio', name: 'arw-depth', value: 'quick', checked: depth === 'quick' });
   const deepCard = h('label', { class: `mode-card${depth === 'deep' ? ' active' : ''}` },
     h('span', {}, deepRadio, h('strong', {}, 'Deep Audit (recommended)')),
-    h('span', { class: 'small muted' }, 'Full multi-agent pipeline: planner, cohesive units, callers, viewpoints, blind red-team, and synthesis.'));
+    h('span', { class: 'small muted' }, 'Before merging. Check related code, callers and requirements. Challenge findings where enabled.'));
   const quickCard = h('label', { class: `mode-card${depth === 'quick' ? ' active' : ''}` },
     h('span', {}, quickRadio, h('strong', {}, 'Quick Triage')),
-    h('span', { class: 'small muted' }, 'Whole-PR free review (--free-review): skips planner and unit splits for fast early signal. Review items are not graded.'));
+    h('span', { class: 'small muted' }, 'For early feedback. Read the whole change in one pass. Requirements are not graded.'));
   const syncDepth = (next) => {
     depth = next;
     deepRadio.checked = next === 'deep';
@@ -1811,21 +2001,27 @@ function renderNewReview() {
   };
   deepRadio.addEventListener('change', () => syncDepth('deep'));
   quickRadio.addEventListener('change', () => syncDepth('quick'));
+  let listRequest = 0;
   const loadPrs = async () => {
+    const request = ++listRequest;
     if (!repo.value) return;
     put(prList, h('p', { class: 'muted small' }, 'Loading open PRs…'));
     try {
       const list = await api('GET', `/api/github/prs?repo=${encodeURIComponent(repo.value)}`);
+      if (request !== listRequest) return;
       put(prList, list.length ? h('table', {}, h('tbody', {}, list.map((p) => h('tr', {},
-        h('td', {}, h('input', { type: 'checkbox', 'aria-label': `queue #${p.number}`, checked: prNumbers().includes(p.number), onchange: (e) => togglePr(p.number, e.target.checked) })),
-        h('td', {}, h('button', { type: 'button', class: 'linkbtn', onclick: () => { pr.value = String(p.number); } }, `#${p.number}`)),
+        h('td', {}, h('input', { type: 'checkbox', value:p.number, 'aria-label': `queue #${p.number}`, checked: prNumbers().includes(p.number), onchange: (e) => togglePr(p.number, e.target.checked) })),
+        h('td', {}, h('button', { type: 'button', class: 'linkbtn', onclick: () => { pr.value = String(p.number); updateScope(); } }, `#${p.number}`)),
         h('td', {}, p.title, p.isDraft ? h('span', { class: 'badge' }, 'draft') : null),
         h('td', { class: 'small muted' }, `${p.author && p.author.login} · ${p.headRefName} · ${fmtTime(p.updatedAt)}`))))) : h('p', { class: 'muted small' }, 'No open PRs.'));
     } catch (err) {
-      put(prList, h('div', { class: 'notice bad' }, err.message));
+      if (request !== listRequest) return;
+      put(prList, h('div', { class: 'notice bad' }, err.message,
+        h('p',{},'Check repository access or choose Local changes above.'),
+        h('button',{type:'button',class:'btn',onclick:loadPrs},'Retry')));
     }
   };
-  repo.addEventListener('change', loadPrs);
+  repo.addEventListener('change', () => { pr.value = ''; updateScope(); loadPrs(); });
   // Local self-review: no PR yet, the diff comes from a directory on disk.
   const source = h('select', { 'aria-label': 'what to review' },
     h('option', { value: 'pr' }, 'A pull request on GitHub'),
@@ -1848,6 +2044,20 @@ function renderNewReview() {
     h('label', { class: 'field' }, 'Base branch', base),
     h('label', { class: 'field' }, 'What to review', mode),
     h('p', { class: 'small muted' }, 'Staged and working-tree reviews use a snapshot commit; your branch, index and files are not changed. The result cannot be published until a PR exists.'));
+  const submitButton = h('button', {class:'btn primary',type:'submit'}, 'Start review');
+  const scopeInfo = h('p',{class:'small',role:'status'});
+  function updateScope() {
+    const local = source.value === 'local';
+    const {numbers, batch, warn} = reviewScope(pr.value,ticket.value,local);
+    ticket.disabled = batch || local;
+    prList.querySelectorAll('input[type=checkbox]').forEach(el => { el.checked = numbers.includes(Number(el.value)); });
+    put(submitButton, batch ? 'Start '+numbers.length+' reviews' : 'Start review');
+    put(scopeInfo, local ? 'Local changes' : batch ? numbers.length+' PRs, one at a time. Tickets apply to a single PR only.' : 'Single PR',
+      ' · ',depth === 'quick' ? 'Quick triage' : 'Deep audit',' · ',workers.value,' workers',
+      warn ? h('strong',{class:'err'},' · Your ticket will be excluded.') : null);
+  }
+  for (const field of [pr,ticket,workers]) field.addEventListener('input',updateScope);
+  for (const radio of [deepRadio,quickRadio]) radio.addEventListener('change',updateScope);
   const options = h('summary', {});
   const updateOptions = () => {
     const enabled = Object.keys(flags).filter(k => boxes[k].checked && (k !== 'refresh' || source.value !== 'local'));
@@ -1861,24 +2071,33 @@ function renderNewReview() {
     prPart.hidden = local;
     localPart.hidden = !local;
     pr.required = !local;
+    pr.disabled = local;
+    base.disabled = dir.disabled = !local;
     dir.required = local;
+    updateScope();
     boxes.refresh.closest('label').hidden = local;
   };
   source.addEventListener('change', syncSource);
   if (!state.config.repos.length) source.value = 'local';
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault();
+    if (submitButton.disabled) return;
+    const send = async fn => {
+      submitButton.disabled = true;
+      try { await fn(); } finally { submitButton.disabled = false; }
+    };
     if (source.value === 'local') {
       const body = { dir: dir.value.trim(), base: base.value.trim() || 'main', mode: mode.value, workers: Number(workers.value) || undefined, freeReview: depth === 'quick' };
       for (const k of Object.keys(flags)) if (k !== 'refresh') body[k] = boxes[k].checked;
-      startJob(api('POST', '/api/reviews/local', body), 'Local review');
-      return;
+      return send(() => startJob(api('POST', '/api/reviews/local', body), 'Local review'));
     }
-    const numbers = prNumbers();
+    const {numbers,warn} = reviewScope(pr.value,ticket.value,false);
+    if (!numbers.length || numbers.some(n => !Number.isSafeInteger(n) || n < 1)) return toast('Enter positive PR numbers.');
+    if (warn && !confirm('Start '+numbers.length+' reviews without ticket '+ticket.value.trim()+'?')) return;
     const body = { repo: repo.value, workers: Number(workers.value) || undefined, freeReview: depth === 'quick' };
     for (const k of Object.keys(flags)) body[k] = boxes[k].checked;
-    if (numbers.length > 1) return queueReviews({ ...body, prs: numbers });
-    startJob(api('POST', '/api/reviews', { ...body, pr: numbers[0], ticket: ticket.value.trim() || undefined }), 'Review');
+    if (numbers.length > 1) return send(() => queueReviews({ ...body, prs: numbers }));
+    return send(() => startJob(api('POST', '/api/reviews', { ...body, pr: numbers[0], ticket: ticket.value.trim() || undefined }), 'Review'));
   };
   put($main,
     h('h1', {}, 'New review'),
@@ -1892,7 +2111,7 @@ function renderNewReview() {
         h('label', { class: 'field' }, 'Parallel workers', workers),
         h('div', { class: 'checks' }, Object.entries(flags).map(([k, label]) => h('label', {}, boxes[k], ' ' + label)))),
       h('p', { class: 'small muted' }, `Defaults from Settings${state.config.preset ? ` (preset ${state.config.preset})` : ''}: ${state.config.review_mode === 'single-agent' ? 'one reviewer over the whole diff' : 'multi-agent review'}. Opt-outs are recorded in validation.json and shown in the report.`),
-      h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Start review'))),
+      scopeInfo, h('div', {}, submitButton)),
   );
   syncSource();
   loadPrs();
@@ -1941,13 +2160,18 @@ function renderJobs() {
     h('p', { class: 'muted small' }, `Jobs run one at a time, oldest first${waiting.length ? ` · ${waiting.length} waiting` : ''}. Each is an arw CLI command you can also run in a terminal.`),
     state.jobs.length ? h('table', {},
       h('thead', {}, h('tr', {}, ['Job', 'Status', 'Queued', 'Finished', 'Command', ''].map((c) => h('th', {}, c)))),
-      h('tbody', {}, state.jobs.map((j) => h('tr', {},
+      h('tbody', {}, [...new Set(['running','queued','awaiting','failed','succeeded','cancelled',...state.jobs.map(j => j.status)])].flatMap(status => {
+        const jobs = status === 'queued' ? waiting : state.jobs.filter(j => j.status === status);
+        if (!jobs.length) return [];
+        return [h('tr',{},h('th',{colspan:6,scope:'rowgroup'},statusText(status)+' · '+jobs.length)),
+        jobs.map((j) => h('tr', {},
         h('td', {}, h('a', { href: `#/job/${j.id}` }, `${j.kind} ${j.title}`)),
         h('td', {}, statusBadge(j.status), position.has(j.id) ? h('span', { class: 'small muted' }, ` #${position.get(j.id)} in queue`) : null),
         h('td', { class: 'small muted' }, fmtTime(j.queued_at)),
         h('td', { class: 'small muted' }, fmtTime(j.finished_at)),
         h('td', {}, h('details', { class: 'fold' }, h('summary', {}, 'Show command'), h('code', {}, j.command))),
-        h('td', {}, ['queued', 'running'].includes(j.status) ? h('button', { class: 'btn danger', onclick: cancel(j) }, 'Cancel') : null))))) : h('p', { class: 'muted' }, 'No jobs yet.'),
+        h('td', {}, ['queued', 'running'].includes(j.status) ? h('button', { class: 'btn danger', onclick: cancel(j) }, 'Cancel') : null)))];
+      }))) : h('p', { class: 'muted' }, 'No jobs yet.'),
   );
   clearInterval(state.viewTimer);
   const signature = () => JSON.stringify(state.jobs.map(j => [j.id, j.status]));
@@ -1964,6 +2188,8 @@ function renderJob(id) {
   const progress = h('div', {});
   const drawHead = (j, ended) => put(head,
     h('h1', {}, `${j.kind} ${j.title}`),
+    j.status === 'failed' ? h('p',{class:'notice bad'},'Check the errors in the log below. Resolve the cause before starting another job.')
+      : j.status === 'queued' ? h('p',{class:'muted'},'Waiting for earlier jobs to finish.') : null,
     h('div', { class: 'row' }, statusBadge(j.status), ended ? null : h('span', { class: 'pulse' }), h('span', { class: 'mono small' }, j.command),
       j.started_at ? h('span', { class: 'small muted' }, `started ${fmtTime(j.started_at)}`) : null,
       j.finished_at ? h('span', { class: 'small muted' }, `finished ${fmtTime(j.finished_at)}`) : null,
@@ -2026,7 +2252,11 @@ function logSink(pre, { maxLines = 4000 } = {}) {
     const atBottom = pre.dataset.follow === '1' || (pre.dataset.follow !== '0' && pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30);
     const lines = (partial + text).split('\n');
     partial = lines.pop();
-    for (const l of lines) pre.append(logLine(l));
+    for (const l of lines) {
+      const line = logLine(l);
+      if (pre.dataset.query) line.hidden = !l.toLowerCase().includes(pre.dataset.query);
+      pre.append(line);
+    }
     while (pre.childNodes.length > maxLines) pre.removeChild(pre.firstChild);
     if (atBottom) pre.scrollTop = pre.scrollHeight;
   };
@@ -2537,10 +2767,38 @@ const mb = (b) => `${(b / 1048576).toFixed(1)} MB`;
 function diskPanel() {
   const days = h('input', { type: 'number', min: '0', value: '14' });
   const runs = h('input', { type: 'checkbox' });
-  const go = (apply) => () => {
-    if (apply && !confirm(`Remove ${runs.checked ? 'whole runs' : 'worktrees and attempt files'} untouched for ${days.value} days?`)) return;
-    startJob(api('POST', '/api/clean', { olderThan: Number(days.value), runs: runs.checked, apply }), apply ? 'Cleanup' : 'Cleanup preview');
-  };
+  const guard = previewGuard();
+  const report = h('div',{role:'status'});
+  const key = () => JSON.stringify([days.value,runs.checked]);
+  const apply = h('button',{class:'btn danger',disabled:true,onclick:()=>{
+    if (!guard.ready(key()) || !confirm('Remove '+(runs.checked?'whole runs':'worktrees and attempt files')+' untouched for '+days.value+' days?')) return;
+    invalidate();
+    startJob(api('POST','/api/clean',{olderThan:Number(days.value),runs:runs.checked,apply:true}),'Cleanup');
+  }},'Clean up');
+  function invalidate() {
+    guard.begin(null);
+    apply.disabled = true;
+    put(report,'Preview these options before cleaning up.');
+  }
+  days.required = true;
+  days.oninput = runs.onchange = invalidate;
+  const preview = h('button',{class:'btn',onclick:async()=>{
+    if (!days.reportValidity()) return;
+    const request = guard.begin(key());
+    apply.disabled = true;
+    const log = h('pre',{class:'log live-log'});
+    put(report,'Preparing preview…',log);
+    try {
+      const job = await api('POST','/api/clean',{olderThan:Number(days.value),runs:runs.checked,apply:false});
+      if (!guard.current(request) || !report.isConnected) return;
+      followJob(job.id,{pre:log,onEnd:j=>{
+        if (!guard.current(request)) return;
+        if (j.status === 'succeeded' && guard.accept(request)) apply.disabled = false;
+        put(report,apply.disabled?'Preview incomplete. Try again.':'Check the preview before removing files.',log);
+      }});
+    } catch (err) { if (guard.current(request)) put(report,err.message); }
+  }},'Preview');
+  invalidate();
   const usage = h('div', {});
   const measure = async (refresh) => {
     put(usage, h('p', { class: 'muted small', role: 'status' }, 'Measuring runs and worktrees… (the dashboard stays usable meanwhile)'));
@@ -2559,7 +2817,7 @@ function diskPanel() {
     h('h2', {}, 'Disk usage'),
     usage,
     h('div', { class: 'row mt12' }, h('label', { class: 'small' }, 'Untouched for ', days, ' days'), h('label', { class: 'small' }, runs, ' whole runs (otherwise worktrees and attempt files)'),
-      h('button', { class: 'btn', onclick: go(false) }, 'Preview'), h('button', { class: 'btn danger', onclick: go(true) }, 'Clean up')),
+      preview, apply), report,
     h('p', { class: 'small muted' }, 'Removing a review worktree makes that run read-only: reports stay, re-validation and the source view need it.'));
 }
 
@@ -2595,7 +2853,7 @@ async function renderInsights() {
   const knowledgeBox = h('div', {}, wait('knowledge bank'));
   put($main,
     h('h1', {}, 'Insights'),
-    h('p', { class: 'muted' }, 'Measured from run directories and your decisions; no model involved. Suggestions name the evidence they rest on.'),
+    h('p', { class: 'muted' }, 'Based on local runs and recorded decisions. Missing labels are unknown. Small samples may not represent future reviews.'),
     h('div', { class: 'row' }, pick),
     retroTop,
     h('details', { class: 'panel fold', open: true }, h('summary', {}, 'Feedback & acceptance'), acceptanceBox),
@@ -2665,6 +2923,11 @@ const precisionRange = (t) => {
 };
 const precisionCell = (t) => [pctText(t.precision), precisionRange(t) ? ` (${precisionRange(t)})` : ''].join('');
 
+function evaluationPicks(cases) {
+  return Object.fromEntries(cases.filter(c => !c.errors.length).map(c =>
+    [c.id,h('input',{type:'checkbox','aria-label':'Select '+c.id})]));
+}
+
 async function renderEvals(runId) {
   if (runId && runId.startsWith('compare:')) return renderEvalCompare(...runId.slice(8).split('..'));
   if (runId) return renderEvalRun(runId);
@@ -2674,7 +2937,7 @@ async function renderEvals(runId) {
   if (location.hash !== route) return;
   const running = state.jobs.find((j) => j.kind === 'eval' && ['queued', 'running'].includes(j.status));
   const label = h('input', { type: 'text', placeholder: 'label, e.g. prompt-v2', pattern: '[A-Za-z0-9._\\-]{1,40}', class: 'minw' });
-  const picks = Object.fromEntries(e.cases.filter((c) => !c.errors.length).map((c) => [c.id, h('input', { type: 'checkbox', checked: true })]));
+  const picks = evaluationPicks(e.cases);
   const pickA = h('select', { 'aria-label': 'baseline run' }, e.runs.map((r, i) => h('option', { value: r.id, selected: i === 1 }, r.id)));
   const pickB = h('select', { 'aria-label': 'new run' }, e.runs.map((r, i) => h('option', { value: r.id, selected: i === 0 }, r.id)));
   const config = h('select', { 'aria-label': 'configuration' },
@@ -2684,32 +2947,55 @@ async function renderEvals(runId) {
   const runCases = h('button', { class: 'btn primary', onclick: () => start() });
   const updateCount = () => {
     const count = Object.values(picks).filter(box => box.checked).length;
-    runCases.disabled = Boolean(running) || !count;
+    runCases.disabled = sending || Boolean(running) || !count;
+    put(toggle,count && count === Object.keys(picks).length ? 'Clear selection' : 'Select all valid');
     put(runCases, 'Run selected cases (' + count + ')');
   };
   Object.values(picks).forEach(box => box.addEventListener('change', updateCount));
+  let sending = false;
+  const start = async () => {
+    const cases = Object.keys(picks).filter(id => picks[id].checked);
+    if (!cases.length || sending || running || !label.reportValidity()) return;
+    if (!confirm('Run '+cases.length+' real model reviews using '+config.selectedOptions[0].textContent+'?\n'+cases.join(', '))) return;
+    sending = true;
+    runCases.disabled = true;
+    await startJob(api('POST','/api/evals/run',{cases,label:label.value.trim() || undefined,config:config.value || undefined}),'Eval');
+    sending = false;
+    updateCount();
+  };
+  const toggle = h('button',{class:'btn',onclick:()=>{
+    const select = !Object.values(picks).every(box => box.checked);
+    Object.values(picks).forEach(box => { box.checked = select; });
+    updateCount();
+  }},'Select all valid');
   updateCount();
-  const start = () => startJob(api('POST', '/api/evals/run', { cases: Object.entries(picks).filter(([, b]) => b.checked).map(([id]) => id), label: label.value.trim() || undefined, config: config.value || undefined }), 'Eval');
+  const historyPanel = h('details',{class:'panel fold',open:!e.cases.length},h('summary',{},'Run history ('+e.runs.length+')'));
+  const casePanel = h('details',{class:'panel fold',open:!e.runs.length},h('summary',{},'New evaluation · '+e.cases.length+' cases'));
+  const compare = e.runs.length > 1 ? h('section',{class:'panel'},
+    h('h2',{},'Compare runs'),h('div',{class:'row'},
+    h('label',{class:'field'},'Baseline',pickA),h('label',{class:'field'},'Candidate',pickB),
+    h('button',{class:'btn primary',onclick:()=>{
+      if(pickA.value === pickB.value) return toast('Choose two different runs.');
+      location.hash = '#/evals/'+encodeURIComponent('compare:'+pickA.value+'..'+pickB.value);
+    }},'Compare'))) : h('p',{class:'muted'},'Compare becomes available after two runs.');
   put($main,
-    h('h1', {}, 'Evals'),
-    h('p', { class: 'muted' }, 'Labelled changes replayed through the whole review, scored without a model: recall on defects a good review must find, precision on findings labelled true or false. Measure a prompt, model or code change before trusting it.'),
-    running ? livePanel(running) : null,
-    ...section(`Cases (${e.cases.length})`,
+    h('h1', {}, 'Evaluations'),
+    h('p', {class:'muted'}, 'Compare past results without model calls. Recall measures expected defects found. Precision uses labelled findings only.'),
+    running ? livePanel(running) : null, compare, historyPanel, casePanel);
+  add(casePanel, ...section(`Cases (${e.cases.length})`,
+      e.cases.length ? [
+        h('p',{class:'notice'},'Each selected case runs a real model review. Scoring uses no model.'),
+        h('div',{class:'row'},h('label',{class:'field'},'Configuration',config),h('label',{class:'field'},'Run label',label),toggle,runCases)] : null,
       e.cases.length ? table(['', 'Case', 'Repository', 'Expected', 'Not expected', 'Problems'], e.cases.map((c) => [
         picks[c.id] || '', h('strong', {}, c.id), h('span', { class: 'mono small' }, c.repo || ''), c.expected, c.not_expected,
         c.errors.length ? h('span', { class: 'err small' }, c.errors.join('; ')) : h('span', { class: 'badge ok' }, 'ok')]))
         : h('p', { class: 'muted small' }, `No cases yet. Write JSON files in ${e.dir}/cases (see the README), or build one from a reviewed PR: arw eval add --repo owner/name --pr N.`),
-      e.cases.length ? h('div', { class: 'row mt8' }, config, label, h('button', { class: 'btn', onclick: () => {
-        const select = !Object.values(picks).every(box => box.checked);
-        Object.values(picks).forEach(box => { box.checked = select; });
-        updateCount();
-      } }, 'Toggle all valid cases'), runCases) : null,
-      h('p', { class: 'small muted' }, 'Each case runs as a full review (real model calls).')),
+    ));
+  add(historyPanel,
     ...section('Runs', e.runs.length ? [
       table(['Run', 'Config', 'Recall', 'Precision', 'TP / FP / unlabelled', 'Cases', 'Calls', 'Model', 'Started'], e.runs.map((r) => [
         h('a', { href: `#/evals/${encodeURIComponent(r.id)}` }, r.id), r.config || '–', pctText(r.totals.recall), precisionCell(r.totals),
         `${r.totals.tp} / ${r.totals.fp} / ${r.totals.unlabelled}`, `${r.totals.completed}/${r.totals.cases}`, fmtNum(r.totals.calls), r.model || 'default', fmtTime(r.started_at)])),
-      e.runs.length > 1 ? h('div', { class: 'row mt8' }, pickA, ' → ', pickB, h('button', { class: 'btn', onclick: () => { location.hash = `#/evals/${encodeURIComponent(`compare:${pickA.value}..${pickB.value}`)}`; } }, 'Compare')) : null,
     ] : h('p', { class: 'muted small' }, 'No eval runs yet.')),
   );
 }
@@ -2878,6 +3164,7 @@ async function renderKnowledge(arg) {
   const code=obj=>h('pre',{class:'log'},JSON.stringify(obj,null,2));
   put($main,box);
   add(box,row(h('h1',{},'Knowledge Bank'),h('span',{class:'spacer'}),link('Jobs','#/jobs'),link('All systems','#/kb')));
+  add(box,h('p',{class:'muted'},'Add sources → Sync → Scan → Inspect flows → Analyze → Record decisions. Candidate flows still need review.'));
   if(!id) {
     const name=field('System ID');
     return add(box,h('p',{},'Group repositories, track revisions and inspect the source behind each business flow.'),
@@ -2911,12 +3198,16 @@ async function renderKnowledge(arg) {
     const inv=await api('GET',base+'/inventory');
     add(box,panel(row(h('strong',{},'Local scan'),small(inv?inv.status+' · '+inv.total+' files · '+inv.pending+' pending':'Not started')),
       row(button('Quick scan',()=>job('scan')),button('Pause scan',()=>write(base+'/pause',{})),button('Resume scan',()=>job('resume')),button('Retry failed',()=>job('retry'))),
-      small('Quick scan updates inventory only. Sync sources to refresh the published snapshot.')));
+      small('Quick scan updates inventory only. Resume continues a paused scan. Retry checks failed files. Sync sources to refresh the published snapshot.')));
   }
   if(!s.active) return add(box,panel('Sync sources to publish the first snapshot. No AI calls are made.'));
   const ai=(selected)=>{
     const calls=field('Calls','1','number'),input=field('Input tokens','20000','number'),output=field('Output tokens','3000','number');
-    const run=mode=>job('analyze',{snapshot:s.active,flow:selected,mode,calls:Number(calls.value),input:Number(input.value),output:Number(output.value)});
+    const run=mode=>{
+      const scope=selected ? 'flow '+selected : mode==='deep' ? 'deep scan' : 'flows with effects';
+      if(!confirm('Use gpt-6-luna for '+scope+' on snapshot '+s.active.slice(0,12)+'? Cumulative budget: '+calls.value+' calls, '+input.value+' input and '+output.value+' output tokens.')) return;
+      job('analyze',{snapshot:s.active,flow:selected,mode,calls:Number(calls.value),input:Number(input.value),output:Number(output.value)});
+    };
     return h('details',{class:'panel'},h('summary',{},'Manual AI analysis · gpt-6-luna'),
       h('p',{},'Cumulative budget for this snapshot. A call may exceed the token estimate.'),
       row(...[['Calls',calls],['Input tokens',input],['Output tokens',output]].map(([label,input])=>h('label',{},label,' ',input))),
@@ -2962,7 +3253,7 @@ async function renderSettings(workspace) {
     const preset = s.env.find(e => e.key === 'ARW_PRESET');
     return put($main,
       h('div', { class: 'row' }, h('h1', {}, 'Settings'), h('span', { class: 'spacer' }),
-        h('a', { class: 'btn', href: '#/settings/workspace' }, 'Workspace & diagnostics →')),
+        h('a', { class: 'btn', href: '#/settings/workspace' }, 'Repositories & health →')),
       h('datalist', { id: 'model-list' }, s.models.map(m => h('option', { value: m }))),
       h('div', { class: 'row pref-intro' },
         h('span', {}, 'Last preset applied: ', h('strong', {}, preset?.value || 'None')),
@@ -2984,7 +3275,7 @@ async function renderSettings(workspace) {
   const lazy = [lazyPanel(watchPanel), lazyPanel(memoryPanel)];
   put($main,
     h('a', { href: '#/settings' }, '← Settings'),
-    h('h1', {}, 'Workspace & diagnostics'),
+    h('h1', {}, 'Repositories & system health'),
     h('div', { class: 'workspace-tools' },
       h('section', { class: 'panel' },
         h('div', { class: 'row' }, h('h2', {}, 'Repositories'), h('span', { class: 'spacer' }), h('a', { class: 'btn primary', href: '#/onboard' }, 'Onboard repository')),
@@ -3204,6 +3495,7 @@ async function renderOnboardStart() {
   target.addEventListener('keydown', (e) => { if (e.key === 'Enter') start(); });
   put($main,
     h('h1', {}, 'Onboard repository'),
+    h('p',{class:'small muted'},'Inspect → Answer questions → Verify commands → Review draft → Approve changes. This workflow uses model calls.'),
     h('p', { class: 'muted' }, 'Reads a repository, asks only what the code cannot say, proves a build and one test on this machine, and drafts its profile and checklist. You decide each command that runs and approve before anything is written.'),
     h('section', { class: 'panel' },
       h('h2', {}, 'Repository'),
@@ -3356,13 +3648,22 @@ async function renderWorkspace(arg){
       [...new Set(d.findings.map(get).filter(Boolean))].map(v=>h('option',{value:v},v)));
     select.value=params.get(key)||'';select.onchange=filter;return {key,get,select};
   });
+  const group = ['open','all','withdrawn','duplicates'].includes(params.get('group')) ? params.get('group') : 'open';
+  params.set('group',inFindingGroup(meta,group) ? group : 'all');
+  const scope = findingScope(d.findings, params.get('group'), key => {
+    params.set('group',key);
+    filter();
+  });
   const save=()=>history.replaceState(null,'',route.split('?')[0]+'?'+params);
   function filter(){
     params.set('q',search.value);
     for(const {key,select} of controls)params.set(key,select.value);
     save();
-    const rows=d.findings.filter(x=>x.detail&&[x.title,x.id,...x.detail.evidence.map(e=>e.path+' '+e.quote)].join(' ').toLowerCase().includes(search.value.toLowerCase())&&controls.every(c=>!c.select.value||c.get(x)===c.select.value));
-    put(nav,h('p',{class:'small muted'},rows.length+' findings'),rows.map(x=>{
+    const rows=d.findings.filter(x=>inFindingGroup(x,params.get('group'))&&[x.title,x.id,...(x.detail?.evidence||[]).map(e=>e.path+' '+e.quote)].join(' ').toLowerCase().includes(search.value.toLowerCase())&&controls.every(c=>!c.select.value||c.get(x)===c.select.value));
+    put(nav,h('p',{class:'small muted'},rows.length+' findings'),
+      rows.includes(meta) ? null : h('p',{class:'notice'},'Current finding is outside this filter. Choose a result to switch.'),
+      rows.map(x=>{
+      if (!x.detail) return h('p',{class:'small'},x.title,' · Details unavailable');
       const next=new URLSearchParams(params);next.set('finding',x.id);next.delete('source');
       return h('a',{class:'ws-row',href:route.split('?')[0]+'?'+next,'aria-current':x===meta?'page':null},
         h('b',{},x.severity+' · '+x.state),h('div',{},x.title),h('small',{},x.duplicate_of?'Duplicate of '+x.duplicate_of:x.id));
@@ -3371,7 +3672,7 @@ async function renderWorkspace(arg){
   const preview=h('div'),split=h('input',{type:'checkbox',checked:params.get('layout')==='split'});
   let epoch=0;
   async function load(i){
-    const ev=f.evidence[i];if(!ev)return;
+    const ev=f.evidence?.[i];if(!ev)return put(preview,'No source for this selection.');
     const token=++epoch;params.set('source',i);save();
     if(ev.kind!=='code')return put(preview,h('pre',{},ev.quote));
     put(preview,'Reading pinned source…');
@@ -3389,19 +3690,23 @@ async function renderWorkspace(arg){
     if(token===epoch&&preview.isConnected)put(preview,h('p',{},ev.repo||'', ' ',ev.path),h('div',{class:split.checked?'ws-split':''},cols));
   }
   split.onchange=()=>{params.set('layout',split.checked?'split':'stack');load(Number(params.get('source')));};
-  put(source,h('h2',{},f.title),h('p',{},f.asis),h('h3',{},'Expected behavior'),h('p',{},f.tobe),
-    h('div',{class:'row'},f.evidence.map((ev,i)=>h('button',{class:'btn',onclick:()=>load(i)},ev.path+':'+ev.start_line)),
+  put(source,h('div',{class:'row'},h('span',{class:'badge'},meta.severity+' · '+meta.state),
+    h('button',{class:'btn',onclick:e=>{
+      const expanded=workspace.classList.toggle('reading');
+      e.currentTarget.textContent=expanded?'Show panels':'Expand code';
+    }},'Expand code')),h('h2',{},f.title),h('h3',{},'Actual behavior'),h('p',{},f.asis),h('h3',{},'Expected behavior'),h('p',{},f.tobe),
+    h('div',{class:'row'},(f.evidence||[]).map((ev,i)=>h('button',{class:'btn',onclick:()=>load(i)},ev.path+':'+ev.start_line)),
       h('label',{},split,' Side by side')),preview,h('h3',{},'Suggested change'),diffView(f.fix?.asis||f.asis,f.fix?.tobe||f.tobe));
   const trace=h('div');
   put(inspector,h('h2',{},'Evidence'),h('span',{class:'badge'},links?.graph_status||'Legacy evidence'),
     h('h3',{},'Trigger'),h('p',{},Object.values(f.trigger||{}).join(' → ')),
-    h('h3',{},'Authority'),h('p',{},f.authority.kind,' · ',f.authority.id),f.authority.source?h('ul',{},evidenceItem(d,f.authority.source)):null,
+    h('h3',{},'Authority'),h('p',{},f.authority?.kind||'Unavailable',' · ',f.authority?.id),f.authority?.source?h('ul',{},evidenceItem(d,f.authority.source)):null,
     h('h3',{},'Impact'),h('p',{},f.impact),trace,behaviorPanel(d,f),
     h('h3',{},'Counter-evidence'),h('p',{},meta.rebuttal?.defense_attempted||'No recorded defense.'),
     h('h3',{},'Limitations'),links?.limitations.map(x=>h('p',{class:'notice'},x)),
     h('p',{},'Static evidence · execution unknown'),h('h3',{},'Verification'),h('p',{},f.verification?.detail),judgementPanel(d,meta));
-  const workspace=h('div',{class:'workspace'},h('aside',{class:'panel'},h('h2',{},'Findings'),search,controls.map(c=>c.select),nav),source,inspector);
-  put($main,back,h('p',{class:'small muted'},d.identity.repo,' · ',d.identity.head_sha,' · ',context),workspace);
+  const workspace=h('div',{class:'workspace'},h('aside',{class:'panel'},h('h2',{},'Findings'),scope,search,controls.map(c=>c.select),nav),source,inspector);
+  put($main,back,h('h1',{},'Finding workspace'),h('p',{class:'small muted'},d.identity.repo,' · ',d.identity.head_sha,' · ',context),workspace);
   filter();load(Number(params.get('source')));
   if(!d.validation.evidence_digest)return;
   try{
@@ -3409,7 +3714,7 @@ async function renderWorkspace(arg){
     if(!trace.isConnected||r.legacy)return;
     const refs=r.nodes.filter(n=>!['FINDING','SOURCE_LOCATION'].includes(n.kind));
     const methods=d.flow_graph?.graph_v4?.nodes||[];
-    const matched=methods.filter(n=>f.evidence.some(e=>!e.repo&&e.revision!=='base'&&e.path===n.path&&n.line<=e.end_line&&(n.end||n.line)>=e.start_line));
+    const matched=methods.filter(n=>(f.evidence||[]).some(e=>!e.repo&&e.revision!=='base'&&e.path===n.path&&n.line<=e.end_line&&(n.end||n.line)>=e.start_line));
     put(trace,h('h3',{},'Linked evidence'),refs.map(n=>h('details',{},h('summary',{},links?.counter_evidence.includes(n.id)?'Counter · ':'',n.kind,' · ',n.category||n.symbol||n.reason||n.id,n.field?' · '+(n.object_key||'Unknown receiver')+' · '+n.field:''),h('pre',{},JSON.stringify(n,null,2)))),
       r.nodes_total>r.nodes.length?h('p',{class:'notice'},'Partial view · '+r.nodes_total+' references. See CLI trace.'):null,
       r.paths?.map(p=>h('p',{},p.node.relation,' · ',(p.node.steps||[]).join(' → '))),
@@ -3477,12 +3782,17 @@ function renderExplorer(prId,link=new URLSearchParams()) {
     }
   }
   const clear=()=>{epoch++;chosen=origin=null;put(list);put(panel,'Select a method to trace callers and callees.');put(status);};
-  const row=n=>button([h('strong',{},n.symbol),h('span',{class:'small muted'},n.kind,' · ',n.path,':',n.line)],()=>show(n),'explore-node');
+  const goal=select('Question', [['both','Trace calls in both directions'],['upstream','Who calls this method?'],['downstream','What does it call?'],['impact','What could break if it changes?']]);
+  goal.onchange=()=>{
+    direction.value=goal.value==='impact'?'both':goal.value;
+    if(chosen) show(chosen,goal.value==='impact'?'impact':'flow');
+  };
+  const row=n=>button([h('strong',{},n.symbol),h('span',{class:'small muted'},n.kind,' · ',n.path,':',n.line)],()=>show(n,goal.value==='impact'?'impact':'flow'),'explore-node');
   function search(offset=0) {
     chosen=null;
     put(list);
     put(panel,origin?'Select a destination for '+origin.symbol:'Select a method to trace callers and callees.');
-    fetchGraph('symbol',{query:term.value,offset},r=>put(list,h('h3',{},r.total+' matches'),r.nodes.map(row),
+    fetchGraph('symbol',{query:term.value,offset},r=>put(list,h('h3',{},r.total ? r.total+' matches' : 'No matches. Try a shorter name or a different revision.'),r.nodes.map(row),
       offset?button('Previous',()=>search(offset-50)):null,offset+50<r.total?button('Next',()=>search(offset+50)):null));
   }
   function show(n,action='flow') {
@@ -3534,7 +3844,8 @@ function renderExplorer(prId,link=new URLSearchParams()) {
       h('p',{class:'small muted'},r.base,' → ',r.head),
       r.gaps.map(g=>h('p',{class:'notice'},g)),
       r.changes.map(c=>h('details',{class:'explore-edge'},h('summary',{},c.category,' · ',c.field?[c.object_key||'Unknown receiver',c.field,c.context_kind].join(' · '):c.method),
-        h('pre',{},JSON.stringify({base:c.base,head:c.head},null,2)))))))));
+        h('h3',{},'Before'),h('pre',{},JSON.stringify(c.base,null,2)||'Absent'),
+        h('h3',{},'After'),h('pre',{},JSON.stringify(c.head,null,2)||'Absent'))))))));
   async function showBehavior(){
     const current=++epoch;
     if(!scope.value)return put(status,'Choose a frozen PR for base and head behavior.');
@@ -3546,15 +3857,21 @@ function renderExplorer(prId,link=new URLSearchParams()) {
       put(panel,behaviorPanel(d));
     }catch(e){if(current===epoch)put(status,e.message);}
   }
-  scope.value=prId;
+  scope.value=prId || state.runs.prs[0]?.id || '';
   function switchScope() {clear();repoFields.hidden=!!scope.value;if(scope.value)search();}
   scope.onchange=switchScope;
   repo.onchange=sha.oninput=clear;
-  for(const el of [direction,resolution,depth]) el.onchange=()=>{if(chosen)show(chosen,mode);};
+  direction.onchange=()=>{goal.value=direction.value;if(chosen)show(chosen);};
+  for(const el of [resolution,depth]) el.onchange=()=>{
+    if(depth.reportValidity() && chosen)show(chosen,mode);
+  };
   put($main,box);
   put(box,h('h1',{},'Code Explorer'),h('p',{class:'muted'},'Inspect a frozen review or search methods across an indexed commit.'),
-    h('section',{class:'panel'},h('div',{class:'row'},scope,repoFields,button('Behavior',showBehavior)),
-      h('form',{class:'row mt12',onsubmit:e=>{e.preventDefault();search();}},term,h('button',{class:'btn primary'},'Search'),direction,resolution,'Depth',depth)),
+    h('section',{class:'panel'},h('div',{class:'row'},h('label',{class:'field'},'Review or commit',scope),repoFields,button('What changed?',showBehavior)),
+      h('form',{class:'row mt12',onsubmit:e=>{e.preventDefault();search();}},goal,term,h('button',{class:'btn primary'},'Search')),
+      h('details',{class:'mt12'},h('summary',{},'Advanced options'),
+        h('div',{class:'row'},direction,resolution,h('label',{},'Depth ',depth)),
+        h('p',{class:'small muted'},'Resolved links have a known target. Candidates are possible matches. More depth follows more calls. Δ marks changed code.'))),
     status,h('div',{class:'explore-grid mt12'},list,panel));
   if(link.get('returnTo')?.startsWith('#/workspace/'))box.prepend(h('a',{href:link.get('returnTo')},'← Back to finding'));
   if(prId&&link.has('symbol')){
@@ -3565,6 +3882,7 @@ function renderExplorer(prId,link=new URLSearchParams()) {
       const node=d.flow_graph?.graph_v4?.nodes.find(n=>n.id===link.get('symbol'));
       if(!node||link.get('context')!==d.validation?.context_id)return put(status,'Stale path. Reopen this finding.');
       direction.value=link.get('direction')||'both';resolution.value=link.get('resolution')||'';depth.value=link.get('depth')||5;
+      goal.value=link.get('action')==='impact'?'impact':direction.value;
       origin=d.flow_graph.graph_v4.nodes.find(n=>n.id===link.get('from'));
       const mode=link.get('action');
       show(node,mode==='path'&&origin?'path':mode==='flow'?'flow':'impact');
@@ -3595,6 +3913,7 @@ window.addEventListener('hashchange', () => {
     put($main, h('div', { class: 'notice bad' }, `Cannot reach the dashboard server: ${err.message}`));
     return;
   }
+  navigation();
   await refreshJobs();
   await refreshSidebar();
   render();

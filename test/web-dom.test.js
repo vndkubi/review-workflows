@@ -179,7 +179,7 @@ test('pending verification turns only a green badge yellow; a failed run stays r
   const table = app.__prTable([{ ...row, status: 'INVALIDATED', recommendation: 'changes_requested', gaps: 3 }]);
   const classes = elements(table).filter((el) => /badge/.test(el.className)).map((el) => [el.className, el.textContent]);
   assert.ok(classes.some(([cls, text]) => cls === 'badge bad' && text === 'INVALIDATED'), 'INVALIDATED keeps its red badge');
-  assert.ok(classes.some(([cls, text]) => cls === 'badge bad' && text === 'changes_requested'), 'changes_requested keeps its red badge');
+  assert.ok(classes.some(([cls, text]) => cls === 'badge bad' && text === 'Changes requested'), 'changes_requested keeps its red badge');
 });
 
 test('an unvalidated row is not shown as verified', () => {
@@ -476,4 +476,108 @@ test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Rejec
   assert.match(knRoot.textContent, /acme\/app/);
   assert.match(knRoot.textContent, /ERR_AUTH/);
   assert.ok(knRoot.textContent.includes(evil));
+});
+
+test('workspace opens the most urgent open finding, preserving the full history', () => {
+  const app = makeContext();
+  const rows = [
+    { id: 'old', severity: 'P1', state: 'withdrawn', detail: {} },
+    { id: 'copy', severity: 'P1', duplicate_of: 'b', detail: {} },
+    { id: 'a', severity: 'P3', detail: {} },
+    { id: 'b', severity: 'P2', detail: {} },
+    { id: 'c', severity: 'P2', detail: {} },
+    { id: 'alias', severity: 'P1', canonical: false, detail: {} },
+  ];
+  assert.equal(app.workspaceStart(rows).id, 'b');
+  assert.equal(app.workspaceStart(rows.slice(0, 2)), undefined);
+  for (const [group, count] of Object.entries({open: 3, all: 6, withdrawn: 1, duplicates: 2}))
+    assert.equal(rows.filter(x => app.inFindingGroup(x, group)).length, count);
+  assert.equal(app.workspaceStart([{severity:'P1'}, rows[2]]).id, 'a');
+});
+
+test('batch scope deduplicates PRs and never silently drops a typed ticket', () => {
+  const app = makeContext();
+  assert.equal(app.reviewScope('12, 12', 'ABC-1', false).batch, false);
+  assert.equal(app.reviewScope('12 15', 'ABC-1', false).warn, true);
+  assert.equal(app.reviewScope('12 15', '', false).warn, false);
+  assert.equal(app.reviewScope('12, 15', 'ABC-1', true).batch, false);
+});
+
+test('preview readiness tracks the latest request and its exact options', () => {
+  const guard = makeContext().previewGuard();
+  const old = guard.begin('P2');
+  const current = guard.begin('P3');
+  assert.equal(guard.accept(old), false);
+  assert.equal(guard.ready('P3'), false);
+  assert.equal(guard.accept(current), true);
+  assert.equal(guard.ready('P2'), false);
+  assert.equal(guard.ready('P3'), true);
+  guard.begin('P3');
+  assert.equal(guard.ready('P3'), false);
+});
+
+test('evaluation selection starts empty and excludes cases with errors', () => {
+  const picks = makeContext().evaluationPicks([{id:'ok',errors:[]},{id:'bad',errors:['missing']}]);
+  assert.equal(picks.ok.getAttribute('checked'), null);
+  assert.equal(picks.ok.getAttribute('aria-label'), 'Select ok');
+  assert.equal(picks.bad, undefined);
+});
+
+test('tab selection and keyboard movement expose a single active review tab', () => {
+  const app = makeContext();
+  let selected, focused;
+  const bar = app.tabList('', x => x, ['Summary','Findings','Coverage'], 'Summary', x => { selected=x; });
+  const buttons = elements(bar).filter(e => e.getAttribute('role') === 'tab');
+  assert.equal(buttons.length, 3);
+  assert.deepEqual(buttons.map(b => b.getAttribute('aria-selected')), ['true','false','false']);
+  assert.deepEqual(buttons.map(b => b.getAttribute('tabindex')), ['0','-1','-1']);
+  app.location = {hash:'#/pr/sample'};
+  for (const b of buttons) {
+    assert.equal(b.getAttribute('aria-controls'), 'review-panel');
+    b.focus = () => { focused = b.textContent; };
+    b.click = () => b.listeners.click();
+  }
+  for (const [key,expected] of [['ArrowRight','Findings'],['ArrowLeft','Coverage'],['End','Coverage']]) {
+    buttons[0].listeners.keydown({key,preventDefault(){}});
+    assert.equal(focused,expected);
+    assert.equal(selected,expected);
+  }
+  buttons[2].listeners.keydown({key:'Home',preventDefault(){}});
+  assert.equal(focused,'Summary');
+});
+
+test('a failed publish preview keeps the write button disabled and offers retry', async () => {
+  const app = makeContext();
+  app.fetch = async () => ({ok:false,json:async()=>({error:'No preview'})});
+  await new Promise(resolve => setImmediate(resolve)); // Let the offline boot failure finish first.
+  await app.openPublish({id:'sample',identity:{repo:'demo/shop',pr:1}});
+  await new Promise(resolve => setImmediate(resolve));
+  const main = app.document.getElementById('main');
+  const button = elements(main).find(el => el.textContent === 'Create pending review');
+  assert.equal(button.getAttribute('disabled'), '');
+  assert.match(main.textContent,/Retry preview/);
+});
+
+test('cleanup starts disabled, unlocks for the previewed options and resets on changes', async () => {
+  const app = makeContext();
+  app.fetch = async () => ({ok:true,json:async()=>({id:'preview'})});
+  const panel = app.diskPanel();
+  const fields = elements(panel);
+  const days = fields.find(el => el.getAttribute('type') === 'number');
+  const preview = fields.find(el => el.textContent === 'Preview');
+  const clean = fields.find(el => el.textContent === 'Clean up');
+  assert.equal(clean.disabled,true);
+  days.reportValidity = () => true;
+  const report = fields.find(el => el.getAttribute('role') === 'status');
+  report.isConnected = true;
+  let end;
+  app.followJob = (id,opts) => { end = opts.onEnd; };
+  await preview.listeners.click();
+  end({status:'failed'});
+  assert.equal(clean.disabled,true);
+  await preview.listeners.click();
+  end({status:'succeeded'});
+  assert.equal(clean.disabled,false);
+  days.oninput();
+  assert.equal(clean.disabled,true);
 });
