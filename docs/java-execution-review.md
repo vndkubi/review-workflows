@@ -235,6 +235,38 @@ the consequence because the hook was empty. That observation does not
 resolve whether the write itself can fail. The pilot stopped at OVER_BUDGET
 before Jersey. A single pair cannot establish typical overhead or precision.
 
+### Isolating the write failure question
+
+Use `fast-write` in place of `fast-causal` to compare two fresh reviews
+with causal traces enabled. Only B enables `ARW_JAVA_WRITE_FAILURE=on`
+(default off, requires causal trace). It asks whether a write itself can
+fail and how an error would reach the caller even when a later consumer
+ignores the value. Require evidence of overlap, actual harm and missing
+protection before reporting a defect.
+
+```powershell
+node scripts/java-review-matrix.js fast-write --trial v2
+node scripts/java-review-matrix.js fast-write --trial v2 --run
+node scripts/java-review-matrix.js fast-write --trial v2 --report
+```
+
+Write trials use separate `java-fast-write-<trial>-target.json` and
+`java-fast-write-<trial>-clean.json` reports. The same resume and judgement
+rules apply. A difference in causal inputs between cells makes the
+comparison inconclusive. A standalone collection stress test can establish
+a possible failure mode, but cannot establish the application's scheduling.
+
+### Write failure pair on Appsmith, 2026-12-13
+
+Both cells missed E1. A used 1,147,066 input tokens and 355,288 ms
+(five calls including a repair). B used 1,655,932 input tokens and
+520,359 ms (four calls). This exceeded both budgets (+44.36% input,
++46.46% wall time). The three initial prompts in each cell contained
+the same causal chains. Only B received the extra question. The technical
+packet discussed the unused result without separately documenting whether
+the write could throw. The cause of the miss remains unknown. Keep the
+check disabled. One pair cannot isolate typical latency or token overhead.
+
 ## Interpreting diagnosis
 
 `eval diagnose` reports stored matches for withdrawals, rejected attempts and

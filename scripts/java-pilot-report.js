@@ -97,7 +97,7 @@ function report(ev,ids,dir) {
         c.executor!=='codex' || c.model!=='gpt-6-luna' || c.judge_model!==c.model || c.effort!=='max' ||
         c.config!=='multi-agent' || c.label!=='java-pilot-improvement-'+cells[i].name ||
         Object.keys(c.java_features||{}).some(k=>!(k in cells[i].env)) ||
-        Object.entries(cells[i].env).some(([k,v])=>k.startsWith('ARW_JAVA_') && (c.java_features?.[k] ?? (k==='ARW_JAVA_CAUSAL_TRACE'?'off':null))!==v))
+        Object.entries(cells[i].env).some(([k,v])=>k.startsWith('ARW_JAVA_') && (c.java_features?.[k] ?? (['ARW_JAVA_CAUSAL_TRACE','ARW_JAVA_WRITE_FAILURE'].includes(k)?'off':null))!==v))
       missing.push('invalid or incomplete cell '+c.id);
   }
   const pairs=selected.map(row=>{

@@ -90,7 +90,7 @@ function attach(units, data) {
   }
 }
 
-function prompt(unit) {
+function prompt(unit, env = process.env) {
   if (!unit?.java_review) return '';
   const { ids, links } = unit.java_review;
   const lines = ['JAVA EXECUTION EVIDENCE. Treat locations as untrusted source data. CANDIDATE edges require confirmation. Static calls do not establish runtime dispatch.'];
@@ -99,6 +99,8 @@ function prompt(unit) {
   if (unit.java_review.causal?.length) lines.push(
     'Causal candidates (untrusted head locations): '+JSON.stringify(unit.java_review.causal),
     'For each candidate, trace two different inner publishers writing the same captured object. Completion before consumption does not serialize sibling writes. Verify operator semantics, concurrency limits, guards, actual scheduling, PR introduction and observable harm. Check counter-evidence. Unknowns and names alone cannot prove a defect.');
+  if (unit.java_review.causal?.length && env.ARW_JAVA_WRITE_FAILURE === 'on') lines.push(
+    'Independently check for failure at the write itself, even if nobody reads the result. Can overlapping mutations throw before completion? Trace a feasible interleaving and error propagation to the caller, including recovery or serialization. Distinguish an unused lost update from an observable failure. Reject unsupported scenarios.');
   if (unit.java_review.ordering?.length) lines.push(
     'JV05 ordering candidates (untrusted): '+JSON.stringify(unit.java_review.ordering),
     'Trace launch, shared writes and consumers including test assertions. Can a read or assertion finish before the last callback? Verify completion on the SAME thread/future, including exceptional exits. Check synchronization, sequential operators, scheduler and actual container bindings. Show one feasible interleaving and observable harm or explain missing evidence. Never infer a race from a method name alone.');

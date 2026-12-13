@@ -9,6 +9,26 @@ const flags = require('../src/lib/java-capabilities');
 const matrix = require('../scripts/java-review-matrix');
 const fast = require('../scripts/java-fast-causal');
 
+// Seen on appsmithorg/appsmith#39971: F1 discounted the write because the hook was empty.
+test('fast-write isolates the mutation failure question from causal extraction',()=>{
+  const [a,b] = matrix.cells('fast-write');
+  const unit = {java_review:{ids:[],links:[],causal:[{symbol:'buffer',guards:[]}]}};
+  const baseline = business.prompt(unit,a.env);
+  const candidate = business.prompt(unit,b.env);
+  assert.match(candidate,/failure at the write itself/);
+  assert.equal(baseline,business.prompt(unit,matrix.cells('fast-causal')[1].env));
+  assert.equal(candidate.split('\n').filter(l=>!l.includes('failure at the write itself')).join('\n'),baseline);
+  assert.match(candidate,/error propagation/);
+  assert.doesNotMatch(candidate,/appsmith|newlyAddedActions|ArrayIndexOutOfBoundsException/i);
+  assert.equal(business.prompt({java_review:{ids:[],links:[]}},b.env),
+    business.prompt({java_review:{ids:[],links:[]}},a.env));
+  assert.deepEqual(Object.keys(b.env).filter(k=>a.env[k]!==b.env[k]),['ARW_JAVA_WRITE_FAILURE']);
+  assert.equal(flags.features(a.env).causal,true);
+  assert.equal(flags.features(b.env).causal,true);
+  assert.equal(flags.settings(b.env).ARW_JAVA_WRITE_FAILURE,'on');
+  assert.throws(()=>flags.features({...b.env,ARW_JAVA_CAUSAL_TRACE:'off'}),/CAUSAL_TRACE/);
+});
+
 function score(found) {
   return {complete:true,status:'EXECUTED_PASS',verification_gaps:0,
     evidence:{final:{fabricated:0,unchecked:0}},wall_ms:1000,cost:{input_tokens:1000},
@@ -79,6 +99,15 @@ test('a passing target needs an actual trace, identical patches and a judgement 
   assert.equal(report(answers).decision,'PENDING_REVIEW');
   cards[1].cases[0].inputs.diff_sha256='other';
   assert.equal(report().decision,'INCONCLUSIVE');
+  cards[1].cases[0].inputs.diff_sha256='same';
+  const [a,b] = matrix.cells('fast-write');
+  cards[0].java_features = flags.settings(a.env);
+  cards[1].java_features = flags.settings(b.env);
+  assert.ok(report().missing.includes('Causal inputs differ'));
+  fs.writeFileSync(path.join(dir,'runs','A','case','review','revisions','ctx','units.json'),
+    JSON.stringify({units:[{java_review:{causal}}]}));
+  assert.deepEqual(report().missing,[]);
+  assert.equal(report().decision,'PENDING_REVIEW');
 });
 
 // Seen on appsmithorg/appsmith#39971: separate ordering hints missed the shared list.

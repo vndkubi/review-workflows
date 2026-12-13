@@ -997,7 +997,7 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
 async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const card = loadRun(runId);
   const outDir = path.join(runsDir(), runId);
-  if ((card.label?.startsWith('java-pilot-improvement-') || card.label?.startsWith('java-fast-causal-')) &&
+  if ((card.label?.startsWith('java-pilot-improvement-') || /^java-fast-(causal|write)-/.test(card.label)) &&
       (card.tool_sha256 !== toolDigest() || card.corpus_sha256 !== corpusDigest(loadCases({only:card.planned_cases})))) {
     throw new Error('restore original tool and pilot cases before resuming');
   }

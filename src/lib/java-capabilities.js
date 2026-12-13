@@ -17,8 +17,10 @@ function features(env = process.env) {
   const ordering = flag('ARW_JAVA_ASYNC_ORDERING');
   const followup = flag('ARW_JAVA_REBUTTAL_FOLLOWUP');
   const causal = flag('ARW_JAVA_CAUSAL_TRACE');
+  const writeFailure = flag('ARW_JAVA_WRITE_FAILURE');
+  if (writeFailure && !causal) throw new Error('Java write failure checks require ARW_JAVA_CAUSAL_TRACE=on');
   if ((ordering || followup || causal) && !checks) throw new Error('Java ordering, causal trace and follow-up require ARW_JAVA_BUSINESS_CHECKS=on');
-  return { enabled, graph, checks, ordering, followup, causal };
+  return { enabled, graph, checks, ordering, followup, causal, writeFailure };
 }
 
 const groups = {
@@ -148,6 +150,6 @@ function render(data, paths) {
 }
 function settings(env = process.env) {
   return Object.fromEntries(['ARW_JAVA_CAPABILITIES','ARW_JAVA_SEMANTIC_GRAPH','ARW_JAVA_BUSINESS_CHECKS',
-    'ARW_JAVA_ASYNC_ORDERING','ARW_JAVA_REBUTTAL_FOLLOWUP','ARW_JAVA_CAUSAL_TRACE'].map(k => [k, env[k] || 'off']));
+    'ARW_JAVA_ASYNC_ORDERING','ARW_JAVA_REBUTTAL_FOLLOWUP','ARW_JAVA_CAUSAL_TRACE','ARW_JAVA_WRITE_FAILURE'].map(k => [k, env[k] || 'off']));
 }
 module.exports = { features, settings, descriptor, analyze, annotationKind, render };

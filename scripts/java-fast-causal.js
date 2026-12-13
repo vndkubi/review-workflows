@@ -60,6 +60,8 @@ function verdict(a,b,clean,judgements={}) {
 
 function report(ev,c,cards,clean,answers) {
   const missing = [];
+  const writePilot = cards[1].java_features?.ARW_JAVA_WRITE_FAILURE==='on';
+  const traces = [];
   const rows = cards.map((card,index)=>{
     const x = card.cases[0];
     if (!card.finished_at || card.stopped || card.cases.length!==1 || x.id!==c.id ||
@@ -71,13 +73,15 @@ function report(ev,c,cards,clean,answers) {
       const file = path.join(ev.evalDir(),'runs',card.id,recorded.revision,'units.json');
       const units = JSON.parse(fs.readFileSync(file,'utf8')).units;
       const chains = units.flatMap(u=>u.java_review?.causal || []);
-      if (!index && chains.length) missing.push('Unexpected trace in control');
-      if (index && !clean && !chains.some(t=>t.file===c.expected.find(e=>e.id==='E1').path &&
+      if (writePilot) traces.push(units.map(u=>[u.id,u.java_review?.causal || []]));
+      if (!writePilot && !index && chains.length) missing.push('Unexpected trace in control');
+      if ((index || writePilot) && !clean && !chains.some(t=>t.file===c.expected.find(e=>e.id==='E1').path &&
           t.declaration && t.mutation && t.consumer)) missing.push('Target trace missing');
     }
     return x;
   });
   const [a,b] = rows.map(x=>x.inputs);
+  if (writePilot && !require('node:util').isDeepStrictEqual(traces[0],traces[1])) missing.push('Causal inputs differ');
   if (a.diff_sha256!==b.diff_sha256 && !(a.comparable_sha256 && a.comparable_sha256===b.comparable_sha256))
     missing.push('patch mismatch');
   const ids = cards.map(card=>card.id);
@@ -138,11 +142,11 @@ async function main(args,ev,cells) {
   if (args._.length!==1 || Object.keys(args).some(k=>!['_','clean','run','resume','trial','judgements','report'].includes(k)) ||
       ['clean','run','resume','report'].some(k=>args[k]!==undefined && args[k]!==true) ||
       [args.run,args.resume,args.report].filter(Boolean).length>1)
-    throw Error('fast-causal [--trial ID] [--clean] [--run | --resume | --report] [--judgements FILE]');
+    throw Error('fast-causal or fast-write [--trial ID] [--clean] [--run | --resume | --report] [--judgements FILE]');
   const trial = args.trial ?? 'default';
   if (typeof trial!=='string' || !/^[A-Za-z0-9_]{1,32}$/.test(trial)) throw Error('Invalid trial ID');
   const tool = toolDigest();
-  const prefix = 'java-fast-causal-'+trial+'-';
+  const prefix = 'java-'+args._[0]+'-'+trial+'-';
   const mode = args.run?'run':args.resume?'resume':args.report?'report':null;
   const clean = args.clean===true;
   const c = select(ev,clean);
