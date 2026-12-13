@@ -66,6 +66,7 @@ function facts(file,text,index) {
       }
     }
     if (file.endsWith('.java')) {
+      if(/\bpublic\s+static\s+void\s+main\s*\(/.test(code)) add('cli','main',line);
       const spring=/@(Get|Post|Put|Delete|Patch)Mapping\b(?:\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)")?/.exec(raw);
       const http=/@(GET|POST|PUT|DELETE|PATCH)\b|RequestMethod\.(GET|POST|PUT|DELETE|PATCH)/.exec(raw);
       if (spring || http) annotations.push({method:(spring?.[1]||http[1]||http[2]).toUpperCase(),path:spring?.[2],line});
@@ -98,6 +99,10 @@ function facts(file,text,index) {
       add(kind,name,line,{receiver});
     }
     if (/\b(if|require|check)\s*\(/.test(code)) add('guard','condition',line);
+    const mutation=/\b(\w+)\.(status|state|balance)\s*=(?!=)/.exec(code);
+    if(mutation) add('mutation',mutation[1]+'.'+mutation[2],line);
+    const action=/\b(?:onClick|onSubmit)\s*=\s*\{?\s*(\w+)/.exec(code);
+    if(action) add('action',action[1],line);
     if (/\b(Class\.forName|\.invoke)\s*\(/.test(code)) add('gap','DYNAMIC_DISPATCH',line);
   }
   if (annotations.length) add('gap','UNBOUND_ROUTE',annotations[0].line);
@@ -134,7 +139,11 @@ function build(rows,db) {
     for(const n of items) {
       const enclosing=methods.find(m=>m.line<=n.line && n.line<=m.end);
       if (enclosing && n.kind!=='method') link(enclosing,n,({write:'WRITES',read:'READS',publisher:'PUBLISHES',guard:'GUARDS'})[n.kind]||'CONTAINS');
-      if (n.kind==='endpoint') {
+      if (n.kind==='action') {
+        const targets=methods.filter(m=>m.name===n.name);
+        for(const target of targets) link(n,target,'CALLS',targets.length===1?'CANDIDATE':'AMBIGUOUS');
+      }
+      if (n.kind==='endpoint' || n.kind==='listener' || n.kind==='cli' || (n.kind==='annotation' && ['Scheduled','WebServlet'].includes(n.name))) {
         const handler=methods.find(m=>m.line>=n.line && (!n.handler||m.name===n.handler));
         if (handler) link(n,handler,'EXPOSES');
       }

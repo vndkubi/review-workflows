@@ -65,3 +65,7 @@ Trích dẫn code từ repo liên quan có nhiều SHA phải kèm `source_ref_i
 - Remote không truy cập được sinh UNKNOWN và gap, không thay bằng HEAD cục bộ. Chỉ đọc snapshot đã công bố qua manifest. Khi tạm dừng, dùng `kb resume shop` rồi sync lại để phát hành snapshot mới. Không sửa dữ liệu trong runs.
 
 Test với remote local kiểm tra ref tiến lên và quay lui, thay đổi phiên bản client, mất remote, lock writer, pause, kiểm tra digest và đối chiếu graph với bản dựng mới.
+
+## Phase 6 — ứng viên luồng nghiệp vụ
+
+Sau `kb sync shop`, chạy `kb flows shop` để đọc luồng từ entrypoint tới tác động, chỉ mục ngược triggers, nhóm chu trình, độ phủ và gap. Dùng `--snapshot <hash>` để xem phiên bản cũ. Thuật toán gom các thành phần liên thông mạnh trước khi duyệt hai chiều. Cạnh trùng tên chưa chắc chắn có thể tạo ứng viên, không tự xác nhận business rule. Nhánh bị giới hạn giữ frontier trong TRAVERSAL_PENDING. UNEXPLAINED_EFFECT cho biết chưa tìm thấy tác nhân cho thao tác có tác động. Không diễn giải chỉ số mapped_effects thành độ phủ nghiệp vụ thực tế.

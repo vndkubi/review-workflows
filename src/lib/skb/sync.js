@@ -6,7 +6,7 @@ const {readJson,writeJsonAtomic,sha256Value,sha256,nowIso}=require('../util');
 const {folder,file,manifest,validRef,store}=require('./store');
 const {resolveSources,scan,report,version:extractor}=require('./scan');
 const {build}=require('./graph');
-const version=sha256Value([extractor,sha256(fs.readFileSync(__filename))]);
+const version=sha256Value([extractor,sha256(fs.readFileSync(__filename)),sha256(fs.readFileSync(require.resolve('./flows')))]);
 
 function lock(id,fn) {
   const dir=path.join(folder(id),'writer.lock');
@@ -117,7 +117,8 @@ function sync(id,repos,{check=false}={}) {
     for(const r of revisions) if(r.sha) {
       git(repos[r.repo].checkout,['-c','core.hooksPath=','update-ref','refs/arw/snapshots/'+id+'/'+r.sha,r.sha]);
     }
-    const body={system:id,version,sources:system.sources,revisions,coverage,graph,freshness};
+    const discovery=require('./flows').discover(graph);
+    const body={system:id,version,sources:system.sources,revisions,coverage,graph,freshness,discovery};
     const hash=sha256Value(body);
     const target=pinned(id,hash);
     if(!fs.existsSync(target)) writeJsonAtomic(target,{id:hash,created:nowIso(),...body});
@@ -135,6 +136,11 @@ function sync(id,repos,{check=false}={}) {
 }
 
 function command(action,id,args,repos=require('../github').reposConfig().repos) {
+  if(action==='flows') {
+    const current=snapshot(id,args.snapshot);
+    if(!current) throw Error('Run kb sync first');
+    return current.discovery || require('./flows').discover(current.graph);
+  }
   if(action==='sync') return sync(id,repos,args);
   if(action==='diff') return delta(snapshot(id,args.from),snapshot(id,args.to));
   if(action==='history') return history(id);
