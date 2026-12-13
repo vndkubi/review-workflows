@@ -108,8 +108,10 @@ preset for the settings that decide cost and depth:
 | `fast` | one reviewer over the whole diff (`ARW_REVIEW_MODE=single-agent`), low effort, 20 calls | — |
 | `thorough` | every wave (units, seams, red team, synthesis), high effort, 120 calls | — |
 
-Settings shows six **Essentials** (model, effort, language, workers, call budget, ticketless PRs)
-and the repositories; the rest is under **Advanced** and fine at its default.
+**Settings → Overview** shows the model, effort, language, workers, review mode, ticketless PR
+handling and both budget limits. Search across categories by name or key, or select **Customized**
+to see saved .env values that differ from defaults. Review pending edits across categories before
+saving. **Workspace & diagnostics** contains repositories, the MCP server, doctor and storage tools.
 
 | Needed | For |
 |---|---|

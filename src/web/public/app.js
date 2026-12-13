@@ -224,7 +224,7 @@ async function render() {
     else if (view === 'evals') await renderEvals(arg ? decodeURIComponent(arg) : null);
     else if (view === 'jobs') renderJobs();
     else if (view === 'job') renderJob(arg);
-    else if (view === 'settings' || view === 'system') await renderSettings();
+    else if (view === 'settings' || view === 'system') await renderSettings(arg === 'workspace');
     else if (view === 'setup') await renderSetup();
     else if (view === 'onboard') await renderOnboard(arg ? decodeURIComponent(arg) : null);
     else renderHome();
@@ -1934,11 +1934,44 @@ const FRIENDLY = {
   CODEX_EFFORT: 'Reasoning effort',
   ARW_OUTPUT_LANGUAGE: 'Language of findings and reports',
   ARW_WORKERS: 'Reviewers working in parallel',
-  ARW_MAX_CALLS: 'Budget: model calls per review (0 = no limit)',
+  ARW_MAX_CALLS: 'Model calls per review',
+  ARW_MAX_INPUT_TOKENS: 'Input tokens per review',
+  ARW_REVIEW_MODE: 'Review mode',
   ARW_PR_INTENT: 'A PR without a ticket',
 };
 
-const GROUP_TITLES = { executor: 'Executor (codex)', review: 'Review', static: 'Machine evidence (linters)', automation: 'Automation (watch and notifications)' };
+const SETTING_GROUPS = {
+  executor: 'Execution', review: 'Review quality', static: 'Code analysis',
+  automation: 'Automation', jira: 'Integrations', mcp: 'Integrations',
+};
+
+function searchText(text) {
+  return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/[_-]/g, ' ');
+}
+
+function settingsMeta(s) {
+  const budget = ['ARW_MAX_CALLS', 'ARW_MAX_INPUT_TOKENS'].includes(s.key);
+  const overview = s.essential || budget || s.key === 'ARW_REVIEW_MODE';
+  const group = budget ? 'Cost & limits' : overview ? 'General' : SETTING_GROUPS[s.group] || 'Other';
+  const label = s.key.replace(/^ARW_/, '').replaceAll('_', ' ').toLowerCase();
+  const title = FRIENDLY[s.key] || label[0].toUpperCase() + label.slice(1);
+  const tags = budget ? 'budget cost chi phí ngân sách giới hạn' :
+    ({ CODEX_MODEL: 'mô hình', CODEX_EFFORT: 'suy luận', ARW_OUTPUT_LANGUAGE: 'ngôn ngữ', ARW_WORKERS: 'song song' })[s.key] || '';
+  return { ...s, title, group, overview, index: searchText([s.key, title, group, s.help, tags].join(' ')) };
+}
+
+function matchesSetting(s, query, filter) {
+  if (filter === 'custom' && !(s.source === '.env' && (s.type === 'secret' ? s.set : (s.value || s.default) !== s.default))) return false;
+  if (filter === 'file' && s.source !== '.env' && !s.source.includes('overrides')) return false;
+  if (filter === 'environment' && !s.source.startsWith('environment')) return false;
+  return searchText(query).trim().split(/\s+/).every(word => s.index.includes(word));
+}
+
+function settingChangeText(s, value) {
+  if (s.type === 'secret') return value === null ? 'Clear secret' : 'Replace secret';
+  const display = v => v === '0' && s.group === 'Cost & limits' ? 'Unlimited' : v || '(empty)';
+  return display(s.value || s.default) + ' → ' + (value === null ? 'Reset to default' : display(value));
+}
 
 // One input per setting; returns { row, read } where read() yields the
 // change to send (undefined = unchanged, null = reset to default).
@@ -1950,46 +1983,127 @@ function settingField(s) {
   else if (s.type === 'enum') input = h('select', { id }, s.options.map((o) => h('option', { value: o, selected: (s.value || s.default) === o }, o || '(default)')));
   else if (s.type === 'secret') input = h('input', { id, type: 'password', autocomplete: 'off', placeholder: s.set ? '•••••• (set — type to replace)' : '(not set)' });
   else input = h('input', { id, type: s.type === 'number' ? 'number' : 'text', value: s.value, placeholder: s.default || '', min: s.range ? s.range[0] : null, max: s.range ? s.range[1] : null, list: /MODEL$/.test(s.key) ? 'model-list' : null, class: 'wide' });
-  const clear = s.type === 'secret' && s.set ? h('label', { class: 'small' }, h('input', { type: 'checkbox', onchange: (e) => { reset = e.target.checked; } }), ' clear') : null;
-  const resetBtn = s.source === '.env' && s.type !== 'secret' ? h('button', { type: 'button', class: 'linkbtn small', title: `back to default (${s.default || 'empty'})`, onclick: () => { reset = true; input.disabled = true; } }, 'reset') : null;
+  const clear = s.type === 'secret' && s.set ? h('label', { class: 'small' }, h('input', { type: 'checkbox', onchange: (e) => { reset = e.target.checked; input.disabled = reset; } }), ' clear') : null;
+  const resetBtn = s.source === '.env' && s.type !== 'secret' ? h('button', { type: 'button', class: 'linkbtn small', title: `back to default (${s.default || 'empty'})`, onclick: () => { reset = !reset; input.disabled = reset; resetBtn.textContent = reset ? 'Undo reset' : 'reset'; } }, 'reset') : null;
+  const help = s.help.length > 150 ? h('details', {}, h('summary', {}, 'How this works'), s.help) : s.help;
   const row = h('div', { class: 'setting' },
-    h('label', { for: id, class: 'setting-key' }, FRIENDLY[s.key] ? h('strong', {}, FRIENDLY[s.key]) : null, h('code', {}, s.key), h('span', { class: `badge ${s.source === '.env' ? 'ok' : ''}` }, s.source)),
-    h('div', {}, h('div', { class: 'row' }, input, clear, resetBtn), h('div', { class: 'small muted' }, s.help, s.default && s.type !== 'secret' ? ` Default: ${s.default}.` : '')));
+    h('label', { for: id, class: 'setting-key' }, h('strong', {}, s.title), h('code', {}, s.key), h('span', { class: `badge ${s.source === '.env' ? 'ok' : ''}` }, s.source)),
+    h('div', {}, h('div', { class: 'row' }, input, clear, resetBtn),
+      s.source.startsWith('environment') ? h('div', { class: 'small' }, 'The environment takes priority. Edits only change .env.') : null,
+      h('div', { class: 'small muted' }, help, s.default && s.type !== 'secret' ? ` Default: ${s.default}.` : '')));
+  // Browsers normalize invalid numbers and unknown select values on load.
+  // A save in another category must never overwrite those untouched keys.
+  let edited = false;
+  input.addEventListener('input', () => { edited = true; });
+  input.addEventListener('change', () => { edited = true; });
   const read = () => {
     if (reset) return null;
+    if (!edited) return undefined;
     if (s.type === 'bool') {
       const v = input.checked ? '1' : '0';
       return v === (s.value || s.default) ? undefined : v;
     }
-    if (s.type === 'secret') return input.value ? input.value : undefined;
+    if (s.type === 'secret') return input.value.trim() ? input.value : undefined;
     // A select starts on the effective value (often the default): compare to that.
     if (s.type === 'enum') return input.value === (s.value || s.default) ? undefined : input.value;
     return input.value === s.value ? undefined : input.value;
   };
-  return { row, read };
+  return { row, read, input };
 }
 
-function settingsSection(title, list, models, after) {
-  const fields = list.map((s) => settingField(s));
-  const msg = h('span', { class: 'small' });
-  const save = async () => {
-    const changes = {};
-    for (const [i, f] of fields.entries()) {
-      const v = f.read();
-      if (v !== undefined) changes[list[i].key] = v;
+// Keep a single field per key alive across searches and category changes.
+function preferences(env) {
+  const all = env.filter(s => s.key !== 'ARW_PRESET').map(settingsMeta);
+  const fields = all.map(s => ({ s, ...settingField(s) }));
+  const groups = [...new Set(all.map(s => s.group))].sort();
+  const results = h('div', { class: 'preferences-results' });
+  const count = h('span', { class: 'small muted', role: 'status' });
+  const search = h('input', { type: 'search', placeholder: 'Search by name, key or purpose…', 'aria-label': 'Search settings' });
+  const filter = h('select', { 'aria-label': 'Filter by source' },
+    Object.entries({ all: 'All sources', custom: 'Customized', file: 'In .env', environment: 'Environment' }).map(([value, label]) =>
+      h('option', { value }, label + ' (' + all.filter(s => matchesSetting(s, '', value)).length + ')')));
+  const menu = h('div', { class: 'pref-menu', role: 'group', 'aria-label': 'Categories' });
+  let category = 'Overview';
+  const tabs = ['Overview', 'Cost & limits', ...groups.filter(g => !['Cost & limits', 'General'].includes(g)), 'All'].map(name => {
+    const btn = h('button', { type: 'button', onclick: () => {
+      category = name;
+      search.value = '';
+      filter.value = 'all';
+      show();
+    } }, name);
+    menu.append(btn);
+    return { name, btn };
+  });
+  function show() {
+    const searching = search.value.trim() || filter.value !== 'all';
+    const active = searching ? 'All' : category;
+    for (const { name, btn } of tabs) btn.setAttribute('aria-pressed', String(name === active));
+    const visible = fields.filter(({ s }) => (active === 'All' || (active === 'Overview' ? s.overview : s.group === active))
+      && matchesSetting(s, search.value, filter.value));
+    put(count, visible.length + ' of ' + fields.length + ' settings');
+    const order = active === 'Overview' ? ['General', 'Cost & limits'] : groups;
+    put(results, visible.length ? order.map(group => {
+      const rows = visible.filter(f => f.s.group === group);
+      if (!rows.length) return null;
+      return h('section', { class: 'panel' }, h('h2', {}, group),
+        group === 'Cost & limits' ? h('p', { class: 'small muted' }, '0 means unlimited. Reaching a limit can leave parts of a review unchecked.') : null,
+        group === 'Integrations' ? h('p', { class: 'small muted' }, 'Configure the MCP server in Workspace. Saved secrets are never displayed.') : null,
+        rows.map(f => f.row));
+    }) : h('p', { class: 'panel' }, 'No settings match. Try another term or clear filters.'));
+  }
+  const clear = h('button', { class: 'linkbtn', onclick: () => { search.value = ''; filter.value = 'all'; show(); search.focus(); } }, 'Clear filters');
+  search.addEventListener('input', show);
+  filter.addEventListener('change', show);
+
+  const summary = h('summary', {});
+  const diff = h('div', { class: 'pref-diff' });
+  const review = h('details', {}, summary, diff);
+  const msg = h('div', { class: 'err small', role: 'alert' });
+  const save = h('button', { class: 'btn primary', onclick: async () => {
+    const invalid = fields.find(f => !f.input.disabled && (f.input.validity.badInput || (f.read() !== undefined && !f.input.validity.valid)));
+    if (invalid) {
+      search.value = invalid.s.key;
+      filter.value = 'all';
+      show();
+      invalid.input.reportValidity();
+      return;
     }
-    if (!Object.keys(changes).length) return put(msg, 'Nothing changed.');
+    const changes = Object.fromEntries(pending().map(f => [f.s.key, f.read()]));
+    if (!Object.keys(changes).length) return;
+    panel.inert = true;
     try {
       const r = await api('PUT', '/api/settings/env', { changes });
-      toast(`Saved ${r.updated.join(', ')}`);
-      await loadConfig();
-      render();
+      toast('Saved ' + r.updated.join(', '));
+      actions.hidden = true;
+      await loadConfig().catch(() => toast('Preferences saved. Reload to refresh the header.'));
+      if (panel.isConnected) await render();
     } catch (err) {
-      put(msg, h('span', { class: 'err' }, err.message));
+      put(msg, err.message);
+    } finally {
+      panel.inert = false;
     }
-  };
-  return h('section', { class: 'panel' }, h('h2', {}, title), fields.map((f) => f.row), after || null,
-    h('div', { class: 'row mt12' }, h('button', { class: 'btn primary', onclick: save }, 'Save'), msg));
+  } }, 'Save changes');
+  const discard = h('button', { class: 'btn', onclick: () => {
+    if (confirm('Discard all unsaved preference changes?')) panel.replaceWith(preferences(env));
+  } }, 'Discard');
+  const actions = h('div', { class: 'pref-actions' }, review, h('div', { class: 'row' }, discard, save), msg);
+  const pending = () => fields.filter(f => f.read() !== undefined);
+  function update() {
+    const dirty = pending();
+    actions.hidden = !dirty.length && !fields.some(f => f.input.validity.badInput);
+    put(summary, 'Review changes (' + dirty.length + ')');
+    put(diff, dirty.map(f => h('div', {}, h('strong', {}, f.s.title + ' '), settingChangeText(f.s, f.read()))));
+    put(msg);
+  }
+  const panel = h('div', { class: 'preferences' },
+    h('div', { class: 'row pref-search' }, search, filter, clear),
+    h('div', { class: 'pref-grid' }, h('div', {}, menu, count), results), actions);
+  results.addEventListener('input', update);
+  results.addEventListener('change', update);
+  results.addEventListener('click', e => { if (e.target.tagName === 'BUTTON') update(); });
+  show();
+  update();
+  return panel;
 }
 
 function linesToMap(text, sep) {
@@ -2009,7 +2123,7 @@ const MCP_PRESET = {
   tools: {},
 };
 
-function mcpEditor(saved, mcpSecret) {
+function mcpEditor(saved) {
   let cfg = saved ? JSON.parse(JSON.stringify(saved)) : null;
   const holder = h('div', {});
   const result = h('div', {});
@@ -2067,7 +2181,6 @@ function mcpEditor(saved, mcpSecret) {
       stdioBox, httpBox,
       h('div', { class: 'label mt12' }, 'Tool mapping (empty = mcp-atlassian names)'),
       h('table', {}, h('thead', {}, h('tr', {}, ['Use', 'Tool name', 'Arguments', ''].map((c) => h('th', {}, c)))), h('tbody', {}, tools.map((x) => x.row))),
-      mcpSecret,
       h('div', { class: 'row mt12' },
         h('button', { class: 'btn', onclick: guard(async () => {
           put(result, h('p', { class: 'small muted' }, 'Connecting…'));
@@ -2428,15 +2541,22 @@ async function memoryPanel() {
       : h('p', { class: 'muted small' }, 'Nothing rejected yet.'));
 }
 
-async function renderSettings() {
+async function renderSettings(workspace) {
   const s = await api('GET', '/api/settings');
-  // Essentials first; the groups below hold everything else (Advanced).
-  const by = (g) => s.env.filter((e) => e.group === g && !e.essential && e.key !== 'ARW_PRESET');
-  const essentials = s.env.filter((e) => e.essential);
-  const preset = (s.env.find((e) => e.key === 'ARW_PRESET') || {}).value;
-  const jira = by('jira');
+  if (!workspace) {
+    const preset = s.env.find(e => e.key === 'ARW_PRESET');
+    return put($main,
+      h('div', { class: 'row' }, h('h1', {}, 'Settings'), h('span', { class: 'spacer' }),
+        h('a', { class: 'btn', href: '#/settings/workspace' }, 'Workspace & diagnostics →')),
+      h('datalist', { id: 'model-list' }, s.models.map(m => h('option', { value: m }))),
+      h('div', { class: 'row pref-intro' },
+        h('span', {}, 'Last preset applied: ', h('strong', {}, preset?.value || 'None')),
+        h('a', { href: '#/setup' }, 'Open setup'),
+        h('span', { class: 'small muted' }, 'Changes to .env apply to new jobs. Environment variables take precedence.')),
+      preferences(s.env));
+  }
+  const jira = s.env.filter(e => e.group === 'jira');
   const active = s.mcp ? 'MCP server' : jira.find((e) => e.key === 'JIRA_URL').value ? 'Jira REST' : 'files only (--from-file / paste)';
-  const mcpSecret = settingsSection('Secret for the MCP server', by('mcp'), s.models);
   const running = state.jobs.find((j) => j.kind === 'doctor' && ['queued', 'running'].includes(j.status));
   const last = !running && state.jobs.find((j) => j.kind === 'doctor');
   let diag = null;
@@ -2446,45 +2566,31 @@ async function renderSettings() {
     diag = h('div', {}, h('div', { class: 'row' }, h('span', { class: 'label' }, 'Last check'), statusBadge(last.status), h('span', { class: 'small muted' }, fmtTime(last.finished_at))), pre);
     followJob(last.id, { pre });
   }
-  const advancedOpen = (() => { try { return localStorage.getItem('settings-advanced') === '1'; } catch { return false; } })();
-  // Settings opens as soon as its own data is here. What lives under Advanced
-  // and needs more requests (watcher, rejected findings) is built when the
-  // section is opened; the disk panel measures only when asked.
   const lazy = [lazyPanel(watchPanel), lazyPanel(memoryPanel)];
-  const loadAdvanced = () => lazy.forEach((l) => l.load());
   put($main,
-    h('h1', {}, 'Settings'),
-    h('p', { class: 'muted small' }, 'Saved to .env and config/*.json. New jobs use the new values right away; secrets are never shown again after saving.'),
-    h('datalist', { id: 'model-list' }, s.models.map((m) => h('option', { value: m }))),
-    h('section', { class: 'panel' },
-      h('h2', {}, 'Setup'),
-      h('p', {}, 'Preset: ', h('strong', {}, preset || 'none (your own values)'), h('span', { class: 'small muted' }, ' — a preset sets the few settings that decide cost and depth.'),
-        ' ', h('a', { class: 'btn', href: '#/setup' }, preset ? 'Change preset or check this machine' : 'Open setup'))),
-    settingsSection('Essentials', essentials, s.models),
-    h('section', { class: 'panel' },
-      h('div', { class: 'row' }, h('h2', {}, 'Repositories'), h('span', { class: 'spacer' }), h('a', { class: 'btn primary', href: '#/onboard' }, 'Onboard repository')),
-      h('p', { class: 'small muted' }, 'Onboarding reads a repository, proves a build and one test on this machine, and drafts its profile and checklist. Nothing is written until you approve.'),
-      reposEditor(s.repos)),
-    h('section', { class: 'panel' },
-      h('h2', {}, 'Diagnostics'),
-      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => startJob(api('POST', '/api/doctor', {}), 'Doctor') }, 'Run doctor'),
-        h('span', { class: 'small muted' }, 'git, gh, codex (a real call that must read a file), repositories and the ticket source.')),
-      diag),
-    h('details', { class: 'advanced', open: advancedOpen, ontoggle: (e) => { try { localStorage.setItem('settings-advanced', e.target.open ? '1' : '0'); } catch { /* storage blocked */ } if (e.target.open) loadAdvanced(); } },
-      h('summary', {}, h('strong', {}, 'Advanced'), h('span', { class: 'small muted' }, ` — ${s.env.length - essentials.length - 1} more settings, tickets (Jira/MCP), the watcher, rejected findings and disk usage. Their defaults are fine to start.`)),
-      ['executor', 'review', 'static', 'automation'].map((g) => settingsSection(GROUP_TITLES[g], by(g), s.models)),
+    h('a', { href: '#/settings' }, '← Settings'),
+    h('h1', {}, 'Workspace & diagnostics'),
+    h('div', { class: 'workspace-tools' },
+      h('section', { class: 'panel' },
+        h('div', { class: 'row' }, h('h2', {}, 'Repositories'), h('span', { class: 'spacer' }), h('a', { class: 'btn primary', href: '#/onboard' }, 'Onboard repository')),
+        h('p', { class: 'small muted' }, 'Onboarding reads a repository, proves a build and one test on this machine, and drafts its profile and checklist. Nothing is written until you approve.'),
+        reposEditor(s.repos)),
+      h('section', { class: 'panel' },
+        h('h2', {}, 'Diagnostics'),
+        h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => startJob(api('POST', '/api/doctor', {}), 'Doctor') }, 'Run doctor'),
+          h('span', { class: 'small muted' }, 'git, gh, codex (a real call that must read a file), repositories and the ticket source.')),
+        diag),
       h('section', { class: 'panel' },
         h('h2', {}, 'Ticket source'),
         h('p', {}, 'Active: ', h('strong', {}, active), h('span', { class: 'small muted' }, ' — an MCP server wins, then Jira REST, then files.')),
         h('h3', {}, 'MCP server (when Jira/Confluence are not reachable from this machine)'),
-        mcpEditor(s.mcp, mcpSecret)),
-      settingsSection('Jira / Confluence REST', jira, s.models),
+        mcpEditor(s.mcp)),
       lazy[0].box,
       lazy[1].box,
       diskPanel()),
     h('p', { class: 'small muted' }, `Files: ${s.files.env} · ${s.files.repos} · ${s.files.mcp}`),
   );
-  if (advancedOpen) loadAdvanced();
+  lazy.forEach(l => l.load());
 }
 
 // ---------- onboarding wizard ----------
@@ -2731,7 +2837,7 @@ async function renderSetup() {
   };
   put($main,
     h('h1', {}, 'Set up arw'),
-    h('p', { class: 'muted' }, 'Three steps, the same as ', h('code', {}, 'arw setup'), ' on the command line. Everything else can stay at its default; Settings has it under Advanced.'),
+    h('p', { class: 'muted' }, 'Three steps, the same as ', h('code', {}, 'arw setup'), ' on the command line. Everything else can stay at its default; Find all options in Settings.'),
     h('section', { class: 'panel' },
       h('h2', {}, '1. This machine'),
       table(['', 'Tool', 'Found', 'How to fix'], env.items.map((i) => [status(i), i.label, h('span', { class: 'small' }, i.detail), i.fix ? h('span', { class: 'small' }, i.fix) : ''])),
@@ -2753,7 +2859,22 @@ async function renderSetup() {
 }
 
 // ---------- boot ----------
-window.addEventListener('hashchange', render);
+function hasPreferenceDraft() {
+  return Boolean(document.querySelector('.pref-actions:not([hidden])'));
+}
+window.addEventListener('beforeunload', e => {
+  if (hasPreferenceDraft()) {
+    e.preventDefault();
+    e.returnValue = true;
+  }
+});
+window.addEventListener('hashchange', () => {
+  if (hasPreferenceDraft() && !confirm('Leave Settings and discard unsaved changes?')) {
+    history.replaceState(null, '', state.route);
+    return;
+  }
+  render();
+});
 (async () => {
   try {
     await loadConfig();

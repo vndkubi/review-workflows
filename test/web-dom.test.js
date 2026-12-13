@@ -42,7 +42,10 @@ class Element extends Node {
   setAttribute(name, value) {
     this.attributes[name] = String(value);
   }
-  addEventListener() {}
+  addEventListener(type, listener) {
+    this.listeners ??= {};
+    this.listeners[type] = listener;
+  }
   get textContent() {
     return this.children.map((child) => child.textContent).join('');
   }
@@ -80,6 +83,38 @@ function makeContext() {
   vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView; this.__briefView = briefView; this.__resolvePrView = resolvePrView; this.__flowsView = flowsView; this.__advisorView = advisorView; this.__findingsView = findingsView; this.__buildFixPrompt = buildFixPrompt; this.__knowledgeView = knowledgeView; this.__handoffView = handoffView;`, context, { filename: 'app.js' });
   return context;
 }
+
+test('saving preferences skips untouched fields even when the browser normalized their value', () => {
+  const field = vm.runInContext('settingField', makeContext());
+  const { input, read } = field({ key: 'ARW_MAX_CALLS', title: 'Calls', type: 'number', source: '.env', value: 'invalid', help: '' });
+  input.value = '';
+  assert.equal(read(), undefined);
+  input.value = '25';
+  input.listeners.input();
+  assert.equal(read(), '25');
+});
+
+test('settings cover the registry, separate file values from overrides and search by intent', () => {
+  const ctx = makeContext();
+  const { settingsMeta, matchesSetting, settingChangeText } = vm.runInContext('({ settingsMeta, matchesSetting, settingChangeText })', ctx);
+  const { ENV_SETTINGS, ESSENTIAL_KEYS } = require('../src/lib/settings');
+  const rows = ENV_SETTINGS.filter(s => s.key !== 'ARW_PRESET').map(s => settingsMeta({ ...s, essential: ESSENTIAL_KEYS.includes(s.key), source: 'default' }));
+  assert.ok(rows.every(r => r.title && r.group && matchesSetting(r, r.key, 'all')));
+  for (const key of ['ARW_MAX_CALLS', 'ARW_MAX_INPUT_TOKENS']) {
+    const row = rows.find(r => r.key === key);
+    assert.equal(row.group, 'Cost & limits');
+    assert.ok(matchesSetting(row, 'chi phí', 'all'));
+    assert.ok(matchesSetting(row, 'chi phi', 'all'));
+    assert.ok(!matchesSetting(row, '', 'custom'));
+    assert.ok(matchesSetting({ ...row, source: '.env', value: '123' }, '', 'custom'));
+    assert.ok(!matchesSetting({ ...row, source: '.env', value: row.default }, '', 'custom'));
+    const shadow = { ...row, source: 'environment (overrides .env)', value: '123' };
+    assert.ok(matchesSetting(shadow, '', 'environment'));
+    assert.ok(!matchesSetting(shadow, '', 'custom'));
+  }
+  assert.equal(settingChangeText({ type: 'secret' }, 'never-render-me'), 'Replace secret');
+  assert.equal(settingChangeText({ type: 'secret' }, null), 'Clear secret');
+});
 
 function elements(root) {
   const out = [];
