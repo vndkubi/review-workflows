@@ -155,7 +155,7 @@ test('a PR review asks the project viewpoints, shows the profile, and accepts a 
         id: `${packet.unit_id}-${packet.role}-F${packet.findings.length + 1}`, severity: 'P2', confidence: 'LIKELY', title: 'Threshold is exclusive',
         asis: 'A member with exactly 1,000,000 gets no discount.', tobe: 'The discount applies from 1,000,000.',
         trigger: { given: 'a member', when: 'the total is exactly 1,000,000', then: 'no discount' }, impact: 'Members are overcharged.',
-        evidence: [ev], fix: { kind: 'code_change', asis: IF_LINE, tobe: 'if (member && total.compareTo(THRESHOLD) >= 0) {', reason: 'inclusive threshold' },
+        evidence: [ev], evidence_links: require('./helpers').sourceLinks({evidence:[ev]}), fix: { kind: 'code_change', asis: IF_LINE, tobe: 'if (member && total.compareTo(THRESHOLD) >= 0) {', reason: 'inclusive threshold' },
         verification: { method: 'inspected', detail: 'read the comparison', evidence: [] },
         authority: { kind: 'curated_viewpoint', id: 'PRJ-DSC-1', source: inputEv(opts.prompt, 'policy-project-checklist', 'PRJ-DSC-1: The member discount threshold is inclusive') }, items: [],
       });

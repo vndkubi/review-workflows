@@ -79,10 +79,12 @@ function rawReview(prompt, cwd) {
   return { findings };
 }
 
-function rebuttal(prompt) {
-  const digest = prompt.match(/CONTEXT DIGEST: ([a-f0-9]{64})/)[1];
-  const fMatch = prompt.match(/FINDING:\s*(\{[\s\S]*?\})\n/);
-  const f = fMatch ? JSON.parse(fMatch[1]) : {};
+function rebuttal(prompt,cwd) {
+  const digest = prompt.match(/context_digest: ([a-f0-9]{64})/)?.[1]||'x';
+  const claim=JSON.parse(prompt.match(/^FINDING \(blind mode .*?\): (\{[\s\S]*?^\})/m)[1]);
+  const [,file,line]=claim.location.match(/^(.+):(\d+)-/);
+  const hit=lineOf(cwd,file,(text)=>text.trim().length>4).find(x=>x.line!==Number(line));
+  const f={id:claim.id,evidence:[{kind:'code',path:file,start_line:hit.line,end_line:hit.line,quote:hit.text.trim()}]};
   return {
     schema_version: '1.0',
     context_digest: digest,
@@ -90,7 +92,7 @@ function rebuttal(prompt) {
     finding_sha256: (prompt.match(/FINDING SHA256: ([a-f0-9]{64})/) || [])[1] || '0'.repeat(64),
     role: 'red-team',
     verdict: 'FINDING_STANDS',
-    defense_attempted: 'checked surrounding lines for a guard',
+    defense_attempted: '[GATES reachable=yes pr_introduced=yes in_repo_contract=yes concrete_harm=yes] checked surrounding lines for a guard',
     reason: 'no guard prevents the defect',
     evidence: Array.isArray(f.evidence) && f.evidence.length ? [f.evidence[0]] : [],
   };
@@ -101,7 +103,7 @@ module.exports = async function fakeExecutor(opts) {
   const p = opts.prompt;
   if (p.includes('RAW-PROMPT OUTPUT')) return result(JSON.stringify(rawReview(p, opts.cwd)), p);
   if (p.startsWith('You are a read-only planner')) return result(JSON.stringify(plan(p)), p);
-  if (p.includes('JOB: red-team rebuttal')) return result(JSON.stringify(rebuttal(p)), p);
+  if (p.includes('JOB: red-team rebuttal')) return result(JSON.stringify(rebuttal(p,opts.cwd)), p);
   if (p.includes('JOB: ')) return result(JSON.stringify(packet(p, opts.cwd)), p);
   return { ok: false, output: null, exit_code: 1, elapsed_ms: 1, usage: null, turns: 0, commands: 0, error_class: 'config', error_message: `fake executor: unexpected prompt ${p.slice(0, 60)}`, model: 'fake', prompt_bytes: p.length };
 };

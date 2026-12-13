@@ -1461,6 +1461,13 @@ function impactView(d) {
   const order = ['broken', 'cannot_determine', 'not_answered', 'compatible', 'not_affected'];
   const out = [
     h('p', { class: 'muted small mt12' }, `Call sites of the declarations this PR changes, from a ${m.engine} index of ${m.scanned} files (comments and strings ignored). Direct callers that resolve to the changed declaration are required checks: a reviewer answers each by reading the caller.`),
+    d.behavior?h('details',{class:'panel'},h('summary',{},'Behavioral impact · ',d.behavior.mode||'unavailable',' · experimental'),
+      h('p',{},'Static candidates only. Execution unknown. First 100 per group.'),
+      d.behavior.totals?h('p',{},d.behavior.totals.join(' / '),' changes, callers, service links, gaps · ',d.behavior.elapsed_ms,' ms'):null,
+      (d.behavior.impacts||[]).map(b=>h('details',{},h('summary',{},b.caller,' · ',b.category,' · ',b.feasibility),
+        h('p',{},b.dependencies.join(' · '),b.excluded_effect?' · Exclusion covers only '+b.excluded_effect:''),
+        h('pre',{},JSON.stringify(b,null,2)))),
+      ['changes','services','gaps'].map(k=>h('details',{},h('summary',{},k),h('pre',{},JSON.stringify(d.behavior[k]||[],null,2))))):null,
     d.flow_graph?.graph_v4 ? h('a',{class:'btn',href:'#/explore/'+encodeURIComponent(d.id)},'Explore frozen PR') : null,
     m.coverage?.gaps.length ? h('div',{class:'notice'},'Partial caller coverage · ',m.coverage.gaps.map(g=>g.reason).join(' · ')) : null,
     Object.keys(m.tally).length ? h('div', { class: 'stats' }, order.filter((k) => m.tally[k]).map((k) => stat(m.tally[k], IMP_LABEL[k]))) : null,
@@ -3231,7 +3238,7 @@ async function renderWorkspace(arg){
     const matched=methods.filter(n=>f.evidence.some(e=>!e.repo&&e.revision!=='base'&&e.path===n.path&&n.line<=e.end_line&&(n.end||n.line)>=e.start_line));
     put(trace,h('h3',{},'Linked evidence'),refs.map(n=>h('details',{},h('summary',{},links?.counter_evidence.includes(n.id)?'Counter · ':'',n.kind,' · ',n.category||n.symbol||n.reason||n.id),h('pre',{},JSON.stringify(n,null,2)))),
       r.nodes_total>r.nodes.length?h('p',{class:'notice'},'Partial view · '+r.nodes_total+' references. See CLI trace.'):null,
-      r.paths?.map(p=>h('p',{},p.node.relation,' · ',p.nodes.filter(n=>n.symbol).map(n=>n.symbol).join(' → '))),
+      r.paths?.map(p=>h('p',{},p.node.relation,' · ',(p.node.steps||[]).join(' → '))),
       matched.map(n=>h('button',{class:'btn',onclick:()=>{location.hash='#/explore/'+raw+'?'+new URLSearchParams({context,revision:d.identity.head_sha,symbol:n.id,returnTo:location.hash});}},'Explore impact · '+n.symbol)));
   }catch(e){if(trace.isConnected)put(trace,h('p',{class:'notice'},e.message));}
 }

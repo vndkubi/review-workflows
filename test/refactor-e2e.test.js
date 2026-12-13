@@ -87,7 +87,7 @@ function executor({ refactor = 'good', prompts = [] } = {}) {
       id: 'T1-technical-F1', severity: 'P3', category: 'defect', confidence: 'LIKELY', title: 'A negative rate is silently raised to zero',
       asis: 'bounded(-1) returns 0.', tobe: 'A negative rate is rejected.',
       trigger: { given: 'rate -1', when: 'bounded(-1)', then: 'it should raise' }, impact: 'A wrong rate is hidden.',
-      evidence: [ev(17, 17)], fix: { kind: 'not_code', asis: '', tobe: '', reason: 'decide whether a negative rate is an error' },
+      evidence: [ev(17, 17)], evidence_links: require('./helpers').sourceLinks({evidence:[ev(17,17)]}), fix: { kind: 'not_code', asis: '', tobe: '', reason: 'decide whether a negative rate is an error' },
       verification: { method: 'inspected', detail: 'read bounded', evidence: [] },
       authority: { kind: 'inferred', id: 'engineering-judgement', source: ev(17, 17) }, items: [],
     }] : [];

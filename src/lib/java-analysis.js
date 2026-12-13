@@ -117,7 +117,8 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
       if(at('control') && branches.has(k)) {
         let cond=get(n.condition);
         while(cond?.kind==='PARENTHESIZED') cond=cond.children[0];
-        const guard=fact(n,'GUARD',{initial:get(root.body)?.children[0]===n,parameter:root.params.findIndex(i=>get(i)?.key===cond?.children[0]?.key),operation:cond?.kind||k,condition:cond?expression(cond):k, resolution:'CANDIDATE'});
+        const predicate=require('./behavior/predicate').extract(cond,get,root);
+        const guard=fact(n,'GUARD',{...(predicate?{predicate}:{}),initial:get(root.body)?.children[0]===n,parameter:root.params.findIndex(i=>get(i)?.key===cond?.children[0]?.key),operation:cond?.kind||k,condition:cond?expression(cond):k, resolution:'CANDIDATE'});
         // A direct early exit dominates subsequent siblings only. Never
         // carry it across assignment, callback entry or a join of branches.
         const block=get(n.parent), then=get(n.yes);
@@ -187,14 +188,23 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
         while(condition?.kind==='PARENTHESIZED') condition=condition.children[0];
         const excluded=[];
         if(prev?.kind==='IF'&&!prev.no&&get(prev.yes)?.kind==='RETURN'&&condition?.kind==='EQUAL_TO'&&
-            condition.children[1]?.kind==='INT_LITERAL'&&stmt.kind==='RETURN'&&
+            ['INT_LITERAL','LONG_LITERAL'].includes(condition.children[1]?.kind)&&stmt.kind==='RETURN'&&
             (stmt.children[0]===n||stmt.children[0]?.args?.[0]===n.id)) {
           const key=condition.children[0]?.key;
           if(key&&root.params.some(i=>get(i)?.key===key)&&
               ![...m.nodes.values()].some(v=>/ASSIGNMENT|INCREMENT|DECREMENT/.test(v.kind)))
             n.args.forEach((i,index)=>{if(get(i)?.key===key) excluded.push({index,value:String(condition.children[1].value),line:prev.line});});
         }
-        const call=fact(n,'CALL',{usage:get(n.parent)?.kind,excluded,operation:n.name,owner:n.owner,target:n.target,returns:n.returns,
+        // Record a dominating early exit only for a direct, unchanged parameter.
+        let exit;
+        if(at('control')&&prev?.kind==='IF'&&!prev.no&&['RETURN','THROW'].includes(get(prev.yes)?.kind)&&
+          stmt.kind==='RETURN'&&(stmt.children[0]===n||stmt.children[0]?.args?.[0]===n.id)&&
+          ![...m.nodes.values()].some(v=>/ASSIGNMENT|INCREMENT|DECREMENT/.test(v.kind))){
+          const index=root.params.findIndex(i=>get(i)?.key&&get(i).key===get(n.args[0])?.key);
+          const predicate=require('./behavior/predicate').extract(condition,get,root);
+          if(index>=0&&predicate)exit={index,predicate,line:prev.line};
+        }
+        const call=fact(n,'CALL',{...(exit?{exit}:{}),usage:get(n.parent)?.kind,excluded,operation:n.name,owner:n.owner,target:n.target,returns:n.returns,
           receiverType:n.receiverType,staticCall:n.staticCall,constants:n.constants,guards,objects:objs,args,resolution});
         m.calls.push({n,call,args});
         if(at('flow') && resolution==='RESOLVED' && byMethod.get(n.target)?.length===1) {

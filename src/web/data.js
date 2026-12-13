@@ -445,6 +445,15 @@ function prDetail(id) {
   out.impact = impactView(out.static && out.static.impact, validation.impacts, packets);
   out.judgements = require('../lib/judgements').view(dir,validation.context_id,full);
   out.hypotheses = validation.hypotheses || [];
+  try{
+    const record=readJsonIfExists(path.join(rdir,'behavior.json'));
+    if(record){
+      const b=record.data;
+      if(!b||b.context_digest!==validation.context_digest||b.context_id!==validation.context_id||record.digest!==require('../lib/util').sha256(JSON.stringify(b)))throw Error('Stale analysis');
+      out.behavior={mode:b.config.mode,elapsed_ms:b.elapsed_ms,changes:b.changes.slice(0,100),impacts:b.impacts.slice(0,100),
+        services:(b.boundary?.links||[]).slice(0,100),gaps:b.gaps.slice(0,100),totals:[b.changes.length,b.impacts.length,b.boundary?.links?.length||0,b.gaps.length]};
+    }
+  }catch{out.behavior={gaps:[{reason:'INVALID_BEHAVIOR_SNAPSHOT'}]};}
   out.viewpoints = viewpointView(validation.checks, packets, checklistText);
   const synthesis = validation.synthesis && validation.synthesis.valid ? readJsonIfExists(path.join(rdir, 'synthesis.json')) : null;
   const aliasOf = new Map((synthesis ? synthesis.aliases : []).map((a) => [a.id, a.duplicate_of]));

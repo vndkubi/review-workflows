@@ -41,7 +41,7 @@ function load({repo,sha,pr}) {
   const file=identity(repo,sha);
   const data=readJsonIfExists(file,null);
   if(!data) throw Error('Index this revision first');
-  if(data.digest!==hash(data.graph)||data.graph.repo!==repo||data.graph.revision!==sha) throw Error('Invalid cached graph');
+  if(validate(data.graph).length||data.digest!==hash(data.graph)||data.graph.repo!==repo||data.graph.revision!==sha) throw Error('Invalid cached graph');
   return data.graph;
 }
 function index(repo,sha) {

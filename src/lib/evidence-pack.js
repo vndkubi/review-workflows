@@ -145,7 +145,7 @@ function nonIndexedConfigSpecs(pathspecs) {
 }
 
 // parsed: output of parsePatch; changed: output of git.changedFiles.
-function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], profile = null, cochange = null }) {
+function buildEvidencePack({ onAnalysis, cwd, base, head, changed, parsed, related = [], profile = null, cochange = null }) {
   const startedAt = Date.now();
   const byPath = new Map(parsed.map((f) => [f.path, f]));
   const reviewable = changed.filter((f) => !isSkipped(f.path));
@@ -283,6 +283,7 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
       javaEvidence = { modules: [], facts: [], edges: [], checks: [], gaps: ['Java analysis unavailable: ' + err.message] };
     }
   }
+  if(onAnalysis)onAnalysis(javaAst?.analysis);
   let flows = null;
   if (process.env.ARW_FULL_FLOW !== 'off') {
     try {

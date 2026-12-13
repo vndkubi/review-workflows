@@ -21,6 +21,7 @@ function validate(graph,paths=[]) {
   const facts=new Set(Object.values(graph.details||{}).flat().map(f=>f.id));
   for(const e of graph.data_edges||[]) if(!facts.has(e.from)||!facts.has(e.to))errors.push('DANGLING_DATA_EDGE');
   for(const p of graph.paths||[]){
+    if(!p.nodes?.length||!Array.isArray(p.edges)){errors.push('INVALID_ROUTE');continue;}
     if(p.nodes.length!==p.edges.length+1||p.nodes.some(n=>!nodes.has(n))) errors.push('INVALID_ROUTE');
     p.edges.forEach((id,i)=>{
       const e=edges.get(id);
@@ -148,6 +149,7 @@ function finish(out,impact,revision,gaps=[],indexes=[],semantic,analysis) {
   }
   for(const f of analysis?.facts||[]) {
     const owners=(byPath.get(f.file)||[]).filter(n=>n.kind!=='SINK'&&f.method.split('(')[0].replace('#','.').endsWith(n.symbol)&&(!n.end||(f.line>=n.line&&f.line<=n.end)));
+    if(owners.length>1)gap('AMBIGUOUS_DISPATCH',f.method);
     if(owners.length===1) (graph.details[owners[0].id]??=[]).push(f);
   }
   graph.data_edges=dataEdges(graph.details,analysis);

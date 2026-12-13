@@ -27,3 +27,21 @@ test('MCP returns valid bounded JSON and binds cursor to query',()=>{
  assert.throws(()=>page(r,'other',a.next_cursor));
  assert.ok(JSON.parse(page(r,'k',a.next_cursor)));
 });
+
+test('zero hops, exhausted scope and incomplete search differ',()=>{
+ const g=graph(2);
+ assert.equal(query(g,'path',{from:'1',to:'1'}).search_status,'FOUND');
+ assert.equal(query(g,'path',{from:'1',to:'2'}).search_status,'NOT_FOUND_IN_SCOPE');
+ g.coverage={status:'PARTIAL'};
+ assert.equal(query(g,'path',{from:'1',to:'2'}).search_status,'INCOMPLETE_SEARCH');
+});
+test('frozen MCP evidence cannot be redirected or tampered',()=>{
+ const {tmpDir,write}=require('./helpers'),dir=tmpDir();
+ const json=JSON.stringify({revision:'abc',nodes:[{id:'n',kind:'GUARD'}],edges:[]});
+ write(dir,'g.json',json);
+ const handler=require('../src/lib/mcp-graph-server').createHandler({evidence_graph_json:dir+'/g.json',evidence_graph_digest:require('../src/lib/util').sha256(json),head_sha:'abc'});
+ const request={id:1,method:'tools/call',params:{name:'arw_evidence_get',arguments:{id:'n'}}};
+ assert.equal(JSON.parse(handler(request).result.content[0].text).id,'n');
+ write(dir,'g.json','{}');
+ assert.match(JSON.stringify(handler(request)),/digest mismatch/);
+});

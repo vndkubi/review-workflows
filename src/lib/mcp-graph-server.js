@@ -203,7 +203,9 @@ function createHandler(manifest) {
   function callTool(name, args = {}) {
     if(manifest.evidence_graph_json&&evidenceTools.some(t=>t.name===name)){
       try{
-        const g=readJsonSafe(manifest.evidence_graph_json);
+        const raw=require('node:fs').readFileSync(manifest.evidence_graph_json,'utf8');
+        if(require('./util').sha256(raw)!==manifest.evidence_graph_digest)throw Error('Evidence digest mismatch');
+        const g=JSON.parse(raw);
         if(!g||g.revision!==manifest.head_sha)throw Error('Invalid evidence snapshot');
         const data=require('./evidence-graph').select(g,name.slice('arw_evidence_'.length),args.id);
         const result={revision:g.revision,...(Array.isArray(data)?{gaps:data}:data)};

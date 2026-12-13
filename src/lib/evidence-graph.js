@@ -9,7 +9,7 @@ function build(pack,identity,items=[],behavior=null){
   const revision=identity.head_sha,repo=identity.repo;
   function add(kind,key,fields){
     const ref=id([repo,revision,kind,key]);
-    if(!seen.has(ref)){nodes.push({...fields,kind,id:ref});seen.add(ref);}
+    if(!seen.has(ref)){nodes.push({...fields,execution:'UNKNOWN',kind,id:ref});seen.add(ref);}
     return ref;
   }
   function link(from,to,kind){
@@ -17,9 +17,10 @@ function build(pack,identity,items=[],behavior=null){
   }
   for(const n of g?.nodes||[])symbols.set(n.id,add('SYMBOL',n.id,{symbol:n.symbol,path:n.path,line:n.line,program_id:n.id}));
   for(const e of g?.edges||[])link(symbols.get(e.from),symbols.get(e.to),e.kind);
+  const byId=new Map((g?.nodes||[]).map(n=>[n.id,n]));
   for(const p of g?.paths||[]){
-    const locations=p.nodes.map(i=>g.nodes.find(n=>n.id===i)).filter(Boolean).map(n=>({path:n.path,line:n.line}));
-    const ref=add('CALL_PATH',p.id,{program_id:p.id,locations,relation:p.impact?.relation});
+    const locations=p.nodes.map(i=>byId.get(i)).filter(Boolean).map(n=>({path:n.path,line:n.line}));
+    const ref=add('CALL_PATH',p.id,{program_id:p.id,locations,steps:p.nodes.map(i=>byId.get(i)?.symbol),relation:p.impact?.relation});
     for(const i of p.nodes)link(ref,symbols.get(i),'RELATED_TO');
   }
   for(const [owner,list] of Object.entries(g?.details||{}))for(const f of list){
@@ -30,9 +31,17 @@ function build(pack,identity,items=[],behavior=null){
   for(const c of pack.java_evidence?.semantic?.changes||[])add('SEMANTIC_CHANGE',c.id,{path:c.file,line:c.head?.line||c.base?.line,revision:c.head?'reviewed':'base',category:c.category,program_id:c.id});
   for(const i of items||[])add('REQUIREMENT',i.id,{item:i.id});
   for(const gap of g?.coverage?.gaps||[])add('GAP',gap,{reason:gap.reason});
+  for(const change of behavior?.changes||[])add('SEMANTIC_CHANGE',change.id,change);
+  for(const e of behavior?.boundary?.links||[]){
+    const local=e.from.repo===repo?e.from:e.to;
+    const ref=add('EFFECT',e,{relation:e.kind,path:local.path,line:local.line,from:e.from,to:e.to,binding:'CANDIDATE'});
+    for(const point of [e.from,e.to])link(ref,add('SOURCE_LOCATION',point,{location:point}),'DEFINED_AT');
+  }
+  for(const gap of behavior?.gaps||[])add('GAP',gap,gap);
   for(const b of behavior?.impacts||[]){
     const ref=add('EFFECT',b,{...b});
     link(ref,idForChange(b.change_id),'CHANGED_BY');
+    for(const fact of b.evidence||[])link(ref,facts.get(fact),'SUPPORTED_BY');
   }
   function idForChange(key){const ref=id([repo,revision,'SEMANTIC_CHANGE',key]);return seen.has(ref)?ref:null;}
   return {schema_version:'1.0',repo,revision,base:identity.base_sha,execution:'UNKNOWN',nodes,edges};
@@ -51,7 +60,7 @@ function attach(units,graph,env=process.env){
       const bytes=JSON.stringify(n).length+1;
       if(bytes<=remaining){refs.push(n);remaining-=bytes;}
     }
-    u.evidence_contract={version:1,mode,refs};
+    u.evidence_contract={version:1,mode,repo:graph.repo,refs};
   }
 }
 function prompt(unit){
@@ -62,13 +71,16 @@ function prompt(unit){
 function validate(f,unit){
   const c=unit.evidence_contract,l=f.evidence_links;
   if(!l)return c?.mode==='required'?['MISSING_SOURCE_LINK']:[];
-  const errors=[],refs=new Map((c?.refs||[]).map(n=>[n.id,n]));
+  const errors=[],refs= new Map((c?.refs||[]).map(n=>[n.id,n]));
   const sources=l.sources.map(s=>f.evidence[s.evidence_index]);
   if(sources.some(s=>!s))errors.push('INVALID_EVIDENCE_INDEX');
   if(!sources.some(s=>s?.kind==='code'))errors.push('MISSING_SOURCE_LINK');
   for(const key of [...l.supports,...l.counter_evidence]){
     const n=refs.get(key);
     if(!n){errors.push('UNKNOWN_EVIDENCE_ID '+key);continue;}
+    if(n.from?.repo&&n.to?.repo){
+      for(const endpoint of [n.from,n.to])if(!sources.some(s=>s?.kind==='code'&&(s.repo||c.repo)===endpoint.repo&&s.revision!=='base'&&s.path===endpoint.path&&s.start_line<=endpoint.line&&endpoint.line<=s.end_line))errors.push('Missing cross-service quote '+key);
+    }
     if(!(n.locations||[n]).some(x=>sources.some(s=>s?.kind==='code'&&!s.repo&&s.path===x.path&&(s.revision||'reviewed')===(n.revision||'reviewed')&&s.start_line<=x.line&&x.line<=s.end_line)))
       errors.push('UNSUPPORTED_GRAPH_CLAIM '+key);
   }
@@ -98,7 +110,7 @@ function review(graph,context,state){
     }
     if(state.rebuttals.has(key)){
       const ref=id([finding,'rebuttal']);
-      nodes.push({id:ref,kind:'REBUTTAL',decision:state.rebuttals.get(key).decision});
+      nodes.push({id:ref,kind:'REBUTTAL',decision:state.rebuttals.get(key).verdict});
       edges.push({from:finding,to:ref,kind:'RELATED_TO'});
     }
     for(const reason of l?.limitations||[]){

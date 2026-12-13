@@ -232,7 +232,8 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     preprocessingGaps,
     log,
   );
-  const pack = buildEvidencePack({ cwd: checkout, base, head, changed, parsed, related, profile, cochange });
+  let analysis;
+  const pack = buildEvidencePack({ onAnalysis:value=>{analysis=value;},cwd: checkout, base, head, changed, parsed, related, profile, cochange });
   // CI results, linter hits and test impact: frozen with the pack as leads.
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, flows: pack.flows, dbSchema: pack.db_schema, implicitSpec: pack.implicit_spec, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
@@ -459,7 +460,19 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   }
   // Size and risk: riskiest units run first; a large PR gets a split proposal.
   if (pack.java_evidence) require('./java-business').attach(built.units, pack.java_evidence);
-  const evidenceGraph=require('./evidence-graph').build(pack,run.identity,items);
+  const config=require('./behavior').settings();
+  const files=changed.map(f=>f.path);
+  let behavior=null;
+  if(config.mode!=='off'&&files.some(f=>f.endsWith('.java'))){
+    try{
+      behavior=require('./behavior').analyze({analysis,semantic:pack.java_evidence?.semantic,cwd:checkout,repo:run.identity.repo,base,head,changed:files,related});
+      if((repoCfg.related||[]).length>related.length)behavior.gaps.push({reason:'MISSING_RELATED_REPO'});
+    }catch(err){
+      log('Behavior analysis unavailable: '+err.message);
+      behavior={config,head,base,impacts:[],changes:[],gaps:[{reason:'ANALYZER_UNAVAILABLE'}]};
+    }
+  }
+  const evidenceGraph=require('./evidence-graph').build(pack,run.identity,items,config.mode==='review'?behavior:null);
   require('./evidence-graph').attach(built.units,evidenceGraph);
   const experiment = require('./hypotheses').settings(process.env);
   require('./hypotheses').attach(built.units,run.identity);
@@ -481,7 +494,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
   writeFileAtomic(path.join(runDir, 'pr-review-plan.md'), planMd);
   phase(run, runDir, 'plan', 'EXECUTED_PASS', { units: built.units.length });
-  return { evidenceGraph, changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment };
+  return { behavior,evidenceGraph, changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment };
 }
 
 function freezePhase({ runDir, run, info, tickets, planned }) {
@@ -532,6 +545,11 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
   });
   if (planned.experiment?.hints_sha256 !== context.execution.java_features.hints_sha256)
     throw Error('Approved hints changed before freeze');
+  if(planned.behavior){
+    const file=path.join(require('./freeze').revisionDir(runDir,context.context_id),'behavior.json');
+    const data={...planned.behavior,context_id:context.context_id,context_digest:context.context_digest};
+    writeJsonAtomic(file,{data,digest:require('./util').sha256(JSON.stringify(data))});
+  }
   phase(run, runDir, 'freeze', 'EXECUTED_PASS', { context_id: context.context_id });
   return context;
 }

@@ -773,7 +773,7 @@ async function main(argv) {
   switch (cmd) {
     case 'evidence': {
       const [action,...options]=rest,args=parseArgs(options,['json']);
-      if(!['show','trace','gaps'].includes(action)||!args.repo||!args.pr)throw Error('Expected evidence show|trace|gaps --repo owner/name --pr N');
+      if(!['show','trace','gaps'].includes(action)||!/^([\w.-]+)\/([\w.-]+)$/.test(args.repo)||!(/^[1-9]\d*$/.test(args.pr)))throw Error('Expected evidence show|trace|gaps --repo owner/name --pr N');
       console.log(JSON.stringify(require('../lib/evidence-graph').inspect(prDir(args.repo,args.pr),action,args.finding),null,args.json?0:2));
       return;
     }

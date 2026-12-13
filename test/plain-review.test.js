@@ -89,7 +89,7 @@ test('a review runs the plain review first, keeps its prose and turns it into ch
         id: 'P0-technical-F1', severity: 'P2', confidence: 'LIKELY', category: 'defect', title: 'Discount misses the 1,000,000 boundary',
         asis: 'A member with exactly 1,000,000 gets no discount.', tobe: 'The discount applies from 1,000,000.',
         trigger: { given: 'a member', when: 'the total is exactly 1,000,000', then: 'no discount is given' }, impact: 'Members are overcharged.',
-        evidence: [ev], fix: { kind: 'code_change', asis: IF_LINE, tobe: 'if (member && total.compareTo(THRESHOLD) >= 0) {', reason: 'include the boundary' },
+        evidence: [ev], evidence_links: require('./helpers').sourceLinks({evidence:[ev]}), fix: { kind: 'code_change', asis: IF_LINE, tobe: 'if (member && total.compareTo(THRESHOLD) >= 0) {', reason: 'include the boundary' },
         verification: { method: 'inspected', detail: 'read the comparison', evidence: [] },
         authority: { kind: 'inferred', id: 'engineering-judgement', source: ev }, items: [],
       }];

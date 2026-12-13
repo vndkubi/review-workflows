@@ -45,12 +45,18 @@ function compare(before,after,changed,renames=new Map()) {
   }
   const a=group(before,true),b=group(after,false);
   const invalid=new Set([...before.summaries,...after.summaries].filter(s=>s.resolution!=='RESOLVED').map(s=>s.method));
-  const token=f=>JSON.stringify([f.operation,f.condition,f.target,f.symbol?.replace(/@\d+$/,''),f.expression]);
-  const loc=f=>f?{file:f.file,line:f.line,end:f.end,operation:f.operation,condition:f.condition,target:f.target,symbol:f.symbol,expression:f.expression}:null;
+  const token=f=>JSON.stringify([f.operation,f.condition,f.predicate,f.target,f.symbol?.replace(/@\d+$/,''),f.expression]);
+  const loc=f=>f?{file:f.file,line:f.line,end:f.end,operation:f.operation,condition:f.condition,...(f.predicate?{predicate:f.predicate}:{}),target:f.target,symbol:f.symbol,expression:f.expression}:null;
   for(const key of new Set([...a.keys(),...b.keys()])) {
     const [file,method,kind]=JSON.parse(key);
     if(invalid.has(method)) {gaps.add(file+': unresolved method mapping '+method);continue;}
-    const x=a.get(key)||[],y=b.get(key)||[];
+    const x=(a.get(key)||[]).slice(),y=(b.get(key)||[]).slice();
+    // Align an unchanged suffix across insertions without treating later facts as edits.
+    if(x.length!==y.length){
+      let suffix=0;
+      while(suffix<Math.min(x.length,y.length)&&token(x.at(-1-suffix))===token(y.at(-1-suffix)))suffix++;
+      x.length-=suffix;y.length-=suffix;
+    }
     const old=x.map(token),now=y.map(token);
     const reorder=JSON.stringify(old)!==JSON.stringify(now)&&JSON.stringify([...old].sort())===JSON.stringify([...now].sort());
     for(let i=0;i<Math.max(x.length,y.length);i++) {

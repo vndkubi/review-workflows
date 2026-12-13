@@ -77,6 +77,9 @@ function executionManifest() {
     }
   }
   return {
+    evidence_links:process.env.ARW_EVIDENCE_LINKS||'required',
+    evidence_chars:Number(process.env.ARW_EVIDENCE_CONTEXT_CHARS||6000),
+    behavior:require('./behavior').settings(),
     java_features: require('./java-capabilities').settings(),
     node: process.versions.node.split('.')[0],
     executor: mod ? `module:${path.basename(mod)}@${modHash}` : backend.manifest().executor,

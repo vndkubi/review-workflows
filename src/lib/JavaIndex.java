@@ -202,6 +202,8 @@ public class JavaIndex {
         Element e=trees.getElement(path);
         String key=variable(e);
         if(!key.isEmpty()) extra+=field("key",key);
+        if(e!=null && e.getKind()==ElementKind.ENUM_CONSTANT) extra+=field("enumName",e.getEnclosingElement()+"."+e.getSimpleName());
+        if(e instanceof VariableElement && ((VariableElement)e).getConstantValue() instanceof Long) extra+=field("value",((VariableElement)e).getConstantValue().toString());
         Object c=e instanceof VariableElement ? ((VariableElement)e).getConstantValue():null;
         if(c instanceof Integer || c instanceof Short || c instanceof Byte || c instanceof Boolean) extra+=field("value",c);
         if(t instanceof VariableTree) extra+=field("init",id(((VariableTree)t).getInitializer()));
@@ -209,6 +211,7 @@ public class JavaIndex {
       } else if(t instanceof LiteralTree) {
         Object c=((LiteralTree)t).getValue();
         if(c instanceof Integer || c instanceof Boolean) extra=field("value",c);
+        if(c instanceof Long) extra=field("value",c.toString());
       } else if(t instanceof MethodInvocationTree) {
         MethodInvocationTree call=(MethodInvocationTree)t;
         ExpressionTree sel=call.getMethodSelect();
