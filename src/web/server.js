@@ -370,8 +370,20 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       return queue.enqueue({ kind: 'review', title: `local ${path.basename(dir)} (${mode})`, args, target: { type: 'pr', id } });
     }],
     ['GET', /^\/api\/prs\/([^/]+)$/, (m) => data.prDetail(m[1])],
+    ['GET', /^\/api\/prs\/([^/]+)\/(?:evidence|findings\/([^/]+)\/(evidence|trace))$/, (m,q) => {
+      const {dir}=data.prDirFromId(m[1]);
+      try{
+        const result=require('../lib/evidence-graph').inspect(dir,m[3],m[2],q.get('context'));
+        const offset=Math.max(0,Math.floor(Number(q.get('offset'))||0));
+        for(const key of ['findings','paths','nodes','edges'])if(Array.isArray(result[key])){
+          result[key+'_total']=result[key].length;
+          result[key]=result[key].slice(offset,offset+100);
+        }
+        return result;
+      }catch{throw data.httpError(409,'Evidence unavailable for this context. Refresh the review.');}
+    }],
     ['GET', /^\/api\/prs\/([^/]+)\/source$/, (m, q) =>
-      data.sourceSnippet(m[1], q.get('path') || '', { revision: q.get('revision') === 'base' ? 'base' : 'reviewed', start: Number(q.get('start')) || 1, end: Number(q.get('end')) || Number(q.get('start')) || 1 })],
+      data.sourceSnippet(m[1], q.get('path') || '', { repo:q.get('repo'),contextId:q.get('context'),revision: q.get('revision') === 'base' ? 'base' : 'reviewed', start: Number(q.get('start')) || 1, end: Number(q.get('end')) || Number(q.get('start')) || 1 })],
     ['POST', /^\/api\/prs\/([^/]+)\/gate$/, (m, q, body) => {
       const { dir } = data.prDirFromId(m[1]);
       const decision = decisionOf(body);

@@ -218,7 +218,8 @@ async function render() {
   const [, view, arg] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [];
   refreshSidebar();
   try {
-    if (view === 'explore') renderExplorer(decodeURIComponent(arg||''));
+    if(view==='workspace')await renderWorkspace(arg);
+    else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
     else if (view === 'pr') await renderPr(decodeURIComponent(arg));
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
     else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}`));
@@ -337,7 +338,8 @@ function prTable(prs) {
 const PR_VIEWS = [
   { id: 'Brief & Decide', subs: null },
   { id: 'Findings', subs: null },
-  { id: 'Spec & Coverage', subs: ['Spec', 'Verification', 'Items', 'Viewpoints', 'Flows', 'Impact'] },
+  { id:'Code & Impact',subs:['Flows','Impact'] },
+  { id: 'Spec & Coverage', subs: ['Spec', 'Verification', 'Items', 'Viewpoints'] },
   { id: 'Diagnostics', subs: ['Progress', 'Calls', 'Timeline', 'Overview', 'Plan', 'Cost', 'Logs'] },
 ];
 
@@ -390,11 +392,12 @@ async function renderPr(id) {
   const picked = resolvePrView(sessionStorage.getItem(`pr-tab:${id}`));
   const saved = resolvePrView(sessionStorage.getItem('pr-tab'));
   const resolved = picked || (awaiting && !job ? ['Spec & Coverage', 'Spec'] : null) || saved || (v ? ['Brief & Decide', null] : ['Findings', null]);
-  const primary = resolved[0];
+  const primary = ['Flows','Impact'].includes(resolved[1])?'Code & Impact':resolved[0];
   const viewSpec = PR_VIEWS.find((x) => x.id === primary) || PR_VIEWS[0];
   const savedSub = sessionStorage.getItem(`pr-sub:${id}:${primary}`) || sessionStorage.getItem(`pr-sub:${primary}`);
   const sub = viewSpec.subs ? (viewSpec.subs.includes(resolved[1]) ? resolved[1] : viewSpec.subs.includes(savedSub) ? savedSub : viewSpec.subs[0]) : null;
   const selectView = (nextPrimary, nextSub = null) => {
+    if(['Flows','Impact'].includes(nextSub))nextPrimary='Code & Impact';
     const target = PR_VIEWS.find((x) => x.id === nextPrimary) || PR_VIEWS[0];
     const effSub = target.subs ? (target.subs.includes(nextSub) ? nextSub : sessionStorage.getItem(`pr-sub:${id}:${nextPrimary}`) || target.subs[0]) : null;
     sessionStorage.setItem('pr-tab', effSub || nextPrimary);
@@ -411,7 +414,7 @@ async function renderPr(id) {
   const body = h('div', {});
   const tabBar = h('div', { class: 'tabs', role: 'tablist' }, PR_VIEWS.map((view) =>
     h('button', { class: `tab${view.id === primary ? ' active' : ''}`, role: 'tab', onclick: () => selectView(view.id) },
-      view.id === 'Findings' && openFindingsCount ? `${view.id} (${openFindingsCount})` : view.id)));
+      view.id === 'Findings' && openFindingsCount ? `${view.id} (${openFindingsCount})` : ({'Brief & Decide':'Summary','Spec & Coverage':'Coverage'})[view.id]||view.id)));
   const subBar = viewSpec.subs
     ? h('div', { class: 'subtabs', role: 'tablist', 'aria-label': `${primary} sections` }, viewSpec.subs.map((s) =>
       h('button', { type: 'button', class: `subtab${s === sub ? ' active' : ''}`, role: 'tab', onclick: () => selectView(primary, s) }, s)))
@@ -428,16 +431,19 @@ async function renderPr(id) {
     job ? livePanel(job, () => prProgressView(id)) : progress ? h('details', { class: 'fold my10', open: !v },
       h('summary', {}, 'Execution timeline · ' + progress.steps.length + ' steps'), stepsView(progress.steps)) : null,
     !job && awaiting
-      ? h('div', { class: 'notice' }, 'This PR has no ticket. Its intent (business or technical) was derived from what the author wrote, and the review waits until you confirm it: read Spec & Coverage → Spec below, answer its open questions by approving or rejecting with a note, then review the PR with the confirmed spec.')
+      ? h('div', { class: 'notice' }, 'This PR has no ticket. Its intent (business or technical) was derived from what the author wrote, and the review waits until you confirm it: open Coverage → Spec below, answer its open questions by approving or rejecting with a note, then review the PR with the confirmed spec.')
       : null,
     !job && !awaiting && d.phases.ticket && d.phases.ticket.intent === 'unconfirmed'
       ? h('div', { class: 'notice' }, intent && intent.source === 'ticket'
-        ? `This PR was reviewed against the spec of ${intent.key}, which nobody has approved yet: check Spec & Coverage → Spec, approve it (or reject it with a note), then re-run to grade against the approved spec.`
-        : 'This PR has no ticket. It was reviewed against the intent derived from what its author wrote, which nobody has confirmed yet: check Spec & Coverage → Spec, approve it (or reject it with a note), then re-run to grade against the confirmed intent.')
+        ? `This PR was reviewed against the spec of ${intent.key}, which nobody has approved yet: open Coverage → Spec, approve it (or reject it with a note), then re-run to grade against the approved spec.`
+        : 'This PR has no ticket. It was reviewed against the intent derived from what its author wrote, which nobody has confirmed yet: open Coverage → Spec, approve it (or reject it with a note), then re-run to grade against the confirmed intent.')
       : null,
     d.intent && d.intent.error ? h('div', { class: 'notice' }, `No intent: ${d.intent.error}. The review graded the code without requirement items.`) : null,
     v && awaiting ? h('div', { class: 'notice' }, 'The results below are from an earlier review that did not use a confirmed intent. They are replaced when you review again after confirming it.') : null,
     v ? prSummary(d, selectView) : job || awaiting ? null : h('div', { class: 'notice' }, 'This review has no validation yet.'),
+    v?h('div',{class:'row panel'},h('strong',{},'Execution · ',v.status),h('span',{},'Recommendation · ',v.recommendation),
+      h('span',{},'Verification issues · ',verificationIssues(d.verification)),h('span',{},'Evidence gaps · ',v.evidence_gaps?.length||0),
+      d.findings?.length?h('a',{class:'btn',href:workspaceLink(d,d.findings[0].id)},'Finding workspace'):null):null,
     prActions(d),
     tabBar,
     subBar,
@@ -1050,6 +1056,7 @@ function findingCard(d, meta, dupes) {
   const requirement = f.authority.kind === 'requirement' && d.items?.find(item => item.id === f.authority.id);
   const flows = (d.overview?.flows || []).filter(flow => flow.finding_ids?.includes(meta.id));
   const body = h('div', { class: 'body trail' },
+    d.validation?h('a',{class:'btn primary',href:workspaceLink(d,meta.id)},'Investigate finding'):null,
     h('h3', {}, 'Expected behavior'),
     h('p', {}, f.tobe),
     h('details', { class: 'fold small' },
@@ -1194,7 +1201,7 @@ function evidenceItem(d, ev) {
   const toggle = async () => {
     if (holder.childNodes.length) return put(holder);
     try {
-      const q = new URLSearchParams({ path: ev.path, start: ev.start_line, end: ev.end_line, revision: ev.revision || 'reviewed' });
+      const q = new URLSearchParams({ path: ev.path, start: ev.start_line, end: ev.end_line, revision: ev.revision || 'reviewed',repo:ev.repo||'',context:d.validation?.context_id||'' });
       const s = await api('GET', `/api/prs/${encodeURIComponent(d.id)}/source?${q}`);
       put(holder, h('pre', { class: 'code' }, s.lines.map((line, i) => {
         const n = s.from + i;
@@ -3147,7 +3154,110 @@ async function renderSetup() {
 }
 
 'use strict';
-function renderExplorer(prId) {
+// A bookmark always names a particular review context.
+function workspaceLink(d,id,extra={}){
+  return '#/workspace/'+encodeURIComponent(d.id)+'?'+new URLSearchParams({context:d.validation.context_id,finding:id,...extra});
+}
+async function renderWorkspace(arg){
+  const route=location.hash,[raw,q]=arg.split('?'),id=decodeURIComponent(raw),params=new URLSearchParams(q);
+  const url='/api/prs/'+encodeURIComponent(id),d=await api('GET',url);
+  if(location.hash!==route)return;
+  const back=h('a',{href:'#/pr/'+raw},'← Review');
+  const context=params.get('context'),meta=d.findings?.find(x=>x.id===params.get('finding'));
+  if(!context||context!==d.validation?.context_id||!meta?.detail)return put($main,back,h('p',{class:'notice'},'Finding unavailable in this revision.'));
+  const f=meta.detail,links=f.evidence_links;
+  const nav=h('nav',{'aria-label':'Findings'}),source=h('section',{class:'panel'}),inspector=h('section',{class:'panel'});
+  const search=h('input',{type:'search','aria-label':'Filter findings',placeholder:'File, symbol, ID, title',value:params.get('q')||''});
+  const dimensions={severity:x=>x.severity,confidence:x=>x.detail?.confidence,authority:x=>x.detail?.authority?.kind,
+    verification:x=>x.detail?.evidence_links?.graph_status||'Legacy',assessment:x=>d.judgements?.entries?.filter(e=>e.finding_id===x.id&&!e.stale).at(-1)?.label||'Pending'};
+  const controls=Object.entries(dimensions).map(([key,get])=>{
+    const select=h('select',{'aria-label':key},h('option',{value:''},'All '+key),
+      [...new Set(d.findings.map(get).filter(Boolean))].map(v=>h('option',{value:v},v)));
+    select.value=params.get(key)||'';select.onchange=filter;return {key,get,select};
+  });
+  const save=()=>history.replaceState(null,'',route.split('?')[0]+'?'+params);
+  function filter(){
+    params.set('q',search.value);
+    for(const {key,select} of controls)params.set(key,select.value);
+    save();
+    const rows=d.findings.filter(x=>x.detail&&[x.title,x.id,...x.detail.evidence.map(e=>e.path+' '+e.quote)].join(' ').toLowerCase().includes(search.value.toLowerCase())&&controls.every(c=>!c.select.value||c.get(x)===c.select.value));
+    put(nav,h('p',{class:'small muted'},rows.length+' findings'),rows.map(x=>{
+      const next=new URLSearchParams(params);next.set('finding',x.id);next.delete('source');
+      return h('a',{class:'ws-row',href:route.split('?')[0]+'?'+next,'aria-current':x===meta?'page':null},
+        h('b',{},x.severity+' · '+x.state),h('div',{},x.title),h('small',{},x.duplicate_of?'Duplicate of '+x.duplicate_of:x.id));
+    }));
+  }
+  const preview=h('div'),split=h('input',{type:'checkbox',checked:params.get('layout')==='split'});
+  let epoch=0;
+  async function load(i){
+    const ev=f.evidence[i];if(!ev)return;
+    const token=++epoch;params.set('source',i);save();
+    if(ev.kind!=='code')return put(preview,h('pre',{},ev.quote));
+    put(preview,'Reading pinned source…');
+    const column=async revision=>{
+      const query=new URLSearchParams({context,revision,start:ev.start_line,end:ev.end_line,repo:ev.repo||''});
+      try{
+        const s=await api('GET',url+'/source?'+query);
+        return h('div',{},h('strong',{},revision+' · '+s.sha.slice(0,10)),h('pre',{class:'code'},s.lines.map((line,j)=>{
+          const n=s.from+j,mark=revision===(ev.revision||'reviewed')&&n>=ev.start_line&&n<=ev.end_line;
+          return h('span',{class:'src-line'+(mark?' ws-highlight':'')},n+'  '+line+'\n');
+        })));
+      }catch(e){return h('div',{class:'notice'},revision+' · '+e.message,revision===(ev.revision||'reviewed')?h('pre',{},'Saved quote · '+ev.quote):null);}
+    };
+    const cols=await Promise.all((ev.repo?['reviewed']:['base','reviewed']).map(column));
+    if(token===epoch&&preview.isConnected)put(preview,h('p',{},ev.repo||'', ' ',ev.path),h('div',{class:split.checked?'ws-split':''},cols));
+  }
+  split.onchange=()=>{params.set('layout',split.checked?'split':'stack');load(Number(params.get('source')));};
+  put(source,h('h2',{},f.title),h('p',{},f.asis),h('h3',{},'Expected behavior'),h('p',{},f.tobe),
+    h('div',{class:'row'},f.evidence.map((ev,i)=>h('button',{class:'btn',onclick:()=>load(i)},ev.path+':'+ev.start_line)),
+      h('label',{},split,' Side by side')),preview,h('h3',{},'Suggested change'),diffView(f.fix?.asis||f.asis,f.fix?.tobe||f.tobe));
+  const trace=h('div');
+  put(inspector,h('h2',{},'Evidence'),h('span',{class:'badge'},links?.graph_status||'Legacy evidence'),
+    h('h3',{},'Trigger'),h('p',{},Object.values(f.trigger||{}).join(' → ')),
+    h('h3',{},'Authority'),h('p',{},f.authority.kind,' · ',f.authority.id),f.authority.source?h('ul',{},evidenceItem(d,f.authority.source)):null,
+    h('h3',{},'Impact'),h('p',{},f.impact),trace,
+    h('h3',{},'Counter-evidence'),h('p',{},meta.rebuttal?.defense_attempted||'No recorded defense.'),
+    h('h3',{},'Limitations'),links?.limitations.map(x=>h('p',{class:'notice'},x)),
+    h('p',{},'Static evidence · execution unknown'),h('h3',{},'Verification'),h('p',{},f.verification?.detail),judgementPanel(d,meta));
+  const workspace=h('div',{class:'workspace'},h('aside',{class:'panel'},h('h2',{},'Findings'),search,controls.map(c=>c.select),nav),source,inspector);
+  put($main,back,h('p',{class:'small muted'},d.identity.repo,' · ',d.identity.head_sha,' · ',context),workspace);
+  filter();load(Number(params.get('source')));
+  if(!d.validation.evidence_digest)return;
+  try{
+    const r=await api('GET',url+'/findings/'+encodeURIComponent(meta.id)+'/trace?context='+encodeURIComponent(context));
+    if(!trace.isConnected||r.legacy)return;
+    const refs=r.nodes.filter(n=>!['FINDING','SOURCE_LOCATION'].includes(n.kind));
+    const methods=d.flow_graph?.graph_v4?.nodes||[];
+    const matched=methods.filter(n=>f.evidence.some(e=>!e.repo&&e.revision!=='base'&&e.path===n.path&&n.line<=e.end_line&&(n.end||n.line)>=e.start_line));
+    put(trace,h('h3',{},'Linked evidence'),refs.map(n=>h('details',{},h('summary',{},links?.counter_evidence.includes(n.id)?'Counter · ':'',n.kind,' · ',n.category||n.symbol||n.reason||n.id),h('pre',{},JSON.stringify(n,null,2)))),
+      r.nodes_total>r.nodes.length?h('p',{class:'notice'},'Partial view · '+r.nodes_total+' references. See CLI trace.'):null,
+      r.paths?.map(p=>h('p',{},p.node.relation,' · ',p.nodes.filter(n=>n.symbol).map(n=>n.symbol).join(' → '))),
+      matched.map(n=>h('button',{class:'btn',onclick:()=>{location.hash='#/explore/'+raw+'?'+new URLSearchParams({context,revision:d.identity.head_sha,symbol:n.id,returnTo:location.hash});}},'Explore impact · '+n.symbol)));
+  }catch(e){if(trace.isConnected)put(trace,h('p',{class:'notice'},e.message));}
+}
+
+function graphDiagram(r,jump){
+  if(!r.edges.length)return null;
+  const svg=(tag,attrs,txt)=>{
+    const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
+    if(txt)el.textContent=txt;
+    return el;
+  };
+  const names=new Map(r.nodes.map(n=>[n.id,(n.changed?'Δ ':'')+n.symbol]));
+  const rows=r.paths?.length?r.paths[0].map(id=>r.edges.find(e=>e.id===id)):r.edges.slice(0,12);
+  const root=svg('svg',{viewBox:'0 0 640 '+rows.length*56,role:'img','aria-label':'Call edges. Dashed lines indicate candidates.'});
+  rows.forEach((e,i)=>{
+    const y=i*56+27,uncertain=e.resolution!=='RESOLVED';
+    for(const [x,n] of [[2,e.from],[403,e.to]]){
+      root.append(svg('rect',{x,y:y-19,width:234,height:39,rx:6,fill:'var(--panel-2)'}),svg('text',{x:x+7,y:y+4,fill:'currentColor','font-size':12},names.get(n)?.slice(0,32)));
+    }
+    root.append(svg('line',{x1:236,x2:397,y1:y,y2:y,stroke:'currentColor','stroke-dasharray':uncertain?'4 4':'none'}),
+      svg('text',{x:257,y:y-6,fill:'currentColor','font-size':11},e.resolution),svg('text',{x:386,y:y+5,fill:'currentColor'},'→'));
+  });
+  return h('div',{class:'ws-graph'},root,rows.length<r.edges.length?h('small',{},'Diagram shows '+rows.length+' of '+r.edges.length+' edges. Full list below.'):null);
+}
+function renderExplorer(prId,link=new URLSearchParams()) {
   const box=h('section',{class:'explorer'}),status=h('p',{role:'status',class:'small muted'});
   const list=h('div'),panel=h('section',{class:'panel'});
   const field=(label,value='')=>h('input',{'aria-label':label,placeholder:label,value});
@@ -3168,6 +3278,7 @@ function renderExplorer(prId) {
     try {
       const r=await api('GET','/api/explore/'+action+'?'+new URLSearchParams({...params(),...extra}));
       if(epoch!==token||!box.isConnected) return;
+      if(link.has('revision')&&scope.value===prId&&r.revision!==link.get('revision'))throw Error('Revision changed. Reopen the finding.');
       if(action==='source') return renderResult(r);
       const gaps=[...(Array.isArray(r.coverage)?r.coverage.flatMap(c=>c.gaps):r.coverage?.gaps||[]),...(r.cuts||[])];
       const current=state.runs.prs.find(p=>p.id===scope.value);
@@ -3196,6 +3307,10 @@ function renderExplorer(prId) {
   function show(n,action='flow') {
     chosen=n;
     mode=action;
+    if(link.has('context')&&scope.value===prId){
+      for(const [k,v] of Object.entries({symbol:n.id,direction:direction.value,resolution:resolution.value,depth:depth.value,action,from:origin?.id||''}))link.set(k,v);
+      history.replaceState(null,'',location.hash.split('?')[0]+'?'+link);
+    }
     put(panel,'Loading…');
     fetchGraph(action,{symbol:n.id,direction:direction.value,resolution:resolution.value,depth:depth.value,
       ...(action==='path'?{from:origin.id,to:n.id}:{})},r=>{
@@ -3212,6 +3327,7 @@ function renderExplorer(prId) {
         r.routes.filter(p=>p.impact).map(p=>h('p',{class:'notice'},p.impact.relation,' · return value only · execution unknown',
           h('br'),p.nodes.map(id=>id.split('#').at(-1).split('@')[0]).join(' → '))),
         h('h3',{},action==='impact'?(r.hypothetical?'Hypothetical impact':'Potential callers'):action==='path'?'Shortest path in scope':'Call relationships'),
+        graphDiagram(r,jump),
         !r.edges.length?h('p',{},action==='path'&&r.paths.length?'Same method · zero hops.':r.search_status==='INCOMPLETE_SEARCH'?'Search incomplete. Review coverage and limits.':'No edges found within this scope and filters.'):null,
         (action==='path'?(r.paths[0]||[]).map(id=>r.edges.find(e=>e.id===id)):r.edges).map(e=>h('div',{class:'explore-edge'},jump(e.from),' → ',jump(e.to),
           h('div',{class:'small muted'},e.kind,' · ',e.resolution,' · ',e.origin,' · ',e.evidence.path,':',e.evidence.line))),
@@ -3248,7 +3364,20 @@ function renderExplorer(prId) {
     h('section',{class:'panel'},h('div',{class:'row'},scope,repoFields),
       h('form',{class:'row mt12',onsubmit:e=>{e.preventDefault();search();}},term,h('button',{class:'btn primary'},'Search'),direction,resolution,'Depth',depth)),
     status,h('div',{class:'explore-grid mt12'},list,panel));
-  switchScope();
+  if(link.get('returnTo')?.startsWith('#/workspace/'))box.prepend(h('a',{href:link.get('returnTo')},'← Back to finding'));
+  if(prId&&link.has('symbol')){
+    repoFields.hidden=true;
+    const t=++epoch;
+    api('GET','/api/prs/'+encodeURIComponent(prId)).then(d=>{
+      if(t!==epoch||!box.isConnected)return;
+      const node=d.flow_graph?.graph_v4?.nodes.find(n=>n.id===link.get('symbol'));
+      if(!node||link.get('context')!==d.validation?.context_id)return put(status,'Stale path. Reopen this finding.');
+      direction.value=link.get('direction')||'both';resolution.value=link.get('resolution')||'';depth.value=link.get('depth')||5;
+      origin=d.flow_graph.graph_v4.nodes.find(n=>n.id===link.get('from'));
+      const mode=link.get('action');
+      show(node,mode==='path'&&origin?'path':mode==='flow'?'flow':'impact');
+    }).catch(e=>put(status,e.message));
+  }else switchScope();
 }
 // ---------- boot ----------
 function hasPreferenceDraft() {

@@ -397,3 +397,17 @@ ul.evidence.plain pre.code { max-width: 640px; }
 .explore-node:hover,.explore-node:focus { background:var(--panel-2); color:var(--accent) }
 .explorer pre { overflow:auto; max-height:48vh; white-space:pre-wrap }
 @media(max-width:860px) { .explore-grid { grid-template-columns:minmax(0,1fr) } .explore-grid>div { max-height:30vh; overflow:auto } }
+
+.workspace{display:grid;grid-template-columns:minmax(185px,1fr) minmax(0,2.3fr) minmax(235px,1.25fr);gap:14px;align-items:start;overflow-wrap:anywhere}
+.workspace>*{min-width:0;margin:0}
+.workspace aside input,.workspace aside select{width:100%;margin:3px 0}
+.workspace pre,.ws-graph{overflow:auto;max-width:100%}
+.workspace .btn{white-space:normal;overflow-wrap:anywhere}
+.ws-row{display:block;border-top:1px solid var(--border);padding:12px 8px;color:var(--text)}
+.ws-row[aria-current]{background:var(--panel-2);box-shadow:inset 3px 0 var(--accent)}
+.ws-row small{color:var(--muted)}
+.ws-highlight{background:var(--hl);font-weight:bold}
+.ws-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ws-graph svg{min-width:530px;width:100%}
+@media(max-width:1150px){.workspace{grid-template-columns:200px minmax(0,1fr)}.workspace section:last-child{grid-column:2}}
+@media(max-width:760px){.workspace,.ws-split{display:block}.workspace aside nav{max-height:160px;overflow:auto}.workspace section{margin-top:12px}}
