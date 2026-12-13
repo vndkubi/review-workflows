@@ -47,6 +47,7 @@ const runsDir = () => path.join(evalDir(), 'runs');
 
 // ---------- cases ----------
 function checkLabel(l, at, errors) {
+  if (l?.root_cause_id !== undefined && (typeof l.root_cause_id !== 'string' || !/^[A-Za-z0-9._-]+$/.test(l.root_cause_id))) errors.push(at + ': invalid root_cause_id');
   if (!l || typeof l !== 'object') return errors.push(`${at}: must be an object`);
   if (!/^[A-Za-z0-9._-]+$/.test(String(l.id || ''))) errors.push(`${at}.id: letters, digits, . _ -`);
   // A prose label (a reviewer's comment without coordinates) is scoped to
@@ -141,6 +142,8 @@ function validateCase(c, { gitCheck = null } = {}) {
   const errors = [];
   if (!c || typeof c !== 'object') return ['a case is a JSON object'];
   if (!/^[A-Za-z0-9._-]+$/.test(String(c.id || ''))) errors.push('id: letters, digits, . _ -');
+  if (c.fix_revision_available !== undefined && typeof c.fix_revision_available !== 'boolean') errors.push('fix_revision_available: boolean');
+  if (c.ground_truth_confidence !== undefined && !['confirmed','approximate'].includes(c.ground_truth_confidence)) errors.push('ground_truth_confidence: confirmed or approximate');
   const checked = gitCheck && c.repo ? gitCheck.get(c.repo) : null;
   if (!c.repo || !path.isAbsolute(c.repo)) errors.push('repo: absolute path of a local clone');
   else if (checked ? !checked.isRepo : !fs.existsSync(c.repo) || !git.git(c.repo, ['rev-parse', '--git-dir'], { allowFail: true })) errors.push(`repo: ${c.repo} is not a git repository`);
@@ -473,6 +476,7 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     const best = hits.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])[0];
     return {
       id: e.id,
+      ...(e.root_cause_id ? {root_cause_id:e.root_cause_id} : {}),
       found: Boolean(best),
       by: hits.map((f) => f.id),
       near: best ? [] : near[e.id] || [],
@@ -493,7 +497,7 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     const exp = (c.expected || []).filter((e) => hitsOf([f], proseShown, e).length).map((e) => e.id);
     const fps = (c.not_expected || []).filter((e) => matches(f, e)).map((e) => e.id);
     const at = (f.evidence || []).find((e) => e.kind === 'code') || {};
-    return { id: f.id, severity: f.severity, label: f.label, title: f.title, path: at.path || null, lines: at.path ? [at.start_line, at.end_line] : null, verdict: exp.length ? 'tp' : fps.length ? 'fp' : 'unlabelled', labels: exp.length ? exp : fps };
+    return { id: f.id, kind: f.category === 'test_gap' ? 'test_gap' : f.bucket || 'defect', severity: f.severity, label: f.label, title: f.title, path: at.path || null, lines: at.path ? [at.start_line, at.end_line] : null, verdict: exp.length ? 'tp' : fps.length ? 'fp' : 'unlabelled', labels: exp.length ? exp : fps };
   });
   const tp = findings.filter((f) => f.verdict === 'tp').length;
   const fp = findings.filter((f) => f.verdict === 'fp').length;
@@ -540,6 +544,8 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     precision: notExpected ? ratio(tp, tp + fp) : null,
     precision_denominator: tp + fp,
     ...precisionBounds(tp, fp, findings.length - tp - fp),
+    verification_gaps: Array.isArray(validation.gaps) ? validation.gaps.length : null,
+    followup_requests: receipts.filter(r=>r.followup_requested).length,
     redteam_withdrew_real: expected.filter((e) => !e.found && e.withdrawn_by.length).map((e) => e.id),
     // Shell commands the workers ran (reads, mostly): how deep they looked.
     reads: measure.readsOf(receipts),
@@ -643,6 +649,7 @@ function aggregate(scores) {
     fdr: fdrVal,
     f05: stats.fBeta(precisionForF, recallVal, 0.5),
     f2: stats.fBeta(precisionForF, recallVal, 2),
+    quality: require('./java-pilot').quality(scored),
     clean_cases: cleanScored.length,
     clean_alarm_cases: cleanAlarmCases,
     clean_false_alarms: cleanFalseAlarms,
@@ -893,11 +900,15 @@ function resolveConfigFlags(config = null, extraFlags = null) {
   return { ...(config ? CONFIGS[config] : {}), ...(extraFlags || {}) };
 }
 
+function corpusDigest(cases) {
+  return sha256(JSON.stringify(cases.map(c=>[c.id,c.base,c.head,c.source?.pr,c.java_eval,c.expected,c.not_expected,c.clean,c.ground_truth_confidence,c.fix_revision_available])));
+}
+
 async function runEval({ only, label, config = null, extraFlags = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), repeat = 1, shouldStop = null, now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (!Number.isInteger(repeat) || repeat < 1) throw new Error('--repeat: a positive integer');
   const configFlags = resolveConfigFlags(config, extraFlags);
   require('./java-capabilities').features();
-  const javaFeatures = Object.fromEntries(['ARW_JAVA_CAPABILITIES', 'ARW_JAVA_SEMANTIC_GRAPH', 'ARW_JAVA_BUSINESS_CHECKS'].map(k => [k, process.env[k] || 'off']));
+  const javaFeatures = require('./java-capabilities').settings();
   const cases = loadCases({ only });
   if (!cases.length) throw new Error(`no eval cases in ${casesDir()}${only ? ` matching ${only.join(', ')}` : ''}`);
   const bad = cases.filter((c) => c.errors.length);
@@ -911,6 +922,7 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
     started_at: nowIso(),
     finished_at: null,
     tool_sha256: toolDigest(),
+    corpus_sha256: corpusDigest(cases),
     arw_commit: (git.git(ROOT, ['rev-parse', 'HEAD'], { allowFail: true }) || '').trim() || null,
     model: process.env.CODEX_MODEL || null,
     judge_model: process.env.CODEX_JUDGE_MODEL || null,
@@ -981,9 +993,13 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
 async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const card = loadRun(runId);
   const outDir = path.join(runsDir(), runId);
+  if (card.label?.startsWith('java-pilot-improvement-') &&
+      (card.tool_sha256 !== toolDigest() || card.corpus_sha256 !== corpusDigest(loadCases({only:card.planned_cases})))) {
+    throw new Error('restore original tool and pilot cases before resuming');
+  }
   const baseConfig = card.config && CONFIGS[card.config] ? card.config : null;
   const configFlags = resolveConfigFlags(baseConfig, card.config_flags || null);
-  if (card.java_features && Object.entries(card.java_features).some(([k, v]) => (process.env[k] || 'off') !== v)) {
+  if (card.java_features && Object.entries(require('./java-capabilities').settings()).some(([k, v]) => (card.java_features[k] || 'off') !== v)) {
     throw new Error('restore original Java feature settings before resuming this evaluation');
   }
   const repeat = card.repeat || 1;
@@ -1293,6 +1309,7 @@ async function runMatrix({ cells, label = 'matrix', budget = {}, repeat = 1, onl
       const before = spentBefore();
       const calls = before.calls + ((card.totals && card.totals.calls) || 0);
       const usd = before.usd == null || !card.totals || card.totals.usd == null ? null : before.usd + card.totals.usd;
+      if (label === 'java-pilot-improvement' && done.length && done[0].card.corpus_sha256 !== card.corpus_sha256) return 'the pilot corpus changed during the matrix';
       if (tool && card.tool_sha256 !== tool) return `the tool code changed during the matrix (${tool.slice(0, 12)} -> ${card.tool_sha256.slice(0, 12)})`;
       if (budget.calls && calls >= budget.calls) return `budget: ${budget.calls} model calls reached (${calls})`;
       if (budget.usd && card.cases.length && usd == null) return `budget: ${budget.usd} USD cannot be checked, a price is missing (${(card.totals.unpriced || []).join(', ') || 'unknown'})`;
@@ -1321,7 +1338,7 @@ async function runMatrix({ cells, label = 'matrix', budget = {}, repeat = 1, onl
 // ---------- blind labelling ----------
 // Every unlabelled finding of the given runs, shuffled, with nothing naming
 // the model or configuration. The key that maps them back is a separate file.
-function blindExport(runIds, { out, seed = 1 } = {}) {
+function blindExport(runIds, { out, seed = 1, allFindings = false } = {}) {
   if (!out) throw new Error('--out: a directory outside the repository');
   const dir = path.resolve(out);
   const rel = path.relative(ROOT, dir);
@@ -1333,11 +1350,11 @@ function blindExport(runIds, { out, seed = 1 } = {}) {
       const res = s.run_dir ? reviewFindings(path.join(runsDir(), id, s.run_dir)) : null;
       if (!res) continue;
       for (const f of (s.details && s.details.findings) || []) {
-        if (f.verdict !== 'unlabelled') continue;
+        if (!allFindings && f.verdict !== 'unlabelled') continue;
         const full = res.shown.find((x) => x.id === f.id);
         if (!full) continue;
         items.push({
-          item: { case: s.id, severity: full.severity, title: full.title, asis: full.asis, tobe: full.tobe, impact: full.impact || '', evidence: (full.evidence || []).filter((e) => e.kind === 'code').map((e) => ({
+          item: { case: s.id, ...(allFindings ? {kind:f.kind} : {}), severity: full.severity, title: full.title, asis: full.asis, tobe: full.tobe, impact: full.impact || '', evidence: (full.evidence || []).filter((e) => e.kind === 'code').map((e) => ({
             path: e.path, start_line: e.start_line, end_line: e.end_line, quote: e.quote,
             revision: e.revision === 'base' ? 'base' : 'head', commit: res.revision?.[e.revision === 'base' ? 'base' : 'head'] || null,
           })) },
@@ -1616,4 +1633,4 @@ function corpusHealth(cases, { minClean = 15 } = {}) {
   };
 }
 
-module.exports = { runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+module.exports = { corpusDigest, runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, nearMisses, assignProse, keywordsOf };

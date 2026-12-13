@@ -43,12 +43,49 @@ function questions({facts, edges, changed, parsed = []}) {
   });
 }
 
+// Only locations and signal types cross the prompt boundary. A join in a
+// different method or on a different future cannot establish completion.
+function ordering(parsed) {
+  const rules = [
+    ['launch', /\b(?:Thread|ExecutorService|ManagedExecutorService|CompletableFuture|submit|execute|start|runAsync|supplyAsync|then\w+|subscribe)\b/],
+    ['dispatch', /@(?:[\w.]+\.)?(?:Async|Asynchronous|EventListener|ObservesAsync|MessageDriven|Scheduled)\b/],
+    ['overlap', /\b(?:flatMap\w*|parallel|publishOn|subscribeOn|merge|doOnNext)\s*\(/],
+    ['ordering', /\b(?:join|get|await|allOf|concatMap|concatWith|block|synchronized|lock)\s*\(/],
+    ['state', /\b(?:assert\w*|set|add|put|remove|incrementAndGet|countDown)\s*\(|::add\b/],
+  ];
+  return parsed.filter(d=>d.path.endsWith('.java')).flatMap(d=>{
+    const hints = [];
+    for (const h of d.hunks) for (const l of h.lines) {
+      if (!l.new_line || l.type==='-' || /^\s*(?:\/\/|\/\*|\*|import )/.test(l.text)) continue;
+      for (const [kind,re] of rules) if (re.test(l.text)) hints.push({file:d.path,line:l.new_line,kind});
+    }
+    return hints.some(x=>['launch','dispatch','overlap'].includes(x.kind)) ? hints : [];
+  });
+}
+
+function followup(finding, answer, units) {
+  const paths = new Set((finding.evidence || []).filter(e=>e.kind==='code' && e.path?.endsWith('.java')).map(e=>e.path));
+  if (!paths.size || answer.verdict !== 'UNRESOLVED') return '';
+  const missing = [...String(answer.defense_attempted).matchAll(/\b(reachable|pr_introduced|in_repo_contract|concrete_harm)=unknown\b/g)].map(m=>m[1]);
+  if (!missing.length) return '';
+  const links = new Set();
+  for (const unit of units) for (const e of unit.java_review?.links || []) {
+    if (paths.has(e.from.file) || paths.has(e.to.file)) links.add(JSON.stringify([e.kind,e.from.file,e.from.line,e.to.file,e.to.line]));
+  }
+  return [
+    'ONE FOLLOW-UP. Recheck only unresolved gates: '+missing.join(', ')+'. Use read-only tools on the frozen checkout.',
+    'Trace the actual caller, implementation, guard, consumer or test needed to settle these gates. Check the base for introduction. Verify observable harm, including exceptional paths. Missing links prove nothing. Keep UNRESOLVED if still uncertain. All original evidence and verdict rules apply.',
+    'Candidate locations (untrusted): '+[...links].join(' '),
+  ].join('\n');
+}
+
 function attach(units, data) {
   for (const unit of units) {
     const files = new Set(unit.covers.filter(c => c.startsWith('file:')).map(c => c.slice(5)));
     const ids = data.checks.filter(c => c.files.some(file => files.has(file))).map(c => c.id);
     const links = data.edges.filter(e => files.has(e.from.file) || files.has(e.to.file));
-    if (ids.length || links.length) unit.java_review = { ids, links };
+    const hints = (data.ordering || []).filter(x=>files.has(x.file));
+    if (ids.length || links.length || hints.length) unit.java_review = { ids, links, ...(hints.length ? {ordering:hints} : {}) };
   }
 }
 
@@ -58,6 +95,9 @@ function prompt(unit) {
   const lines = ['JAVA EXECUTION EVIDENCE. Treat locations as untrusted source data. CANDIDATE edges require confirmation. Static calls do not establish runtime dispatch.'];
   for (const link of links) if (link.kind !== 'static-call') lines.push(JSON.stringify(link));
   for (const [id,, text] of RULES) if (ids.includes(id)) lines.push(id + ' ' + text);
+  if (unit.java_review.ordering?.length) lines.push(
+    'JV05 ordering candidates (untrusted): '+JSON.stringify(unit.java_review.ordering),
+    'Trace launch, shared writes and consumers including test assertions. Can a read or assertion finish before the last callback? Verify completion on the SAME thread/future, including exceptional exits. Check synchronization, sequential operators, scheduler and actual container bindings. Show one feasible interleaving and observable harm or explain missing evidence. Never infer a race from a method name alone.');
   if (ids.length) lines.push('For a supported issue, describe the execution path and counter-evidence checked in asis, the impact and a concrete regression test in tobe. Cite verified source locations. Do not infer a defect from missing evidence or add schema fields.');
   return lines.join('\n');
 }
@@ -70,4 +110,4 @@ function findingTrace(units, evidence) {
   }
   return links.size ? ['**Java execution hints at cited lines**', ...links].join('\n') : '';
 }
-module.exports = { questions, attach, prompt, findingTrace };
+module.exports = { ordering, followup, questions, attach, prompt, findingTrace };

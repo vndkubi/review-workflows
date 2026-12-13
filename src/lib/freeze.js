@@ -77,6 +77,7 @@ function executionManifest() {
     }
   }
   return {
+    java_features: require('./java-capabilities').settings(),
     node: process.versions.node.split('.')[0],
     executor: mod ? `module:${path.basename(mod)}@${modHash}` : backend.manifest().executor,
     ...(copilot ? { executor_sandbox: backend.manifest().executor_sandbox } : {}),

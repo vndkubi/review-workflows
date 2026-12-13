@@ -14,7 +14,10 @@ function features(env = process.env) {
   const checks = flag('ARW_JAVA_BUSINESS_CHECKS');
   if (checks && !graph) throw new Error('ARW_JAVA_BUSINESS_CHECKS requires ARW_JAVA_SEMANTIC_GRAPH=on');
   if (graph && !enabled) throw new Error('ARW_JAVA_SEMANTIC_GRAPH requires ARW_JAVA_CAPABILITIES=on');
-  return { enabled, graph, checks };
+  const ordering = flag('ARW_JAVA_ASYNC_ORDERING');
+  const followup = flag('ARW_JAVA_REBUTTAL_FOLLOWUP');
+  if ((ordering || followup) && !checks) throw new Error('Java ordering and follow-up require ARW_JAVA_BUSINESS_CHECKS=on');
+  return { enabled, graph, checks, ordering, followup };
 }
 
 const groups = {
@@ -121,6 +124,7 @@ function analyze({ cwd, head, changed, ast, env = process.env, scoped = false, p
   return {
     modules: [...modules.values()].map(m => ({path:m.path, frameworks:[...m.frameworks].sort(), capabilities:[...m.capabilities].sort()})),
     facts: relevant, gaps: [...gaps], edges: graph?.edges || [],
+    ...(flags.ordering ? {ordering: require('./java-business').ordering(parsed)} : {}),
     checks: flags.checks ? require('./java-business').questions({ facts: relevant, edges: graph.edges, changed, parsed }) : [],
   };
 }
@@ -139,4 +143,8 @@ function render(data, paths) {
   for (const gap of data.gaps) lines.push('- Coverage gap: ' + gap);
   return '\n' + lines.join('\n') + '\n';
 }
-module.exports = { features, descriptor, analyze, annotationKind, render };
+function settings(env = process.env) {
+  return Object.fromEntries(['ARW_JAVA_CAPABILITIES','ARW_JAVA_SEMANTIC_GRAPH','ARW_JAVA_BUSINESS_CHECKS',
+    'ARW_JAVA_ASYNC_ORDERING','ARW_JAVA_REBUTTAL_FOLLOWUP'].map(k => [k, env[k] || 'off']));
+}
+module.exports = { features, settings, descriptor, analyze, annotationKind, render };

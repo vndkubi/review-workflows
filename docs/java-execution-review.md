@@ -117,6 +117,60 @@ positive used approximate reference labels. Precision remains unknown
 pending human adjudication. One repeat per PR cannot establish a stable
 timing improvement. The separate holdout evaluation is still pending.
 
+## Paired E3 improvement pilot
+
+Use an isolated ARW_EVAL_DIR with exactly eight pinned, verified pilot cases.
+Each must use the effective merge base. Keep the old case definitions in
+a separate directory. Optional case metadata includes
+`ground_truth_confidence` (`confirmed` or `approximate`) and a boolean
+`fix_revision_available`. Labels can share a `root_cause_id` within one PR.
+One hit covers that root, while full PR coverage still requires all labels.
+Macro recall averages recall over positive PRs only.
+
+```powershell
+node scripts/java-review-matrix.js pilot-improvement
+node scripts/java-review-matrix.js pilot-improvement --run
+node scripts/java-pilot-report.js <E3-id> <E3plus-id> <fresh-directory-outside-the-repository>
+```
+
+Both cells run fresh on Luna at max effort. E3plus alone turns on
+`ARW_JAVA_ASYNC_ORDERING` and `ARW_JAVA_REBUTTAL_FOLLOWUP`, both off by
+default and dependent on Java business checks. The first provides candidate
+locations in changed Java hunks. The second asks for one more investigation
+of unresolved Java gates using frozen links and read-only tools. Existing
+validation, retry and quota checks still apply. Older contexts need a refresh.
+After a quota stop, use `pilot-improvement --resume` on the same checkout
+and corpus. Completed cases stay in place.
+
+The report writes Markdown and JSON under ARW_EVAL_DIR. Send the human
+adjudicator only the local items and blank labels, keeping the run key private.
+Mark each item in labels.json as `tp`, `fp` or leave it empty. Optionally put
+duplicate blind IDs under one shared string in groups.json, for example
+`{"B01":"same-cause","B04":"same-cause"}`. Rerun the report with the same
+directory after adjudication. Do not import these labels into the recall
+corpus. Missing judgements leave precision open.
+
+The pilot targets label recall of at least 87.5%, macro recall of at least
+75%, and full coverage on three positive PRs. Both recalls must improve.
+Check every lost label, precision, alarms, gaps, quotes and resource limits.
+The pilot is exploratory and never changes the review defaults.
+
+### Observed E3 and E3plus results, 2026-12-13
+
+Eight pairs finished on matching tool and corpus digests. Both cells
+matched six of eight labels, three of five roots and all labels on two
+of four positive PRs. Macro recall was 62.5% and two of four controls
+raised alarms in both cells. The paired bootstrap recall delta was zero
+in all resamples. With one repeat this says little about other PRs.
+
+E3plus used 1,586,636 input tokens per review versus 1,376,493 for E3
+(+15.27%). Nearest-rank p95 was 1,366,588 ms versus 1,032,905 ms
+(+32.31%). With eight observations p95 is the maximum. Neither cost
+gate passed. No unresolved rebuttal triggered the new follow-up, so its
+effect remains unmeasured. One approximate label had a near match in
+E3plus. It remains unconfirmed and receives no recall credit. Precision
+awaits blind adjudication. Keep both switches off.
+
 ## Interpreting diagnosis
 
 `eval diagnose` reports stored matches for withdrawals, rejected attempts and

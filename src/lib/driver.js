@@ -310,6 +310,7 @@ async function runModelJob(env, spec) {
   let useSchema = true; // switched off after a degenerate structured response
   let lastErrors = [];
   const usedThreads = new Set();
+  let followup = '';
 
   try {
     for (let attempt = 0; attempt < modes.length; attempt += 1) {
@@ -317,7 +318,7 @@ async function runModelJob(env, spec) {
       if (mode !== 'repair') repair = null;
       const executorName = String(process.env.ARW_EXECUTOR || 'codex').trim().toLowerCase();
       const nativeSchema = Boolean(useSchema && spec.outputSchema && executorName !== 'copilot' && process.env.CODEX_OUTPUT_SCHEMA !== '0');
-      const basePrompt = spec.buildPrompt(repair, { inlineSchema: !nativeSchema });
+      const basePrompt = spec.buildPrompt(repair, { inlineSchema: !nativeSchema }) + (followup ? '\n'+followup : '');
       let callPrompt = basePrompt;
       let callMode = mode;
       let activeThreadId = null;
@@ -560,6 +561,16 @@ async function runModelJob(env, spec) {
         repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
         log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
         continue;
+      }
+      if (spec.followup && !receipts[spec.outRel].some(r=>r.followup_requested)) {
+        followup = spec.followup(candidate);
+        if (followup) {
+          receipt.followup_requested = true;
+          flushReceipts();
+          modes.splice(attempt+1, 0, 'fresh');
+          log('targeted follow-up '+spec.label);
+          continue;
+        }
       }
       const out = path.join(dir, spec.outRel);
       writeJsonAtomic(out, candidate);
@@ -876,6 +887,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         outputSchema: outputSchema('review', 'rebuttal'),
         fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, finding_id: id, finding_sha256: findingSha256, role: 'red-team' }),
         buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, flowSpines, globalGuards, calleeCards, implicitSpecSummary, oracleCards, noSpecMode, repair, ...opts }),
+        followup: process.env.ARW_JAVA_REBUTTAL_FOLLOWUP === 'on'
+          ? candidate => require('./java-business').followup(finding, candidate, review.units) : null,
         validate: (candidate) => validateRebuttal(candidate, { sources: env.sources, finding }),
       });
     };
