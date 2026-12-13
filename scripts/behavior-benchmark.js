@@ -5,6 +5,14 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {execFileSync}=require('node:child_process');
 const args=process.argv.slice(2),mode=args[0];
 const opt=(k,d)=>args.includes('--'+k)?args[args.indexOf('--'+k)+1]:d;
+if(mode==='observable-fixtures'){
+ execFileSync(process.execPath,[require.resolve('./observable-fixtures')],{stdio:'inherit'});
+ return;
+}
+if(['observable-corpus','observable-compare','observable-report'].includes(mode)){
+ require('./observable-report').main(mode,opt);
+ return;
+}
 if(mode==='corpus'&&opt('output')){
  const child=require('node:child_process').spawnSync(process.execPath,[require.resolve('./semantic-corpus'),...args],{stdio:'inherit'});
  if(child.error)throw child.error;

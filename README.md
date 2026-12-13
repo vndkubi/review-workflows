@@ -52,7 +52,7 @@ GitHub PR           -> preview -> pending review -> human submission
 | Review a ticket, branch or PR and publish a draft | [Reviewer guide](docs/review.md) |
 | Configure project rules, budgets and analysis | [Configuration](docs/configuration.md) |
 | Trace callers or search outside a diff | [Flow, Impact and Explorer](docs/flow-impact-explorer.md) |
-| Investigate a finding and its behavioral impact | [Finding workspace and evidence graph](docs/behavioral-impact.md) |
+| Investigate a finding and its behavioral impact | [Finding workspace and evidence graph](docs/behavioral-impact.md) · [Observable outcomes and signed runs](docs/behavioral-impact.md#from-a-write-to-an-observable-outcome) |
 | Interpret compiler evidence and limitations | [Java semantic analysis](docs/java-ast-analysis.md) |
 | Compare reviewers and investigate misses | [Evaluation](docs/evaluation.md) · [Diagnostics](docs/eval-diagnostics.md) |
 | Test hypothesis review and approved feedback hints | [Hypothesis and feedback experiments](docs/hypothesis-feedback.md) |

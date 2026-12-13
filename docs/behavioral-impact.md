@@ -180,6 +180,180 @@ removed sites from changed metadata at a unique common site. Inspect those
 pairs manually. Any blocked case suppresses aggregate performance metrics.
 Keep results outside Git under the ignored evaluation directory.
 
+## From a write to an observable outcome
+
+A constructor can set `configurable=true`, an anonymous initializer can
+replace it with `false`, and a later method can read it. The user sees
+a difference only if that value changes what the application does. For
+example, a disabled feature flag can hide the button in both revisions.
+Keep the write, the possible reader and the outcome separate.
+
+```mermaid
+flowchart TB
+  subgraph Interface
+    PR[PR snapshots] --> Analysis
+    CI[Signed bundle] --> Verify
+    View[CLI, report, Workspace and Explorer]
+  end
+  subgraph Analysis
+    Diff[Java diff] --> Reach[Reaching writes and aliases]
+    Reach --> Paths[Data and control paths]
+    Paths --> Pair[Paired inputs and counterfactual]
+  end
+  subgraph Storage
+    Pair --> Frozen[Bound behavior.json]
+    Verify --> Observations[Append-only observation records]
+    Frozen --> View
+    Observations --> View
+  end
+  subgraph Reliability
+    Limits[Path limits and gaps] --> Paths
+    Trust[Host trust store] --> Verify
+  end
+```
+
+Use **Code & Impact → Impact → Behavioral impact**, **Finding workspace**
+or **Code Explorer → Behavior** with a frozen PR. Workspace matches
+the finding's code ranges against changed writes. A match is contextual.
+It does not endorse the finding. Expand a field to see the assumed state,
+readers, forward or reversed steps, inputs, counter-evidence and gaps.
+A repository-only SHA has no paired review context. Select a frozen PR
+for this view. Older reviews can lack these artifacts.
+
+```bash
+node src/cli/arw.js behavior show --repo owner/name --pr 42 --json
+node src/cli/arw.js behavior trace --repo owner/name --pr 42 --change CHANGE_ID
+node src/cli/arw.js behavior observables --repo owner/name --pr 42
+node src/cli/arw.js behavior gaps --repo owner/name --pr 42
+node src/cli/arw.js behavior import --repo owner/name --pr 42 --bundle result.json
+node src/cli/arw.js behavior verify --repo owner/name --pr 42
+```
+
+### What the labels establish
+
+| Assessment | Evidence and limits |
+| --- | --- |
+| UNKNOWN | Missing, ambiguous or unsupported model. Inspect the reason. |
+| POTENTIAL_IMPACT | A candidate dependency reaches a boundary. Storage identity, ordering or feasibility may remain open. |
+| STATIC_DIFFERENCE | A modeled no-argument entry produces different output. |
+| CONDITIONAL_IMPACT | A specific input witnesses different modeled outcomes. |
+| MASKED_ON_PATH | One modeled path produces equal outcomes. Other inputs may differ. |
+| EXCLUDED_IN_SCOPE | Equal output on the complete supported domain of the selected entry. Other entries, environments or external effects remain open. |
+| OBSERVED_DIFFERENCE / OBSERVED_EQUAL | An accepted issuer reports stable, comparable runs of a single scenario. Attribution stays open. |
+| CONFLICTING_EVIDENCE | Unstable repeats, conflicting comparable bundles or disagreement with a matching static scenario. |
+| ENVIRONMENT_BLOCKED / UNVERIFIED_IMPORT | Incomplete execution or failed verification. Neither establishes an outcome. |
+
+The interpreter follows public static entries and freshly allocated objects
+in a closed Java subset. It follows constructor delegation, instance
+initialization, local aliases, branches, supported calls, boolean inputs and
+selected 32-bit integer operations. Integer samples cannot prove exhaustive
+equality. For a static difference the engine replays head with the earlier
+field value or skips the added write. If that fails to restore the modeled
+base output, attribution remains unresolved. This check cannot isolate every
+interaction between simultaneous edits. For an anonymous initializer,
+the displayed last explicit write is a candidate under the listed assumptions.
+
+A public return or throw provides a possible boundary. Database, event,
+HTTP, response, scheduling, presentation, visibility, action and configuration
+adapters provide additional candidates. A database call does not prove commit.
+A send does not prove delivery. A view method does not prove a visible frame.
+Test-only paths are labeled separately. Loops, recursive calls, unknown
+dispatch, external state, static initialization, complex exception handling
+and incomplete classpaths can prevent a comparison. No reviewed code runs.
+
+| Setting | Default | Use |
+| --- | --- | --- |
+| ARW_BEHAVIOR_OBSERVABLES | on | Produce v2 state assessments. |
+| ARW_BEHAVIOR_EFFECTIVE_STATE | on | Compute reaching writes and paired outcomes. |
+| ARW_BEHAVIOR_EXPAND | off | Search pinned trees for additional Java readers and compile up to 32 additional files with up to 16 supporting owner files per side. |
+| ARW_BEHAVIOR_PATH_PAIRS | 64 | Maximum input pairs per entry. |
+| ARW_BEHAVIOR_PREDICATE_ATOMS | 32 | Predicate evaluations per modeled path. |
+| ARW_BEHAVIOR_MAX_DEFINITIONS | 32 | Maximum definitions per storage location. |
+| ARW_BEHAVIOR_CONTEXT_CHARS | 6000 | Separate character budget for assessment references when review mode is enabled. |
+| ARW_BEHAVIOR_TRUST_STORE | unset | Absolute host path to trusted public keys. |
+
+The default shadow mode keeps assessments outside model prompts.
+Set `ARW_BEHAVIORAL_IMPACT=review` before a fresh review for bounded
+references. Existing evidence-link rules still apply. Explicit observed
+status labels in finding claims need linked verified references. This
+check does not interpret arbitrary natural language. Imports do not
+rewrite a frozen context. A new opt-in plan can carry verified references
+from the preceding context at the same revisions and matching IDs.
+Recheck current trust with `behavior verify`. A frozen historical prompt
+cannot reflect a later revocation. Regenerate the report with `arw validate`
+to include current imports. Human approval rules remain unchanged.
+
+For a custom boundary put an array such as the following in the private
+project policy file `config/projects/owner/name/observable-adapters.json`.
+Only a matching compiler signature activates it. Policy edits change the
+frozen digest. See [adapter kinds](../src/lib/behavior/adapters.js).
+
+```json
+[{"target":"demo.Screen#display(boolean)","kind":"UI_VISIBILITY"}]
+```
+
+### Signed execution evidence
+
+Provision the trust store outside the reviewed checkout. Keep signing keys
+on the issuer. A public key record has this shape.
+
+```json
+[{
+  "issuer":"ci", "key_id":"team", "repositories":["owner/name"],
+  "not_before":"2026-01-01T00:00:00Z", "expires_at":"2027-01-01T00:00:00Z",
+  "revoked":false, "public_key":"-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"
+}]
+```
+
+Use [the executable bundle example](../test/behavior-execution.test.js)
+and [the verifier](../src/lib/behavior/execution.js) as the wire contract.
+The envelope holds `manifest`, a base64 Ed25519 `signature` over the
+canonical UTF-8 manifest, and ordered `artifacts` with `id` and `content`.
+Canonicalization sorts object keys recursively and preserves array order.
+Only strings, booleans, objects and arrays are accepted.
+
+- Manifest version `1.0` binds issuer, key ID, UTC issuance time, repository,
+  context digest, both commit SHAs, assessment ID, observable ID, scenario ID,
+  the four shared digests, observations and artifact descriptors.
+- Each side has 3–100 runs with unique run IDs. Every run repeats the
+  input, scenario, environment and runner SHA-256 digests. It also carries a
+  completion boolean and the digest of the normalized outcome. The issuer
+  defines normalization and is responsible for actual execution and isolation.
+- For static conflict matching use the primary observable and hash the
+  UTF-8 output of `JSON.stringify({entry,observable_id})` and
+  `JSON.stringify(inputs)` for scenario and input respectively.
+- Local bundle limit is 20 MiB, canonical manifest limit 2 MiB, at most
+  100 text or JSON artifacts. Each descriptor binds ID, type and SHA-256 of
+  UTF-8 content. ARW retains signed metadata and hashes, discarding payloads.
+  Reverification checks stored metadata and current key trust. Original
+  artifact bytes stay with the issuer. Invalid imports retain a hash and
+  rejection code only. No payload enters a prompt.
+
+### Reproducible offline checks
+
+```bash
+node scripts/behavior-benchmark.js observable-fixtures
+node scripts/behavior-benchmark.js observable-corpus --baseline /isolated/A --candidate /isolated/B --output evals/paired --split development --repeat 2
+node scripts/behavior-benchmark.js observable-compare --input evals/paired
+node scripts/behavior-benchmark.js observable-report --input evals/paired
+```
+
+Use trusted isolated ARW roots with the identical `scripts/semantic-corpus.js`
+driver, a shared absolute `ARW_EVAL_DIR` and a pinned `ARW_JAVA_HOME`.
+The driver checkpoints each case and refuses changed inputs on resume.
+A uses the prior runtime, B the candidate with expansion off and C the
+same candidate with expansion on. Order is A/B/C/C/B/A. The report pools
+both rounds for medians and maxima, and counts cases and assessments once.
+Node RSS excludes the compiler JVM. The local regression limits are +25%
+median time and +30% median Node RSS for B, +60% median time and +50%
+median behavior artifact bytes for C, relative to A. They are experiment
+thresholds, not service guarantees.
+
+Only the checked-in fixture templates execute. They exercise 100 scenarios
+in nine groups with two boolean inputs and three repetitions per revision.
+The 70/30 split shares templates. The recorder stands in for external
+systems. A passing fixture suite cannot establish accuracy on real PRs.
+
 ## Offline checks and promotion
 
 ```bash
