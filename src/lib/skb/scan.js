@@ -13,7 +13,7 @@ const DATA = /\.(json|ya?ml|sql|xml|proto|graphql|properties)$/i;
 const sizeLimit = 400 * 1024;
 const batchSize = 1024;
 const maxBytes = 24 * 1024 * 1024;
-const digest = () => sha256Value([brain.indexerDigest(), fs.readFileSync(__filename,'utf8')]);
+const version = sha256Value([brain.indexerDigest(), ...[__filename,require.resolve('./graph'),require.resolve('../schema-reader')].map(f=>fs.readFileSync(f,'utf8'))]);
 const report = id => path.join(folder(id),'inventory.json');
 function coverage(id) { return readJson(report(id)).coverage; }
 
@@ -68,7 +68,7 @@ function extract(file, buf) {
   if (text.includes('\uFFFD')) return {status:'UNREADABLE'};
   try {
     const index=CODE.test(file) ? brain.compactRecord(indexFile(file,text)) : null;
-    return {status:index || DATA.test(file) ? 'INDEXED' : 'PARTIALLY_INDEXED', index};
+    return {status:index || DATA.test(file) ? 'INDEXED' : 'PARTIALLY_INDEXED', index, facts:require('./graph').facts(file,text,index)};
   } catch { return {status:'PARSE_FAILED'}; }
 }
 
@@ -88,7 +88,6 @@ function scan(id,repos,{resume=false,stopAfter=Infinity,revisions=null}={}) {
   const system=manifest(id);
   if (!system.sources.length) throw Error('Register a source before scanning');
   const inputs=revisions || resolveSources(system,repos);
-  const version=digest();
   const token=sha256Value([version,inputs]);
   const job=path.join(folder(id),'jobs',token);
   const db=store(id);
@@ -144,6 +143,7 @@ function scan(id,repos,{resume=false,stopAfter=Infinity,revisions=null}={}) {
 }
 
 function command(action,id,args,repos=require('../github').reposConfig().repos) {
+  if (action==='graph') return require('./graph').inspect(id);
   if (action==='coverage') return coverage(id);
   if (action==='pause') { writeJsonAtomic(path.join(folder(id),'pause'),true); return {requested:true}; }
   if (['scan','resume','retry'].includes(action)) {

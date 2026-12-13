@@ -49,7 +49,7 @@ What people did with the findings:
 
 Measuring the reviewer:
   arw kb list | init | sources | add-source | update-source | remove-source | status <system>
-  arw kb scan | pause | resume | retry | coverage <system>
+  arw kb scan | pause | resume | retry | coverage | graph <system>
   arw eval cases | run | list | show | rescore | compare | audit | diagnose | label | add   (arw eval for details)
   arw retro [--since 30] [--save]              where calls go, what the validator rejects, suggestions
   arw checklist propose | accept <id> [--text "..."] [--category BZ]

@@ -42,3 +42,11 @@ Chọn `kb init shop --backend pack` để dùng bản nén, kể cả khi cần
 Chạy `node src/cli/arw.js kb scan shop --mode quick` rồi `node src/cli/arw.js kb coverage shop`. Lệnh đọc các ref đã có trong checkout, không gọi model. `kb pause shop` yêu cầu dừng sau batch hiện tại. `kb resume shop` kiểm kê lại revision và tái sử dụng các object đã ghi. `kb retry shop --failed` thử lại cả file chưa đọc được và lỗi parser. Trạng thái PENDING có file chưa xử lý. PARTIAL gồm cả loại file chưa hỗ trợ, submodule, file quá lớn và bản ghi thiếu revision. INDEXED chỉ phản ánh xử lý kỹ thuật.
 
 `node scripts/benchmark-skb.js` tạo Git tree tạm từ 100 tới 100.000 đường dẫn có cùng blob nhỏ. Lượt 100.000 trên SQLite khi máy cùng chạy test mất 144252 ms với cache trống và 43340 ms với 100000 cache hit. RSS đỉnh tiến trình tới cuối lượt là 213296 KiB. Không ngoại suy sang source phức tạp.
+
+## Phase 3 — đồ thị
+
+Sau khi quét, `node src/cli/arw.js kb graph shop` xuất nodes, edges và reverse theo ID. Mỗi node giữ source, ref, SHA, blob, đường dẫn và số dòng. Quan hệ gọi có một tên trùng chỉ là CANDIDATE. AMBIGUOUS có nhiều đích, UNRESOLVED chưa có đích xác định. ID đích chưa phân giải là mã tra cứu khoảng trống, không phải vị trí có thể trích dẫn.
+
+Bộ trích xuất tĩnh nhận diện một số mẫu khai báo Spring, JAX-RS, listener, XML, JSON OpenAPI và SQL. Các mẫu phức tạp, cấu hình động, XML nhiều dòng và Java annotation ghép có thể không phân giải được. Trạng thái INDEXED không xác nhận đã hiểu toàn bộ contract. Chạy scan lại sau khi nâng phiên bản bộ trích xuất.
+
+Lượt benchmark cũ chạy xuyên thời điểm thay mã scanner đã bị đổi khóa giữa hai lần đo. Phiên bản extractor được cố định lúc nạp module. Chạy lại độc lập trên 100000 đường dẫn cho kết quả 43842 ms và 11882 ms, lượt sau dùng lại 100000 bản ghi.
