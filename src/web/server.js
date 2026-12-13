@@ -409,6 +409,15 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         throw data.httpError(400, err.message);
       }
     }],
+    ['GET', /^\/api\/prs\/([^/]+)\/judgements$/, m => {
+      const {dir}=data.prDirFromId(m[1]);
+      return require('../lib/judgements').list(dir);
+    }],
+    ['POST', /^\/api\/prs\/([^/]+)\/judgements$/, (m,q,body) => {
+      const {dir}=data.prDirFromId(m[1]);
+      try { return require('../lib/judgements').record(dir,body,'dashboard'); }
+      catch (err) { throw data.httpError(err.code==='EEXIST'||/^Stale/.test(err.message)?409:400,err.message); }
+    }],
     ['POST', /^\/api\/prs\/([^/]+)\/feedback$/, (m) => {
       const { dir } = data.prDirFromId(m[1]);
       try {

@@ -481,6 +481,7 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
       v.verdict = 'cannot_determine';
     }
   });
+  if (Array.isArray(candidate.hypothesis_verdicts)) candidate.hypothesis_verdicts.forEach((v,i)=>anchored(v?.evidence, 'hypothesis_verdicts['+i+'].evidence'));
   (candidate.viewpoint_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.viewpoint_verdicts[${i}].evidence`));
   (candidate.impact_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.impact_verdicts[${i}].evidence`));
   (candidate.lead_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.lead_verdicts[${i}].evidence`));
@@ -854,6 +855,7 @@ function validatePacket(packet, env) {
 
   // Viewpoint matrix: the runtime assigned the unit's checklist viewpoints;
   // the answering role gives exactly one verdict for each, the other none.
+  errors.push(...require('./hypotheses').validate(packet,unit,role,(ev,at)=>validateEvidence(ev,sources,at)));
   const checks = unit.checks || [];
   const answering = checks.length && unit.roles ? checkRole(unit) : role;
   const vpVerdicts = packet.viewpoint_verdicts || [];

@@ -617,6 +617,19 @@ test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, hand
     if (prevPreview === undefined) delete process.env.ARW_TRUST_TIER_INLINE; else process.env.ARW_TRUST_TIER_INLINE = prevPreview;
   }
 
+  const url='/api/prs/acme__hub__15/judgements';
+  const state=(await call(port,'GET',url)).json;
+  const assessment={version:state.version,context_id:ctxId,finding_id:findingCor.id,
+    finding_hash:state.hashes[findingCor.id],label:'valid',reason:'verified trigger'};
+  assert.equal((await call(port,'POST',url,{body:assessment})).status,403);
+  const assess=body=>call(port,'POST',url,{headers:auth,body});
+  assert.equal((await assess(assessment)).status,200);
+  assert.equal((await assess(assessment)).status,200);
+  assert.equal((await assess({...assessment,label:'unsure'})).status,409);
+  assert.equal((await assess({...assessment,context_id:'old'})).status,409);
+  assert.equal((await assess({...assessment,label:'tp'})).status,400);
+  assert.equal((await assess({...assessment,version:1,label:'unsure'})).status,200);
+  assert.equal((await call(port,'GET',url)).json.entries.length,2);
   const badKind = await call(port, 'POST', '/api/prs/acme__hub__15/findings/T1-technical-F1/reject', { body: { reason: 'style', kind: 'invalid_kind' }, headers: auth });
   assert.equal(badKind.status, 400);
 

@@ -810,6 +810,8 @@ Walk concrete input values across these 5 flow archetypes (Default verdict for e
 Causal citation rule: for any flow-level defect caused by a mismatch between changed code and an unchanged entrypoint/sink, include code evidence from BOTH ends (a changed line/hunk AND the entrypoint or sink).`);
   }
   if (unit.java_review) lines.push(require('./java-business').prompt(unit));
+  const hypothesisPrompt = require('./hypotheses').prompt(unit,job.role);
+  if (hypothesisPrompt) lines.push(hypothesisPrompt);
   const rawUnitFiles = unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5));
   const orderedFiles = job.reverseOrder ? [...rawUnitFiles].reverse() : rawUnitFiles;
   const anchorText = anchors.length ? renderAnchors(anchors, orderedFiles) : '';

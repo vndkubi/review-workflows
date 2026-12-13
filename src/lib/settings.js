@@ -20,6 +20,10 @@ const ENV_SETTINGS = [
   ['ARW_JAVA_SEMANTIC_GRAPH', 'static', 'enum', 'on', 'Trace implicit Java execution. Requires ARW_JAVA_CAPABILITIES.', ['on', 'off']],
   ['ARW_JAVA_ASYNC_ORDERING', 'review', 'enum', 'off', 'Trace Java asynchronous ordering hints. Requires business checks.', ['on', 'off']],
   ['ARW_JAVA_CAUSAL_TRACE', 'review', 'enum', 'off', 'Link Java callback writes to local declarations and consumers. Requires business checks.', ['on', 'off']],
+  ['ARW_HYPOTHESIS_REVIEW', 'review', 'enum', 'off', 'Require site-specific hypothesis verdicts (experimental).', ['on','off']],
+  ['ARW_HYPOTHESIS_RULES', 'review', 'string', 'H01', 'Comma-separated Java rules H01,H02,H03.'],
+  ['ARW_FEEDBACK_HINTS', 'review', 'enum', 'off', 'Include approved feedback reminders.', ['on','off']],
+  ['ARW_FEEDBACK_HINTS_FILE', 'review', 'string', '', 'Local approved hint snapshot path.'],
   ['ARW_JAVA_WRITE_FAILURE', 'review', 'enum', 'off', 'Check failure and propagation at a callback write. Requires causal trace.', ['on', 'off']],
   ['ARW_JAVA_REBUTTAL_FOLLOWUP', 'review', 'enum', 'off', 'One targeted follow-up on unresolved Java rebuttals. Requires business checks.', ['on', 'off']],
   ['ARW_JAVA_BUSINESS_CHECKS', 'review', 'enum', 'on', 'Ask scoped Java business questions. Requires ARW_JAVA_SEMANTIC_GRAPH.', ['on', 'off']],
@@ -238,10 +242,10 @@ function writeEnvSettings(changes) {
     if (err) errors.push(err);
     else apply.set(key, value);
   }
-  if ([...apply.keys()].some(k => /^ARW_JAVA_(CAPABILITIES|SEMANTIC_GRAPH|BUSINESS_CHECKS|SEMANTIC_CONTEXT|ANALYSIS_LEVEL)$/.test(k))) {
+  if ([...apply.keys()].some(k => /^ARW_(HYPOTHESIS_|FEEDBACK_HINTS)/.test(k) || /^ARW_JAVA_(CAPABILITIES|SEMANTIC_GRAPH|BUSINESS_CHECKS|SEMANTIC_CONTEXT|ANALYSIS_LEVEL)$/.test(k))) {
     const next = Object.fromEntries(readEnvSettings().map(s => [s.key, s.value]));
     for (const [key, value] of apply) next[key] = value;
-    try { require('./java-capabilities').features(next); } catch (err) { errors.push(err.message); }
+    try { require('./java-capabilities').settings(next); } catch (err) { errors.push(err.message); }
   }
   if (errors.length) {
     const e = new Error(errors.join('; '));

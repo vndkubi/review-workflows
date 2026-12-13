@@ -459,6 +459,10 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   }
   // Size and risk: riskiest units run first; a large PR gets a split proposal.
   if (pack.java_evidence) require('./java-business').attach(built.units, pack.java_evidence);
+  const experiment = require('./hypotheses').settings(process.env);
+  require('./hypotheses').attach(built.units,run.identity);
+  if (experiment.hints_sha256 && experiment.hints_sha256!==require('./hypotheses').settings(process.env).hints_sha256)
+    throw Error('Approved hints changed during planning');
   const size = prSize(parsed, reviewable);
   // The riskiest unit reasons at a higher effort (effort.js).
   markBoost(built.units);
@@ -475,7 +479,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
   writeFileAtomic(path.join(runDir, 'pr-review-plan.md'), planMd);
   phase(run, runDir, 'plan', 'EXECUTED_PASS', { units: built.units.length });
-  return { changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related };
+  return { changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment };
 }
 
 function freezePhase({ runDir, run, info, tickets, planned }) {
@@ -523,6 +527,8 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
     project: run.identity.repo,
     related: planned.related || [],
   });
+  if (planned.experiment?.hints_sha256 !== context.execution.java_features.hints_sha256)
+    throw Error('Approved hints changed before freeze');
   phase(run, runDir, 'freeze', 'EXECUTED_PASS', { context_id: context.context_id });
   return context;
 }

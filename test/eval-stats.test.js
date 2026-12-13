@@ -132,6 +132,8 @@ test('blind export: every unlabelled finding shuffled with its source hidden; la
   assert.ok(!JSON.stringify(items).includes(card.id), 'no run, model or config in the items');
   const key = JSON.parse(fs.readFileSync(path.join(out, 'key.json'), 'utf8'));
   assert.equal(key[items[0].blind_id].run, card.id);
+  assert.notEqual(items[0].case,key[items[0].blind_id].case);
+  assert.match(items[0].case,/^[a-f0-9-]{36}$/);
   assert.throws(() => evals.blindExport([card.id], { out: path.join(__dirname, '..', 'blind-out') }), /outside the repository/);
   fs.writeFileSync(path.join(out, 'labels.json'), JSON.stringify({ [items[0].blind_id]: 'fp' }));
   const applied = evals.blindImport({ key: path.join(out, 'key.json'), labels: path.join(out, 'labels.json') });

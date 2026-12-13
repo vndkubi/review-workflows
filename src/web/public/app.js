@@ -618,7 +618,14 @@ function prSummary(d, selectView) {
   const pending = verificationIssues(verification) > 0;
   const flagged = pending || !v.complete || Boolean(v.drift?.length);
   const blocking = d.brief?.verdict?.blocking || [];
+  const hypotheses=d.hypotheses||[];
+  const resolved=hypotheses.filter(o=>!['not_answered','cannot_determine'].includes(o.verdict));
   return h('div', { class: 'panel decision' },
+    hypotheses.length ? h('details',{},h('summary',{},'Hypothesis coverage '+resolved.length+' / '+hypotheses.length),
+      hypotheses.map(o=>h('details',{},h('summary',{},o.rule+' · '+o.path+':'+o.line+' · '+o.verdict),
+        h('p',{},o.trigger),h('p',{},o.counter_evidence),h('p',{},o.impact),
+        (o.checks||[]).map(c=>h('p',{},c.id+' · '+c.result+' · '+c.reason)),
+        (o.evidence||[]).map(e=>evidenceItem(d,e))))) : null,
     h('div', { class: 'row' },
       h('strong', { class: 'decision-title' }, ({
         changes_requested: 'Changes requested', needs_investigation: 'Investigation needed',
@@ -1089,6 +1096,7 @@ function findingCard(d, meta, dupes) {
             );
           })))
       : null,
+    meta.state === 'preliminary' ? null : judgementPanel(d,meta),
     meta.state === 'preliminary' ? null : rejectPanel(d, meta),
   );
   add(card, body);
@@ -1106,6 +1114,32 @@ function threadBadge(fb) {
 
 // Rejecting a finding remembers it for this repository: look-alikes in later
 // reviews are marked, and minor ones are left out of the published draft.
+function judgementPanel(d,meta) {
+  const state=d.judgements;
+  if (!state?.hashes[meta.id]) return null;
+  const entries=state.entries.filter(e=>e.finding_id===meta.id);
+  const latest=entries.filter(e=>!e.stale).at(-1);
+  const label=h('select', {'aria-label':'Feedback label'},
+    h('option',{value:''},'Choose assessment'),
+    state.labels.map(k=>h('option',{value:k},k.replaceAll('_',' '))));
+  const reason=h('input',{type:'text',maxlength:'500',placeholder:'Reason for assessment','aria-label':'Feedback reason'});
+  const save=async()=>{
+    if (!label.value || !reason.value.trim()) return toast('Choose an assessment and explain why');
+    try {
+      await api('POST','/api/prs/'+encodeURIComponent(d.id)+'/judgements',{
+        context_id:state.context_id,version:state.version,finding_id:meta.id,finding_hash:state.hashes[meta.id],
+        label:label.value,reason:reason.value.trim()
+      });
+      toast('Feedback saved locally');
+      render();
+    } catch (err) { toast(err.message); }
+  };
+  return h('details',{class:'mt8'},h('summary',{},'Developer feedback'+(latest?' · '+latest.label:'')),
+    h('p',{class:'small muted'},'Local assessment only. Does not reject, publish or approve.'),
+    h('div',{class:'row'},label,reason,h('button',{class:'btn',type:'button',onclick:save},'Save feedback')),
+    entries.map(e=>h('p',{class:'small'},(e.stale?'Previous revision · ':'')+fmtTime(e.at)+' · '+e.label+' · '+e.reason)));
+}
+
 function rejectPanel(d, meta) {
   const r = meta.rejected;
   const forget = async () => {

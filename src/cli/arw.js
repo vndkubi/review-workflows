@@ -38,6 +38,8 @@ PR review (plan -> freeze -> waves -> validate -> report):
 
 What people did with the findings:
   arw reject   --repo owner/name --pr <n> --finding <id> --reason "..."   remember a rejected finding
+  arw feedback record|list --repo owner/name --pr <n> [--finding <id> --label valid --reason "..."]
+  arw feedback propose [--min-runs 2] | approve <id> --text "..." [--global] | hints | disable <id>
   arw feedback --repo owner/name --pr <n>      read the submitted review back: kept / edited / dropped
   arw acceptance                               acceptance rate by severity, label and role
   arw memory [--repo owner/name] [--forget RJ-...]
@@ -237,7 +239,11 @@ function cmdReject(argv) {
 }
 
 function cmdFeedback(argv) {
-  const args = parseArgs(argv);
+  const args = parseArgs(argv,['global']);
+  if (args._.length) {
+    console.log(JSON.stringify(require('../lib/judgements').command(args,runDirFrom),null,2));
+    return 0;
+  }
   const { record, remembered } = require('../lib/feedback').readBack(runDirFrom(args), { api: github.apiGet, graphql: github.graphql });
   console.log(`review ${record.review_id}: ${record.state}${record.submitted_at ? ` at ${record.submitted_at}` : ''}`);
   for (const f of record.findings) {

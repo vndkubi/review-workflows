@@ -359,12 +359,15 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
     }
   }
 
+  const hypotheses = require('./hypotheses').matrix(units,packets);
+  for (const row of hypotheses) if (['not_answered','cannot_determine'].includes(row.verdict))
+    gaps.push(row.unit_id+'/'+row.id+' '+row.verdict);
   const blockingOpen = findings.filter((f) => BLOCKING.has(f.severity) && f.state !== 'withdrawn' && (!f.bucket || f.bucket === 'defect') && !f.suggestion);
   let recommendation = 'no_blocking_findings';
   if (blockingOpen.length) recommendation = 'changes_requested';
   else if (gaps.length) recommendation = 'needs_investigation';
 
-  return { findings, gaps, complete: gaps.length === 0, recommendation, items: itemResults, checks: viewpointMatrix(units, packets), impacts: impactMatrix(units, packets), leads: leadRows };
+  return { findings, hypotheses, gaps, complete: gaps.length === 0, recommendation, items: itemResults, checks: viewpointMatrix(units, packets), impacts: impactMatrix(units, packets), leads: leadRows };
 }
 
 // One cell per assigned static lead of each unit (confirmed_defect,

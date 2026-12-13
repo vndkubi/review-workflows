@@ -54,6 +54,7 @@ GitHub PR           -> preview -> pending review -> human submission
 | Trace callers or search outside a diff | [Flow, Impact and Explorer](docs/flow-impact-explorer.md) |
 | Interpret compiler evidence and limitations | [Java semantic analysis](docs/java-ast-analysis.md) |
 | Compare reviewers and investigate misses | [Evaluation](docs/evaluation.md) · [Diagnostics](docs/eval-diagnostics.md) |
+| Test hypothesis review and approved feedback hints | [Hypothesis and feedback experiments](docs/hypothesis-feedback.md) |
 | Revisit Java experiments | [Experiment methods and results](docs/java-execution-review.md) |
 | Contribute to ARW | [Working agreement](AGENTS.md) · [Hooks](docs/hooks.md) · [Skill design history](docs/skill-candidates.md) |
 

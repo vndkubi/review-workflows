@@ -61,7 +61,7 @@ function packet(prompt, cwd) {
     }
   }
   const lv = leadVerdicts(prompt);
-  return { schema_version: '1.0', context_digest: digest, unit_id: unit.id, role, summary: `${unit.id} reviewed`, dependency_refs: [], coverage, item_verdicts: [], viewpoint_verdicts: viewpointVerdicts(prompt), impact_verdicts: impactVerdicts(prompt), ...(lv.length ? { lead_verdicts: lv } : {}), findings, recommendation: findings.length ? 'findings' : 'no_findings' };
+  return { schema_version: '1.0', context_digest: digest, unit_id: unit.id, role, summary: `${unit.id} reviewed`, dependency_refs: [], coverage, item_verdicts: [], hypothesis_verdicts: require('../helpers').hypothesisVerdicts(prompt), viewpoint_verdicts: viewpointVerdicts(prompt), impact_verdicts: impactVerdicts(prompt), ...(lv.length ? { lead_verdicts: lv } : {}), findings, recommendation: findings.length ? 'findings' : 'no_findings' };
 }
 
 // The raw-prompt baseline: one finding per "BUG:" line the change touches.

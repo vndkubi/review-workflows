@@ -61,6 +61,8 @@ function verdict(a,b,clean,judgements={}) {
 function report(ev,c,cards,clean,answers) {
   const missing = [];
   const writePilot = cards[1].java_features?.ARW_JAVA_WRITE_FAILURE==='on';
+  const hPilot = cards[1].java_features?.ARW_HYPOTHESIS_REVIEW==='on';
+  const activation = [];
   const traces = [];
   const rows = cards.map((card,index)=>{
     const x = card.cases[0];
@@ -73,9 +75,20 @@ function report(ev,c,cards,clean,answers) {
       const file = path.join(ev.evalDir(),'runs',card.id,recorded.revision,'units.json');
       const units = JSON.parse(fs.readFileSync(file,'utf8')).units;
       const chains = units.flatMap(u=>u.java_review?.causal || []);
+      if (hPilot) {
+        const sites=units.flatMap(u=>u.obligations || []);
+        const validation=JSON.parse(fs.readFileSync(path.join(path.dirname(file),'validation.json'),'utf8'));
+        const answers=validation.hypotheses || [];
+        activation.push({sites:sites.length,verdicts:answers.map(v=>[v.id,v.verdict])});
+        if (!index && sites.length) missing.push('Unexpected baseline activation');
+        const e=c.expected.find(e=>e.id==='E1');
+        if (index && !clean && !sites.some(o=>o.rule==='H01' && o.path===e.path &&
+            o.related.some(([file,line])=>file===e.path && line>=e.lines[0] && line<=e.lines[1]) &&
+            answers.some(v=>v.id===o.id && v.verdict!=='not_answered'))) missing.push('Target H01 missing');
+      }
       if (writePilot) traces.push(units.map(u=>[u.id,u.java_review?.causal || []]));
       if (!writePilot && !index && chains.length) missing.push('Unexpected trace in control');
-      if ((index || writePilot) && !clean && !chains.some(t=>t.file===c.expected.find(e=>e.id==='E1').path &&
+      if (!hPilot && (index || writePilot) && !clean && !chains.some(t=>t.file===c.expected.find(e=>e.id==='E1').path &&
           t.declaration && t.mutation && t.consumer)) missing.push('Target trace missing');
     }
     return x;
@@ -93,7 +106,7 @@ function report(ev,c,cards,clean,answers) {
   }));
   const delta = field=>metrics[0][field]>0 ? metrics[1][field]/metrics[0][field]-1 : null;
   const change = {input_tokens:delta('input_tokens'),wall_ms:delta('wall_ms')};
-  return {ids,key,metrics,change,missing,decision:missing.length?'INCONCLUSIVE':verdict(...rows,clean,review),
+  return {ids,key,metrics,change,missing,...(hPilot?{activation}:{}),decision:missing.length?'INCONCLUSIVE':verdict(...rows,clean,review),
     rollout:false};
 }
 
@@ -113,7 +126,7 @@ async function pair(ev,cells,c,tool,label,mode) {
       card = ev.loadRun(matches[0].id);
       checkCell(ev,card,cell,c,tool,label);
       if (!card.finished_at) throw Error('Cell may still be active: '+card.id);
-      if (mode==='resume' && (card.stopped || !card.cases[0]?.complete)) {
+      if (mode==='resume' && (card.stopped || !card.cases[0] || card.cases[0].status==='NO_RESULT')) {
         const saved = {...process.env};
         try {
           Object.assign(process.env,cell.env);
@@ -131,7 +144,9 @@ async function pair(ev,cells,c,tool,label,mode) {
     }
     checkCell(ev,card,cell,c,tool,label);
     console.log(cell.name,card.id);
-    if (card.stopped || !card.cases[0]?.complete || card.cases[0].status!=='EXECUTED_PASS')
+    const scoredGap = cell.env.ARW_HYPOTHESIS_REVIEW==='on' && card.cases[0]?.status==='EXECUTED_FAIL' &&
+      card.cases[0].verification_gaps>0;
+    if (card.stopped || (!scoredGap && (!card.cases[0]?.complete || card.cases[0].status!=='EXECUTED_PASS')))
       throw Error('INCONCLUSIVE: '+(card.stopped || card.id));
     cards.push(card);
   }
@@ -165,9 +180,13 @@ async function main(args,ev,cells) {
   const label = prefix+(clean?'clean':'target');
   const cards = await pair(ev,cells,c,tool,label,mode);
   const result = report(ev,c,cards,clean,answers);
+  if (args._[0]==='fast-hypothesis') {
+    const md=['# '+label,'',result.decision,'',...result.metrics.map((m,i)=>cells[i].name+' · '+m.input_tokens+' input tokens · '+m.wall_ms+' ms · gaps '+m.gaps+' · '+(result.activation[i]?.sites??'?')+' hypotheses'),'',...result.missing];
+    fs.writeFileSync(path.join(ev.evalDir(),label+'.md'),md.join('\n')+'\n');
+  }
   const file = path.join(ev.evalDir(),label+'.json');
   writeJsonAtomic(file,result);
   console.log(result.decision,file);
   if (['INCONCLUSIVE','REGRESSION','OVER_BUDGET'].includes(result.decision)) process.exitCode=2;
 }
-module.exports = {main,verdict,report,checkCell,select};
+module.exports = {pair,main,verdict,report,checkCell,select};

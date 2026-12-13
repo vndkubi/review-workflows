@@ -264,6 +264,13 @@ function renderReport(runDir, validation, identity) {
       out.push(`| ${r.id} | ${r.kind} | ${r.risk} | **${r.result}** | ${cell(item.expected)} | ${cell(notes).slice(0, 400)} |`);
     }
   }
+  if (validation.hypotheses?.length) {
+    out.push('', '## Hypothesis coverage', '');
+    for (const row of validation.hypotheses) {
+      out.push('- '+row.id+' '+row.path+':'+row.line+' **'+row.verdict+'**');
+      for (const c of row.checks || []) out.push('  - '+c.id+' '+c.result+' '+c.reason);
+    }
+  }
   if (validation.checks && validation.checks.length) {
     const tally = {};
     for (const c of validation.checks) tally[c.verdict] = (tally[c.verdict] || 0) + 1;

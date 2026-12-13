@@ -443,6 +443,8 @@ function prDetail(id) {
     .map((file) => fs.readFileSync(file, 'utf8'))
     .join('\n');
   out.impact = impactView(out.static && out.static.impact, validation.impacts, packets);
+  out.judgements = require('../lib/judgements').view(dir,validation.context_id,full);
+  out.hypotheses = validation.hypotheses || [];
   out.viewpoints = viewpointView(validation.checks, packets, checklistText);
   const synthesis = validation.synthesis && validation.synthesis.valid ? readJsonIfExists(path.join(rdir, 'synthesis.json')) : null;
   const aliasOf = new Map((synthesis ? synthesis.aliases : []).map((a) => [a.id, a.duplicate_of]));

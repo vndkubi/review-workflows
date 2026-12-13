@@ -45,13 +45,14 @@ function metrics(ev,card,answers,missing) {
     invalid:totals.evidence.final.fabricated+totals.evidence.final.unchecked};
 }
 
-function adjudication(ev,ids,dir) {
+function adjudication(ev,ids,dir,trialDigest=null) {
   const file=n=>path.join(dir,n+'.json');
   if (!fs.existsSync(dir)) {
     ev.blindExport(ids,{out:dir,allFindings:true,seed:crypto.randomInt(1,2147483647)});
-    fs.writeFileSync(file('manifest'),JSON.stringify({ids,checksum:digest([read(file('key')),read(file('items'))])}));
+    fs.writeFileSync(file('manifest'),JSON.stringify({ids,trialDigest,checksum:digest([read(file('key')),read(file('items'))])}));
   }
   const manifest=read(file('manifest')),key=read(file('key')),labels=read(file('labels'));
+  if (trialDigest && manifest.trialDigest!==trialDigest) throw Error('Blind rubric or scorecards changed');
   if (digest(ids)!==digest(manifest.ids) || manifest.checksum!==digest([key,read(file('items'))])) throw Error('blind pack mismatch');
   const groups=fs.existsSync(file('groups'))?read(file('groups')):{};
   return new Map(Object.entries(key).map(([id,k])=>[JSON.stringify([k.run,k.case,k.finding]),{id,value:labels[id],group:groups[id]}]));
@@ -96,7 +97,7 @@ function report(ev,ids,dir) {
         c.corpus_sha256!==fingerprint || c.tool_sha256!==a.tool_sha256 || !c.tool_sha256 ||
         c.executor!=='codex' || c.model!=='gpt-6-luna' || c.judge_model!==c.model || c.effort!=='max' ||
         c.config!=='multi-agent' || c.label!=='java-pilot-improvement-'+cells[i].name ||
-        Object.keys(c.java_features||{}).some(k=>!(k in cells[i].env)) ||
+        Object.keys(c.java_features||{}).some(k=>!(k in cells[i].env) && !(['ARW_HYPOTHESIS_REVIEW','ARW_FEEDBACK_HINTS'].includes(k) && c.java_features[k]==='off')) ||
         Object.entries(cells[i].env).some(([k,v])=>k.startsWith('ARW_JAVA_') && (c.java_features?.[k] ?? (['ARW_JAVA_CAUSAL_TRACE','ARW_JAVA_WRITE_FAILURE'].includes(k)?'off':null))!==v))
       missing.push('invalid or incomplete cell '+c.id);
   }
@@ -141,7 +142,7 @@ function report(ev,ids,dir) {
   };
   return {ids,fingerprint,families,gates,decision:verdict(left,right,missing),missing,left,right,paired,pairs};
 }
-module.exports={report,verdict,metrics,trace};
+module.exports={report,verdict,metrics,trace,adjudication};
 
 function markdown(result) {
   const {left,right,decision,missing,pairs,paired}=result;

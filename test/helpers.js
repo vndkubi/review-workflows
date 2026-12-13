@@ -189,4 +189,10 @@ function evidenceAt(dir, rev, file, quote, extra = {}) {
   return { kind: 'code', path: file, start_line: i + 1, end_line: i + 1, quote, ...extra };
 }
 
-module.exports = { tmpDir, sh, write, makeRepo, scriptedExecutor, evidenceAt, viewpointVerdicts, impactVerdicts, leadVerdicts, coverageIdsOf, ORDER_HEAD, FEES_HEAD };
+function hypothesisVerdicts(prompt) {
+  const row=prompt.match(/^REQUIRED HYPOTHESES: (.+)$/m);
+  return row ? JSON.parse(row[1]).map(o=>({id:o.id,verdict:'cannot_determine',trigger:'candidate',counter_evidence:'unknown',impact:'unverified',finding_ids:[],evidence:[],
+    checks:o.required_checks.map(id=>({id,result:'unknown',reason:'fixture lacks evidence',evidence_indices:[]}))})) : [];
+}
+
+module.exports = { hypothesisVerdicts, tmpDir, sh, write, makeRepo, scriptedExecutor, evidenceAt, viewpointVerdicts, impactVerdicts, leadVerdicts, coverageIdsOf, ORDER_HEAD, FEES_HEAD };

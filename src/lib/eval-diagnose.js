@@ -27,6 +27,12 @@ function traceScope(dir, rev, id, def, misses) {
     if (m.current_scope.length && m.current_scope.every(s => s.reviewable === false)) m.signals.push('CONTEXT_MISSING');
     if (m.current_scope.length && m.current_scope.every(s => s.reviewable && !s.units.length)) m.signals.push('PLAN_MISSING');
     const units = new Set(m.current_scope.flatMap(s => s.units));
+    m.hypotheses = (readJsonIfExists(path.join(rev,'validation.json'))?.hypotheses || [])
+      .filter(h=>units.has(h.unit_id) && paths.includes(h.path)).map(({id,line,verdict})=>({id,line,verdict}));
+    m.hint_ids = [...new Set(plan.units.filter(u=>units.has(u.id)).flatMap(u=>(u.approved_hints||[]).map(h=>h.id)))];
+    if (ctx.execution?.java_features?.ARW_HYPOTHESIS_REVIEW==='on' && !m.hypotheses.length) m.signals.push('HYPOTHESIS_NOT_TRIGGERED');
+    if (m.hypotheses.some(h=>h.verdict==='cannot_determine')) m.signals.push('HYPOTHESIS_UNRESOLVED');
+    if (m.hypotheses.some(h=>h.verdict==='not_answered')) m.signals.push('HYPOTHESIS_UNANSWERED');
     m.java_checks = [...new Set(plan.units.filter(u => units.has(u.id)).flatMap(u => u.java_review?.ids || []))];
     if (label.anchors?.some(a => m.candidates.some(f => f.path === a.path && f.lines && a.lines &&
         a.lines[0] <= f.lines[1] && f.lines[0] <= a.lines[1]))) m.signals.push('SCORING_MISS');

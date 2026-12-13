@@ -25,6 +25,7 @@ function features(env = process.env) {
   if (!require('./java-analysis').levels.includes(level)) throw new Error('Invalid ARW_JAVA_ANALYSIS_LEVEL');
   if (level !== 'legacy' && !enabled) throw new Error('Java analysis requires ARW_JAVA_CAPABILITIES=on');
   if (context && (!checks || level === 'legacy')) throw new Error('Java semantic context requires business checks and non-legacy analysis');
+  if ((env.ARW_HYPOTHESIS_REVIEW==='on' || env.ARW_FEEDBACK_HINTS==='on') && !context) throw Error('Hypotheses and hints require Java semantic context');
   return { enabled, graph, checks, ordering, followup, causal, writeFailure, level, context };
 }
 
@@ -187,6 +188,7 @@ function settings(env = process.env) {
   const f = features(env);
   const toggle = value => value ? 'on' : 'off';
   return {
+    ...require('./hypotheses').settings(env),
     ARW_JAVA_ANALYSIS_LEVEL: f.level,
     ARW_JAVA_CAPABILITIES: toggle(f.enabled),
     ARW_JAVA_SEMANTIC_GRAPH: toggle(f.graph),

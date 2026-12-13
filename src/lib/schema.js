@@ -145,9 +145,14 @@ function strictSchema(schema) {
 
 // Strict output schema for one definition of a schema file (root inlined:
 // structured outputs want an object at the root, not a bare $ref).
-function outputSchema(schemaName, def) {
+function outputSchema(schemaName, def, hypotheses = false) {
   if (!def) return strictSchema(loadSchema(schemaName));
   const pruned = prunedSchema(schemaName, def);
+  if (schemaName==='review' && def==='packet' && !hypotheses) {
+    const {hypothesis_verdicts, ...properties}=pruned.$defs.packet.properties;
+    pruned.$defs.packet={...pruned.$defs.packet,properties};
+    delete pruned.$defs.hypothesisVerdict;
+  }
   const { $ref, ...rest } = pruned;
   return strictSchema({ ...pruned.$defs[def], $defs: rest.$defs });
 }

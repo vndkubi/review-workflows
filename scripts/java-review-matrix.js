@@ -34,6 +34,17 @@ function prepare(cases, phase) {
   return selected;
 }
 function cells(phase) {
+  const arms = {'fast-hypothesis':'AB','pilot-hypothesis':'AB','pilot-feedback':'AC','pilot-combined':'ABCD','holdout-hypothesis':'AB'};
+  if (Object.hasOwn(arms,phase)) {
+    const base=cells('pilot-improvement')[0].env;
+    return [...arms[phase]].map(name=>({name,config:'multi-agent',env:{
+      ...base,ARW_JAVA_ANALYSIS_LEVEL:'diff',ARW_JAVA_SEMANTIC_CONTEXT:'on',
+      ARW_HYPOTHESIS_REVIEW:'BD'.includes(name)?'on':'off',
+      ARW_HYPOTHESIS_RULES:phase==='fast-hypothesis'?'H01':process.env.ARW_HYPOTHESIS_RULES||'H01',
+      ARW_FEEDBACK_HINTS:'CD'.includes(name)?'on':'off',ARW_KNOWLEDGE_BANK:'off',
+      ARW_PLAIN_REVIEW:'off',ARW_SMALL_PR:'off',ARW_INDEX_CACHE:'off',
+    }}));
+  }
   if (phase === 'fast-write') {
     const base = cells('fast-causal')[1].env;
     return ['off','on'].map((value,i)=>({name:i?'B':'A',config:'multi-agent',env:{...base,ARW_JAVA_WRITE_FAILURE:value}}));
@@ -95,11 +106,13 @@ async function main() {
   const args = parseArgs(process.argv.slice(2), ['run','resume','clean','report']);
   const phase = args._[0] || 'pilot';
   const ev = require('../src/lib/eval'), git = require('../src/lib/git');
-  if (phase === 'fast-causal' || phase === 'fast-write') return require('./java-fast-causal').main(args,ev,cells(phase));
+  if (phase === 'fast-causal' || phase === 'fast-write' || phase === 'fast-hypothesis') return require('./java-fast-causal').main(args,ev,cells(phase));
   if (args.clean) throw new Error('--clean requires fast-causal or fast-write');
   const all = ev.loadCases();
   console.log('Local cases passing validation: '+all.filter(c=>!c.errors.length).length+'/'+all.length);
-  const rows = prepare(all,phase);
+  const experiment=['pilot-hypothesis','pilot-feedback','pilot-combined','holdout-hypothesis'].includes(phase);
+  const rows = prepare(all,experiment ? phase.startsWith('holdout')?'holdout':'pilot' : phase);
+  if (experiment) return require('./hypothesis-matrix').main(args,ev,cells(phase),rows);
   const only = rows.map(c=>c.id);
   if (phase === 'pilot-improvement') {
     if (new Set(only).size !== 8 || all.length !== 8) throw new Error('use an isolated directory with exactly eight verified cases');

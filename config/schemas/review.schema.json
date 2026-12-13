@@ -598,6 +598,98 @@
         }
       }
     },
+    "hypothesisVerdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "verdict",
+        "trigger",
+        "counter_evidence",
+        "impact",
+        "checks",
+        "finding_ids",
+        "evidence"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "supported",
+            "refuted",
+            "not_applicable",
+            "cannot_determine"
+          ]
+        },
+        "trigger": {
+          "type": "string",
+          "minLength": 1
+        },
+        "counter_evidence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "impact": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "result",
+              "reason",
+              "evidence_indices"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "result": {
+                "type": "string",
+                "enum": [
+                  "supported",
+                  "refuted",
+                  "unknown"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidence_indices": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        },
+        "finding_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
+        }
+      }
+    },
     "packet": {
       "type": "object",
       "additionalProperties": false,
@@ -652,6 +744,10 @@
           "items": {
             "$ref": "#/$defs/itemVerdict"
           }
+        },
+        "hypothesis_verdicts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/hypothesisVerdict" }
         },
         "viewpoint_verdicts": {
           "type": "array",

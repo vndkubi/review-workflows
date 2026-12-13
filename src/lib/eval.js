@@ -821,6 +821,11 @@ async function runOne(c, { outDir, arw = path.join(ROOT, 'src', 'cli', 'arw.js')
   // Worktrees go to a short path: git on Windows refuses long worktree paths.
   const wtDir = path.join(worktreeRoot(), `ev-${sha256(caseDir).slice(0, 10)}`);
   const env = { ...process.env, ARW_RUNS_DIR: path.join(caseDir, 'runs'), ARW_WT_DIR: wtDir };
+  if (env.ARW_FEEDBACK_HINTS==='on') {
+    env.ARW_EVAL_SOURCE_REPO=c.java_eval?.repository || c.source?.repo || '';
+    env.ARW_EVAL_SOURCE_PR=String(c.source?.pr || '');
+    if (!env.ARW_EVAL_SOURCE_REPO || !env.ARW_EVAL_SOURCE_PR) throw Error('Missing feedback isolation identity');
+  }
   if (c.repos_file) env.ARW_REPOS_FILE = path.isAbsolute(c.repos_file) ? c.repos_file : path.resolve(evalDir(), c.repos_file);
   const logFile = fs.openSync(path.join(caseDir, 'review.log'), 'w');
   log(`case ${c.id}: ${c.base.slice(0, 12)}..${c.head.slice(0, 12)} in ${c.repo}`);
@@ -997,12 +1002,14 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
 async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const card = loadRun(runId);
   const outDir = path.join(runsDir(), runId);
-  if ((card.label?.startsWith('java-pilot-improvement-') || /^java-fast-(causal|write)-/.test(card.label)) &&
+  if ((card.label?.startsWith('java-pilot-improvement-') || /^java-(fast-(causal|write|hypothesis)|(pilot|holdout)-(hypothesis|feedback|combined))-/.test(card.label)) &&
       (card.tool_sha256 !== toolDigest() || card.corpus_sha256 !== corpusDigest(loadCases({only:card.planned_cases})))) {
     throw new Error('restore original tool and pilot cases before resuming');
   }
   const baseConfig = card.config && CONFIGS[card.config] ? card.config : null;
   const configFlags = resolveConfigFlags(baseConfig, card.config_flags || null);
+  if (card.java_features && ['ARW_HYPOTHESIS_REVIEW','ARW_FEEDBACK_HINTS'].some(k=>(card.java_features[k]||'off')!==(process.env[k]||'off')))
+    throw Error('Restore original hypothesis and feedback settings before resuming');
   if (card.java_features && Object.entries(require('./java-capabilities').settings()).some(([k, v]) => (card.java_features[k] || (k==='ARW_JAVA_ANALYSIS_LEVEL'?'legacy':'off')) !== v)) {
     throw new Error('restore original Java feature settings before resuming this evaluation');
   }
@@ -1373,6 +1380,11 @@ function blindExport(runIds, { out, seed = 1, allFindings = false } = {}) {
     [items[i], items[j]] = [items[j], items[i]];
   }
   const width = String(items.length).length;
+  const opaque = new Map();
+  for (const {item} of items) {
+    if (!opaque.has(item.case)) opaque.set(item.case,require('node:crypto').randomUUID());
+    item.case = opaque.get(item.case);
+  }
   const blind = items.map((x, i) => ({ blind_id: `B${String(i + 1).padStart(width, '0')}`, ...x }));
   ensureDir(dir);
   writeJsonAtomic(path.join(dir, 'items.json'), blind.map((x) => ({ blind_id: x.blind_id, ...x.item })));
