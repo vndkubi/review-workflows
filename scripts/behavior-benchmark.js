@@ -5,11 +5,25 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {execFileSync}=require('node:child_process');
 const args=process.argv.slice(2),mode=args[0];
 const opt=(k,d)=>args.includes('--'+k)?args[args.indexOf('--'+k)+1]:d;
+if(mode==='corpus'&&opt('output')){
+ const child=require('node:child_process').spawnSync(process.execPath,[require.resolve('./semantic-corpus'),...args],{stdio:'inherit'});
+ if(child.error)throw child.error;
+ process.exit(child.status??1);
+}
+if(mode==='compare-results'){
+ const load=name=>JSON.parse(fs.readFileSync(opt(name),'utf8'));
+ const result=require('./compare-semantic').compareResults(load('baseline'),load('candidate'));
+ const text=JSON.stringify(result,null,2)+'\n';
+ if(opt('output'))fs.writeFileSync(opt('output'),text,{flag:'wx'});
+ else process.stdout.write(text);
+ if(result.rows.some(r=>r.blocked))process.exitCode=1;
+ return;
+}
 if(mode==='fixtures'){
  execFileSync(process.execPath,['scripts/test.js','test/behavior-matrix.test.js','test/flow-v4.test.js'],{stdio:'inherit'});
  process.exit(0);
 }
-if(!['corpus','compare','smoke'].includes(mode))throw Error('Expected fixtures | smoke | corpus | compare');
+if(!['corpus','compare','smoke'].includes(mode))throw Error('Expected fixtures | smoke | corpus | compare | compare-results');
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'arw-behavior-'));
 process.env.ARW_RUNS_DIR=tmp;
 const git=require('../src/lib/git'),{parsePatch}=require('../src/lib/patch');

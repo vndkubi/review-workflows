@@ -108,6 +108,78 @@ available for source inspection.
   can cause misses or false matches. A repository hop is not a proven call
   chain through the service. No broker, application or build is started.
 
+## Java object state
+
+The compiler indexes field initializers, static blocks, instance blocks,
+anonymous initializers, constructors and ordinary methods as separate
+contexts. In the Explorer, select the initializer to inspect its facts.
+In **Code & Impact → Impact**, open **Behavioral impact** to see the
+receiver, field, operation, before and after expressions, and possible reads.
+A linked semantic change in the Finding workspace carries its source
+coordinates and, when available, the setter's assignment.
+
+A state record describes a source edit. For example, a new assignment of
+`false` yields `STATE_ADDED` even if the previous runtime value is unknown.
+Two allocations of the same class can have different receiver keys.
+A field assignment can also generate a mutation fact for downstream callers.
+Do not count these two perspectives as separate defects.
+
+| Signal | Interpretation |
+| --- | --- |
+| `STATE_CHANGED` | An aligned write has a different operation or structural expression. |
+| `STATE_REMOVED` | A base write has no corresponding head write. |
+| `STATE_REORDERED` | The same writes to one storage location occur in a different order. |
+| `EXACT` | The static storage key matches. Repeated executions may access different instances. |
+| `FIELD_ONLY` | The field matches but object identity remains uncertain. |
+
+The analyzer follows local aliases and one direct setter with a single
+parameter-to-field assignment, a known target and an available body.
+A private or final target, a final class or a directly allocated concrete
+local can establish dispatch. Conditional setters, ambiguous receivers,
+multiple unmapped initializer blocks and missing dependencies leave gaps.
+A `?` field is an unresolved candidate. Source hashes for string constants
+support equality checks without including string contents in the IR.
+
+The diff aligns writes by mapped file, context, receiver and field.
+It compares equal sequences first, then uses a bounded longest common
+subsequence table for edits. A group above 65,536 comparison cells leaves
+a `STATE_ALIGNMENT_LIMIT` gap when alignment would be necessary.
+Renames depend on Git rename detection. Reads may precede the write,
+occur under a different guard or never run. The engine does not execute
+constructors or establish final values, transaction order or runtime reachability.
+
+## Comparing compiler revisions offline
+
+For a paired experiment, use the same benchmark scripts and environment with
+each engine. Set `ARW_EVAL_DIR` to the absolute Java study directory when
+running from isolated source snapshots. Pin `ARW_JAVA_HOME` to the same
+JDK. Run the first command on the baseline and the second on the candidate.
+
+```bash
+node scripts/behavior-benchmark.js corpus --split development --output baseline.json
+node scripts/behavior-benchmark.js corpus --split development --output candidate.json
+node scripts/behavior-benchmark.js compare-results --baseline baseline.json --candidate candidate.json --output comparison.json
+```
+
+With `--output`, corpus mode measures the semantic engine directly.
+It materializes pinned source blobs, selects all changed Java files and
+adds supporting types up to 128 total files per pair. Changed files always
+take precedence. Nearby anonymous allocations and their supertypes are
+prioritized before other names. Maven archetype templates are excluded
+from support selection. The same paths are used where present in each tree.
+Each case uses a fresh Node process. Peak RSS excludes the compiler JVM.
+Total time includes source selection, javac, comparison and shadow analysis.
+There is no application build, full review, repository-wide caller search or
+model execution. Without `--output`, the original evidence-pack benchmark
+below still runs.
+
+A matching output file resumes completed cases and retries blocked cases.
+Different inputs require a new output file. The comparison rejects mismatched
+case sets, revisions, scope hashes or configuration. It separates new and
+removed sites from changed metadata at a unique common site. Inspect those
+pairs manually. Any blocked case suppresses aggregate performance metrics.
+Keep results outside Git under the ignored evaluation directory.
+
 ## Offline checks and promotion
 
 ```bash

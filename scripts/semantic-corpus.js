@@ -23,13 +23,34 @@ function measure(c){
   const scoped=new Set([...changed,...rename.keys()]);
   const trees=[base,head].map(sha=>git.treeEntries(repo,sha));
   // Support files are selected symmetrically. Prefer types named by changed source.
-  const names=new Set();
+  const names=new Set(),allocated=new Set();
+  const patch=require('../src/lib/patch').parsePatch(git.diffPatch(repo,base,head));
   for(const [i,sha] of [base,head].entries()){
     const paths=[...scoped].filter(f=>trees[i].has(f)&&!/[\r\n]/.test(f));
-    for(const text of git.readBlobs(repo,sha,paths).values())
+    for(const [file,text] of git.readBlobs(repo,sha,paths)){
+      const lines=(text||'').split('\n');
+      const chunks=patch.find(f=>(i?f.path:f.old_path)===file)?.hunks||[];
+      const nearby=chunks.map(h=>{
+        const start=i?h.new_start:h.old_start;
+        return lines.slice(Math.max(0,start-32),start+h.lines.length).join('\n');
+      }).join('\n');
+      for(const m of nearby.matchAll(/\bnew\s+(\w+)\s*\([^;{}]*\)\s*\{/g))allocated.add(m[1]);
       for(const name of (text||'').match(/\b[A-Z]\w*/g)||[])names.add(name);
+    }
   }
-  const support=[...new Set(trees.flatMap(t=>[...t.keys()]))].filter(f=>!f.includes('/archetype-resources/')&&f.endsWith('.java')&&names.has(path.basename(f,'.java'))&&!scoped.has(f));
+  const java=[...new Set(trees.flatMap(t=>[...t.keys()]))].filter(f=>!f.includes('/archetype-resources/')&&f.endsWith('.java')&&!/[\r\n]/.test(f));
+  // Anonymous class fields frequently belong to an ancestor. Select the type
+  // closure before unrelated support types, using source only as a search hint.
+  for(let depth=0;depth<8&&scoped.size<limit;depth++){
+    const frontier=java.filter(f=>!scoped.has(f)&&allocated.has(path.basename(f,'.java'))).sort().slice(0,limit-scoped.size);
+    if(!frontier.length)break;
+    for(const f of frontier)scoped.add(f);
+    for(const [i,sha] of [base,head].entries()){
+      for(const text of git.readBlobs(repo,sha,frontier.filter(f=>trees[i].has(f))).values())
+        for(const m of (text||'').matchAll(/\bclass\s+\w+\s+extends\s+([\w.]+)/g))allocated.add(m[1].split('.').pop());
+    }
+  }
+  const support=java.filter(f=>names.has(path.basename(f,'.java'))&&!scoped.has(f));
   support.sort((a,b)=>Number(a.includes('/test/'))-Number(b.includes('/test/'))||a.localeCompare(b,'en'));
   for(const f of support){if(scoped.size>=limit)break;scoped.add(f);}
   const selection_ms=Math.round(performance.now()-start);
