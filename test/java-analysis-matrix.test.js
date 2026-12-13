@@ -102,7 +102,7 @@ for(const kind of ['GUARD','RETURN_FLOW','WRITE','SIDE_EFFECT','ASYNC_BOUNDARY',
   });
 }
 for(const level of ['symbols','aliases','effects','flow','control','diff']) {
-  test('reject disabled capabilities '+level,()=>assert.throws(()=>features({ARW_JAVA_ANALYSIS_LEVEL:level})));
+  test('reject disabled capabilities '+level,()=>assert.throws(()=>features({ARW_JAVA_CAPABILITIES:'off',ARW_JAVA_ANALYSIS_LEVEL:level})));
   test('reject context without business checks '+level,()=>assert.throws(()=>features({
-    ARW_JAVA_ANALYSIS_LEVEL:level,ARW_JAVA_SEMANTIC_CONTEXT:'on',ARW_JAVA_CAPABILITIES:'on'})));
+    ARW_JAVA_ANALYSIS_LEVEL:level,ARW_JAVA_SEMANTIC_CONTEXT:'on',ARW_JAVA_CAPABILITIES:'on',ARW_JAVA_BUSINESS_CHECKS:'off'})));
 }

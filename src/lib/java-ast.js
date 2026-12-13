@@ -292,10 +292,9 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
   const jdk = resolveJava({ cwd, env, findJdks });
   if (!(jdk.version >= 11 && jdk.compiler)) return { error: jdk.error || 'JDK 11+ with javac not found' };
   const started = Date.now();
-  const level = env.ARW_JAVA_ANALYSIS_LEVEL || 'legacy';
+  const { level, enabled: withFacts, causal: withCausal } = require('./java-capabilities').features(env);
   const advanced = level !== 'legacy';
   if (advanced) {
-    require('./java-capabilities').features(env);
     files = [...new Set(files)].sort();
   }
   let key = astCacheKey(cwd, files, classpath, env, jdk.version);
@@ -310,8 +309,6 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
       key = sha256(JSON.stringify([key,level,binary,release,require('./freeze').toolDigest()]));
     } catch { key = null; }
   }
-  const withFacts = env.ARW_JAVA_CAPABILITIES === 'on';
-  const withCausal = withFacts && env.ARW_JAVA_CAUSAL_TRACE === 'on';
   const cacheFile = key ? path.join(javaAstCacheDir(env), key + (withCausal ? '.causal' : withFacts ? '.facts' : '') + '.json.gz') : null;
   if (cacheFile) {
     const cached = readAstCache(cacheFile);

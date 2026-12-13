@@ -14,15 +14,15 @@ const MCP_FILE = () => (process.env.ARW_MCP_CONFIG ? path.resolve(process.env.AR
 
 // key, group, type, default, help. type: string | number | bool | enum | secret | url
 const ENV_SETTINGS = [
-  ['ARW_JAVA_ANALYSIS_LEVEL', 'static', 'enum', 'legacy', 'Opt-in Java analysis. Non-legacy levels require Java capabilities.', ['legacy','symbols','aliases','effects','flow','control','diff']],
-  ['ARW_JAVA_SEMANTIC_CONTEXT', 'review', 'enum', 'off', 'Include scoped Java semantic evidence. Requires business checks and non-legacy analysis.', ['on','off']],
-  ['ARW_JAVA_CAPABILITIES', 'static', 'enum', 'off', 'Index Java Core, Java EE, Jakarta EE and Spring evidence.', ['on', 'off']],
-  ['ARW_JAVA_SEMANTIC_GRAPH', 'static', 'enum', 'off', 'Trace implicit Java execution. Requires ARW_JAVA_CAPABILITIES.', ['on', 'off']],
+  ['ARW_JAVA_ANALYSIS_LEVEL', 'static', 'enum', 'diff', 'Java semantic analysis. Non-legacy levels require Java capabilities.', ['legacy','symbols','aliases','effects','flow','control','diff']],
+  ['ARW_JAVA_SEMANTIC_CONTEXT', 'review', 'enum', 'on', 'Include scoped Java semantic evidence. Requires business checks and non-legacy analysis.', ['on','off']],
+  ['ARW_JAVA_CAPABILITIES', 'static', 'enum', 'on', 'Index Java Core, Java EE, Jakarta EE and Spring evidence.', ['on', 'off']],
+  ['ARW_JAVA_SEMANTIC_GRAPH', 'static', 'enum', 'on', 'Trace implicit Java execution. Requires ARW_JAVA_CAPABILITIES.', ['on', 'off']],
   ['ARW_JAVA_ASYNC_ORDERING', 'review', 'enum', 'off', 'Trace Java asynchronous ordering hints. Requires business checks.', ['on', 'off']],
   ['ARW_JAVA_CAUSAL_TRACE', 'review', 'enum', 'off', 'Link Java callback writes to local declarations and consumers. Requires business checks.', ['on', 'off']],
   ['ARW_JAVA_WRITE_FAILURE', 'review', 'enum', 'off', 'Check failure and propagation at a callback write. Requires causal trace.', ['on', 'off']],
   ['ARW_JAVA_REBUTTAL_FOLLOWUP', 'review', 'enum', 'off', 'One targeted follow-up on unresolved Java rebuttals. Requires business checks.', ['on', 'off']],
-  ['ARW_JAVA_BUSINESS_CHECKS', 'review', 'enum', 'off', 'Ask scoped Java business questions. Requires ARW_JAVA_SEMANTIC_GRAPH.', ['on', 'off']],
+  ['ARW_JAVA_BUSINESS_CHECKS', 'review', 'enum', 'on', 'Ask scoped Java business questions. Requires ARW_JAVA_SEMANTIC_GRAPH.', ['on', 'off']],
   ['CODEX_MODEL', 'executor', 'string', 'gpt-6-luna', 'Model for planning and review jobs (codex exec -m).'],
   ['CODEX_JUDGE_MODEL', 'executor', 'string', '', 'Model for red-team rebuttals and synthesis. Empty = same as CODEX_MODEL.'],
   ['CODEX_EFFORT', 'executor', 'enum', '', 'Reasoning effort. Empty = codex default; managed = never sent (the provider or company fixes it).', ['', 'managed', 'low', 'medium', 'high', 'xhigh', 'max']],
@@ -238,7 +238,7 @@ function writeEnvSettings(changes) {
     if (err) errors.push(err);
     else apply.set(key, value);
   }
-  if ([...apply.keys()].some(k => /^ARW_JAVA_(CAPABILITIES|SEMANTIC_GRAPH|BUSINESS_CHECKS)$/.test(k))) {
+  if ([...apply.keys()].some(k => /^ARW_JAVA_(CAPABILITIES|SEMANTIC_GRAPH|BUSINESS_CHECKS|SEMANTIC_CONTEXT|ANALYSIS_LEVEL)$/.test(k))) {
     const next = Object.fromEntries(readEnvSettings().map(s => [s.key, s.value]));
     for (const [key, value] of apply) next[key] = value;
     try { require('./java-capabilities').features(next); } catch (err) { errors.push(err.message); }

@@ -1,7 +1,9 @@
 'use strict';
 const test=require('node:test'), assert=require('node:assert/strict');
 const {tmpDir}=require('./helpers');
-Object.assign(process.env,{ARW_RUNS_DIR:tmpDir(),ARW_JAVA_CAPABILITIES:'on',ARW_JAVA_BUSINESS_CHECKS:'on',ARW_JAVA_SEMANTIC_GRAPH:'on',ARW_JAVA_AST:'on',ARW_IMPACT:'on',ARW_FULL_FLOW:'auto'});
+Object.assign(process.env,{ARW_RUNS_DIR:tmpDir(),ARW_JAVA_AST:'on',ARW_IMPACT:'on',ARW_FULL_FLOW:'auto'});
+// Exercise the review defaults without depending on the developer's shell.
+for(const key of Object.keys(require('../src/lib/java-capabilities').settings({}))) delete process.env[key];
 const {dir:cwd,base,head}=require('./fixtures/flow-v4')();
 const git=require('../src/lib/git'), {parsePatch}=require('../src/lib/patch');
 const args={cwd,base,head,parsed:parsePatch(git.diffPatch(cwd,base,head)),changed:git.changedFiles(cwd,base,head)};
@@ -26,8 +28,12 @@ test('a four-hop path through short methods is discoverable and a cut has a reas
  assert.equal(cut.flows.some(f=>f.entrypoint.label.endsWith('/deep')),false);
 });
 test('boundary impact distinguishes consumed, discarded and guarded returns',{skip:require('../src/lib/java-ast').javaVersion()<11},()=>{
- Object.assign(process.env,{ARW_JAVA_ANALYSIS_LEVEL:'diff',ARW_JAVA_SEMANTIC_CONTEXT:'on'});
  const pack=buildEvidencePack(args);
+ const business=require('../src/lib/java-business');
+ const units=[{covers:['file:PriceRule.java']},{covers:['file:Unrelated.java']}];
+ business.attach(units,pack.java_evidence);
+ assert.match(business.prompt(units[0]),/BOUNDARY_CHANGE/);
+ assert.doesNotMatch(business.prompt(units[1]),/BOUNDARY_CHANGE/);
  for(const [name,expected] of Object.entries({direct:'DATA_DEPENDENT',ignore:'RETURN_UNUSED',guard:'BOUNDARY_EXCLUDED',deep:'DATA_DEPENDENT'})){
    const f=pack.flows.flows.find(x=>x.entrypoint.label.endsWith('/'+name));
    assert.equal(f.paths.find(p=>p.nodes.at(-1).symbol==='PriceRule.fee').impact.relation,expected);
@@ -81,7 +87,6 @@ test('javac separates overloads of equal arity in Impact and Flow',{skip:require
  write(cwd,'Rule.java','class Rule {\n int fee(int i) { return i+1; }\n int fee(String i) { return 7; }\n}\n');
  sh(cwd,['commit','-qam','head']);
  const head=git.revParse(cwd,'HEAD');
- Object.assign(process.env,{ARW_JAVA_ANALYSIS_LEVEL:'diff',ARW_JAVA_SEMANTIC_CONTEXT:'on'});
  const pack=buildEvidencePack({cwd,base,head,parsed:parsePatch(git.diffPatch(cwd,base,head)),changed:git.changedFiles(cwd,base,head)});
  assert.deepEqual(pack.impact.edges.filter(e=>e.level===1).map(e=>e.from.symbol),['Api.number']);
  assert.deepEqual(pack.flows.flows.map(f=>f.entrypoint.symbol),['Api.number']);

@@ -164,7 +164,7 @@ class Example {
 });
 
 test('fast pilot varies only causal trace and requires business checks',()=>{
-  assert.throws(()=>flags.features({ARW_JAVA_CAUSAL_TRACE:'on'}),/BUSINESS/);
+  assert.throws(()=>flags.features({ARW_JAVA_BUSINESS_CHECKS:'off',ARW_JAVA_CAUSAL_TRACE:'on'}),/BUSINESS/);
   const [a,b] = matrix.cells('fast-causal');
   assert.deepEqual(Object.keys(b.env).filter(k=>a.env[k]!==b.env[k]),['ARW_JAVA_CAUSAL_TRACE']);
   assert.equal(flags.features(a.env).causal,false);

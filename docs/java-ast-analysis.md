@@ -1,7 +1,8 @@
 # Phân tích ngữ nghĩa Java trong ARW
 
-Tính năng đang thử nghiệm. Mặc định `ARW_JAVA_ANALYSIS_LEVEL=legacy` và
-`ARW_JAVA_SEMANTIC_CONTEXT=off`. Giữ nguyên các pilot cũ ở cấu hình này.
+Review Java mặc định dùng `ARW_JAVA_ANALYSIS_LEVEL=diff` và
+`ARW_JAVA_SEMANTIC_CONTEXT=on`. Các pilot cũ vẫn ghim `legacy` và `off`
+để giữ nguyên điều kiện so sánh. Chưa có kết quả holdout xác nhận mức tăng recall.
 
 ## Chạy ngoại tuyến
 
@@ -38,6 +39,8 @@ nghĩa là chưa trích xuất loại dữ liệu mới.
 
 ## Cấu hình
 
+Ví dụ giới hạn phân tích ở mức alias và tắt bằng chứng ngữ nghĩa trong prompt.
+
 ```powershell
 $env:ARW_JAVA_CAPABILITIES = 'on'
 $env:ARW_JAVA_ANALYSIS_LEVEL = 'aliases'
@@ -54,13 +57,15 @@ $env:ARW_JAVA_SEMANTIC_CONTEXT = 'off'
 | control | Cạnh điều khiển trong method, nhánh và một số guard thoát sớm |
 | diff | So sánh facts giữa base và head đã ghim |
 
-Để chuyển bằng chứng đã chọn tới các review unit liên quan, bật thêm
+Khi dùng mức phân tích khác `diff`, để chuyển bằng chứng tới review unit, cần
 `ARW_JAVA_SEMANTIC_GRAPH=on`, `ARW_JAVA_BUSINESS_CHECKS=on` và
 `ARW_JAVA_SEMANTIC_CONTEXT=on`. Khi context tắt, dữ liệu phân tích mới nằm trong
 `static.json` tại `java_evidence.semantic`. Khoảng trống phân tích vẫn được ghi nhận.
 Không có thay đổi trong schema review packet, cơ chế duyệt hay số job bắt buộc.
 
-Để quay lại hành vi cũ, tắt semantic context rồi chọn legacy. Tạo lại context
+Để quay lại index javac ban đầu, đặt `ARW_JAVA_CAPABILITIES=off` và bỏ các
+ghi đè phụ thuộc. Khi chỉ chọn `legacy`, các kiểm tra nghiệp vụ vẫn bật nhưng
+semantic context mặc định tắt. Tạo lại context
 đã đóng băng khi tool digest thay đổi. Không sửa artifact lịch sử.
 Phiên bản runtime, JDK, scope file và analysis level tham gia cache key.
 Khi có classpath ngoài, chế độ nâng cao bỏ qua cache để tránh sử dụng nhầm
@@ -101,6 +106,6 @@ lỗi parse hoặc JDK không tương thích cần được điều tra trong ga
 3. Chạy cặp cùng tool digest và input khi có ngân sách. Chỉ thay một biến mỗi cặp.
    Giữ gpt-6-luna, effort max và cùng workers. Dừng khi input tăng quá 15%,
    wall p95 tăng quá 20% với đủ mẫu, mất lỗi nghiêm trọng hoặc giảm precision.
-4. Phân xử độc lập trước khi kết luận. Không bật mặc định khi chưa có holdout
+4. Phân xử độc lập trước khi kết luận. Chỉ khẳng định hiệu quả sau khi có holdout
    khác repository, đủ clean controls và kết quả lặp lại. Xem thêm
    [quy trình đánh giá Java](java-execution-review.md).

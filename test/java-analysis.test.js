@@ -64,10 +64,10 @@ class Demo {
   assert.equal(ast.javaCallGraph(cwd,files,{env:{...env,ARW_JAVA_ANALYSIS_LEVEL:'legacy'}}).analysis,undefined);
 });
 
-test('semantic analysis and prompt activation are independent opt-ins',()=>{
-  assert.equal(cap.features({}).level,'legacy');
+test('semantic analysis and prompt activation are independently configurable',()=>{
+  assert.equal(cap.features({}).level,'diff');
   assert.throws(()=>cap.features({ARW_JAVA_ANALYSIS_LEVEL:'bad'}));
-  assert.throws(()=>cap.features({ARW_JAVA_ANALYSIS_LEVEL:'symbols'}));
-  assert.throws(()=>cap.features({ARW_JAVA_SEMANTIC_CONTEXT:'on'}));
+  assert.throws(()=>cap.features({ARW_JAVA_CAPABILITIES:'off',ARW_JAVA_ANALYSIS_LEVEL:'symbols'}));
+  assert.throws(()=>cap.features({ARW_JAVA_ANALYSIS_LEVEL:'legacy',ARW_JAVA_SEMANTIC_CONTEXT:'on'}));
   assert.equal(cap.features(env).context,false);
 });

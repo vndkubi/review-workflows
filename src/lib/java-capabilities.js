@@ -4,14 +4,14 @@ const git = require('./git');
 const { redactSecrets } = require('./guard');
 
 function features(env = process.env) {
-  const flag = key => {
-    const value = env[key] || 'off';
+  const flag = (key, fallback = false) => {
+    const value = env[key] || (fallback ? 'on' : 'off');
     if (!['on', 'off'].includes(value)) throw new Error(key + ' expects on or off');
     return value === 'on';
   };
-  const enabled = flag('ARW_JAVA_CAPABILITIES');
-  const graph = flag('ARW_JAVA_SEMANTIC_GRAPH');
-  const checks = flag('ARW_JAVA_BUSINESS_CHECKS');
+  const enabled = flag('ARW_JAVA_CAPABILITIES', true);
+  const graph = flag('ARW_JAVA_SEMANTIC_GRAPH', enabled);
+  const checks = flag('ARW_JAVA_BUSINESS_CHECKS', graph);
   if (checks && !graph) throw new Error('ARW_JAVA_BUSINESS_CHECKS requires ARW_JAVA_SEMANTIC_GRAPH=on');
   if (graph && !enabled) throw new Error('ARW_JAVA_SEMANTIC_GRAPH requires ARW_JAVA_CAPABILITIES=on');
   const ordering = flag('ARW_JAVA_ASYNC_ORDERING');
@@ -20,8 +20,8 @@ function features(env = process.env) {
   const writeFailure = flag('ARW_JAVA_WRITE_FAILURE');
   if (writeFailure && !causal) throw new Error('Java write failure checks require ARW_JAVA_CAUSAL_TRACE=on');
   if ((ordering || followup || causal) && !checks) throw new Error('Java ordering, causal trace and follow-up require ARW_JAVA_BUSINESS_CHECKS=on');
-  const level = env.ARW_JAVA_ANALYSIS_LEVEL || 'legacy';
-  const context = flag('ARW_JAVA_SEMANTIC_CONTEXT');
+  const level = env.ARW_JAVA_ANALYSIS_LEVEL || (enabled ? 'diff' : 'legacy');
+  const context = flag('ARW_JAVA_SEMANTIC_CONTEXT', checks && level === 'diff');
   if (!require('./java-analysis').levels.includes(level)) throw new Error('Invalid ARW_JAVA_ANALYSIS_LEVEL');
   if (level !== 'legacy' && !enabled) throw new Error('Java analysis requires ARW_JAVA_CAPABILITIES=on');
   if (context && (!checks || level === 'legacy')) throw new Error('Java semantic context requires business checks and non-legacy analysis');
@@ -183,7 +183,19 @@ function render(data, paths) {
   return '\n' + lines.join('\n') + '\n';
 }
 function settings(env = process.env) {
-  return {ARW_JAVA_ANALYSIS_LEVEL:features(env).level, ...Object.fromEntries(['ARW_JAVA_CAPABILITIES','ARW_JAVA_SEMANTIC_GRAPH','ARW_JAVA_BUSINESS_CHECKS','ARW_JAVA_SEMANTIC_CONTEXT',
-    'ARW_JAVA_ASYNC_ORDERING','ARW_JAVA_REBUTTAL_FOLLOWUP','ARW_JAVA_CAUSAL_TRACE','ARW_JAVA_WRITE_FAILURE'].map(k => [k, env[k] || 'off']))};
+  // Freeze effective values so omitted defaults and explicit equivalents match.
+  const f = features(env);
+  const toggle = value => value ? 'on' : 'off';
+  return {
+    ARW_JAVA_ANALYSIS_LEVEL: f.level,
+    ARW_JAVA_CAPABILITIES: toggle(f.enabled),
+    ARW_JAVA_SEMANTIC_GRAPH: toggle(f.graph),
+    ARW_JAVA_BUSINESS_CHECKS: toggle(f.checks),
+    ARW_JAVA_SEMANTIC_CONTEXT: toggle(f.context),
+    ARW_JAVA_ASYNC_ORDERING: toggle(f.ordering),
+    ARW_JAVA_REBUTTAL_FOLLOWUP: toggle(f.followup),
+    ARW_JAVA_CAUSAL_TRACE: toggle(f.causal),
+    ARW_JAVA_WRITE_FAILURE: toggle(f.writeFailure),
+  };
 }
 module.exports = { features, settings, descriptor, analyze, annotationKind, render };

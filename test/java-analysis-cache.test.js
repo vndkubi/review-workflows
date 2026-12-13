@@ -17,7 +17,7 @@ test('analysis levels and context enter the eval fingerprint independently',()=>
   const aliases={ARW_JAVA_ANALYSIS_LEVEL:'aliases'};
   assert.notEqual(digest(aliases),digest({}));
   assert.notEqual(digest(aliases),digest({...aliases,ARW_JAVA_SEMANTIC_CONTEXT:'on'}));
-  assert.equal(digest({}),digest({ARW_JAVA_ANALYSIS_LEVEL:'legacy',ARW_JAVA_SEMANTIC_CONTEXT:'off'}));
+  assert.equal(digest({}),digest({ARW_JAVA_ANALYSIS_LEVEL:'diff',ARW_JAVA_SEMANTIC_CONTEXT:'on'}));
 });
 
 test('cold, warm, corrupt, dirty, classpath and missing-revision inputs', {skip:ast.javaVersion()<11},async t=>{

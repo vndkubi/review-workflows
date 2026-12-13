@@ -999,7 +999,7 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
   if (onJava) onJava(ast);
   // The legacy javac rows identify only owner + arity. Never transfer a
   // binding across two same-arity overloads when full signatures exist.
-  if(ast?.analysis&&process.env.ARW_JAVA_SEMANTIC_CONTEXT==='on') {
+  if(ast?.analysis && require('./java-capabilities').features().context) {
     const decls=new Map(),calls=new Map();
     for(const f of ast.analysis.facts) {
       if(f.kind==='DECLARATION'&&!f.symbol&&f.resolution==='RESOLVED') decls.set(f.method,f);

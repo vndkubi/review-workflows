@@ -11,7 +11,7 @@ test('pilot keeps old E3 as control and isolates the two additional flags', () =
   assert.equal(a.name,'E3');
   assert.equal(b.name,'E3plus');
   assert.deepEqual(Object.keys(b.env).filter(k=>a.env[k]!==b.env[k]),['ARW_JAVA_ASYNC_ORDERING','ARW_JAVA_REBUTTAL_FOLLOWUP']);
-  assert.throws(()=>flags.features({ARW_JAVA_ASYNC_ORDERING:'on'}), /BUSINESS/);
+  assert.throws(()=>flags.features({ARW_JAVA_BUSINESS_CHECKS:'off',ARW_JAVA_ASYNC_ORDERING:'on'}), /BUSINESS/);
 });
 
 // Seen on keycloak/keycloak#40940: a reader can outlive the assertion.
@@ -94,14 +94,16 @@ test('pilot adjudication groups duplicate findings per PR and leaves precision o
   assert.match(missing.join(' '),/conflicting/);
 });
 
-test('pilot fingerprints change with labels and revision, flags remain opt-in',()=>{
+test('pilot fingerprints change with labels and revision, experimental flags remain opt-in',()=>{
   const ev=require('../src/lib/eval');
   const row={id:'x',base:'b',head:'h',expected:[{id:'A'}]};
   assert.notEqual(ev.corpusDigest([row]),ev.corpusDigest([{...row,head:'y'}]));
   assert.notEqual(ev.corpusDigest([row]),ev.corpusDigest([{...row,expected:[{id:'B'}]}]));
   const {ARW_JAVA_ANALYSIS_LEVEL,...switches}=flags.settings({});
-  assert.equal(ARW_JAVA_ANALYSIS_LEVEL,'legacy');
-  assert.ok(Object.values(switches).every(x=>x==='off'));
+  assert.equal(ARW_JAVA_ANALYSIS_LEVEL,'diff');
+  for(const [key,value] of Object.entries(switches)) {
+    assert.equal(value,/_(CAPABILITIES|SEMANTIC_GRAPH|BUSINESS_CHECKS|SEMANTIC_CONTEXT)$/.test(key)?'on':'off',key);
+  }
   const e3=matrix.cells('development').at(-1);
   assert.equal(flags.features(e3.env).ordering,false);
   assert.equal(flags.features(e3.env).followup,false);

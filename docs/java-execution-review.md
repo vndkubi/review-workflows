@@ -1,8 +1,9 @@
-# Opt-in Java execution review
+# Java execution review
 
-The default review still uses the existing structural and javac indexes.
-Enable the three stages in order in the host shell or the Settings page.
-Turn them off in reverse order, or save all three together.
+Java reviews enable the following stages by default, with semantic diff and
+scoped prompt context. Explicit settings take precedence. Disabling a stage
+disables its implicit dependents. Clear conflicting overrides together.
+The historical pilots below used their own pinned settings.
 
 ```powershell
 $env:ARW_JAVA_CAPABILITIES = 'on'
@@ -84,8 +85,8 @@ Git index-line abbreviation widths. The frozen byte digest remains unchanged.
 Archived raw patches can be reconstructed from the pinned Git commits.
 Review exclusions, incomplete repeats and quota logs separately.
 
-Inspect per-family results and the overall paired bootstrap intervals. Keep
-the feature opt-in unless recall improves by at least five percentage points
+Inspect per-family results and the overall paired bootstrap intervals. The
+pilot targets a recall improvement of at least five percentage points
 with a positive lower confidence bound, adjudicated precision and required
 coverage hold, there are no newly missed critical defects, no confirmed family
 regression, no increase in clean alarms and all reported evidence verifies.
@@ -112,7 +113,7 @@ positive PR and one clean control.
 | Unlabelled findings | 8 | 8 |
 | Mean input tokens per completed review | 1,188,151 | 1,179,496 |
 
-Keep the features opt-in. The pilot showed no recall gain. The Jakarta
+The pilot recommended opt-in use and showed no recall gain. The Jakarta
 positive used approximate reference labels. Precision remains unknown
 pending human adjudication. One repeat per PR cannot establish a stable
 timing improvement. The separate holdout evaluation is still pending.

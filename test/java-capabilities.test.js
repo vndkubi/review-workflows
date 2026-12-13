@@ -5,10 +5,22 @@ const { tmpDir, write, sh } = require('./helpers');
 const { features, descriptor, analyze } = require('../src/lib/java-capabilities');
 const { javaCallGraph, javaVersion } = require('../src/lib/java-ast');
 
-test('Java features are opt-in and dependencies cannot be bypassed', () => {
-  assert.equal(features({}).enabled, false);
-  assert.throws(() => features({ ARW_JAVA_SEMANTIC_GRAPH: 'on' }), /CAPABILITIES/);
-  assert.throws(() => features({ ARW_JAVA_BUSINESS_CHECKS: 'on' }), /SEMANTIC_GRAPH/);
+test('Java review uses semantic diff by default and dependencies cannot be bypassed', () => {
+  assert.deepEqual(features({}), {enabled:true,graph:true,checks:true,level:'diff',context:true,
+    ordering:false,followup:false,causal:false,writeFailure:false});
+  const disabled=features({ARW_JAVA_CAPABILITIES:'off'});
+  assert.equal(disabled.level,'legacy');
+  assert.ok(!disabled.graph && !disabled.checks && !disabled.context);
+  assert.equal(features({ARW_JAVA_BUSINESS_CHECKS:'off'}).context,false);
+  assert.equal(features({ARW_JAVA_ANALYSIS_LEVEL:'legacy'}).context,false);
+  const defaults=require('../src/lib/java-capabilities').settings({});
+  const registry=require('../src/lib/settings').ENV_SETTINGS;
+  for(const [key,value] of Object.entries(defaults)) {
+    assert.equal(registry.find(s=>s.key===key).default,value,key);
+  }
+  assert.deepEqual(require('../src/lib/java-capabilities').settings(defaults),defaults);
+  assert.throws(() => features({ ARW_JAVA_CAPABILITIES:'off', ARW_JAVA_SEMANTIC_GRAPH: 'on' }), /CAPABILITIES/);
+  assert.throws(() => features({ ARW_JAVA_SEMANTIC_GRAPH:'off', ARW_JAVA_BUSINESS_CHECKS: 'on' }), /SEMANTIC_GRAPH/);
 });
 test('descriptors are inert, comments ignored and entity input rejected', () => {
   assert.equal(descriptor('web.xml', '<!-- <servlet-class>X</servlet-class> -->').facts.length, 0);
