@@ -113,7 +113,7 @@ function facts(file,text,index) {
 }
 
 function build(rows,db) {
-  const nodes=[],edges=[],reverse={},lookup=new Map();
+  const nodes=[],edges=[],reverse={},lookup=new Map(),ambiguities={};
   for(const r of rows) for(const file of r.files) {
     if (file.status!=='INDEXED') continue;
     const record=db.get(file.key);
@@ -152,17 +152,28 @@ function build(rows,db) {
       }
       if (n.kind==='call' || n.parent || n.kind==='publisher') {
         const type=n.parent?(n.relation==='extends'?'class':'interface'):n.kind==='publisher'?'listener':'method';
-        const candidates=lookup.get(JSON.stringify([n.source,n.ref,type,n.parent||n.name]))||[];
+        const lookupKey=JSON.stringify([n.source,n.ref,type,n.parent||n.name]);
+        const candidates=lookup.get(lookupKey)||[];
         const kind=n.parent?n.relation.toUpperCase():n.kind==='publisher'?'SUBSCRIBES':'CALLS';
         if (!candidates.length) {
           const to=sha256Value([n.id,kind,'unresolved']);
           link(n,{id:to},kind,'UNRESOLVED');
-        } else for(const target of candidates) link(n,target,kind,candidates.length===1?'CANDIDATE':'AMBIGUOUS');
+        } else if(candidates.length===1) link(n,candidates[0],kind,'CANDIDATE');
+        else {
+          // A repeated name can have thousands of callers and hundreds of declarations.
+          // Keep every target once, and one unresolved grouping per call site.
+          const id='group-'+sha256Value(lookupKey);
+          if(!ambiguities[id]) {
+            ambiguities[id]=candidates.map(c=>c.id);
+            for(const c of candidates) (reverse[c.id] ||= []).push(id);
+          }
+          link(n,{id},kind,'AMBIGUOUS');
+        }
       }
     }
   }
   require('./clients').match(nodes,link);
-  return {nodes,edges,reverse};
+  return {nodes,edges,reverse,ambiguities};
 }
 
 function inspect(id) {

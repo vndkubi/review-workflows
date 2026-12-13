@@ -19,6 +19,7 @@ function prepare(runDir,identity,log,env=process.env) {
         matches.push(JSON.stringify([id,s.repo]));
     }
     const unique=[...new Set(matches)];
+    if(!unique.length && !env.ARW_SKB_SYSTEM) return null;
     if(unique.length!==1) throw Error(unique.length?'ambiguous System mapping':'no System source');
     const [id,repo]=JSON.parse(unique[0]);
     if(env.ARW_SKB_SYNC!=='manual') {
@@ -67,8 +68,10 @@ function attach(built,data) {
     if(unit.hunt || unit.plain) continue;
     const files=unit.covers.filter(c=>c.startsWith('file:')).map(c=>c.slice(5));
     const part=select(data,files);
-    const checks=part.obligations.map(o=>({...o,id:'skb:'+o.flow,
+    const checks=part.obligations.map(o=>({...o,id:'skb:'+o.flow.slice(0,19),
       paths:[...new Set(part.flows.filter(f=>f.id===o.flow).flatMap(f=>f.paths))]}));
+    if(new Set(checks.map(c=>c.id)).size!==checks.length)
+      for(const c of checks) c.id='skb:'+c.flow;
     const gaps=[...new Set([...part.gaps.map(g=>g.reason),...part.flows.flatMap(f=>f.gaps)])];
     unit.skb={digest:data.digest,checks,gaps};
   }
@@ -78,9 +81,10 @@ function attach(built,data) {
 
 function prompt(data,unit) {
   const part=select(data,unit.covers.filter(c=>c.startsWith('file:')).map(c=>c.slice(5)));
-  const relevant=part.flows.map(f=>({id:f.id,side:f.revision,knowledge:f.knowledge,
+  const ids=new Map(unit.skb.checks.map(c=>[c.flow,c.id]));
+  const relevant=part.flows.map(f=>({id:ids.get(f.id),side:f.revision,knowledge:f.knowledge,
     feedback:f.decisions.filter(d=>['confirm','correct'].includes(d.decision)),gaps:f.gaps,
-    candidates:f.evidence.map(n=>[n.repo,n.path,n.line,n.sha,n.kind,n.name])}));
+    candidates:f.evidence.map(n=>n.repo===data.repo?[n.path,n.line,n.kind,n.name]:[n.repo,n.path,n.line,n.sha,n.kind,n.name])}));
   const text=redactSecrets(JSON.stringify(relevant)).text;
   return text.length>16000 ? text.slice(0,16000)+'\n[Orientation truncated. Required checks still apply. Mark unavailable evidence unverified.]' : text;
 }

@@ -95,3 +95,45 @@ Trong review, thay đổi digest làm mất hiệu lực plan và context. Khôn
 ## Phase 11 — dashboard
 
 Mở Knowledge, tạo System, chọn repo đã onboarding và nhánh theo dõi, thêm tag nếu cần. Sync sources cập nhật snapshot. Quick scan chỉ kiểm kê cục bộ. Chọn Business flows để xem trích đoạn mã theo SHA. Quyết định của người dùng được lưu qua Save decision. Các trang API, quan hệ, quyết định, khoảng trống và mâu thuẫn phân trang 30 mục. Mở Manual AI analysis rồi chọn Analyze this flow hoặc một chế độ theo nhóm để chủ động khởi chạy. Các nút scan và sync không gọi model.
+
+## Phase 12 — đánh giá trước khi bật mặc định
+
+Chạy `node scripts/evaluate-skb.js` trên máy có corpus và checkout. Script chỉ đọc file thay đổi của base và head, bỏ qua blob trên 409600 byte, đếm cả hai phiên bản. Đo được 50/50 case, gồm 15 đối chứng sạch và 35 case có nhãn lỗi. Trong 19409 lượt file, 17843 lượt được index. Có 3133 ứng viên flow trên 14/50 case. Phần còn lại có thể thiếu entrypoint ngoài diff hoặc nằm ngoài khả năng của adapter. Phép đo này không cho biết precision hoặc recall của review.
+
+Sau khi nhóm các đích trùng tên, số bản ghi gap từ discovery giảm từ 1062260 xuống 447709. Số ứng viên và số case có flow giữ nguyên. Đây là thay đổi đơn vị đếm do gộp cạnh mơ hồ. Các đích vẫn được lưu để tra cứu phụ thuộc. Chạy `node scripts/test.js test/skb-corpus.test.js test/skb-review.test.js test/skb-graph.test.js` để kiểm tra 62 test, trong đó 60 test là ví dụ tổng hợp.
+
+### Thử nghiệm với Appsmith #41573
+
+Dùng bản Git cục bộ của commit công khai 79c8e72f, base 7086d6a9, nhãn clean theo reverse SZZ. Giới hạn System trong các thư mục chứa file thay đổi, không lấy mô tả PR. Hai cấu hình dùng gpt-6-luna, medium, single agent, một worker, tối đa 8 lần gọi mỗi bên tính cả lần chạy lại. Ngưỡng 95000 input token kiểm tra trước khi gọi, một lần gọi có thể vượt ngưỡng.
+
+Lượt đầu, off dùng 119625 input và 2238 output, đạt EXECUTED_PASS. Review dùng 275605 input và 3397 output, bị từ chối vì thiếu cả 9 dòng coverage SKB. Hướng dẫn packet cũ giới hạn ID ở file và viewpoint. Đã bổ sung test, đồng bộ hướng dẫn với validator và rút gọn ID cùng dữ liệu lặp trong prompt.
+
+Kết quả chạy lại trên cùng bản runtime sau sửa, mỗi bên dùng thêm đúng một call. Tổng cộng 2/8 call mỗi bên.
+
+| Cấu hình | Trạng thái | Input | Output | Thời gian toàn lượt | Finding | Gap của validator |
+|---|---|---:|---:|---:|---:|---:|
+| off | EXECUTED_PASS | 193435 | 2977 | 196526 ms | 0 | 0 |
+| review | EXECUTED_PASS | 202698 | 3089 | 319343 ms | 0 | 0 |
+
+Chênh lệch input +9263 token (+4,8%) trên một lần chạy lại. Hai lượt có thời gian chồng với npm test khác nhau nên chưa tách được chi phí thời gian của KB. Chưa đủ mẫu để tính p95 hoặc p99. Cả 9 dòng SKB đều ghi reviewed và dùng cùng anchor H2:120. Validator kiểm tra file liên quan và trích dẫn hợp lệ. Anchor dùng chung không chứng minh từng nhánh đã được xác minh. Số gap trong bảng chỉ phản ánh packet, cần xem thêm gap của snapshot.
+
+### Quyết định triển khai
+
+Giữ mặc định off. Có thể dùng shadow để khảo sát phạm vi trước khi bật review theo từng System. Một đối chứng sạch không đo được khả năng bắt thêm lỗi. Chưa đủ bằng chứng để mở rộng Phase 13. Cần đánh giá thêm case có lỗi đã xác nhận, bằng chứng riêng cho từng flow và các đối chứng sạch trước khi thay đổi mặc định.
+
+```text
+Giao diện     CLI kb và dashboard Knowledge
+                    ↓
+Điều phối     sync tĩnh → đồ thị → ứng viên flow → overlay PR
+                    ↓          ↘ analyze khi người dùng yêu cầu
+Dữ liệu       blob cache → snapshot → audit và phản hồi theo phiên bản
+                    ↓
+Độ tin cậy    Git SHA, digest, lock ghi, validator, báo gap khi thiếu nguồn
+```
+
+| Thành phần | Chi phí và giới hạn | Cách xử lý khi thiếu dữ liệu |
+|---|---|---|
+| Index | Dùng lại blob, vẫn dựng lại quan hệ và lưu toàn snapshot. Dung lượng tăng theo số phiên bản. | Tiếp tục batch, kiểm tra trạng thái từng file. |
+| Đồ thị | Tên trùng hoặc đường dẫn động làm tăng số ứng viên. Phân tích cấu trúc chưa giải được mọi biểu thức. | Giữ nhóm đích mơ hồ và đánh dấu quan hệ chưa giải được. |
+| AI | Chi phí theo số lần gọi và kích thước context. | Chờ người dùng chạy, không tự khẳng định rule khi thiếu bằng chứng. |
+| Review | Có thêm dữ liệu và số mục bắt buộc phải trả lời. | Review phần kiểm chứng được, ghi unverified cho phần thiếu và không suy ra tương thích. |

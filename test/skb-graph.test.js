@@ -40,6 +40,9 @@ test('graph preserves routes, legacy Java EE, schema, side effects and ambiguous
     assert.ok(graph.edges.some(e=>e.kind==='WRITES'));
     assert.ok(graph.edges.some(e=>e.kind==='IMPLEMENTS'));
     assert.ok(graph.edges.some(e=>e.kind==='CALLS' && e.name==='refund' && e.status==='AMBIGUOUS'));
+    const group=graph.edges.find(e=>e.kind==='CALLS' && e.name==='refund').to;
+    assert.ok(graph.ambiguities[group].length>=2);
+    assert.ok(graph.ambiguities[group].every(id=>graph.reverse[id].includes(group)));
     assert.ok(graph.nodes.every(n=>n.line>0 && n.blob && n.sha && n.path));
     for (const e of graph.edges) assert.ok(graph.reverse[e.to].includes(e.from));
   }

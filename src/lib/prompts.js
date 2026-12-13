@@ -110,7 +110,7 @@ function globalRules() {
   return `${base}\n\n${languageRule()}`;
 }
 
-const PACKET_RULES = `FINDINGS
+const packetRules = (skb = false) => `FINDINGS
 - Report only actionable defects: wrong behaviour, data loss or corruption, security, concurrency, error handling, compatibility, missing tests for changed behaviour. No style preferences.
 - severity per the rubric: P1 (data loss, wrong money, security, outage; reachable), P2 (wrong observable business behaviour on a reachable path), P3 (edge case, degraded behaviour, missing test), P4 (minor).
 - confidence: "LIKELY" when code evidence shows the failure path; "HYPOTHESIS" when it depends on unknowns. A HYPOTHESIS cannot be P1 or P2.
@@ -126,7 +126,7 @@ const PACKET_RULES = `FINDINGS
 - The evidence pack's "Machine evidence" section (CI results, linter hits, test impact) gives leads, not findings: check each relevant lead in the code yourself and cite the code. A failing CI check or a linter hit on an added line in your unit deserves a look; a changed source whose tests were not changed supports a "missing tests for changed behaviour" finding only when the changed behaviour is real.
 
 COVERAGE
-- Exactly one coverage row per "file:..." and "viewpoint:..." id in the unit's covers, and no other rows. Review item ids (I<n>) are not coverage rows; they are answered in item_verdicts.
+- ${skb ? 'Exactly one coverage row per ID in COVERAGE IDS, including "skb:..." IDs, files and viewpoints. Each reviewed SKB row needs code evidence from an affected primary file. If unresolved use unverified with a note. Never omit an ID.' : 'Exactly one coverage row per "file:..." and "viewpoint:..." id in the unit\'s covers, and no other rows.'} Review item ids (I<n>) are not coverage rows; they are answered in item_verdicts.
 - A "reviewed" row needs evidence; a reviewed "file:<path>" row needs at least one code evidence with that path.
 - DIFF ANCHORS: in coverage rows, item_verdicts and viewpoint_verdicts, cite a changed hunk instead of quoting: {"kind":"code","anchor":"H3","path":"-","start_line":0,"end_line":0,"quote":"-"} is the hunk's first changed line; "anchor":"H3:47" is line 47 inside it. The runtime fills path, lines and quote from the frozen diff. Prefer an anchor whenever the code you mean is inside a changed hunk; quote verbatim only for code outside the diff. Findings (evidence, authority, verification) always quote verbatim, never an anchor.
 - An "unverified" row says in its note why it could not be checked.
@@ -826,7 +826,7 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   if(unit.skb?.checks.length) {
     const data=JSON.parse(readInput(runDir,context,'system-knowledge'));
     lines.push('SKB OBLIGATIONS: trace each change to its consumer, check guards, branches, tests and counterexamples. Cite affected code, never knowledge. If unresolved use unverified. For related code use repo and source_ref_id (full frozen SHA).');
-    lines.push(wrapUntrusted('affected flows',JSON.stringify(unit.skb.checks)));
+    lines.push(wrapUntrusted('affected flows',JSON.stringify(unit.skb.checks.map(({id,name,paths,change})=>({id,name,paths,change})))));
     lines.push(wrapUntrusted('system orientation',require('./skb/review').prompt(data,unit)));
   }
   lines.push(`FINDING IDS: ${unit.id}-${job.role}-F1, ${unit.id}-${job.role}-F2, ...`);
@@ -844,7 +844,7 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   if (kbText && !unit.plain) {
     lines.push(wrapUntrusted('product knowledge bank (orientation only, NOT citable as evidence or authority)', kbText));
   }
-  return [globalRules(), runBlock(runDir, context), PACKET_RULES, roleBlock(runDir, context, agentId, 'packet', { inlineSchema: job.inlineSchema !== false }), lines.join('\n'), repairBlock(job.repair)]
+  return [globalRules(), runBlock(runDir, context), packetRules(unit.skb?.checks.length), roleBlock(runDir, context, agentId, 'packet', { inlineSchema: job.inlineSchema !== false }), lines.join('\n'), repairBlock(job.repair)]
     .filter(Boolean)
     .join('\n\n');
 }
@@ -888,7 +888,7 @@ If you find NO distinct new defect, return "findings": [] and "recommendation": 
   lines.push(`COVERAGE IDS: ${JSON.stringify(coverageIds(rehuntUnit))}`);
   lines.push(`FINDING IDS: ${rehuntUnit.id}-technical-F1, ${rehuntUnit.id}-technical-F2, ...`);
   lines.push('schema_version, context_digest, unit_id, role and dependency_refs are filled in by the runtime; any value is accepted there.');
-  return [globalRules(), runBlock(runDir, context), PACKET_RULES, roleBlock(runDir, context, 'technical-reviewer', 'packet', { inlineSchema: job.inlineSchema !== false }), lines.join('\n'), repairBlock(job.repair)]
+  return [globalRules(), runBlock(runDir, context), packetRules(), roleBlock(runDir, context, 'technical-reviewer', 'packet', { inlineSchema: job.inlineSchema !== false }), lines.join('\n'), repairBlock(job.repair)]
     .filter(Boolean)
     .join('\n\n');
 }

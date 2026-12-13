@@ -32,6 +32,9 @@ test('off and shadow leave review untouched, review freezes obligations and repo
     assert.equal(prompts.some(p=>p.includes('SKB OBLIGATIONS')),mode==='review');
     if(mode==='shadow') assert.ok(fs.existsSync(path.join(dir,'skb-shadow.json')));
     if(mode==='review'){
+      const prompt=prompts.find(p=>p.includes('SKB OBLIGATIONS'));
+      assert.match(prompt,/Exactly one coverage row per ID in COVERAGE IDS, including "skb:/);
+      assert.doesNotMatch(prompt,/and "viewpoint:.*and no other rows/);
       assert.ok(result.validation.gaps.some(g=>g.includes('skb:')));
       assert.ok(result.validation.gaps.some(g=>g.includes('unverified') && g.includes('skb:BF-')));
       assert.equal(ctx.source.related[0].source_refs.length,2);

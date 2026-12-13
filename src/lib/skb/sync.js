@@ -95,7 +95,7 @@ function delta(before,after) {
   // Walk both graphs so a deleted contract still reaches its old clients.
   for(let i=0;i<queue.length;i++) for(const g of graphs)
     for(const parent of g.reverse[queue[i]]||[]) if(!seen.has(parent)) { seen.add(parent); queue.push(parent); }
-  const affected=queue.map(id=>{
+  const affected=queue.filter(id=>next.has(id)||old.has(id)).map(id=>{
     const {source,ref,path,name,kind}=next.get(id)||old.get(id);
     return {id,source,ref,path,name,kind};
   });
