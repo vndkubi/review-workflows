@@ -1,34 +1,25 @@
-# Set up ARW with an AI assistant
+# Set up ARW with a coding assistant
 
-Give this file to a coding assistant (Codex, Claude Code, Copilot agent) opened in a fresh clone of this
-repository, with a message such as:
+If you already have a coding assistant, open this checkout and ask it to
+“Read AI-SETUP.md and set up ARW on this machine.” For manual setup, use
+[the installation guide](docs/setup.md).
 
-> Read AI-SETUP.md and set up this tool on my machine.
+## Start on a new machine
 
-## Before any assistant exists: a blank machine
-
-ARW and the assistant both need Node, and ARW needs the codex CLI anyway, so on a machine with nothing
-installed run the setup script first and ask the assistant second:
-
-1. Get the repository: `git clone https://github.com/vndkubi/review-workflows.git`, or "Download ZIP" on
-   GitHub when git is not installed yet (the script installs git: ARW still needs it to read the
-   repositories it reviews).
-2. In the repository folder run `powershell -ExecutionPolicy Bypass -File scripts\setup.ps1` on Windows,
-   or `scripts/setup.sh` on macOS / Linux. It installs Node, git and the codex CLI, asking before each one.
-3. Sign in to codex in one of two ways: a ChatGPT / codex subscription (`codex login`), or your own key
-   for a provider (BYOK, Step 3b below).
-4. Start the assistant in the repository folder, here codex itself:
+1. Run `git clone https://github.com/vndkubi/review-workflows.git` or download
+   the ZIP from GitHub if Git is missing. Open the extracted directory.
+2. Run `powershell -ExecutionPolicy Bypass -File scripts\setup.ps1` on Windows
+   or `scripts/setup.sh` on macOS or Linux. Review each installation prompt.
+3. Complete sign-in yourself. Choose a subscription or follow Step 3b to use
+   your own provider. Keep credentials out of the assistant conversation.
+4. Start your assistant in this directory. With Codex, run
    `codex "Read AI-SETUP.md and set up this tool on my machine."`
 
-Everything below the line is the instruction for the assistant.
+## Instructions for the assistant
 
----
-
-You are setting up **ARW** (agent-review-workflows) on the user's machine. ARW reviews pull requests with
-`codex exec` workers; trusted Node scripts in `src/lib/` decide what is valid. Reviews are static: ARW
-never builds or runs the reviewed code. Your job is to get it to a state where `npm test` passes,
-`npm run doctor` is clean (or every warning is explained), and one review can run. Reply in the user's
-language.
+Prepare the machine for a first static review. Work in the user's language.
+Verify the offline test suite, explain diagnostic warnings and distinguish
+local readiness from a successful model call or a completed PR review.
 
 ## Rules
 
@@ -47,7 +38,7 @@ language.
   them. A full review makes many calls: run one only when the user asks, on a PR they name.
 - Report what you ran and what it printed. Never claim a check passed unless you ran it.
 
-## Step 1: what the machine has
+## Step 1. What the machine has
 
 Windows:
 
@@ -71,7 +62,7 @@ short table: item, found or missing, needed for what.
 | GitHub CLI, signed in | reviews of GitHub PRs (not local reviews or tickets from a file) |
 | JDK 11+ (optional) | precise Java call resolution; without it a structural index is used |
 
-## Step 2: install what is missing
+## Step 2. Install what is missing
 
 With the user's consent, run the setup script without the check flag. It installs only what is missing,
 asks before each install, and then runs `arw setup` and `arw doctor`:
@@ -89,12 +80,12 @@ Leave out `-WithJava` / `--with-java` when the user does not review Java.
 When the script reaches sign-in, stop and ask the user which way they use codex (Step 3a or 3b), and
 let them run the sign-in themselves; then continue.
 
-## Step 3a: codex with a subscription
+## Step 3a. Codex with a subscription
 
 The user runs `codex login` (or `codex login --device-auth` when no browser can open on this machine).
 `codex login status` then succeeds, and `CODEX_MODEL` must be a model their plan offers.
 
-## Step 3b: codex with your own provider key (BYOK)
+## Step 3b. Codex with your own provider key (BYOK)
 
 Nothing to sign in to. The provider goes into the user's codex config, which ARW workers load only when
 asked to:
@@ -122,7 +113,7 @@ asked to:
 A plain OpenAI API key works the same way without the config file: the user runs
 `printenv OPENAI_API_KEY | codex login --with-api-key` (PowerShell: `$env:OPENAI_API_KEY | codex login --with-api-key`).
 
-## Step 4: settings
+## Step 4. Settings
 
 `arw setup` creates a minimal `.env` when it is missing; every setting left out keeps its default. Go
 through these with the user:
@@ -151,7 +142,7 @@ node src/cli/arw.js setup --preset thorough     # or fast
 
 All settings are also on the dashboard (`npm start`, then Settings).
 
-## Step 5: repositories
+## Step 5. Repositories
 
 A GitHub PR review needs a local clone of the repository, mapped in `config/repos.json`. Ask the user
 which repositories they want to review and where the clones are (or should go). Then either:
@@ -166,7 +157,7 @@ which repositories they want to review and where the clones are (or should go). 
 
 Use forward slashes in paths on Windows.
 
-## Step 6: verify
+## Step 6. Verify
 
 Run, in order, and show the result of each:
 
@@ -185,21 +176,21 @@ It prints where the report is (`runs/prs/<owner>__<name>__<pr>/.../report.md`). 
 dashboard to browse it. Publishing to GitHub is a separate, explicit step (`arw publish ... --dry-run`
 first); do not publish without the user asking.
 
-## Step 7: report to the user
+## Step 7. Report readiness
 
-Finish with:
+List the tools found, installed and still missing. Identify optional items.
+Record the preset, model, effort and authentication method without secrets.
+Include test counts and diagnostic results. Explicitly list any checks skipped,
+including a live review or Java resolution when applicable.
 
-- a table of what is installed, what was installed now, and what stays optional and missing;
-- the settings chosen (model, effort, preset) and the auth mode (subscription or BYOK);
-- the commands run and their results (`npm test` counts, `doctor` lines);
-- what is not verified yet (for example: no review run yet, no JDK for a Java project).
-
-Common problems:
+## Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
 | `doctor`: model not available | the codex login or provider does not offer `CODEX_MODEL`; pick a model it offers |
-| BYOK: every call fails with 401 / not logged in | workers do not load the provider: set `CODEX_USE_USER_CONFIG=1`; check the variable named by `env_key` is set, in a new terminal |
+| BYOK: every call fails with 401 / not logged in | Set `CODEX_USE_USER_CONFIG=1` in `.env`. Check the variable named by `env_key` is set, in a new terminal; then `arw doctor --provider` |
 | `no local checkout for owner/name` | add the repository to `config/repos.json` |
 | a provider rejects structured output | set `CODEX_OUTPUT_SCHEMA=0` |
-| winget is missing, or an install asks for admin rights | install that tool by hand (the script prints where from), then run it again |
+| winget is missing, or an install asks for admin rights | Install the missing tool manually and rerun the script. |
+
+[Documentation index](README.md#documentation)

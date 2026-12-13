@@ -1,558 +1,64 @@
 # agent-review-workflows
 
-Evidence-first **ticket analysis** and **PR review** for Java/Maven and Python repositories,
-driven by `codex exec` workers. Models propose; trusted Node scripts decide; people own the gates.
+ARW reviews GitHub pull requests and local Git changes against source code,
+tickets and team rules. It produces a Markdown report with findings, cited
+lines and gaps in coverage. You can inspect the same evidence in a local dashboard.
 
-```
-ticket:  intake (Jira + linked Confluence, or a file) → requirement items (deterministic | model + audit)
-                → spec model (model declares variables, classes, rules)
-                → tables built by code: input matrix, decision table, scenarios, boundaries,
-                  gaps, contradictions → review items
-                → [GATE SPEC: approve | reject with a note that rebuilds the spec]
-                → analysis: current behaviour per review item → READY
-review:  PR + worktree → ticket inputs → plan (model, repaired until valid)
-                → freeze (hash-bound context, no model)
-                → W1 first-pass packets ∥ → W2 seams → W3 blind red-team per duplicate cluster → W4 synthesis
-                → validate (no model) → report.md → publish as a PENDING GitHub review → [person submits]
-```
+A model proposes findings. The Node.js runtime checks their evidence against a
+pinned revision. You decide which findings to submit.
 
 ## Quickstart
 
-Prerequisites: Node 20+, git, and a signed-in `codex` CLI (for GitHub PRs also `gh auth login`); there
-are no npm dependencies. The five commands below check the machine, create the local config with the
-safe `fast` preset, run one tiny doctor call, review a PR, and open the dashboard.
+For a first review, stage a change in an existing Git repository. Replace
+`../payment-api` with that checkout's path. Run these commands from ARW with
+Node.js 20+, Git and a signed-in Codex CLI. There are no npm dependencies.
+See [installation](docs/setup.md) for a new machine or a custom provider.
 
 ```bash
-node src/cli/arw.js setup --check                  # what this machine has; changes nothing
-node src/cli/arw.js setup --preset fast            # install .env/repositories and the fast preset
-node src/cli/arw.js doctor                         # one tiny model call
-node src/cli/arw.js review --repo owner/name --pr 123
-node src/cli/arw.js ui                             # open the dashboard; the review prints report.md
+node src/cli/arw.js setup --check
+node src/cli/arw.js setup --preset fast
+node src/cli/arw.js review --local ../payment-api --mode staged
+node src/cli/arw.js ui
 ```
 
-The review prints the revision report path; the same `report.md` is also written at
-`runs/prs/<owner>__<name>__<pr>/report.md`, and the dashboard is another way to read the run. The `fast` preset is the safe first review: one reviewer, at most
-20 calls.
+The check is offline. Setup writes local configuration. The fast preset uses one
+reviewer and a 20-call limit. Review sends context to your configured model.
+Open the printed `report.md` or visit the dashboard at `http://127.0.0.1:8787`.
+Untracked files are outside the staged snapshot.
+
+For a PR, sign in with `gh auth login`, [map the local clone](docs/setup.md#map-the-repository-before-your-first-pr)
+and run `node src/cli/arw.js review --repo your-org/payment-api --pr 123`.
 
 ## From spec text to review items
 
-A model only *declares* the spec: decision areas, input variables, value classes (ranges for numbers and dates,
-values for enums, plus invalid and missing classes), rules with results, and verbatim quotes. Everything that
-must be counted is done by `src/lib/spec.js`:
+Suppose a ticket says “Waive the fee for totals above 100.” A reviewer needs
+to check exactly 100 as well as 101. ARW turns declared rules into decision
+tables and boundary cases. You can approve or reject the spec before using it
+to grade a change. Without an approved ticket, check the report's source of intent.
 
-- the classes of a numeric or date variable must partition the whole line with no gap or overlap;
-- **every** value combination is checked: none of the rules covers it → open question (gap); two rules give
-  different results → contradiction. Gaps are compressed into patterns such as `member=*, total=negative`;
-- boundary values are computed where crossing a class boundary changes the result (999,999 | 1,000,000);
-- scenario rows list every combination up to 64. Above that they are pairwise, plus one row per rule and every
-  business boundary, so business coverage is kept;
-- a rule labelled CONFIRMED must quote the ticket verbatim, or it is downgraded to INFERRED;
-- review items are generated from all this: one per rule, per business boundary, per gap and per contradiction.
-
-A PR review is graded per review item. A business reviewer gives pass, fail, not_applicable or cannot_determine
-for every item, and one finding can cover several failed items. Risky rule and boundary items must be decided
-before the review counts as complete. Set `ARW_AUTO_APPROVE_SPEC=1` to let a deterministic policy approve
-clean specs (no gaps, contradictions or inferred rules).
-
-**Ticket evidence** is the ticket (Jira REST, an MCP server, or a file), the Confluence pages it links to or
-that mention it, its **linked tickets and parent** in brief (summary, status, description; `ARW_LINKED_ISSUES`,
-default 5; each is its own quotable evidence block), and **images**: Jira image attachments (REST, or MCP with a
-mapped download tool), or screenshots you pass with `arw ticket KEY --from-file t.md --image screen.png`.
-Images are stored with their sha256 under `runs/tickets/<KEY>/attachments/` and sent to the requirement,
-audit, spec and analysis jobs with `codex --image`; a changed image re-runs the later stages and a tampered one
-is not sent. Text that only an image shows cannot be quoted, so it becomes an INFERRED item a person confirms
-at the SPEC gate.
-
-## Why it is built this way
-
-| Rule | Where it is enforced |
-|---|---|
-| A model never writes `valid`/`approved`/status | schemas use `additionalProperties: false`; statuses come from `src/lib/driver.js` |
-| Every claim quotes real bytes | `quoteMatchesAt` in `src/lib/validate.js` checks each quote against `git show <sha>:<path>` or a frozen input |
-| Nothing changes under a running review | `freezeContext`/`verifyContext` hash the source, plan, inputs and the tool itself; checked before and after every model call |
-| Invalid output is repaired, not retried blindly | validator errors + the previous candidate go back to the model (2 repairs, then 1 fresh run) |
-| "Didn't see a problem" ≠ "pass" | `cannot_determine`, `unverified`, `UNRESOLVED`, `needs_investigation` are first-class |
-| PR code is never executed | reviews rely on static analysis and read-only LLM workers with isolated env (`ARW_WORKER_ENV`) |
-| Humans approve | `arw gate` binds a decision to the artifact hash; editing the artifact voids it |
-| Cost is visible | per-call receipts with input/cached/output tokens from codex JSONL events, including planning |
-
-## Setup
-
-On a blank machine (nothing installed): get the repository (`git clone`, or Download ZIP when git is
-missing), run the setup script below, sign in to codex (`codex login` with a subscription, or a BYOK provider:
-[AI-SETUP.md](AI-SETUP.md) Step 3b), then let codex finish: `codex "Read AI-SETUP.md and set up this tool on my machine."`
-
-With a coding assistant: open it in a fresh clone and ask it to follow [AI-SETUP.md](AI-SETUP.md). It
-checks first, asks before every install, leaves sign-in to you and ends with a report of what it verified.
-
-One step on a new machine (asks before every install, safe to run again; `-CheckOnly` / `--check-only` only reports):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 [-WithJava]
-```
-```bash
-scripts/setup.sh [--with-java]
+```text
+Ticket or PR intent -> rules and boundary cases -> SPEC decision
+Git base and head   -> change and caller evidence -> review plan
+Review inputs       -> frozen snapshot -> workers -> validation -> report
+GitHub PR           -> preview -> pending review -> human submission
 ```
 
-It installs what is missing (winget on Windows, brew/apt/dnf elsewhere), signs in to gh and codex, then runs
-`arw setup` and `arw doctor` (a `fix:` line for anything still missing). There are no npm dependencies: Node is
-only the runtime.
-
-`arw setup [--preset fast|thorough] [--check]` is the shared core, also behind the dashboard's
-**Set up** wizard (`#/setup`, offered on the home page while no repository is configured): what this machine
-has and how to fix what is missing, `.env` and an empty `config/repos.json` when they do not exist, and a
-preset for the settings that decide cost and depth:
-
-| Preset | What it sets | Needs |
-|---|---|---|
-| `fast` | one reviewer over the whole diff (`ARW_REVIEW_MODE=single-agent`), low effort, 20 calls | — |
-| `thorough` | every wave (units, seams, red team, synthesis), high effort, 120 calls | — |
-
-**Settings → Overview** shows the model, effort, language, workers, review mode, ticketless PR
-handling and both budget limits. Search across categories by name or key, or select **Customized**
-to see saved .env values that differ from defaults. Review pending edits across categories before
-saving. **Workspace & diagnostics** contains repositories, the MCP server, doctor and storage tools.
-
-| Needed | For |
-|---|---|
-| Node ≥ 20 (npm comes with it), git, codex CLI + `codex login` (or a BYOK provider: [AI-SETUP.md](AI-SETUP.md) Step 3b) | everything |
-| GitHub CLI + `gh auth login` | GitHub PR reviews and publishing (not local reviews or tickets from a file) |
-| JDK 11+ (optional) | precise Java impact analysis; without it a structural index is used (`ARW_JAVA_AST=off`) |
-
-`CODEX_BIN` may point at a standalone codex binary instead of the npm package.
-
-```bash
-npm run doctor
-```
-
-1. Node ≥ 20, git, `gh auth login`, `codex` CLI logged in.
-2. `cp .env.example .env`. `CODEX_MODEL` defaults to `gpt-6-luna`; set another model if your codex login does not offer it.
-3. `cp config/repos.example.json config/repos.json` and map `owner/name` → local clone.
-4. Ticket source, first match wins:
-   - **MCP** (when Jira/Confluence are not reachable from this machine): copy `config/mcp.example.json` to
-     `config/mcp.json` and point it at a stdio command (for example `docker run ... mcp-atlassian`) or an HTTP
-     MCP URL with headers. Tool names and arguments are configurable; the defaults match `mcp-atlassian`
-     (`jira_get_issue`, `confluence_get_page`, `confluence_search`). `npm run doctor` checks the connection
-     and the mapped tools.
-   - **REST**: `JIRA_URL` + `JIRA_PAT` (Server/DC) or `JIRA_EMAIL` + `JIRA_API_TOKEN` (Cloud), plus
-     `CONFLUENCE_URL`.
-   - **File**: `arw ticket KEY --from-file ticket.md --extra page.md`.
-
-No npm dependencies.
-
-## Use
-
-```bash
-# 1. Understand the requirement (stops at the SPEC gate)
-node src/cli/arw.js ticket ACME-7 --repo your-org/payment-api        # from Jira (+ Confluence)
-node src/cli/arw.js ticket ACME-7 --from-file ACME-7.md --repo-dir D:/src/payment-api
-#    read runs/tickets/ACME-7/spec.md (tables, open questions, review items), then either:
-node src/cli/arw.js gate approve --ticket ACME-7 --gate SPEC
-node src/cli/arw.js gate reject  --ticket ACME-7 --gate SPEC --note "rule for refunds is missing"
-node src/cli/arw.js ticket ACME-7 --repo your-org/payment-api        # rebuild (after reject) or analyse (after approve)
-
-# 2. Review a PR (ticket key is taken from the title/branch, or --ticket)
-node src/cli/arw.js review --repo your-org/payment-api --pr 123
-#    read runs/prs/your-org__payment-api__123/report.md
-
-# 3. Publish as a pending review, then open it on GitHub, edit, and submit yourself
-node src/cli/arw.js publish --repo your-org/payment-api --pr 123 --dry-run
-node src/cli/arw.js publish --repo your-org/payment-api --pr 123
-
-# Self-review before opening a PR (no GitHub needed)
-node src/cli/arw.js review --local D:/src/payment-api --base main --mode branch    # commits since leaving main
-node src/cli/arw.js review --local D:/src/payment-api --mode staged                # what `git add` has staged
-node src/cli/arw.js review --local D:/src/payment-api --mode worktree              # all tracked edits
-```
-
-A local review needs an immutable commit like any other: staged and working-tree modes write a dangling
-snapshot commit (`git write-tree` / `git stash create` + `commit-tree`), so your branch, index, stash and files
-are not touched. Untracked files are not included. The run lives at `runs/prs/local__<dir name>__<n>/`, with
-one run per (repository, branch, mode) so re-running refreshes it. It can be previewed but not published.
-
-### Exit codes
-
-| Code | Meaning |
-|---|---|
-| 0 | success, including `--help`, `-h`, `help` and running with no command |
-| 1 | the command ran but did not pass, or the command is unknown (usage is on stderr) |
-| 2 | drift or another uncaught CLI error (bad arguments, missing artifact, failed preflight) |
-| 3 | `AWAITING_INTENT`: the derived PR intent must be confirmed at the SPEC gate, then the review is run again |
-
-### Dashboard (personal, local)
-
-```bash
-npm start            # = node src/cli/arw.js ui  → http://127.0.0.1:8787/
-```
-
-The dashboard lists runs, starts reviews and ticket runs as queued jobs (one at a time) that run the same `arw`
-commands and stream their logs. It shows findings with diffs, rebuttals and the cited source lines at the frozen
-commit, lets you approve or reject the spec (a rejection note rebuilds it), record gate decisions, and preview
-or create the pending GitHub review.
-**Settings** (top bar) edits everything that used to need a text editor: executor, review and repro options
-(written to `.env`, comments kept, applied to new jobs without a restart), the ticket source (an MCP server
-with a connection test, or Jira/Confluence REST), and the repository list. Secrets are write-only: the page
-only shows whether they are set, and MCP headers must reference them as `${NAME}`. Diagnostics runs
-`doctor` with streamed output.
-
-It binds to 127.0.0.1 only, rejects unexpected `Host`/`Origin` headers, requires a per-start token for every
-write, and sends a strict CSP. There is no login, so do not expose it beyond your machine.
-
-**Impact analysis.** The evidence pack carries the call sites of every changed method or function, up to three
-levels of callers, from a structural index of the repository's Java and Python files (no parser dependency):
-comments and string literals are blanked first, declarations are indexed with their line ranges, and a
-changed declaration is one whose lines hold an added line at head or a removed line at base. Each call site
-names the method that contains it and how sure the match is: **resolved** (the caller imports or shares the
-package of the declaring type, or imports the module; or a call within the same class/file) or **name-only**
-(another method of that name is possible; not followed further, and dropped for common names such as `get`).
-`Other.name(...)` with a type-like receiver other than the owner is not counted. Tests reached through the
-callers are added to test impact as `call`. Measured on a synthetic 3,000-file Java repository: about 5 s.
-Every Java/Python file is indexed unless `ARW_IMPACT_MAX_FILES` caps it; a file left out (by the cap, larger
-than 400 KB, or unreadable) is counted by directory in the impact section and in the brief, since callers
-there are not searched. Call sites are kept per level up to `ARW_IMPACT_MAX_EDGES` (40; 0 = all), the
-surest first: resolved calls outside tests, then tests, then name-only matches. The sites left out are counted
-("Not listed: N call site(s) ..., K of them resolved calls").
-
-Receivers are typed where the code says so: fields, parameters and locals (`OrderService orders`,
-`var x = new T()`, Python `svc = FeeService()`, `o: Other`), `new T().m()` and `T().m()`. A call on a receiver
-declared as the changed type is **typed**; declared as one of its supertypes (an interface or base class, as
-with Spring-injected interfaces) it is **interface** dispatch; declared as an unrelated type it is dropped.
-Beyond calls, the analysis lists references **by name**: configuration files naming the type
-(`applicationContext.xml`, MyBatis mappers, YAML/properties, with the method id when present), reflection
-(`getMethod("x")`, `getattr(o, "x")`), and **HTTP clients** of changed endpoints (Spring `@…Mapping`,
-Flask/FastAPI decorators) found by path in non-handler files. Other repositories are searched when a
-repository lists them under `"related"` in `config/repos.json` (configured names, absolute paths, or
-`{ "repo": "acme/bff", "ref": "v1.4.0" }` to read the version your service is pinned to): callers that import
-the changed type or module, and clients of changed endpoints, read-only at that ref (default: the checkout's
-HEAD). The ref is resolved to a sha and frozen with the context. A resolvable caller there (import, typed
-receiver, endpoint path; never a name-only match) becomes a caller check like a local one: the reviewer gets
-its lines in the prompt and quotes them with `"repo": "<name>"`, checked against the frozen sha.
-**With a JDK (11+) on PATH, Java calls are resolved by javac itself.** `src/lib/JavaIndex.java` runs through
-the JDK's source launcher (no build step) and uses the Compiler Tree API to parse and attribute the
-repository's Java files: annotation processing is off and nothing is executed. Every call it resolves to a
-type of the repository decides that call site: **ast** (the changed method itself — same owner and parameter
-count, so another overload is not counted) or **ast-dispatch** (a supertype's method the changed one overrides:
-interface calls, injected beans, base classes). This covers what text cannot: the type behind `var`, chained
-and multi-line calls, method references, any expression as receiver. Calls javac cannot resolve (a library
-missing from `ARW_JAVA_CLASSPATH`) keep the structural result; if javac fails or the repository has more than
-`ARW_JAVA_AST_MAX_FILES` (8,000) Java files, the structural index is used and the pack says so. Measured on
-the synthetic 3,000-file repository: about 26 s with javac against 5 s structural, same 20 callers.
-`ARW_JAVA_AST=off` turns it off.
-
-[Java semantic analysis](docs/java-ast-analysis.md) defaults to `diff` with
-semantic context, capabilities, graph and business checks enabled. Flow stays
-on `auto`. To omit semantic evidence from prompts, set
-`ARW_JAVA_SEMANTIC_CONTEXT=off`. To return to the original javac index,
-set `ARW_JAVA_CAPABILITIES=off` and clear explicit dependent overrides.
-See [Flow, Impact and Code Explorer](docs/flow-impact-explorer.md).
-
-Setup on the machine that runs `arw` (nothing on the reviewed project's side, no build): a **JDK 11+** with
-javac — `java` on PATH, or `ARW_JAVA_HOME` pointing at one — **at least as new as the Java the projects build
-with** (javac reads older source, not newer: JDK 11 cannot read records or sealed classes). `arw doctor` checks
-it against the Java level of every configured repository (pom.xml / Gradle). The pack says when javac could
-not parse a file (that file's calls fall back to the structural match), when the project's Java level is newer
-than the JDK, and when a class name is declared in more than one file (separate modules, or Java 8 and 11
-variants of one API): javac kept only one of them, so its answers for that name are not used.
-`ARW_JAVA_CLASSPATH` (library jars, e.g. from `mvn dependency:build-classpath`) lets more calls resolve; calls
-between the repository's own classes need nothing.
-
-Still unknown: generated code, reflection beyond the patterns above, and repositories that are not
-configured. `ARW_IMPACT=off` skips the analysis.
-
-**Machine evidence.** Before planning, the runtime collects cheap facts and freezes them in the evidence pack
-(also `runs/prs/<id>/static.json`, and the Overview tab): GitHub check runs, commit statuses and failing-check
-annotations on changed files for the head commit; linter hits on the changed files, marked when they fall on an
-added line; and test impact (for each changed Java/Python source, the tests found by naming convention or by a
-reference to it, and whether the PR changed them). Reviewers are told these are leads to verify, not findings.
-Built-in linters are tools that read source without executing it — a zero-dep `+`-line secret scanner, `ruff`, `semgrep` (using ARW's own pinned `config/policies/semgrep/baseline.yml` or `ARW_SEMGREP_CONFIG`; checkout `.semgrep.yml` is ignored unless `ARW_SEMGREP_ALLOW_REPO_CONFIG=1`), and `pmd` (rulesets from `ARW_PMD_RULESETS`) — and run when they are on
-`PATH` (unavailable tools are recorded explicitly as capability gaps rather than silently skipped). Anything else, such as `mypy` (whose plugins execute code) or SpotBugs (needs a build), is opt-in per
-repository via `static_commands` in `config/repos.json` (see the example; output lines `path:line: message`,
-file paths appended where `{files}` appears). Commands run without a shell, with secrets removed from the
-environment, and file names are passed as `./path` so a PR cannot turn one into an option. `ARW_STATIC=off`
-disables linters.
-
-Additional runtime controls: `ARW_PLAIN_CONVERT_EFFORT` (default `medium`, for P0 prose-to-JSON conversion), `ARW_CACHE_WARM` (default `off`, opt-in stagger of one lightweight `W1` job to prime prefix caches), `ARW_REBUTTAL_SEVERITY` (default `P3`, challenges `P1..P3` non-suggestion/non-pre-existing clusters in `W3`), and `ARW_MAX_INLINE_COMMENTS` (default `7`, caps inline GitHub review comments with overflow collapsed in the review body).
-
-**Refactor suggestions (opt-in).** With `ARW_REFACTOR=on`, one more model job runs after everything the review
-decides: a simplifier (`agents/simplifier.md`) proposes simpler code for the lines the PR added — reuse of an
-existing helper, duplication, nested control flow, dead code, an indirection with a single use. Reviewers still
-report defects only; this lane is separate and never reaches the recommendation, the gate or the red team. A
-proposal is validated like any model output (quotes against the frozen head, replaced lines that are whole and
-occur once), then the runtime drops, without a repair call, what replaces lines the PR did not add, lines an
-open defect finding quotes, or a replacement that does not measure simpler (code lines, nesting depth, branch
-count). Remaining suggestions are checked statically with `ARW_REFACTOR_LINT_GATE` (default `on`): any
-suggestion that introduces a new linter/secret hit is marked `BROKEN`, and clean suggestions remain
-`UNVERIFIED` (ARW never executes PR code). The report section "Refactor suggestions (not in the verdict)"
-shows each suggestion with its numbers and label and counts what was dropped. Stored under
-`revisions/<context>/refactor/`. `arw publish` lists non-broken suggestions in the review body (`BROKEN` ones
-are not published). `arw feedback` reads back what the reviewer did with each suggestion apart from the
-findings; a dropped suggestion is never remembered as a rejected finding. The dashboard shows them under the
-findings and as a Refactor step.
-
-**Large PRs.** The whole-diff viewpoints (V0 technical, V1 business) answer one coverage row per file, so on
-more than `ARW_VIEWPOINT_FILES` (25) files they are split into parts of neighbouring files (`V0_1`, `V0_2`, …).
-Every unit gets a deterministic risk score (changed lines, boundary signals, money/auth/data paths up,
-docs/tests down) and units run riskiest first inside each wave, so a budget stop (`ARW_MAX_CALLS`,
-`ARW_MAX_INPUT_TOKENS`) leaves the least risky part undone and reported as a gap. Above `ARW_LARGE_PR_FILES`
-(60) files or `ARW_LARGE_PR_LINES` (2000) changed lines the report and the dashboard say the PR is too large to
-review well and propose a split along the planned units (units sharing files stay together).
-
-**New pushes are reviewed incrementally.** When the PR head moves, the previous plan is kept if the PR still
-changes the same files, and a packet from the previous context is carried over when the tool, review items,
-spec and policies are byte-identical, the unit is the same, none of its files changed on either side of the
-diff, and no file it cites changed. Carried packets (and the rebuttals of their unchanged findings) are
-validated against the new frozen sources like any model output; whatever fails runs again. Synthesis
-always runs again. `--refresh` forces a full re-plan and re-review.
-
-Useful flags: `--workers N`, `--single-role` (business units get only the business pass),
-`--skip-seams`, `--skip-rebuttals`, `--skip-synthesis` (opt-outs are recorded in `validation.json`),
-`--refresh` (re-plan and re-freeze). `arw validate` re-checks everything on disk with no model calls.
-
-### Automation: watch PRs, notify when a review finishes
-
-Tick **Watch** for a repository in Settings (or set `"watch": true` in `config/repos.json`) and turn
-`ARW_WATCH` on: the dashboard polls GitHub every `ARW_WATCH_INTERVAL` seconds (default 300) and queues a
-review for every new PR and every new push (reviews of new pushes are incremental). Drafts (unless
-`"watch_drafts": true`) and PRs labelled `arw:skip` are left alone; `runs/watch/state.json` remembers what was
-queued. Without the dashboard, `arw watch [--once]` does the same in a terminal or from a scheduler (cron,
-Task Scheduler). Nothing is published automatically: a person still opens and submits the review.
-
-When a review finishes, `ARW_SLACK_WEBHOOK` (Slack incoming webhook) and/or `ARW_NOTIFY_WEBHOOK` (JSON POST)
-receive a summary: recommendation, counts and the top findings' titles, with a link if `ARW_DASHBOARD_URL` is
-set. `ARW_NOTIFY_ON` = `findings` (default), `blocking` (P1/P2 or a failed review) or `all`. Webhooks must be
-https (http only for localhost); a failed notification is logged and never fails the review. Finding titles
-leave this machine, so point them at a channel where the reviewed code may be discussed.
-
-### Feedback: acceptance rate and rejected findings
-
-```bash
-node src/cli/arw.js feedback --repo your-org/payment-api --pr 123     # after you submitted the review on GitHub
-node src/cli/arw.js acceptance                                        # kept / edited / dropped, by severity, label, role
-node src/cli/arw.js reject --repo your-org/payment-api --pr 123 --finding B1-business-F1 --reason "inclusive by design"
-node src/cli/arw.js memory [--forget RJ-...]
-```
-
-`feedback` reads the submitted review back and finds each published comment by its
-`<!-- arw:finding=... -->` marker: **kept** (unchanged), **edited** (reworded, or rewritten at the same line
-without the marker) or **dropped** (deleted before submitting). Dropped findings, and findings rejected in the
-dashboard or with `arw reject`, go to `runs/memory/rejected.json`. Later findings in the same repository and
-file that look alike are marked in the report and the dashboard; P3/P4
-look-alikes are left out of the published draft and P1/P2 ones are published with a note. The exact finding a
-person rejected is never published. Validation never reads this memory, so verdicts stay a function of the
-frozen context. Local reviews share memory with the configured repository whose `checkout` is that directory.
-
-"Look alike" is judged by meaning, offline and deterministically: the best of word overlap, **concept** overlap
-(stems folded into review vocabulary — threshold/limit/edge → boundary, float/rounding/decimal → precision,
-None/null/missing → missing, …) and the **code anchor**: same file, same enclosing method (from the structural
-index), and either the same code to change (`fix.asis` identifiers) or the same checklist item/requirement.
-The same method alone is not enough, since two different defects often share one. Each match says why
-(`same code`, `same concern`, `same words`).
-
-The conversation after submission is read too: replies in each comment's thread (with a hint when a reply
-disputes the finding — "by design", "won't fix" — or reports it fixed) and, through GraphQL, whether the thread
-was resolved or became outdated. A dispute is shown and counted, not remembered as a rejection: only the
-reviewer's own decision suppresses a finding.
-
-### Retrospective and checklist mining
-
-```bash
-node src/cli/arw.js retro --since 30 [--save]       # where calls and tokens go, what the validator rejects, who finds what
-node src/cli/arw.js checklist propose               # checklist changes mined from kept and rejected findings
-node src/cli/arw.js checklist accept add-1a2b3c4d --text "Money is rounded to the currency unit before it is stored."
-```
-
-`retro` reads run directories only: calls, repairs and first-try acceptance per job kind, the most common
-validator rejections (receipts keep a sample of the errors), findings per reviewer with how many people kept or
-dropped, budget stops and executor failures, plus rule-based suggestions that name the evidence they rest on.
-It has already paid off: on real runs the most repeated repair was a shortened input id (`"evidence"` for
-`"evidence-pack"`), which the runtime now completes itself.
-
-`checklist propose` suggests three kinds of change: **add** (the same kind of defect kept in two or more reviews
-with no checklist item behind it), **avoid** (look-alike findings rejected in two or more reviews become a
-"Do not report" line) and **revise** (an item whose findings are mostly rejected). Accepting writes the line
-under "## Learned from reviews" with the next free `CK-<CAT>-<n>` id; the new policy hash refreshes later
-reviews. The dashboard's **Insights** page shows both, with one-click accept.
-
-### Evals: measure before you trust a change
-
-A case (`evals/cases/<id>.json`, git-ignored because it points at your clones) is a commit range plus labels:
-
-```json
-{
-  "id": "discount-boundary",
-  "repo": "D:/src/payment-api",
-  "base": "3f2a91c", "head": "8be04d7",
-  "expected": [
-    { "id": "E1", "path": "src/main/java/com/acme/OrderService.java", "lines": [8, 12],
-      "keywords": ["1000000", "boundary"], "severity_at_least": "P2" }
-  ],
-  "not_expected": [
-    { "id": "N1", "path": "billing/fees.py", "keywords": ["float"], "why": "rates are display-only" }
-  ]
-}
-```
-
-```bash
-node src/cli/arw.js eval add --repo your-org/payment-api --pr 123   # a case from a reviewed PR (after arw feedback / rejections)
-node src/cli/arw.js eval run --label baseline                       # each case: arw review --local <repo> --base --head, own runs dir
-node src/cli/arw.js eval label --run <run> --case <id> --finding T1-technical-F2 --as fp
-node src/cli/arw.js eval rescore <run>
-node src/cli/arw.js eval compare <baseline run> <new run>           # exits 1 when an expected defect is newly missed
-node src/cli/arw.js eval compare <run A> <run B> --allow-tool-diff   # compare across tool changes, with a warning
-```
-
-A compare normally refuses paired statistics when the two runs used different `tool_sha256` values: rerun both
-on the same code first. `--allow-tool-diff` returns the case rows and the paired statistics with a
-`tool_changed` warning, for measuring a prompt or check change across versions.
-
-**Is the multi-agent harness worth its calls?** Run the same cases under named configurations and compare:
-`arw eval run --config single-agent` (one reviewer over the whole diff: no planner, seams, red team or
-synthesis — the baseline) and `--config multi-agent`. Same model, same inputs,
-same labels; `arw eval compare` shows recall, precision and calls side by side. Until such runs exist on PRs
-with known defects, any claim that one configuration is better is an opinion.
-
-`--config free-review` (`ARW_REVIEW_MODE=free-review`, `arw review --free-review`) runs only the whole-PR free
-reviews, one per lens of `ARW_HUNT_LENSES`, plus the plain review: no planner and no planned units, so review
-items are not graded. It measures what the planned units add over several independent reads.
-`arw eval yield <run>...` splits stored runs by stage (plan, plain, free, business, technical, seam, red team,
-synthesis): calls, input tokens, shell commands per job, findings, true findings, and the labels only that stage
-found, which is what dropping it would lose on those cases. No model call. The scorecard also counts the shell
-commands workers ran per call (`reads`), to show whether a prompt change made them read deeper.
-`config/baselines/matrix-stages.json` is a matrix of these against the current pipeline, all on one model:
-
-```bash
-node src/cli/arw.js eval matrix --file config/baselines/matrix-stages.json --label stages --budget-hours 6
-node src/cli/arw.js eval yield <run of each cell>
-```
-
-When codex reports the account's usage limit ("try again at 7:09 AM"), a job stops at once instead of
-retrying. An eval waits for the reset when it comes within `ARW_EVAL_QUOTA_WAIT_HOURS` (default 6) and runs the
-cut case again, reusing its valid packets; a later reset (a date) stops the eval and the matrix, with the cases
-not run named in the scorecard. A cut case is never scored as a miss.
-
-A finding matches a label when it cites code in that file, within ±3 lines of `lines` (if given), and its
-title/ASIS/TOBE contains one of the `keywords` (if given). **Recall** = expected defects found in cases that
-produced a score; a `NO_RESULT` case is a gap and is excluded from the denominator, never counted as a miss.
-**Precision** = true / (true + known false) among the findings a reader would see (not withdrawn by the red
-team, not folded as duplicates); with no `not_expected` labels it is **N/A**, not 100%. Everything else is
-listed as unlabelled for you to label. The scorecard also records repeat count and per-case spread, a defect
-the red team wrongly withdrew, the cost of every case, the tool hash, the arw commit and the model. Comparisons
-re-score both runs on the current labels. The dashboard's **Evals** page runs cases as a job, labels findings
-with one click and compares runs. `ARW_EXECUTOR_MODULE` replaces codex with a module (tests use
-`test/fixtures/fake-review-executor.js`).
-
-## Run layout
-
-```
-runs/tickets/<KEY>/      ticket-evidence.md, requirements.{json,md}, analysis.{json,md}, gates/, work/
-runs/prs/<owner>__<repo>__<n>/
-  run.json               identity, phases, units (statuses written by the driver only)
-  pr-review-plan.md, plan.json, report.md, published.json, gates/
-  review/revisions/<context_id>/
-    context.json         frozen source + input hashes (+ tool hash)
-    inputs/*.txt         evidence pack, requirements, scenarios, policies, agent charters
-    packets/<role>/<unit>.json, rebuttals/<finding>.json, synthesis.json
-    receipts.json        one entry per model call: mode, tokens, time, errors
-    attempts/<job>-<n>/  prompt.txt, events.jsonl, raw-candidate.txt
-    validation.json      the model-free verdict
-```
-
-## Customise
-
-- `config/policies/checklist.md`: your team's viewpoints. Findings cite ids such as `CK-TX-1`.
-- `agents/*.md`: role charters. They are frozen per review, so editing them invalidates older contexts.
-- `config/schemas/*.json`: the output contracts.
-- `config/projects/<owner>/<name>/`: what one repository adds (`arw project init owner/name`, then
-  `arw project check owner/name`). Gitignored: it describes private code.
-  - `checklist.md`: `PRJ-<AREA>-<n>` viewpoints. Each needs a `source:` (path:line, ADR, incident) and may
-    say when it is asked: `paths:` (globs, `**` spans folders) and `lines:` (`/regex/flags` over changed
-    lines). The runtime asks them after the shared ones; a finding cites one as curated_viewpoint authority.
-  - `profile.md`: glossary, architecture, hot spots. Shown to every worker, never authority.
-
-  Both are frozen with the review (editing one is drift) and read only from here, never from the reviewed
-  checkout, whose files the PR author controls. A malformed checklist stops the review. A local review
-  (`arw review --local`) uses `local/<folder name>`. Add a viewpoint when an eval or a kept finding shows
-  a defect the shared checklist misses, and put that case in the eval corpus.
-
-### Onboarding a repository: `arw project onboard`
-
-`arw project onboard <dir | owner/name> [--name owner/name] [--dry-run] [--yes-run] [--skip-verify] [--force]`
-brings a new repository (Maven, Gradle, Python, Node, Go, ...; one repository or several) under review. It is
-interactive and stops at a human gate:
-
-1. **Recon** (no model call): build files, modules, the commands CI runs, suspected internal dependencies
-   (same organisation, VCS or path dependencies), API endpoints and outbound calls, read from git objects.
-2. **Questions**, only what the code cannot say: for each suspected internal dependency, the local path of its
-   source repository and whether it must be built from source first (it is then recon'd, built first and
-   registered too); which web, mobile or other repositories call this one, and at which refs (`HEAD`, `v3.2`);
-   build flags, and which CI variables (names only, never credentials) a local build needs.
-3. **Verify** on the host: the model proposes ONE command per answer (`mvn -pl <mod> -am` with one test, one pytest
-   file, ...), you answer `[Y] run / [e] edit / [s] skip / [q] quit` before each (`--yes-run` skips the question),
-   the runtime runs it with secrets removed (`GH_TOKEN`, `JIRA_*`, `OPENAI_API_KEY`, ... never reach it) and the
-   JDK the host plan picked. A failure goes back as a summary of at most 4 KB; four commands at most. A command
-   with shell chaining, a deletion or a git call is refused, and one that changes a tracked file is not a
-   verification. The result is `VERIFIED`, `SKIPPED` or `UNVERIFIED`, never a silent pass.
-4. **Synthesis**: a `profile.md` (at most 150 lines and 6 KB) and up to ten `PRJ-*` viewpoints that the shared
-   `CK-*` checklist does not already cover, plus linters (`static_commands`) this host has. The runtime rejects a
-   draft whose schema, size or checklist does not parse, or that cites a `path:line` HEAD does not have.
-5. **Gate**: the preview shows the `config/repos.json` entry, `profile.md`, `checklist.md` and the verification
-   status; only `Approve & write? [y/N]` writes them. `--dry-run` stops before. Drafts, logs and receipts stay
-   under `runs/onboard/<owner>__<name>/`. An existing project policy is replaced only with `--force`.
-
-The entry gets `related` (`{ "repo": "acme/common", "role": "upstream" }`, `{ "repo": "acme/web", "role":
-"downstream", "refs": ["HEAD", "v3.2"] }`), `build_deps` and an `onboard` record (status, verified command, head).
-Every refs entry is resolved to a sha; impact analysis reads the first one.
-
-- `ARW_INDEX_CACHE=on|off` (default `on`): persistent `(tool_digest, blob_sha)` symbol index cache under `runs/cache/index/`.
-- `ARW_COCHANGE_COMMITS` (default `300`, `0` = off): git-log window for evolutionary coupling partners and fix-churn hotspot scoring.
-- `ARW_AST_ENGINE=auto|structural|ast-grep|ctags` (default `auto`): Tier 0 built-in polyglot parser (Java, Python, TS/JS, Go, Kotlin, Swift, Rust) with optional Tier 1 host CLI refinement (`ARW_AST_GREP_BIN`, `ARW_CTAGS_BIN`); Engine Tier Tags (`T0`/`T1`/`T3`/`X`) appear on the report.
-- `ARW_MAX_CALLEE_CARDS` (default `12`, `0` = off): compact zero-build Callee Contract Cards from repo/upstream indexes, Java `~/.m2` `-sources.jar`/`javap`, `.d.ts`/`.pyi`, and wire schemas (`.proto`/`.graphql`/OpenAPI).
-- `ARW_MAX_TESTS_PER_SOURCE` (default `4`, `0` = unlimited): cap on loose `name`/`reference` test matches rendered per source file in `evidence-pack.txt` (100% of `changed_in_pr` and `call`/`name+call` tests are always shown; `static.json` keeps the full list; omitted counts are reported as `(+N more in static.json)`).
-- `ARW_COALESCE_UNITS=on|off` (default `on`): deterministically coalesce tiny low-risk micro-units on large PRs (`>12` substantive units) by impact/co-change coupling, directory proximity, and low-risk 1-file tail while keeping high-risk (`risk >= 100`), lead-bearing, review-item-bearing, and `>=4`-file units untouched.
-- `ARW_MAX_LEADS_PER_UNIT` (default `15`, `0` = off): added-line static/secret/CI leads assigned for explicit LLM triage (`triaged_out` leads remain visible in the report).
-- `ARW_STRUCTURAL_LEADS` (default `on`, or `off`): built-in zero-token structural/contract & security lead detectors (cross-file/same-file nullable callee dereference & chained nullable dereference via Callee Contract Cards, falsy-zero `.get()`, `zip(..., dict.values())`, undeclared Python serializer `validated_data` keys, semantic `*ById`/`*ByName` argument mismatches, Spring `@Transactional`/`@Async` proxy self-invocation, Python `Optional` unchecked attribute dereferences, ReDoS nested quantifiers, loop string rescans, unused newly added private methods, plus `arw.sec.sql-concat`, `arw.sec.cmd-injection`, and `arw.sec.tls-verify-disabled`) routed through `lead_verdicts` triage.
-- `ARW_REDTEAM_STRICT` (default `on`, or `off`): requires `FINDING_STANDS` (and `FINDING_WITHDRAWN`) red-team rebuttals to quote independent code outside the finding's own lines (caller, callee, guard, config, or enclosing context) rather than merely re-quoting the claim.
-- `ARW_REDTEAM_ACTION=withdraw|flag` (default `withdraw`): moves `FINDING_WITHDRAWN` findings to Withdrawn (`flag` keeps them open as disputed). `ARW_UNRESOLVED_BLOCKS=off|on` (default `off`): demotes `UNRESOLVED` findings to the non-blocking `question` bucket instead of blocking merge. `ARW_TEST_PATH_NONBLOCKING=on|off` (default `on`): demotes findings whose reviewed code evidence sits 100% in test/test-framework/spec paths (excluding secret leaks) to the non-blocking `question` bucket.
-- `ARW_SMART_W3=on|off` (default `on`): prioritizes `SINGLE_PASS` findings first in W3 red-team rebuttal and skips redundant W3 on clusters already corroborated by both `>=2` voters and a static tool lead.
-- `ARW_IMPLICIT_SPEC=on|off` (default `on`): mines 0-token implicit codebase spec facts (single-currency / missing-owner negative guardrails, sibling endpoint parity, entity nullability, recent `fix:` commits) into `evidence-pack` and W3 rebuttals.
-- `ARW_SINGLE_PASS_BLOCKS=off|on` (default `off`): routes speculative `SINGLE_PASS` findings (only 1 vote despite `>=2` independent reviewers reading that file, no static tool hit, not Class I deterministic, not an `F*` flow defect) into the non-blocking `needs_verification` bucket instead of blocking merge.
-- `ARW_EVAL_REPO_MAP` (optional): maps eval case `repo` paths or basenames to local clones (e.g. `keycloak-greptile=D:\Personal\Projects\keycloak;mt5-trade=D:\Personal\Projects\mt5-trade` or JSON) without modifying `evals/cases/*.json`.
-- `ARW_TRUST_TIER_INLINE=on|off` (default `on`): posts `CORROBORATED` and W3-verified `SINGLE_PASS` findings inline on GitHub while routing unverified `SINGLE_PASS` / `UNPROVEN` defects to the review body's `Needs verification` section.
-- `ARW_PLAIN_REVIEW=off|on` (default `off`): P0 whole-PR prose review + conversion unit (`off` = pipeline units only).
-- `ARW_HUNT_SCOPE=top-risk|all` (default `top-risk`): on large PRs (`>ARW_VIEWPOINT_FILES`) when `ARW_PLAIN_REVIEW=on`, runs 1 risk-focused `V0` over the top-`ARW_VIEWPOINT_FILES` riskiest files (`all` splits into `V0_1..V0_k`).
-- `ARW_STREAM_W3=on|off` (default `on`): runs eligible `W3` blind red-team rebuttals inside the same `ARW_WORKERS`-bounded pool as `W1` packets so idle workers run rebuttals during slow `W1` tails.
-- `ARW_PROMPT_DIET=on|off` (default `on`), `ARW_UNIT_EVIDENCE_CHARS` (default `8000`, `0` = off): compacts large evidence-pack overviews in the shared prompt prefix, appends a scoped per-unit evidence slice at tail, omits duplicated JSON Schema when native `--output-schema` is active, and keeps blind rebuttal prompts minimal.
-- `ARW_UNIT_DOSSIER_CHARS` (default `24000`, `0` = off), `ARW_FLOW_DOSSIER_CHARS` (default `32000`, `0` = off): appends a head-numbered scoped unit dossier (diff hunks + assigned caller/lead/flow snippets; on full-flow `F*` units also includes entity/controller siblings, async consumers, and global guards) to substantive `B*`/`T*`/`O*`/`F*` unit prompts after the shared prefix (never `P0`/`V0`).
-- `ARW_FULL_FLOW=auto|on|off` (default `auto`), `ARW_PARALLEL_FLOW=on|off` (default `on`), `ARW_FLOW_MAX_ENTRYPOINTS` (default `5`), `ARW_FLOW_MAX_HOPS` (default `5`), `ARW_FLOW_FORWARD_HOPS` (default `3`), `ARW_FLOW_INVARIANTS=on|off` (default `on`): traces changed declarations up to 5 hops (with bounded DI interface resolution) back to HTTP/event/scheduled entrypoints, walks forward down to downstream DB/outbox/HTTP/cache sinks (`in_tx` / `outbox_guarded`), extracts global security/middleware guards, cross-repo downstream consumers, base->head flow deltas, unchanged hop contract summaries, async topic consumers, and entity-anchored siblings; emits 4 zero-token Wave 4 flow-invariant leads into `lead_verdicts` and spawns up to 2 full-flow units (`F1`, `F2`) or 1 top-2 witness unit when fan-out exceeds the cap (persisted in `flow-graph.json`, running in parallel W1 with streaming W3 by default unless `ARW_PARALLEL_FLOW=off`).
-- `ARW_HOTSPOT_VOTE=on|off` (default `on`): runs a parallel reversed-order 2nd-pass technical vote (`<unit>_vote`) on the `#1` boosted multi-file hotspot unit inside `W1` for consensus corroboration.
-- `ARW_HOTSPOT_REHUNT=off|on` (default `off`): opt-in `high`-effort 2nd-pass mask-and-rehunt packet (`<unit>_rehunt`) on the `#1` highest-risk boosted substantive unit when it found `>= 1` defect, with prior findings masked out.
-- `ARW_PREEXISTING_MIN_SEVERITY=P1|P2|P3|P4` (default `P2`), `ARW_PREEXISTING_MAX` (default `3`): filters and caps non-blocking `Advisory: Pre-existing in touched flow` items in published GitHub PR reviews (prioritizing touched-flow P1/P2 findings; full list remains in `report.md`).
-- `ARW_STRICT_SPEC_DIMENSIONS=on|off` (default `on`): blocks `ARW_AUTO_APPROVE_SPEC=1` when deterministic missing-dimension checks flag `money` or `security` gaps.
-- `ARW_EVAL_TIMEOUT_MS` (default `3600000`): per-case timeout (ms) for `arw eval run` and `arw eval resume <run>`.
-- `ARW_REFACTOR_LINT_GATE=on|off` (default `on`): re-run linters on refactor suggestions and reject any suggestion introducing a new hit.
-- `ARW_SESSION_RESUME=on|off` (default `on`), `ARW_MAX_RESUME_ATTEMPTS` (default `2`), `ARW_NETWORK_STALL_MS` (default `180000` first-byte / pre-command), `ARW_REASONING_STALL_MS` (default `600000` active deep-reasoning/post-command), `ARW_MAX_NETWORK_RETRIES` (default `3`), `ARW_NETWORK_BACKOFF_MS` (default `5000`), `ARW_PROVIDER_BREAKER` (default `5`), `ARW_PROVIDER_BREAKER_COOLDOWN_MS` (default `60000`), `ARW_LIVE_PROGRESS=on|off` (default `on`): session-resumable codex workers (continuing `codex exec resume <thread_id>` in explicit `read-only` sandbox on timeout/stall/network/silent turn), two-phase stall watchdog, jittered transport retries, shared in-process provider circuit breaker, and live command/turn progress logging.
-- `ARW_TICKET_RESEARCH=auto|on|off` (default `auto`), `ARW_KB_PREFIX_SPACES` (e.g. `PAY:PAYMENTS|BILLING,AUTH:SEC,*:ENG`), `ARW_RESEARCH_MAX_PAGES` (default `6`): prefix-routed MCP knowledge-base research stage between ticket `intake` and `requirements` (also supports multi-MCP `research.sources[]` entries in gitignored `config/mcp.json`). The model proposes keyword queries; the trusted harness queries matching MCP servers, redacts secrets, and saves quotable `evidence/kb-<source>-<id>.md` files.
-- `ARW_KNOWLEDGE_BANK=on|off` (default `on`), `ARW_KB_MAX_CHARS` (default `8000`): combines optional curated ontology (`config/projects/<owner>/<name>/kb/`) with 0-token distilled run memory (`runs/knowledge/<owner>__<name>.json`, excluding withdrawn and rejected findings) into a non-citable `PRODUCT KNOWLEDGE BANK` orientation block (marked volatile for incremental carry-over).
-- `ARW_PROXY_ROUTES` (e.g. `http://corp-proxy:8080,DIRECT`), `ARW_PROXY_ALLOW_HOSTS`: opt-in loopback (`127.0.0.1`) HTTP `CONNECT` failover relay for LLM worker calls only (TLS end-to-end, strict provider host allowlist).
-- `ARW_SOLUTION_ADVISOR=off|on` (default `off`): opt-in non-blocking post-review lane proposing structured remediation options (`minimal_patch`, `refactor`, `contract_change`, `design_change`), effort/risk trade-offs, plan steps, and follow-up PR guidance per standing defect cluster in `report.md` without altering the verdict.
-- `ARW_RUNTIME_GROUNDER=on|off` (default `on`): 0-token runtime quote grounder and diff-anchor coverage canonicalizer (recovers UTF-8 mojibake/truncated quotes cleanly against `git show` while keeping strict verbatim verification).
-- `ARW_GRAPH_PLANNER=auto|on|off` (default `auto`), `ARW_MAX_COMMUNITIES` (default `6`), `ARW_MAX_COMMUNITY_FILES` (default `14`): 0-token size-bounded graph community planner (caller/flow/local-import/cochange/dir cohesion) replacing the `W0` LLM planner on PRs without a confirmed formal SPEC, capping large PRs to disjoint communities (`0` seams).
-- `ARW_SKIP_SYNTHESIS=on|off` (default `on`): skips the blocking `W4` LLM synthesis job and relies on deterministic runtime `outcome.json`/`report.md` generation (`off` restores coordinator synthesis).
-- `ARW_GRAPH_MCP=on|off` (default `on`): attaches the local read-only `arw-graph-mcp` stdio server (`arw_list_files`, `arw_read_lines`, `arw_diff_hunk`, `arw_find_callers`, `arw_find_callees`, `arw_flow_trace`, `arw_schema_facts`, `arw_scoped_grep`) to `codex` workers under `--ignore-user-config` and read-only sandbox with `readOnlyHint: true`.
-- `ARW_BRAIN_BACKEND=auto|sqlite|pack` (default `auto`), `ARW_JAVA_AST_SCOPE=auto|scoped|all` (default `auto`), `ARW_JAVA_AST_SCOPE_MAX` (default `1500`): incremental persistent Repo Brain (`node:sqlite` on Node 22+ or compact pack on Node 20) keyed by `blob_sha` without storing source text, plus PR-scoped content-addressed `javac` AST caching for mega-repos.
-- `ARW_SCHEMA_READER=on|off` (default `on`), `ARW_ORACLE_CARDS=on|off` (default `on`): zero-token Liquibase XML / SQL DDL / Prisma constraint reader and asymmetric positive-evidence oracle cards in `W3` blind red-team prompts (absence of static callers never auto-dismisses findings).
-
-## Tests
-
-```bash
-npm test
-```
-
-There are unit tests and an end-to-end test (ticket → review → publish draft → resume → tamper → drift) on a
-Java + Python fixture repo, with a scripted executor standing in for codex. Tests never touch your `.env`,
-`config/*.json`, `runs/` or `wt/`: they point `ARW_ENV_FILE`, `ARW_REPOS_FILE`, `ARW_MCP_CONFIG`,
-`ARW_RUNS_DIR` and `ARW_WT_DIR` at temporary directories.
-
-## Not built yet
-
-- Multi-user access (the dashboard is single-user, loopback only).
+## Documentation
+
+| I want to | Start here |
+| --- | --- |
+| Install ARW or configure a provider | [Setup](docs/setup.md) · [Assistant runbook](AI-SETUP.md) |
+| Understand the system and trace a finding | [Architecture and execution](docs/architecture.md) |
+| Review a ticket, branch or PR and publish a draft | [Reviewer guide](docs/review.md) |
+| Configure project rules, budgets and analysis | [Configuration](docs/configuration.md) |
+| Trace callers or search outside a diff | [Flow, Impact and Explorer](docs/flow-impact-explorer.md) |
+| Interpret compiler evidence and limitations | [Java semantic analysis](docs/java-ast-analysis.md) |
+| Compare reviewers and investigate misses | [Evaluation](docs/evaluation.md) · [Diagnostics](docs/eval-diagnostics.md) |
+| Revisit Java experiments | [Experiment methods and results](docs/java-execution-review.md) |
+| Contribute to ARW | [Working agreement](AGENTS.md) · [Hooks](docs/hooks.md) · [Skill design history](docs/skill-candidates.md) |
+
+## Verify a checkout
+
+Run `npm test` for the offline suite or `node src/cli/arw.js --help` for available
+commands. `npm run doctor` makes a live model call. Keep the dashboard on loopback
+and keep `runs/` private. Reports and prompts can contain source code and ticket text.

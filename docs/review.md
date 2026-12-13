@@ -1,0 +1,289 @@
+# Review a change from requirement to draft
+
+A ticket is optional. For a local change, start with the local commands below.
+For a GitHub PR, first [map its checkout](setup.md). Choose one intake method
+and one gate decision. The examples show alternatives.
+
+```bash
+# 1. Understand the requirement (stops at the SPEC gate)
+node src/cli/arw.js ticket ACME-7 --repo your-org/payment-api        # from Jira (+ Confluence)
+node src/cli/arw.js ticket ACME-7 --from-file ACME-7.md --repo-dir D:/src/payment-api
+#    read runs/tickets/ACME-7/spec.md (tables, open questions, review items), then either:
+node src/cli/arw.js gate approve --ticket ACME-7 --gate SPEC
+node src/cli/arw.js gate reject  --ticket ACME-7 --gate SPEC --note "rule for refunds is missing"
+node src/cli/arw.js ticket ACME-7 --repo your-org/payment-api        # rebuild (after reject) or analyse (after approve)
+
+# 2. Review a PR (ticket key is taken from the title/branch, or --ticket)
+node src/cli/arw.js review --repo your-org/payment-api --pr 123
+#    read runs/prs/your-org__payment-api__123/report.md
+
+# 3. Publish as a pending review, then open it on GitHub, edit, and submit yourself
+node src/cli/arw.js publish --repo your-org/payment-api --pr 123 --dry-run
+node src/cli/arw.js publish --repo your-org/payment-api --pr 123
+
+# Self-review before opening a PR (no GitHub needed)
+node src/cli/arw.js review --local D:/src/payment-api --base main --mode branch    # commits since leaving main
+node src/cli/arw.js review --local D:/src/payment-api --mode staged                # what `git add` has staged
+node src/cli/arw.js review --local D:/src/payment-api --mode worktree              # all tracked edits
+```
+
+A local review needs an immutable commit like any other: staged and working-tree modes write a dangling
+snapshot commit (`git write-tree` / `git stash create` + `commit-tree`), so your branch, index, stash and files
+are not touched. Untracked files are not included. The run lives at `runs/prs/local__<dir name>__<n>/`, with
+one run per (repository, branch, mode) so re-running refreshes it. It can be previewed but not published.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success, including `--help`, `-h`, `help` and running with no command |
+| 1 | the command ran but did not pass, or the command is unknown (usage is on stderr) |
+| 2 | drift or another uncaught CLI error (bad arguments, missing artifact, failed preflight) |
+| 3 | `AWAITING_INTENT`: the derived PR intent must be confirmed at the SPEC gate, then the review is run again |
+
+## How ARW turns a ticket into checks
+
+A model only *declares* the spec: decision areas, input variables, value classes (ranges for numbers and dates,
+values for enums, plus invalid and missing classes), rules with results, and verbatim quotes. Everything that
+must be counted is done by `src/lib/spec.js`:
+
+- the classes of a numeric or date variable must partition the whole line with no gap or overlap;
+- **every** value combination is checked: none of the rules covers it → open question (gap); two rules give
+  different results → contradiction. Gaps are compressed into patterns such as `member=*, total=negative`;
+- boundary values are computed where crossing a class boundary changes the result (999,999 | 1,000,000);
+- scenario rows list every combination up to 64. Above that they are pairwise, plus one row per rule and every
+  business boundary, so business coverage is kept;
+- a rule labelled CONFIRMED must quote the ticket verbatim, or it is downgraded to INFERRED;
+- review items are generated from all this: one per rule, per business boundary, per gap and per contradiction.
+
+A PR review is graded per review item. A business reviewer gives pass, fail, not_applicable or cannot_determine
+for every item, and one finding can cover several failed items. Risky rule and boundary items must be decided
+before the review counts as complete. Set `ARW_AUTO_APPROVE_SPEC=1` to let a deterministic policy approve
+clean specs (no gaps, contradictions or inferred rules).
+
+**Ticket evidence** is the ticket (Jira REST, an MCP server, or a file), the Confluence pages it links to or
+that mention it, its **linked tickets and parent** in brief (summary, status, description; `ARW_LINKED_ISSUES`,
+default 5; each is its own quotable evidence block), and **images**: Jira image attachments (REST, or MCP with a
+mapped download tool), or screenshots you pass with `arw ticket KEY --from-file t.md --image screen.png`.
+Images are stored with their sha256 under `runs/tickets/<KEY>/attachments/` and sent to the requirement,
+audit, spec and analysis jobs with `codex --image`; a changed image re-runs the later stages and a tampered one
+is not sent. Text that only an image shows cannot be quoted, so it becomes an INFERRED item a person confirms
+at the SPEC gate.
+
+The automatic SPEC policy excludes PR-derived intent. If you see
+`AWAITING_INTENT`, inspect the generated ticket key in the log, decide at its
+SPEC gate and rerun the same review. An unconfirmed specification can guide
+investigation, but it cannot establish what the product owner approved.
+
+## Read the result before publishing
+
+1. Match the report's head SHA to the change you want to review.
+2. Read the execution status and gaps. A completed run can still recommend changes.
+3. For each serious finding, verify the trigger, the changed line and its effect on
+   a caller. Read the rebuttal and any unresolved assumptions.
+4. Inspect the dry run for inline placement and overflow. Publishing sends a
+   pending review to GitHub. Open it there to edit and submit it yourself.
+
+## Dashboard and local access
+
+```bash
+npm start            # = node src/cli/arw.js ui  → http://127.0.0.1:8787/
+```
+
+The dashboard lists runs, starts reviews and ticket runs as queued jobs (one at a time) that run the same `arw`
+commands and stream their logs. It shows findings with diffs, rebuttals and the cited source lines at the frozen
+commit, lets you approve or reject the spec (a rejection note rebuilds it), record gate decisions, and preview
+or create the pending GitHub review.
+**Settings** (top bar) edits everything that used to need a text editor: executor, review options
+(written to `.env`, comments kept, applied to new jobs without a restart), the ticket source (an MCP server
+with a connection test, or Jira/Confluence REST), and the repository list. Secrets are write-only: the page
+only shows whether they are set, and MCP headers must reference them as `${NAME}`. Diagnostics runs
+`doctor` with streamed output.
+
+It binds to 127.0.0.1 only, rejects unexpected `Host`/`Origin` headers, requires a per-start token for every
+write, and sends a strict CSP. There is no login, so do not expose it beyond your machine.
+
+## How caller evidence is collected
+
+### Structural matches
+
+The evidence pack carries available call sites for changed methods and functions, up to three
+levels of callers, from a structural index of the repository's Java and Python files (no parser dependency):
+comments and string literals are blanked first, declarations are indexed with their line ranges, and a
+changed declaration is one whose lines hold an added line at head or a removed line at base. Each call site
+names the method that contains it and how sure the match is: **resolved** (the caller imports or shares the
+package of the declaring type, or imports the module; or a call within the same class/file) or **name-only**
+(another method of that name is possible; not followed further, and dropped for common names such as `get`).
+`Other.name(...)` with a type-like receiver other than the owner is not counted. Tests reached through the
+callers are added to test impact as `call`.
+Every Java/Python file is indexed unless `ARW_IMPACT_MAX_FILES` caps it; a file left out (by the cap, larger
+than 400 KB, or unreadable) is counted by directory in the impact section and in the brief, since callers
+there are not searched. Call sites are kept per level up to `ARW_IMPACT_MAX_EDGES` (40; 0 = all), the
+surest first: resolved calls outside tests, then tests, then name-only matches. The sites left out are counted
+("Not listed: N call site(s) ..., K of them resolved calls").
+
+Receivers are typed where the code says so: fields, parameters and locals (`OrderService orders`,
+`var x = new T()`, Python `svc = FeeService()`, `o: Other`), `new T().m()` and `T().m()`. A call on a receiver
+declared as the changed type is **typed**; declared as one of its supertypes (an interface or base class, as
+with Spring-injected interfaces) it is **interface** dispatch; declared as an unrelated type it is dropped.
+
+### Related repositories and indirect references
+
+Beyond calls, the analysis lists references **by name**: configuration files naming the type
+(`applicationContext.xml`, MyBatis mappers, YAML/properties, with the method id when present), reflection
+(`getMethod("x")`, `getattr(o, "x")`), and **HTTP clients** of changed endpoints (Spring `@…Mapping`,
+Flask/FastAPI decorators) found by path in non-handler files. Other repositories are searched when a
+repository lists them under `"related"` in `config/repos.json` (configured names, absolute paths, or
+`{ "repo": "acme/bff", "ref": "v1.4.0" }` to read the version your service is pinned to): callers that import
+the changed type or module, and clients of changed endpoints, read-only at that ref (default: the checkout's
+HEAD). The ref is resolved to a sha and frozen with the context. A resolvable caller there (import, typed
+receiver, endpoint path; never a name-only match) becomes a caller check like a local one: the reviewer gets
+its lines in the prompt and quotes them with `"repo": "<name>"`, checked against the frozen sha.
+
+### Java compiler resolution
+
+The host JDK runs `src/lib/JavaIndex.java` with annotation processing disabled.
+The compiler can distinguish overloads, typed receivers and method references.
+If attribution fails, inspect the structural matches and gaps. By default,
+`ARW_JAVA_AST_SCOPE=auto` can narrow the input to relevant Java files when
+the repository exceeds `ARW_JAVA_AST_MAX_FILES` (8,000 by default). A scoped
+index cannot establish coverage of the whole repository. Set `ARW_JAVA_AST=off`
+to use structural analysis.
+
+[Java semantic analysis](java-ast-analysis.md) defaults to `diff` with
+semantic context, capabilities, graph and business checks enabled. Flow stays
+on `auto`. To omit semantic evidence from prompts, set
+`ARW_JAVA_SEMANTIC_CONTEXT=off`. To return to the original javac index,
+set `ARW_JAVA_CAPABILITIES=off` and clear explicit dependent overrides.
+See [Flow, Impact and Code Explorer](flow-impact-explorer.md).
+
+Setup on the machine that runs `arw` (nothing on the reviewed project's side, no build): a **JDK 11+** with
+javac — `java` on PATH, or `ARW_JAVA_HOME` pointing at one — **at least as new as the Java the projects build
+with** (javac reads older source, not newer: JDK 11 cannot read records or sealed classes). `arw doctor` checks
+it against the Java level of every configured repository (pom.xml / Gradle). The pack says when javac could
+not parse a file (that file's calls fall back to the structural match), when the project's Java level is newer
+than the JDK, and when a class name is declared in more than one file (separate modules, or Java 8 and 11
+variants of one API): javac kept only one of them, so its answers for that name are not used.
+`ARW_JAVA_CLASSPATH` (library jars, e.g. from `mvn dependency:build-classpath`) lets more calls resolve; calls
+between the repository's own classes need nothing.
+
+Still unknown: generated code, reflection beyond the patterns above, and repositories that are not
+configured. `ARW_IMPACT=off` skips the analysis.
+
+## Planning and optional analysis
+
+**Machine evidence.** Before planning, the runtime collects cheap facts and freezes them in the evidence pack
+(also `runs/prs/<id>/static.json`, and the Overview tab): GitHub check runs, commit statuses and failing-check
+annotations on changed files for the head commit; linter hits on the changed files, marked when they fall on an
+added line; and test impact (for each changed Java/Python source, the tests found by naming convention or by a
+reference to it, and whether the PR changed them). Reviewers are told these are leads to verify, not findings.
+Built-in linters are tools that read source without executing it — a zero-dep `+`-line secret scanner, `ruff`, `semgrep` (using ARW's own pinned `config/policies/semgrep/baseline.yml` or `ARW_SEMGREP_CONFIG`; checkout `.semgrep.yml` is ignored unless `ARW_SEMGREP_ALLOW_REPO_CONFIG=1`), and `pmd` (rulesets from `ARW_PMD_RULESETS`) — and run when they are on
+`PATH` (unavailable tools are recorded explicitly as capability gaps rather than silently skipped). Anything else, such as `mypy` (whose plugins execute code) or SpotBugs (needs a build), is opt-in per
+repository via `static_commands` in `config/repos.json` (see the example; output lines `path:line: message`,
+file paths appended where `{files}` appears). Commands run without a shell, with secrets removed from the
+environment, and file names are passed as `./path` so a PR cannot turn one into an option. `ARW_STATIC=off`
+disables linters.
+
+Additional runtime controls: `ARW_PLAIN_CONVERT_EFFORT` (default `medium`, for P0 prose-to-JSON conversion), `ARW_CACHE_WARM` (default `off`, opt-in stagger of one lightweight `W1` job to prime prefix caches), `ARW_REBUTTAL_SEVERITY` (default `P3`, challenges `P1..P3` non-suggestion/non-pre-existing clusters in `W3`), and `ARW_MAX_INLINE_COMMENTS` (default `7`, caps inline GitHub review comments with overflow collapsed in the review body).
+
+**Refactor suggestions (opt-in).** With `ARW_REFACTOR=on`, one more model job runs after everything the review
+decides: a simplifier (`agents/simplifier.md`) proposes simpler code for the lines the PR added — reuse of an
+existing helper, duplication, nested control flow, dead code, an indirection with a single use. Reviewers still
+report defects only; this lane is separate and never reaches the recommendation, the gate or the red team. A
+proposal is validated like any model output (quotes against the frozen head, replaced lines that are whole and
+occur once), then the runtime drops, without a repair call, what replaces lines the PR did not add, lines an
+open defect finding quotes, or a replacement that does not measure simpler (code lines, nesting depth, branch
+count). Remaining suggestions are checked statically with `ARW_REFACTOR_LINT_GATE` (default `on`): any
+suggestion that introduces a new linter/secret hit is marked `BROKEN`, and clean suggestions remain
+`UNVERIFIED` (ARW never executes PR code). The report section "Refactor suggestions (not in the verdict)"
+shows each suggestion with its numbers and label and counts what was dropped. Stored under
+`revisions/<context>/refactor/`. `arw publish` lists non-broken suggestions in the review body (`BROKEN` ones
+are not published). `arw feedback` reads back what the reviewer did with each suggestion apart from the
+findings; a dropped suggestion is never remembered as a rejected finding. The dashboard shows them under the
+findings and as a Refactor step.
+
+**Large PRs.** The whole-diff viewpoints (V0 technical, V1 business) answer one coverage row per file, so on
+more than `ARW_VIEWPOINT_FILES` (25) files they are split into parts of neighbouring files (`V0_1`, `V0_2`, …).
+Every unit gets a deterministic risk score (changed lines, boundary signals, money/auth/data paths up,
+docs/tests down) and units run riskiest first inside each wave, so a budget stop (`ARW_MAX_CALLS`,
+`ARW_MAX_INPUT_TOKENS`) leaves the least risky part undone and reported as a gap. Above `ARW_LARGE_PR_FILES`
+(60) files or `ARW_LARGE_PR_LINES` (2000) changed lines the report and the dashboard say the PR is too large to
+review well and propose a split along the planned units (units sharing files stay together).
+
+**New pushes are reviewed incrementally.** When the PR head moves, the previous plan is kept if the PR still
+changes the same files, and a packet from the previous context is carried over when the tool, review items,
+spec and policies are byte-identical, the unit is the same, none of its files changed on either side of the
+diff, and no file it cites changed. Carried packets (and the rebuttals of their unchanged findings) are
+validated against the new frozen sources like any model output; whatever fails runs again. Synthesis
+always runs again. `--refresh` forces a full re-plan and re-review.
+
+Useful flags: `--workers N`, `--single-role` (business units get only the business pass),
+`--skip-seams`, `--skip-rebuttals`, `--skip-synthesis` (opt-outs are recorded in `validation.json`),
+`--refresh` (re-plan and re-freeze). `arw validate` re-checks everything on disk with no model calls.
+
+## Watch repositories and send notifications
+
+Tick **Watch** for a repository in Settings (or set `"watch": true` in `config/repos.json`) and turn
+`ARW_WATCH` on: the dashboard polls GitHub every `ARW_WATCH_INTERVAL` seconds (default 300) and queues a
+review for every new PR and every new push (reviews of new pushes are incremental). Drafts (unless
+`"watch_drafts": true`) and PRs labelled `arw:skip` are left alone; `runs/watch/state.json` remembers what was
+queued. Without the dashboard, `arw watch [--once]` does the same in a terminal or from a scheduler (cron,
+Task Scheduler). Nothing is published automatically: a person still opens and submits the review.
+
+When a review finishes, `ARW_SLACK_WEBHOOK` (Slack incoming webhook) and/or `ARW_NOTIFY_WEBHOOK` (JSON POST)
+receive a summary: recommendation, counts and the top findings' titles, with a link if `ARW_DASHBOARD_URL` is
+set. `ARW_NOTIFY_ON` = `findings` (default), `blocking` (P1/P2 or a failed review) or `all`. Webhooks must be
+https (http only for localhost); a failed notification is logged and never fails the review. Finding titles
+leave this machine, so point them at a channel where the reviewed code may be discussed.
+
+## Learn from submitted reviews
+
+```bash
+node src/cli/arw.js feedback --repo your-org/payment-api --pr 123     # after you submitted the review on GitHub
+node src/cli/arw.js acceptance                                        # kept / edited / dropped, by severity, label, role
+node src/cli/arw.js reject --repo your-org/payment-api --pr 123 --finding B1-business-F1 --reason "inclusive by design"
+node src/cli/arw.js memory [--forget RJ-...]
+```
+
+`feedback` reads the submitted review back and finds each published comment by its
+`<!-- arw:finding=... -->` marker: **kept** (unchanged), **edited** (reworded, or rewritten at the same line
+without the marker) or **dropped** (deleted before submitting). Dropped findings, and findings rejected in the
+dashboard or with `arw reject`, go to `runs/memory/rejected.json`. Later findings in the same repository and
+file that look alike are marked in the report and the dashboard; P3/P4
+look-alikes are left out of the published draft and P1/P2 ones are published with a note. The exact finding a
+person rejected is never published. Validation never reads this memory, so verdicts stay a function of the
+frozen context. Local reviews share memory with the configured repository whose `checkout` is that directory.
+
+"Look alike" is judged by meaning, offline and deterministically: the best of word overlap, **concept** overlap
+(stems folded into review vocabulary — threshold/limit/edge → boundary, float/rounding/decimal → precision,
+None/null/missing → missing, …) and the **code anchor**: same file, same enclosing method (from the structural
+index), and either the same code to change (`fix.asis` identifiers) or the same checklist item/requirement.
+The same method alone is not enough, since two different defects often share one. Each match says why
+(`same code`, `same concern`, `same words`).
+
+The conversation after submission is read too: replies in each comment's thread (with a hint when a reply
+disputes the finding — "by design", "won't fix" — or reports it fixed) and, through GraphQL, whether the thread
+was resolved or became outdated. A dispute is shown and counted, not remembered as a rejection: only the
+reviewer's own decision suppresses a finding.
+
+## Retrospectives and checklist mining
+
+```bash
+node src/cli/arw.js retro --since 30 [--save]       # where calls and tokens go, what the validator rejects, who finds what
+node src/cli/arw.js checklist propose               # checklist changes mined from kept and rejected findings
+node src/cli/arw.js checklist accept add-1a2b3c4d --text "Money is rounded to the currency unit before it is stored."
+```
+
+`retro` reads run directories only: calls, repairs and first-try acceptance per job kind, the most common
+validator rejections (receipts keep a sample of the errors), findings per reviewer with how many people kept or
+dropped, budget stops and executor failures, plus rule-based suggestions that name the evidence they rest on.
+One example of a repair is a shortened input ID (`"evidence"` for
+`"evidence-pack"`), which the runtime now completes itself.
+
+`checklist propose` suggests three kinds of change: **add** (the same kind of defect kept in two or more reviews
+with no checklist item behind it), **avoid** (look-alike findings rejected in two or more reviews become a
+"Do not report" line) and **revise** (an item whose findings are mostly rejected). Accepting writes the line
+under "## Learned from reviews" with the next free `CK-<CAT>-<n>` id; the new policy hash refreshes later
+reviews. The dashboard's **Insights** page shows both, with one-click accept.
+
+[Documentation index](../README.md#documentation)

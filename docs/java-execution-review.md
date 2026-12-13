@@ -1,9 +1,15 @@
-# Java execution review
+# Java business checks and experiment results
 
-Java reviews enable the following stages by default, with semantic diff and
-scoped prompt context. Explicit settings take precedence. Disabling a stage
-disables its implicit dependents. Clear conflicting overrides together.
-The historical pilots below used their own pinned settings.
+Use this guide to distinguish current review behavior from earlier experiments.
+For analysis levels and compiler setup, start with [Java semantic analysis](java-ast-analysis.md).
+For an individual caller, use [Explorer](flow-impact-explorer.md).
+
+## Current review behavior
+
+Java reviews default to semantic diff with context scoped to the review unit.
+The following stages are enabled by default. Explicit overrides take precedence.
+Disabling a stage disables its implicit dependents. Remove conflicting overrides
+together. Experimental checks in the historical pilots have separate switches.
 
 ```powershell
 $env:ARW_JAVA_CAPABILITIES = 'on'
@@ -32,6 +38,14 @@ JV01 checks business states, JV02 transaction boundaries, JV03 affected callers,
 JV04 data integrity, JV05 concurrency, JV06 error handling and JV07 contracts.
 Report hints appear only when a finding cites a matching head line on a frozen
 unit link. Inspect the code before accepting a candidate.
+
+## How to read the experiments
+
+The sections below preserve commands, dates and observations for reproducibility.
+Check the pinned configuration before comparing any result with a modern run.
+Small paired pilots can expose failure modes. They cannot establish a general
+precision, recall or latency improvement. Review the [evaluation protocol](evaluation.md)
+before spending model budget.
 
 ## Offline verification and paired experiments
 
@@ -279,3 +293,5 @@ current definitions, not proven causes. The budget signal applies to a job.
 Older runs without these fields still load. Preserve original scorecards
 before rescoring. Blind exports include the selected commit for base and
 reviewed evidence. Never use quote validity alone as a correctness label.
+
+[Documentation index](../README.md#documentation)

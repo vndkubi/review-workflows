@@ -1,6 +1,8 @@
-# Auditing a stored evaluation
+# Investigate a stored evaluation
 
-Run these commands from the repository root with a saved evaluation ID.
+Start with the original scorecard. Use `audit` to check how labels matched
+findings and `diagnose` to trace a missed label through saved artifacts.
+Both commands run offline and leave labels and scores unchanged.
 
 ```sh
 node src/cli/arw.js eval audit <run> --json
@@ -8,63 +10,59 @@ node src/cli/arw.js eval diagnose <run>
 node src/cli/arw.js eval diagnose <run> --case <case-id> --json
 ```
 
-Both commands work offline and leave scorecards and labels unchanged.
-Use the stored scorecard for historical comparisons. The near-miss descriptions in
-audit can come from today's case definitions. Check that the label still means
-the same thing before using a suggested link command.
+## Check the denominator
 
-## Reading calibration
+An audit groups findings and labels by case and repeat. Official recall can
+credit one finding against several labels. The diagnostic also computes a
+maximum bipartite matching, where each finding and label can be used once.
+Divide that count by the scored label count for a sensitivity check.
 
-Audit groups edges by case and repeat. A maximum bipartite matching between
-expected labels and finding IDs gives each side at most one match. Dividing
-its size by the scored label count gives a sensitivity check. The official
-recall still allows one finding to cover several labels. Neither measure counts
-independently verified root causes. Missing match details can make the diagnostic
-recall unknown. NO_RESULT cases are gaps and do not enter its denominator.
+For example, if a single finding matches two of two labels, official recall
+can be 2/2 while the one-to-one check yields 1/2. Read both labels before
+concluding that two independent defects were found. Missing match details
+can leave the diagnostic unknown. `NO_RESULT` cases are coverage gaps outside
+the denominator. Near misses add no credit.
 
 | Warning | What to check |
 | --- | --- |
 | MULTI_LABEL_HIT | Does the evidence support each label or only a shared location? |
 | MULTI_FINDING_HIT | Do multiple reports describe the same defect? |
-| SHARED_NEAR_MISS | Which labels, if any, describe the candidate's actual failure? |
-| APPROX_MATCH | Do the trigger, mechanism and impact agree with the prose label? |
+| SHARED_NEAR_MISS | Which label describes the actual failure? |
+| APPROX_MATCH | Do the trigger, mechanism and impact match the prose label? |
 
-Near candidates do not increase either recall. Counts of distinct findings
-refer to IDs within each repeat, not deduplicated defects across runs.
+Audit can use today's case definitions for nearby labels. Verify that the
+meaning has stayed the same before linking anything. Finding IDs are local
+to a repeat, so counting IDs across repeats can overstate distinct defects.
 
-## Tracing a miss
+## Trace a miss
 
-Diagnose reads stored labels, including approximate prose when available.
-It follows the case's review pointer and checks the validation context ID and
-digest against it. A plan match compares the unit digest with the stored
-context. This offline trace does not revalidate the entire frozen checkout.
-Raw runs have no staged review. Missing or inconsistent artifacts leave gaps.
-The run ID in the report follows the directory, even for renamed archives.
-When the frozen context and plan digests check out, diagnose compares the
-current case's base and head with the recorded pair. A mismatch suppresses
-path comparisons. A matching pair permits a comparison of current label paths
-with reviewable files and explicit file coverage in the plan. It does not
-establish that the worker read those files or that the labels never changed.
+1. Follow the stored case's review pointer. Check the validation context ID
+   and digest, then the plan's unit digest. This traces the archived artifacts
+   without revalidating the entire checkout. Raw reviews lack the staged trace.
+2. Compare recorded and current base and head. A mismatch suppresses path
+   comparisons. When the pair matches, inspect reviewable files and explicit
+   plan coverage. A file assignment cannot tell you whether a worker read it.
+3. Inspect the original candidate and job errors. `REDTEAM_LOSS` means a
+   withdrawn finding matched a missed label. `BUDGET_GAP` describes a job.
+   Neither signal alone establishes the cause of a missed defect.
+4. Keep attribution `UNKNOWN` when evidence is incomplete or competing stages
+   could explain the miss. The reported run ID follows the archive directory,
+   even if it has been renamed.
 
-A REDTEAM_LOSS means that the scorer matched a withdrawn finding to a
-missed label. Check the original evidence before treating that match as
-a true positive. A nearby finding alone leaves attribution UNKNOWN.
-BUDGET_GAP is a job signal. A job failure, a noncanonical finding or a
-successful plan digest check cannot establish the cause of a specific miss.
-Use the JSON trace to inspect the recorded job errors and the original files.
+## Calibrate with independent reviewers
 
-## Human calibration
-
-Export to a fresh directory outside the repository. Keep the key separate
-from the reviewer. The export uses current labels, so counts can differ
-from historical scores.
+Export unlabelled findings to a fresh directory outside the checkout. Separate
+the answer key from the reviewer. The export uses current labels, which may
+differ from the historical scorecard.
 
 ```sh
 node src/cli/arw.js eval blind <run-A> <run-B> --out <fresh-directory>
 ```
 
-Review items.json against the pinned code and requirements. Mark labels.json
-with tp or fp only when supported, leaving unresolved entries empty. Audit
-existing matched findings separately since blind export covers unlabelled
-findings only. Keep a copy of the original labels and scores before importing
-human decisions or rescoring. Those operations modify local evaluation data.
+Read `items.json` against the pinned code and requirements. Enter `tp` or `fp`
+in `labels.json` only with evidence. Leave unresolved entries blank. Audit
+previously matched findings separately. Preserve the original scores and
+labels before importing decisions or rescoring, since those operations change
+local data.
+
+[Evaluation guide](evaluation.md) · [Documentation index](../README.md#documentation)

@@ -1,12 +1,24 @@
-# Skill candidates
+# Maintainer workflows and their design history
 
-Mined from all 94 commits on `main` (the history is shorter than 200), the two PRs and their review
-comments (PR #2: 17 inline comments from sourcery-ai; PR #1: 3 from the arw smoke run). A candidate
-is a task that recurs, takes several steps, and goes wrong in a known way. Rules that apply to every
-change go to `AGENTS.md` instead.
+Use a skill when a recurring task has a specific failure mode and a repeatable
+verification step. The current project includes three such workflows.
 
-Every command below was run on 2026-10-28 from the repository root (Git Bash) and printed what is
-quoted next to it.
+| Task | Maintained instructions | Expected evidence |
+| --- | --- | --- |
+| Turn a run failure into a regression test | [Incident to regression](../.agents/skills/incident-to-regression/SKILL.md) | A failing fixture followed by a passing check |
+| Change a model response field | [Packet contract change](../.agents/skills/packet-contract-change/SKILL.md) | Consistent schema, validator, prompts and scripted answers |
+| Change the dashboard | [Dashboard verification](../.agents/skills/dashboard-change-verify/SKILL.md) | Route checks and observed browser behavior |
+
+Edit the canonical files under `.agents/skills/`. Run `node scripts/ai-sync.js`
+to update generated copies and `node scripts/test.js test/ai-config.test.js`
+to check synchronization. Keep workspace-wide rules in [AGENTS.md](../AGENTS.md).
+
+## Historical selection evidence
+
+The following research notes preserve the sample and commands recorded on
+2026-10-28. Counts refer to the first 94 commits and two PRs in that sample.
+Some candidates describe retired reproduction workflows. Treat their commands
+as historical evidence. Use the [current CLI](../src/cli/arw.js) for operations.
 
 ## 1. incident-to-regression: a failure seen on a real run becomes a failing test, then a fix
 
@@ -161,3 +173,5 @@ test/web.test.js`, and a browser pass on real run data.
 - Commit message style: 92 of 94 subjects already follow it. `AGENTS.md` covers it.
 - Sandbox bootstrap (ffd34f0, 23a0c15, 31078b5, 85a2065): built once in October 2026, not a recurring
   task yet.
+
+[Documentation index](../README.md#documentation)
