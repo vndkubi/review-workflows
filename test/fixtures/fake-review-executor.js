@@ -61,6 +61,7 @@ function packet(prompt, cwd) {
     }
   }
   const lv = leadVerdicts(prompt);
+  if(prompt.includes('Evidence links v1'))for(const f of findings)f.evidence_links=require('../helpers').sourceLinks(f);
   return { schema_version: '1.0', context_digest: digest, unit_id: unit.id, role, summary: `${unit.id} reviewed`, dependency_refs: [], coverage, item_verdicts: [], hypothesis_verdicts: require('../helpers').hypothesisVerdicts(prompt), viewpoint_verdicts: viewpointVerdicts(prompt), impact_verdicts: impactVerdicts(prompt), ...(lv.length ? { lead_verdicts: lv } : {}), findings, recommendation: findings.length ? 'findings' : 'no_findings' };
 }
 

@@ -362,6 +362,12 @@ function renderReport(runDir, validation, identity) {
       continue;
     }
     out.push(renderFinding(f, meta, rebuttal(meta.rebuttal_from || meta.id)), '');
+    if(f.evidence_links){
+      const l=f.evidence_links;
+      out.push('Evidence graph: '+l.graph_status+' · source indices '+l.sources.map(x=>x.evidence_index).join(', '),
+        'Supports: '+(l.supports.join(', ')||'none')+' · Counter-evidence: '+(l.counter_evidence.join(', ')||'none'),
+        ...l.limitations.map(x=>'Verification gap: '+x),'');
+    }
     if (javaUnits.length) {
       const hints = require('./java-business').findingTrace(javaUnits, f.evidence);
       if (hints) out.push(hints, '');

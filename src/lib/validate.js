@@ -536,12 +536,12 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
             }
           }
         }
-        if (hasOtherSubstantive(j) && f.evidence.length - dropIdx.size > 1) {
+        if (!f.evidence_links && hasOtherSubstantive(j) && f.evidence.length - dropIdx.size > 1) {
           dropIdx.add(j);
           changes.push(`$.findings[${i}].evidence[${j}]: dropped redundant punctuation-only secondary quote`);
         }
       });
-      if (dropIdx.size) f.evidence = f.evidence.filter((_, j) => !dropIdx.has(j));
+      if (dropIdx.size && !f.evidence_links) f.evidence = f.evidence.filter((_, j) => !dropIdx.has(j));
     }
     if (f.verification) {
       const at = `$.findings[${i}].verification.evidence`;
@@ -963,6 +963,7 @@ function validatePacket(packet, env) {
     const blocking = f.severity === 'P1' || f.severity === 'P2';
     if (blocking && f.confidence === 'HYPOTHESIS') errors.push(`${at}: a HYPOTHESIS cannot be ${f.severity}; downgrade to P3/P4 or support it as LIKELY`);
     for (const id of f.items) if (!itemById.has(id)) errors.push(`${at}.items: ${id} is not a review item`);
+    errors.push(...require('./evidence-graph').validate(f,unit).map(e=>at+'.evidence_links: '+e));
     if (!f.evidence.some((ev) => ev.kind === 'code')) errors.push(`${at}.evidence: needs at least one code evidence`);
     f.evidence.forEach((ev, j) => errors.push(...validateEvidence(ev, sources, `${at}.evidence[${j}]`)));
 

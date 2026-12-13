@@ -810,6 +810,7 @@ Walk concrete input values across these 5 flow archetypes (Default verdict for e
 Causal citation rule: for any flow-level defect caused by a mismatch between changed code and an unchanged entrypoint/sink, include code evidence from BOTH ends (a changed line/hunk AND the entrypoint or sink).`);
   }
   if (unit.java_review) lines.push(require('./java-business').prompt(unit));
+  lines.push(require('./evidence-graph').prompt(unit));
   const hypothesisPrompt = require('./hypotheses').prompt(unit,job.role);
   if (hypothesisPrompt) lines.push(hypothesisPrompt);
   const rawUnitFiles = unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5));
@@ -852,6 +853,7 @@ function rehuntPrompt(runDir, context, job) {
     return `- [${f.severity}] ${loc} — ${f.title}`;
   });
   const lines = [
+    require('./evidence-graph').prompt(rehuntUnit),
     `JOB: focused hotspot mask-and-rehunt packet for unit ${rehuntUnit.id}, role technical.`,
     `UNIT: ${JSON.stringify({ id: rehuntUnit.id, kind: rehuntUnit.kind, desc: rehuntUnit.desc, covers: rehuntUnit.covers, depends_on: [], checks: [] })}`,
     'INDEPENDENT SECOND PASS: dependency_refs must be [].',

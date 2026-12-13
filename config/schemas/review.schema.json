@@ -403,6 +403,69 @@
           "items": {
             "$ref": "#/$defs/itemId"
           }
+        },
+        "evidence_links": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sources",
+            "supports",
+            "counter_evidence",
+            "graph_status",
+            "limitations"
+          ],
+          "properties": {
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "evidence_index",
+                  "role"
+                ],
+                "properties": {
+                  "evidence_index": {
+                    "type": "integer"
+                  },
+                  "role": {
+                    "enum": [
+                      "trigger",
+                      "impact",
+                      "requirement",
+                      "counter"
+                    ]
+                  }
+                }
+              }
+            },
+            "supports": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "counter_evidence": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "graph_status": {
+              "enum": [
+                "LINKED",
+                "PARTIAL",
+                "UNAVAILABLE",
+                "NOT_APPLICABLE"
+              ]
+            },
+            "limitations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     },
@@ -747,7 +810,9 @@
         },
         "hypothesis_verdicts": {
           "type": "array",
-          "items": { "$ref": "#/$defs/hypothesisVerdict" }
+          "items": {
+            "$ref": "#/$defs/hypothesisVerdict"
+          }
         },
         "viewpoint_verdicts": {
           "type": "array",

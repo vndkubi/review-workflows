@@ -459,6 +459,8 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   }
   // Size and risk: riskiest units run first; a large PR gets a split proposal.
   if (pack.java_evidence) require('./java-business').attach(built.units, pack.java_evidence);
+  const evidenceGraph=require('./evidence-graph').build(pack,run.identity,items);
+  require('./evidence-graph').attach(built.units,evidenceGraph);
   const experiment = require('./hypotheses').settings(process.env);
   require('./hypotheses').attach(built.units,run.identity);
   if (experiment.hints_sha256 && experiment.hints_sha256!==require('./hypotheses').settings(process.env).hints_sha256)
@@ -479,11 +481,12 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
   writeFileAtomic(path.join(runDir, 'pr-review-plan.md'), planMd);
   phase(run, runDir, 'plan', 'EXECUTED_PASS', { units: built.units.length });
-  return { changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment };
+  return { evidenceGraph, changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment };
 }
 
 function freezePhase({ runDir, run, info, tickets, planned }) {
   const inputs = [
+    { id:'evidence-graph',kind:'evidence',content:JSON.stringify(planned.evidenceGraph) },
     { id: 'static', kind: 'evidence', content: JSON.stringify(planned.staticRecord||{}) },
     { id: 'flow-graph', kind: 'evidence', content: JSON.stringify(planned.pack.flows ? {...planned.pack.flows,schema_version:'4.0'} : null) },
     { id: 'evidence-pack', kind: 'evidence', content: planned.pack.text },

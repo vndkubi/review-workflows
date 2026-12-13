@@ -17,7 +17,7 @@ const { makeSources, validatePacket, validateRebuttal } = require('./validate');
 const git = require('./git');
 
 // Inputs that change with every push and are re-checked through quotes.
-const VOLATILE = new Set(['static', 'flow-graph', 'evidence-pack', 'plan', 'pr-body', 'ticket-evidence', 'knowledge-bank']);
+const VOLATILE = new Set(['evidence-graph','static', 'flow-graph', 'evidence-pack', 'plan', 'pr-body', 'ticket-evidence', 'knowledge-bank']);
 
 function stableInputs(context) {
   return Object.fromEntries(context.inputs.filter((i) => !VOLATILE.has(i.id)).map((i) => [i.id, i.sha256]));
@@ -40,6 +40,9 @@ const { leadSig } = require('./lead-checks');
 
 function unitKey(unit) {
   const { status, desc, risk, effort_boost, boost, hotspots, complexity, impacts, leads, flows, ...rest } = unit;
+  // Compare semantic content here. validatePacket still rejects stale reference IDs.
+  if(rest.evidence_contract)rest.evidence_contract={...rest.evidence_contract,
+    refs:rest.evidence_contract.refs.map(({id,program_id,...ref})=>ref)};
   const normImpacts = (impacts || []).map(impactSig).sort();
   const normLeads = (leads || []).map(leadSig).sort();
   const normFlows = flows?.some(f=>f.paths?.length)

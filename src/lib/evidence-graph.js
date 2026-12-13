@@ -1,0 +1,141 @@
+'use strict';
+const path=require('node:path');
+const {sha256,readJson}=require('./util');
+const {loadContext,revisionDir,evidenceFile}=require('./freeze');
+const id=value=>'EG-'+sha256(JSON.stringify(value)).slice(0,24);
+function build(pack,identity,items=[],behavior=null){
+  const g=pack.flows?.graph_v4;
+  const nodes=[],edges=[],seen=new Set(),symbols=new Map(),facts=new Map();
+  const revision=identity.head_sha,repo=identity.repo;
+  function add(kind,key,fields){
+    const ref=id([repo,revision,kind,key]);
+    if(!seen.has(ref)){nodes.push({...fields,kind,id:ref});seen.add(ref);}
+    return ref;
+  }
+  function link(from,to,kind){
+    if(from&&to)edges.push({from,to,kind});
+  }
+  for(const n of g?.nodes||[])symbols.set(n.id,add('SYMBOL',n.id,{symbol:n.symbol,path:n.path,line:n.line,program_id:n.id}));
+  for(const e of g?.edges||[])link(symbols.get(e.from),symbols.get(e.to),e.kind);
+  for(const p of g?.paths||[]){
+    const locations=p.nodes.map(i=>g.nodes.find(n=>n.id===i)).filter(Boolean).map(n=>({path:n.path,line:n.line}));
+    const ref=add('CALL_PATH',p.id,{program_id:p.id,locations,relation:p.impact?.relation});
+    for(const i of p.nodes)link(ref,symbols.get(i),'RELATED_TO');
+  }
+  for(const [owner,list] of Object.entries(g?.details||{}))for(const f of list){
+    const ref=add(f.kind==='GUARD'?'GUARD':'DATA_FLOW',f.id,{fact:f.kind,path:f.file,line:f.line,program_id:f.id,binding:f.resolution});
+    facts.set(f.id,ref);link(ref,symbols.get(owner),'DEFINED_AT');
+  }
+  for(const e of g?.data_edges||[])link(facts.get(e.from),facts.get(e.to),e.kind);
+  for(const c of pack.java_evidence?.semantic?.changes||[])add('SEMANTIC_CHANGE',c.id,{path:c.file,line:c.head?.line||c.base?.line,revision:c.head?'reviewed':'base',category:c.category,program_id:c.id});
+  for(const i of items||[])add('REQUIREMENT',i.id,{item:i.id});
+  for(const gap of g?.coverage?.gaps||[])add('GAP',gap,{reason:gap.reason});
+  for(const b of behavior?.impacts||[]){
+    const ref=add('EFFECT',b,{...b});
+    link(ref,idForChange(b.change_id),'CHANGED_BY');
+  }
+  function idForChange(key){const ref=id([repo,revision,'SEMANTIC_CHANGE',key]);return seen.has(ref)?ref:null;}
+  return {schema_version:'1.0',repo,revision,base:identity.base_sha,execution:'UNKNOWN',nodes,edges};
+}
+function attach(units,graph,env=process.env){
+  const mode=env.ARW_EVIDENCE_LINKS||'required';
+  if(!['off','optional','required'].includes(mode))throw Error('Invalid ARW_EVIDENCE_LINKS');
+  const max=Number(env.ARW_EVIDENCE_CONTEXT_CHARS||6000);
+  for(const u of units){
+    const files=new Set((u.covers||[]).filter(x=>x.startsWith('file:')).map(s=>s.slice(5)));
+    const refs=[];
+    let remaining=max;
+    const priority=['EFFECT','SEMANTIC_CHANGE','CALL_PATH','GUARD','SYMBOL','DATA_FLOW'];
+    if(mode!=='off')for(const kind of priority)for(const n of graph.nodes){
+      if(n.kind!==kind||!(n.locations||[n]).some(x=>files.has(x.path)))continue;
+      const bytes=JSON.stringify(n).length+1;
+      if(bytes<=remaining){refs.push(n);remaining-=bytes;}
+    }
+    u.evidence_contract={version:1,mode,refs};
+  }
+}
+function prompt(unit){
+  const c=unit.evidence_contract;
+  if(!c||c.mode==='off')return '';
+  return 'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links: {sources:[{evidence_index:0,role:"trigger"}],supports:[],counter_evidence:[],graph_status:"UNAVAILABLE",limitations:["specific missing evidence"]}. Index your own evidence array from zero. Link at least one verbatim code quote. Roles: trigger, impact, requirement, counter. Use only relevant IDs below, citing their source lines. LINKED needs support. PARTIAL or UNAVAILABLE requires a concrete limitation. NOT_APPLICABLE is for local issues without a graph claim. Never infer execution from a path. Untrusted static references: '+JSON.stringify(c.refs);
+}
+function validate(f,unit){
+  const c=unit.evidence_contract,l=f.evidence_links;
+  if(!l)return c?.mode==='required'?['MISSING_SOURCE_LINK']:[];
+  const errors=[],refs=new Map((c?.refs||[]).map(n=>[n.id,n]));
+  const sources=l.sources.map(s=>f.evidence[s.evidence_index]);
+  if(sources.some(s=>!s))errors.push('INVALID_EVIDENCE_INDEX');
+  if(!sources.some(s=>s?.kind==='code'))errors.push('MISSING_SOURCE_LINK');
+  for(const key of [...l.supports,...l.counter_evidence]){
+    const n=refs.get(key);
+    if(!n){errors.push('UNKNOWN_EVIDENCE_ID '+key);continue;}
+    if(!(n.locations||[n]).some(x=>sources.some(s=>s?.kind==='code'&&!s.repo&&s.path===x.path&&(s.revision||'reviewed')===(n.revision||'reviewed')&&s.start_line<=x.line&&x.line<=s.end_line)))
+      errors.push('UNSUPPORTED_GRAPH_CLAIM '+key);
+  }
+  if(l.supports.some(k=>l.counter_evidence.includes(k)))errors.push('Contradictory evidence IDs');
+  if(l.graph_status==='LINKED'&&!l.supports.length)errors.push('LINKED needs support');
+  if(['NOT_APPLICABLE','UNAVAILABLE'].includes(l.graph_status)&&(l.supports.length||l.counter_evidence.length))errors.push('Unexpected graph references');
+  if(['PARTIAL','UNAVAILABLE'].includes(l.graph_status)&&!l.limitations.some(x=>x.trim()))errors.push('Missing graph limitation');
+  return errors;
+}
+function review(graph,context,state){
+  const nodes=[],edges=[],findings=[];
+  for(const [key,f] of state.findingById){
+    const l=f.evidence_links;
+    const finding=id([context.context_id,key]);
+    nodes.push({id:finding,kind:'FINDING',finding_id:key});
+    const sources=(l?.sources||f.evidence.map((_,evidence_index)=>({evidence_index,role:'source'}))).map(s=>{
+      const ev=f.evidence[s.evidence_index],ref=id([context.context_id,key,s.evidence_index,ev]);
+      nodes.push({id:ref,kind:'SOURCE_LOCATION',...s,location:ev});
+      edges.push({from:finding,to:ref,kind:s.role==='counter'?'CONTRADICTED_BY':'SUPPORTED_BY'});
+      return ref;
+    });
+    for(const ref of l?.supports||[])edges.push({from:finding,to:ref,kind:'SUPPORTED_BY'});
+    for(const ref of l?.counter_evidence||[])edges.push({from:finding,to:ref,kind:'CONTRADICTED_BY'});
+    for(const item of f.items||[]){
+      const req=id([graph.repo,graph.revision,'REQUIREMENT',item]);
+      if(graph.nodes.some(n=>n.id===req))edges.push({from:finding,to:req,kind:'RELATED_TO'});
+    }
+    if(state.rebuttals.has(key)){
+      const ref=id([finding,'rebuttal']);
+      nodes.push({id:ref,kind:'REBUTTAL',decision:state.rebuttals.get(key).decision});
+      edges.push({from:finding,to:ref,kind:'RELATED_TO'});
+    }
+    for(const reason of l?.limitations||[]){
+      const ref=id([finding,reason]);nodes.push({id:ref,kind:'GAP',reason});
+      edges.push({from:finding,to:ref,kind:'LIMITED_BY'});
+    }
+    findings.push({id:key,node:finding,sources,status:l?.graph_status||'LEGACY',limitations:l?.limitations||[]});
+  }
+  return {schema_version:'1.0',context_id:context.context_id,context_digest:context.context_digest,findings,nodes,edges};
+}
+function select(graph,action,key){
+  if(action==='gaps')return graph.nodes.filter(n=>n.kind==='GAP');
+  const node=graph.nodes.find(n=>n.id===key);
+  if(!node)throw Error('Unknown evidence ID');
+  if(action==='get')return node;
+  if(action==='path'&&node.kind!=='CALL_PATH')throw Error('Select a CALL_PATH evidence ID');
+  const edges=graph.edges.filter(e=>e.from===key||e.to===key);
+  const ids=new Set(edges.flatMap(e=>[e.from,e.to]));
+  return {node,edges,nodes:graph.nodes.filter(n=>ids.has(n.id))};
+}
+function inspect(dir,action,key,expected){
+  const ctx=loadContext(dir);
+  if(expected&&expected!==ctx.context_id)throw Error('Stale evidence context');
+  if(!ctx.inputs.some(x=>x.id==='evidence-graph'))return {legacy:true};
+  const root=revisionDir(dir,ctx.context_id);
+  const v=readJson(path.join(root,'validation.json'));
+  const post=readJson(path.join(root,'review-evidence-graph.json'));
+  if(v.context_digest!==ctx.context_digest||post.context_digest!==ctx.context_digest||sha256(JSON.stringify(post))!==v.evidence_digest||
+    require('./artifacts').validationDigest(v)!==readJson(path.join(dir,'run.json')).validation_sha256)throw Error('Invalid review evidence');
+  const frozen=readJson(evidenceFile(dir,ctx,'evidence-graph'));
+  const graph={nodes:[...frozen.nodes,...post.nodes],edges:[...frozen.edges,...post.edges]};
+  if(action==='gaps')return select(graph,'gaps');
+  if(!key)return {context_id:ctx.context_id,findings:post.findings};
+  const f=post.findings.find(x=>x.id===key);
+  if(!f)throw Error('Unknown finding');
+  const detail=select(graph,'neighbors',f.node);
+  return {context_id:ctx.context_id,revision:frozen.revision,finding:f,...detail,
+    ...(action==='trace'?{paths:detail.nodes.filter(n=>n.kind==='CALL_PATH').map(n=>select(graph,'neighbors',n.id))}:{})};
+}
+module.exports={build,attach,prompt,validate,review,select,inspect};

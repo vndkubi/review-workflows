@@ -20,6 +20,8 @@ const ENV_SETTINGS = [
   ['ARW_JAVA_SEMANTIC_GRAPH', 'static', 'enum', 'on', 'Trace implicit Java execution. Requires ARW_JAVA_CAPABILITIES.', ['on', 'off']],
   ['ARW_JAVA_ASYNC_ORDERING', 'review', 'enum', 'off', 'Trace Java asynchronous ordering hints. Requires business checks.', ['on', 'off']],
   ['ARW_JAVA_CAUSAL_TRACE', 'review', 'enum', 'off', 'Link Java callback writes to local declarations and consumers. Requires business checks.', ['on', 'off']],
+  ['ARW_EVIDENCE_LINKS','review','enum','required','Source links in new review packets.',['off','optional','required']],
+  ['ARW_EVIDENCE_CONTEXT_CHARS','review','number','6000','Static evidence references per unit.',null,[0,100000]],
   ['ARW_HYPOTHESIS_REVIEW', 'review', 'enum', 'off', 'Require site-specific hypothesis verdicts (experimental).', ['on','off']],
   ['ARW_HYPOTHESIS_RULES', 'review', 'string', 'H01', 'Comma-separated Java rules H01,H02,H03.'],
   ['ARW_FEEDBACK_HINTS', 'review', 'enum', 'off', 'Include approved feedback reminders.', ['on','off']],

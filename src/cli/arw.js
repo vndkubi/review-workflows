@@ -24,6 +24,7 @@ Ticket pipeline (understand the requirement; stops at each human gate):
                                                linked issues, commits; never the diff), confirmed at the SPEC gate
 
 PR review (plan -> freeze -> waves -> validate -> report):
+  arw evidence show|trace|gaps --repo owner/name --pr N [--finding ID]
   arw explore index|symbol|flow|impact|path|source|diff --repo owner/name (--sha SHA | --pr N) [--symbol ID] [--json]
   arw review --local [<repo dir>] [--base main] [--mode branch|staged|worktree | --head <commit>]
                                                self-review before a PR (--head: one commit range)
@@ -770,6 +771,12 @@ async function cmdUi(argv) {
 async function main(argv) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
+    case 'evidence': {
+      const [action,...options]=rest,args=parseArgs(options,['json']);
+      if(!['show','trace','gaps'].includes(action)||!args.repo||!args.pr)throw Error('Expected evidence show|trace|gaps --repo owner/name --pr N');
+      console.log(JSON.stringify(require('../lib/evidence-graph').inspect(prDir(args.repo,args.pr),action,args.finding),null,args.json?0:2));
+      return;
+    }
     case 'explore': {
       const [action,...options]=rest;
       const args=parseArgs(options,['json']);

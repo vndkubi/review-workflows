@@ -196,3 +196,5 @@ function hypothesisVerdicts(prompt) {
 }
 
 module.exports = { hypothesisVerdicts, tmpDir, sh, write, makeRepo, scriptedExecutor, evidenceAt, viewpointVerdicts, impactVerdicts, leadVerdicts, coverageIdsOf, ORDER_HEAD, FEES_HEAD };
+
+module.exports.sourceLinks=f=>({sources:[{evidence_index:f.evidence.findIndex(e=>e.kind==='code'),role:'trigger'}],supports:[],counter_evidence:[],graph_status:'NOT_APPLICABLE',limitations:[]});

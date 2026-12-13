@@ -154,6 +154,7 @@ function rehuntUnitFor(unit) {
     id: `${unit.id}_rehunt`,
     kind: 'viewpoint',
     hunt: true,
+    evidence_contract: unit.evidence_contract,
     rehunt: true,
     desc: `Focused second-pass hotspot mask-and-rehunt on ${unit.id} with prior findings masked out.`,
     covers: [`viewpoint:${unit.id}_rehunt`, ...files],
@@ -172,6 +173,7 @@ function voteUnitFor(unit) {
     id: `${unit.id}_vote`,
     kind: 'viewpoint',
     hunt: true,
+    evidence_contract: unit.evidence_contract,
     vote: true,
     vote_of: unit.id,
     desc: `Independent shuffled-order second-pass vote on hotspot unit ${unit.id}.`,
@@ -797,6 +799,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         head_sha: context.source.head_sha,
         base_sha: context.source.base_sha,
         static_json: evidenceFile(runDir,context,'static'),
+        evidence_graph_json: context.inputs.some(i=>i.id==='evidence-graph')?evidenceFile(runDir,context,'evidence-graph'):null,
         flow_graph_json: evidenceFile(runDir,context,'flow-graph'),
         patch_file: path.join(dir, 'review.patch'),
         reviewable: context.source.reviewable || [],
@@ -829,7 +832,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       outRel: packetRel(unit.id, role),
       model: modelFor(unit, models),
       effort: effortFor(unit.vote ? 'vote' : unit.plain ? 'plain_convert' : 'packet', unit, models.effort),
-      outputSchema: outputSchema('review', 'packet', require('./hypotheses').assigned(unit,role).length > 0),
+      outputSchema: outputSchema('review', 'packet', require('./hypotheses').assigned(unit,role).length > 0,unit.evidence_contract?.mode),
       fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, unit_id: unit.id, role, dependency_refs: depRefs }),
       buildPrompt: (repair, opts = {}) => prompts.packetPrompt(runDir, context, { unit, role, dependencyRefs: depRefs, packetPaths: depPaths, repair, ...opts, ...extra }),
       validate: (candidate) => validatePacket(candidate, { sources: env.sources, unit, role, requirements: grading.requirements, items: grading.items, expectedDependencyRefs: depRefs }),
@@ -1093,7 +1096,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
               outRel: packetRel(rehuntUnit.id, 'technical'),
               model: modelFor(boosted, models),
               effort: effortFor('rehunt', rehuntUnit, models.effort),
-              outputSchema: outputSchema('review', 'packet'),
+              outputSchema: outputSchema('review', 'packet',false,rehuntUnit.evidence_contract?.mode),
               fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, unit_id: rehuntUnit.id, role: 'technical', dependency_refs: [] }),
               buildPrompt: (repair, opts = {}) => prompts.rehuntPrompt(runDir, context, { unit: boosted, rehuntUnit, priorFindings, repair, ...opts }),
               validate: (candidate) => validatePacket(candidate, { sources: env.sources, unit: rehuntUnit, role: 'technical', requirements: grading.requirements, items: grading.items, expectedDependencyRefs: [] }),
@@ -1283,6 +1286,12 @@ function finish(runDir, optOuts = {}) {
       note: 'The runtime never approves. Only `arw gate` run by a person records this decision.',
     },
   };
+  if(!drift.length&&context.inputs.some(i=>i.id==='evidence-graph')){
+    const graph=require('./evidence-graph').review(readJson(evidenceFile(runDir,context,'evidence-graph')),context,state);
+    validation.evidence_digest=require('./util').sha256(JSON.stringify(graph));
+    validation.evidence_gaps=graph.findings.filter(f=>f.limitations.length).map(f=>({id:f.id,limitations:f.limitations}));
+    writeJsonAtomic(path.join(dir,'review-evidence-graph.json'),graph);
+  }
   writeJsonAtomic(path.join(dir, 'validation.json'), validation);
   const byUnit = new Map();
   for (const j of state.jobs) {

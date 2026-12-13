@@ -13,6 +13,10 @@ const READ_ONLY_ANNOTATIONS = {
   openWorldHint: false,
 };
 
+const evidenceTools=['get','neighbors','path','gaps'].map(action=>({
+  name:'arw_evidence_'+action,description:'Read frozen evidence by id. For paged results repeat with next_cursor as cursor.',
+  annotations:READ_ONLY_ANNOTATIONS,inputSchema:{type:'object',properties:{id:{type:'string'},cursor:{type:'string'}}}
+}));
 const graphTools=['symbol','callers','callees','flow','impact','path','data','effects','gaps'].map(action=>({
   name:'arw_graph_'+action,description:'Read '+action+' from this frozen PR only. Start with symbol to obtain IDs. Execution unknown.',
   annotations:READ_ONLY_ANNOTATIONS,inputSchema:{type:'object',properties:{query:{type:'string'},symbol:{type:'string'},to:{type:'string'},direction:{type:'string'},from:{type:'string'},depth:{type:'integer'},resolution:{type:'string'},offset:{type:'integer'},cursor:{type:'string'}}}
@@ -197,6 +201,15 @@ function createHandler(manifest) {
   };
 
   function callTool(name, args = {}) {
+    if(manifest.evidence_graph_json&&evidenceTools.some(t=>t.name===name)){
+      try{
+        const g=readJsonSafe(manifest.evidence_graph_json);
+        if(!g||g.revision!==manifest.head_sha)throw Error('Invalid evidence snapshot');
+        const data=require('./evidence-graph').select(g,name.slice('arw_evidence_'.length),args.id);
+        const result={revision:g.revision,...(Array.isArray(data)?{gaps:data}:data)};
+        return {text:require('./graph/page').page(result,JSON.stringify([name,args.id]),args.cursor)};
+      }catch(e){return {error:e.message};}
+    }
     if(graphTools.some(t=>t.name===name)) {
       try {
         const result=require('./graph/query').query(getFlows().graph_v4,name.slice('arw_graph_'.length),{...args,limit:20});
@@ -416,7 +429,7 @@ function createHandler(manifest) {
     if (method === 'notifications/initialized') return null;
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
     if (method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: { tools: getFlows().graph_v4 ? [...TOOLS,...graphTools] : TOOLS } };
+      return { jsonrpc: '2.0', id, result: { tools: [...TOOLS,...(getFlows().graph_v4?graphTools:[]),...(manifest.evidence_graph_json?evidenceTools:[])] } };
     }
     if (method === 'tools/call') {
       const name = params && params.name;

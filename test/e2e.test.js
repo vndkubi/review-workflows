@@ -158,6 +158,7 @@ function finding(id, overrides) {
     trigger: { given: 'a member with an order total of exactly 1,000,000', when: 'discount() is called', then: 'it returns 0 instead of 100,000' },
     impact: 'Members at the threshold are overcharged by 100,000.',
     evidence: [code(ORDER, IF_LINE)],
+    evidence_links: require('./helpers').sourceLinks({evidence:[code(ORDER,IF_LINE)]}),
     fix: { kind: 'code_change', asis: IF_LINE, tobe: 'if (member && total.compareTo(THRESHOLD) >= 0) {', reason: 'the rule is inclusive at 1,000,000.' },
     verification: { method: 'inspected', detail: 'read discount() and its only caller', evidence: [] },
     items: [],
