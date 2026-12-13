@@ -382,6 +382,18 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         return result;
       }catch{throw data.httpError(409,'Evidence unavailable for this context. Refresh the review.');}
     }],
+    ['GET', /^\/api\/prs\/([^/]+)\/behavior$/, (m,q) => {
+      const {dir}=data.prDirFromId(m[1]),context=q.get('context'),change=q.get('change');
+      if(!context||!change)throw Error('Expected context and change');
+      const r=require('../lib/behavior/view').inspect(dir,'trace',{context,change});
+      const offset=Math.max(0,Math.floor(Number(q.get('offset'))||0));
+      for(const k of ['paths','readers','gaps','counter_evidence'])if(r[k]){
+        r[k+'_total']=r[k].length;
+        r[k]=r[k].slice(offset,offset+50);
+      }
+      delete r.imports;
+      return r;
+    }],
     ['GET', /^\/api\/prs\/([^/]+)\/source$/, (m, q) =>
       data.sourceSnippet(m[1], q.get('path') || '', { repo:q.get('repo'),contextId:q.get('context'),revision: q.get('revision') === 'base' ? 'base' : 'reviewed', start: Number(q.get('start')) || 1, end: Number(q.get('end')) || Number(q.get('start')) || 1 })],
     ['POST', /^\/api\/prs\/([^/]+)\/gate$/, (m, q, body) => {

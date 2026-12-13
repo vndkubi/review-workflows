@@ -450,7 +450,14 @@ function prDetail(id) {
     if(record){
       const b=record.data;
       if(!b||b.context_digest!==validation.context_digest||b.context_id!==validation.context_id||record.digest!==require('../lib/util').sha256(JSON.stringify(b)))throw Error('Stale analysis');
-      out.behavior={mode:b.config.mode,readers:(b.readers||[]).slice(0,100),reader_count:b.readers?.length||0,elapsed_ms:b.elapsed_ms,changes:b.changes.slice(0,100),impacts:b.impacts.slice(0,100),
+      const view=b.version===2?require('../lib/behavior/view').inspect(dir,'show',{context:validation.context_id}):null;
+      const changes=new Map(b.changes.map(c=>[c.id,c]));
+      const assessments=view?.assessments.map(a=>{
+        const c=changes.get(a.change_id);
+        return {id:a.id,change_id:a.change_id,status:a.status,scope:a.scope,reason:a.reason,observations:a.observations,
+          field:c?.field,base:c?.base,head:c?.head,method:c?.method};
+      });
+      out.behavior={assessments,coverage:view?.coverage,imports:view?.imports,mode:b.config.mode,readers:(b.readers||[]).slice(0,100),reader_count:b.readers?.length||0,elapsed_ms:b.elapsed_ms,changes:b.changes.slice(0,100),impacts:b.impacts.slice(0,100),
         services:(b.boundary?.links||[]).slice(0,100),gaps:b.gaps.slice(0,100),totals:[b.changes.length,b.impacts.length,b.boundary?.links?.length||0,b.gaps.length]};
     }
   }catch{out.behavior={gaps:[{reason:'INVALID_BEHAVIOR_SNAPSHOT'}]};}

@@ -1462,7 +1462,8 @@ function impactView(d) {
   const out = [
     h('p', { class: 'muted small mt12' }, `Call sites of the declarations this PR changes, from a ${m.engine} index of ${m.scanned} files (comments and strings ignored). Direct callers that resolve to the changed declaration are required checks: a reviewer answers each by reading the caller.`),
     d.behavior?h('details',{class:'panel'},h('summary',{},'Behavioral impact · ',d.behavior.mode||'unavailable',' · experimental'),
-      h('p',{},'Static candidates only. Execution unknown. First 100 per group.'),
+      h('p',{},'Caller and service links are static candidates. First 100 per group.'),
+      behaviorPanel(d),
       d.behavior.totals?h('p',{},d.behavior.totals.join(' / '),' changes, callers, service links, gaps · ',d.behavior.elapsed_ms,' ms'):null,
       (d.behavior.changes||[]).filter(c=>c.field).map(c=>h('details',{},
         h('summary',{},c.state_category,' · ',c.object_key||'Unknown receiver',' · ',c.field),
@@ -3172,6 +3173,67 @@ async function renderSetup() {
 function workspaceLink(d,id,extra={}){
   return '#/workspace/'+encodeURIComponent(d.id)+'?'+new URLSearchParams({context:d.validation.context_id,finding:id,...extra});
 }
+function behaviorPanel(d,f){
+  const b=d.behavior,c=b?.coverage;
+  if(!c)return h('p',{class:'muted'},'Observable analysis unavailable for this revision.');
+  const rows=b.assessments.filter(a=>!f||f.evidence.some(e=>{
+    const p=e.revision==='base'?a.base:a.head;
+    return e.kind==='code'&&(!e.repo||e.repo===d.identity.repo)&&p&&p.file===e.path&&p.line>=e.start_line&&p.line<=e.end_line;
+  }));
+  const search=h('input',{type:'search','aria-label':'Filter behavior',placeholder:'Field, method, status or file'});
+  const reverse=h('input',{type:'checkbox'}),hide=h('input',{type:'checkbox'});
+  const list=h('div'),detail=h('div');
+  let ticket=0,active;
+  async function open(a,offset=0){
+    active=a;
+    const current=++ticket;
+    put(detail,'Loading trace…');
+    const q=new URLSearchParams({context:d.validation.context_id,change:a.change_id,offset});
+    try{
+      const r=await api('GET','/api/prs/'+encodeURIComponent(d.id)+'/behavior?'+q);
+      if(ticket!==current)return;
+      const state=r.states[0],v=r.assessments[0];
+      const obs=new Map(r.observables.map(o=>[o.id,o]));
+      const max=Math.max(r.paths_total,r.readers_total,r.gaps_total,r.counter_evidence_total);
+      const json=(label,value)=>h('details',{},h('summary',{},label),h('pre',{},JSON.stringify(value,null,2)));
+      const value=(side,key)=>JSON.stringify(state?.[key]??state?.[side]?.last_explicit_write?.value??'unknown');
+      put(detail,h('h3',{},a.field),h('p',{},a.status,' · ',a.reason,' · ',a.scope),
+        h('p',{},state?.status,' · base ',value('base','before'),' → head ',value('head','after')),
+        v.entry && v.inputs?h('p',{},v.entry,' · inputs ',JSON.stringify(v.inputs),' · ',v.attribution):null,
+        json('State and assumptions',state),json('Static assessment',v),
+        a.observations.map(o=>h('p',{class:'notice'},o.status,' · ',o.issuer,' · ',o.scenario_id,' · ',o.attribution)),
+        h('h4',{},r.paths_total,' static paths · ',r.readers_total,' readers · ',r.gaps_total,' gaps'),
+        r.paths.filter(p=>!hide.checked||obs.get(p.observable_id)?.binding==='RESOLVED').map(p=>{
+          const o=obs.get(p.observable_id),steps=reverse.checked?[...p.steps].reverse():p.steps;
+          return h('details',{},h('summary',{},o?.revision,' · ',o?.kind,' · ',o?.binding,' · ',o?.path,':',o?.line),
+            h('ol',{},steps.map(x=>h('li',{},x.kind,' · ',x.method,' · ',x.path,':',x.line,x.binding?' · '+x.binding:''))),
+            json('Step details',steps));
+        }),
+        json('Readers',r.readers),json('Counter-evidence',r.counter_evidence),json('Gaps',r.gaps),
+        offset?h('button',{class:'btn',onclick:()=>open(a,offset-50)},'Previous trace page'):null,
+        offset+50<max?h('button',{class:'btn',onclick:()=>open(a,offset+50)},'Next trace page'):null);
+    }catch(e){if(ticket===current)put(detail,e.message);}
+  }
+  function draw(start=0){
+    const filtered=rows.filter(a=>[a.field,a.method,a.status,a.head?.file,a.base?.file,...a.observations.map(o=>o.status)]
+      .join(' ').toLowerCase().includes(search.value.toLowerCase())&&(!hide.checked||a.status!=='POTENTIAL_IMPACT'));
+    ticket++;active=null;put(detail);
+    put(list,h('p',{class:'small muted'},filtered.length,' matches · ',f?'by source overlap':'in frozen PR'),
+      filtered.slice(start,start+20).map(a=>h('button',{class:'explore-node',onclick:()=>open(a)},
+        h('strong',{},a.field),h('span',{},a.status,' · ',a.scope,' · ',a.reason,' ',a.observations.map(o=>o.status).join(', ')))),
+      start?h('button',{class:'btn',onclick:()=>draw(start-20)},'Previous'):null,
+      start+20<filtered.length?h('button',{class:'btn',onclick:()=>draw(start+20)},'Next'):null);
+  }
+  search.oninput=hide.onchange=()=>draw();
+  reverse.onchange=()=>{if(active)open(active);};
+  draw();
+  return h('section',{style:'overflow-wrap:anywhere'},h('h3',{},'Observable behavior'),
+    h('p',{},c.state_changes,' changes · ',c.with_readers,' with readers · ',c.test_only,' test-only · ',b.totals[3],' gaps'),
+    h('p',{class:'small muted'},'Indexed Java only. Static paths do not establish execution. Imported outcomes apply only to the signed scenario.'),
+    b.imports.filter(x=>x.status==='UNVERIFIED_IMPORT').map(x=>h('p',{class:'notice'},x.status,' · ',x.reason)),
+    h('div',{class:'row'},search,h('label',{},reverse,' Reverse steps'),h('label',{},hide,' Hide candidates')),list,detail);
+}
+
 async function renderWorkspace(arg){
   const route=location.hash,[raw,q]=arg.split('?'),id=decodeURIComponent(raw),params=new URLSearchParams(q);
   const url='/api/prs/'+encodeURIComponent(id),d=await api('GET',url);
@@ -3229,7 +3291,7 @@ async function renderWorkspace(arg){
   put(inspector,h('h2',{},'Evidence'),h('span',{class:'badge'},links?.graph_status||'Legacy evidence'),
     h('h3',{},'Trigger'),h('p',{},Object.values(f.trigger||{}).join(' → ')),
     h('h3',{},'Authority'),h('p',{},f.authority.kind,' · ',f.authority.id),f.authority.source?h('ul',{},evidenceItem(d,f.authority.source)):null,
-    h('h3',{},'Impact'),h('p',{},f.impact),trace,
+    h('h3',{},'Impact'),h('p',{},f.impact),trace,behaviorPanel(d,f),
     h('h3',{},'Counter-evidence'),h('p',{},meta.rebuttal?.defense_attempted||'No recorded defense.'),
     h('h3',{},'Limitations'),links?.limitations.map(x=>h('p',{class:'notice'},x)),
     h('p',{},'Static evidence · execution unknown'),h('h3',{},'Verification'),h('p',{},f.verification?.detail),judgementPanel(d,meta));
@@ -3368,6 +3430,17 @@ function renderExplorer(prId,link=new URLSearchParams()) {
       r.gaps.map(g=>h('p',{class:'notice'},g)),
       r.changes.map(c=>h('details',{class:'explore-edge'},h('summary',{},c.category,' · ',c.field?[c.object_key||'Unknown receiver',c.field,c.context_kind].join(' · '):c.method),
         h('pre',{},JSON.stringify({base:c.base,head:c.head},null,2)))))))));
+  async function showBehavior(){
+    const current=++epoch;
+    if(!scope.value)return put(status,'Choose a frozen PR for base and head behavior.');
+    put(status,'Loading behavior…');
+    try{
+      const d=await api('GET','/api/prs/'+encodeURIComponent(scope.value));
+      if(current!==epoch)return;
+      put(status,'Frozen PR · ',d.validation.context_id);
+      put(panel,behaviorPanel(d));
+    }catch(e){if(current===epoch)put(status,e.message);}
+  }
   scope.value=prId;
   function switchScope() {clear();repoFields.hidden=!!scope.value;if(scope.value)search();}
   scope.onchange=switchScope;
@@ -3375,7 +3448,7 @@ function renderExplorer(prId,link=new URLSearchParams()) {
   for(const el of [direction,resolution,depth]) el.onchange=()=>{if(chosen)show(chosen,mode);};
   put($main,box);
   put(box,h('h1',{},'Code Explorer'),h('p',{class:'muted'},'Inspect a frozen review or search methods across an indexed commit.'),
-    h('section',{class:'panel'},h('div',{class:'row'},scope,repoFields),
+    h('section',{class:'panel'},h('div',{class:'row'},scope,repoFields,button('Behavior',showBehavior)),
       h('form',{class:'row mt12',onsubmit:e=>{e.preventDefault();search();}},term,h('button',{class:'btn primary'},'Search'),direction,resolution,'Depth',depth)),
     status,h('div',{class:'explore-grid mt12'},list,panel));
   if(link.get('returnTo')?.startsWith('#/workspace/'))box.prepend(h('a',{href:link.get('returnTo')},'← Back to finding'));
