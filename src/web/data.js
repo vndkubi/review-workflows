@@ -282,7 +282,7 @@ function viewpointView(checks, packets, checklistText) {
 // edges are listed too, unasked.
 function impactView(impact, cells, packets) {
   if (!impact) return null;
-  const base = { engine: impact.engine || 'structural', scanned: impact.scanned || 0, truncated: Boolean(impact.truncated), related: impact.related || [], ast_error: impact.ast_error || null, ast_notes: impact.ast_notes || [] };
+  const base = { coverage: impact.coverage, engine: impact.engine || 'structural', scanned: impact.scanned || 0, truncated: Boolean(impact.truncated), related: impact.related || [], ast_error: impact.ast_error || null, ast_notes: impact.ast_notes || [] };
   if (impact.error) return { ...base, error: impact.error, declarations: [], deeper: [], tally: {} };
   const tally = {};
   for (const c of cells || []) tally[c.verdict] = (tally[c.verdict] || 0) + 1;
@@ -393,7 +393,9 @@ function prDetail(id) {
   const run = readJsonIfExists(path.join(dir, 'run.json'));
   if (!run) throw httpError(404, 'no such PR run');
   const validation = currentValidation(dir);
-  const staticData = readJsonIfExists(path.join(dir, 'static.json'));
+  let staticData;
+  try { staticData=require('../lib/freeze').staticEvidence(dir); }
+  catch { staticData={impact:{error:'Invalid static evidence snapshot'}}; }
   const touchedFlowFiles = (staticData && Array.isArray(staticData.touched_flow_files)) ? staticData.touched_flow_files : [];
   const out = {
     id,
@@ -404,7 +406,10 @@ function prDetail(id) {
     plan: fs.existsSync(path.join(dir, 'pr-review-plan.md')) ? fs.readFileSync(path.join(dir, 'pr-review-plan.md'), 'utf8') : null,
     published: readJsonIfExists(path.join(dir, 'published.json')),
     static: staticData,
-    flow_graph: readJsonIfExists(path.join(dir, 'flow-graph.json'), null),
+    flow_graph: (() => {
+      try { return require('../lib/graph/explorer').readFlow(dir,true); }
+      catch { return {flows:[],coverage:{status:'PARTIAL',gaps:[{reason:'INVALID_SNAPSHOT'}]}}; }
+    })(),
     touched_flow_files: touchedFlowFiles,
     advisor: null,
     validation: null,

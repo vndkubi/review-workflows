@@ -41,6 +41,8 @@ const ENV_SETTINGS = [
   ['ARW_PARALLEL_FLOW', 'review', 'enum', 'on', 'Run full-flow units (F1/F2) in parallel inside W1 (with independent dependency_refs: [] and streaming W3) instead of waiting sequentially for W2. off = sequential W2 after dependency packets.', ['on', 'off']],
   ['ARW_FLOW_DOSSIER_CHARS', 'review', 'number', '32000', 'Character cap for the pre-fetched scoped unit dossier on full-flow units (entrypoint, sinks, entity/controller siblings, async consumers, global guards). 0 = off.', null, [0, 100000]],
   ['ARW_FLOW_MAX_ENTRYPOINTS', 'static', 'number', '5', 'Maximum unique entrypoints expanded by full-flow spine builder before applying the fan-out guard.', null, [1, 20]],
+  ['ARW_FLOW_MAX_SEEDS', 'static', 'number', '25', 'Changed declarations explored for entrypoints.', null, [1, 100000]],
+  ['ARW_FLOW_MAX_VISITS', 'static', 'number', '300', 'Reverse traversal visit budget.', null, [20, 1000000]],
   ['ARW_FLOW_MAX_HOPS', 'static', 'number', '5', 'Maximum reverse call hops (including bounded DI interface resolution) traced by full-flow spine builder.', null, [1, 8]],
   ['ARW_FLOW_FORWARD_HOPS', 'static', 'number', '3', 'Maximum forward call hops traced from changed code down to downstream sinks (0 = local only).', null, [0, 5]],
   ['ARW_FLOW_INVARIANTS', 'static', 'enum', 'on', 'Zero-token Wave 4 flow-invariant leads (missing sibling auth/tx, HTTP/un-outboxed event inside transaction) routed into lead triage.', ['on', 'off']],

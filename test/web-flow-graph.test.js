@@ -178,6 +178,16 @@ test('Dashboard Wave 2.5: /flow-view.js, flow_graph + buckets + publish_summary,
   t.after(() => server.close());
 
   const jsRes = await req(port, 'GET', '/flow-view.js');
+  writeJsonAtomic(process.env.ARW_REPOS_FILE,{repos:{'acme/flowui':{checkout:repo.dir}}});
+  const indexJob=(sha,token=TOKEN,repo='acme/flowui')=>req(port,'POST','/api/explore/index',{
+    headers:{'x-arw-token':token},body:{repo,sha}
+  });
+  assert.equal((await indexJob(repo.head,'wrong')).status,403);
+  assert.equal((await indexJob('HEAD')).status,400);
+  assert.equal((await indexJob(repo.head,TOKEN,'other/unmapped')).status,400);
+  const queued=await indexJob(repo.head);
+  assert.deepEqual(queued.json.args,['explore','index','--repo','acme/flowui','--sha',repo.head,'--json']);
+  assert.equal((await req(port,'GET','/api/explore/symbol?pr='+id)).status,400,'a mutable legacy file cannot be used as a frozen graph');
   assert.equal(jsRes.status, 200);
   assert.match(jsRes.text, /renderFlowGraphView/);
   assert.equal(/innerHTML/.test(jsRes.text), false, 'flow-view.js must never use innerHTML');

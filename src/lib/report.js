@@ -191,7 +191,10 @@ function renderReport(runDir, validation, identity) {
   out.push(`${identity.title}`, '');
   out.push(`- head \`${identity.head_sha}\` · context \`${validation.context_id}\``);
   const profile = readJsonIfExists(path.join(runDir, 'profile.json'));
-  const staticSummary = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
+  const staticSummary = require('./freeze').staticEvidence(runDir) || {};
+  for(const [name,coverage] of [['Flow',staticSummary.flow_coverage],['Impact',staticSummary.impact?.coverage]]) {
+    if(coverage?.gaps?.length) out.push('- '+name+' coverage **PARTIAL** · '+[...new Set(coverage.gaps.map(g=>g.reason))].join(', '));
+  }
   const tierLine = staticSummary.impact && staticSummary.impact.tiers ? require('./impact').renderTiers(staticSummary.impact.tiers) : '';
   if (profile || tierLine) {
     const bits = [profile ? renderProfileLine(profile) : null, tierLine ? `impact tiers: ${tierLine}` : null].filter(Boolean);
@@ -305,7 +308,7 @@ function renderReport(runDir, validation, identity) {
   }
   out.push('', '## Findings', '');
   if (!metas.length) out.push('No findings were reported by any valid packet.');
-  const staticRec = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
+  const staticRec = staticSummary;
   const staticImpact = staticRec.impact || null;
   const touchedFlowFiles = new Set(staticRec.touched_flow_files || []);
   const revDir = revisionDir(runDir, validation.context_id);

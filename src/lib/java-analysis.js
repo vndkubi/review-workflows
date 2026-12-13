@@ -70,7 +70,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
     const object = n=>m.file+':'+m.method+'@'+n.pos;
     const objects=n=>n ? values.get(n.id)||[] : [];
     const owners=byMethod.get(m.method);
-    m.decl=fact(root,'DECLARATION',{resolution:owners.length>1||ambiguous.has(m.method.split('#')[0])?'AMBIGUOUS':m.method.startsWith('?')?'UNRESOLVED':'RESOLVED'});
+    m.decl=fact(root,'DECLARATION',{...(root.body?{}:{abstract:true}),resolution:owners.length>1||ambiguous.has(m.method.split('#')[0])?'AMBIGUOUS':m.method.startsWith('?')?'UNRESOLVED':'RESOLVED'});
     for(const id of root.params) {
       const p=get(id);
       if(!p) continue;
@@ -117,7 +117,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
       if(at('control') && branches.has(k)) {
         let cond=get(n.condition);
         while(cond?.kind==='PARENTHESIZED') cond=cond.children[0];
-        const guard=fact(n,'GUARD',{operation:cond?.kind||k,condition:cond?expression(cond):k, resolution:'CANDIDATE'});
+        const guard=fact(n,'GUARD',{initial:get(root.body)?.children[0]===n,parameter:root.params.findIndex(i=>get(i)?.key===cond?.children[0]?.key),operation:cond?.kind||k,condition:cond?expression(cond):k, resolution:'CANDIDATE'});
         // A direct early exit dominates subsequent siblings only. Never
         // carry it across assignment, callback entry or a join of branches.
         const block=get(n.parent), then=get(n.yes);
@@ -178,7 +178,23 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
         if(resolution!=='RESOLVED') gaps.add(n.file+': '+resolution+' call at '+n.line);
         n.constants=n.args.map(i=>get(i)?.value??null);
         const {effect,guards}=resolution==='RESOLVED'?adapter(n):{guards:[]};
-        const call=fact(n,'CALL',{operation:n.name,owner:n.owner,target:n.target,returns:n.returns,
+        // Restrict exclusion to adjacent siblings and an unchanged primitive parameter.
+        let stmt=n;
+        while(get(stmt.parent)&&get(stmt.parent).kind!=='BLOCK') stmt=get(stmt.parent);
+        const siblings=get(stmt.parent)?.children||[];
+        const prev=siblings[siblings.indexOf(stmt)-1];
+        let condition=get(prev?.condition);
+        while(condition?.kind==='PARENTHESIZED') condition=condition.children[0];
+        const excluded=[];
+        if(prev?.kind==='IF'&&!prev.no&&get(prev.yes)?.kind==='RETURN'&&condition?.kind==='EQUAL_TO'&&
+            condition.children[1]?.kind==='INT_LITERAL'&&stmt.kind==='RETURN'&&
+            (stmt.children[0]===n||stmt.children[0]?.args?.[0]===n.id)) {
+          const key=condition.children[0]?.key;
+          if(key&&root.params.some(i=>get(i)?.key===key)&&
+              ![...m.nodes.values()].some(v=>/ASSIGNMENT|INCREMENT|DECREMENT/.test(v.kind)))
+            n.args.forEach((i,index)=>{if(get(i)?.key===key) excluded.push({index,value:String(condition.children[1].value),line:prev.line});});
+        }
+        const call=fact(n,'CALL',{usage:get(n.parent)?.kind,excluded,operation:n.name,owner:n.owner,target:n.target,returns:n.returns,
           receiverType:n.receiverType,staticCall:n.staticCall,constants:n.constants,guards,objects:objs,args,resolution});
         m.calls.push({n,call,args});
         if(at('flow') && resolution==='RESOLVED' && byMethod.get(n.target)?.length===1) {

@@ -217,6 +217,21 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
   const watchEnqueue = (j) => queue.enqueue({ kind: 'review', title: `${j.repo}#${j.pr} (watch)`, args: ['review', '--repo', j.repo, '--pr', String(j.pr)], target: { type: 'pr', id: `${j.repo.replace('/', '__')}__${j.pr}` } });
 
   const routes = [
+    ['POST', /^\/api\/explore\/index$/, (m,q,body) => {
+      const repo=knownRepo(String(body.repo||'')),sha=String(body.sha||'');
+      if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) throw data.httpError(400,'Full commit SHA required');
+      return queue.enqueue({kind:'explore',title:repo+' @ '+sha.slice(0,10),args:['explore','index','--repo',repo,'--sha',sha,'--json']});
+    }],
+    ['GET', /^\/api\/explore\/(symbol|flow|impact|source|path|diff|gaps|effects|tests|data)$/, (m,q) => {
+      const args=Object.fromEntries(q);
+      if(args.pr) {
+        const run=data.prDirFromId(args.pr);
+        args.repo=run.repo;
+        args.pr=run.pr;
+      } else knownRepo(args.repo);
+      try { return require('../lib/graph/explorer').execute(m[1],args); }
+      catch(e) { throw data.httpError(400,e.message); }
+    }],
     ['GET', /^\/api\/config$/, () => {
       const cfg = executorConfig();
       return {

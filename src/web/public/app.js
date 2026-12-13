@@ -218,7 +218,8 @@ async function render() {
   const [, view, arg] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [];
   refreshSidebar();
   try {
-    if (view === 'pr') await renderPr(decodeURIComponent(arg));
+    if (view === 'explore') renderExplorer(decodeURIComponent(arg||''));
+    else if (view === 'pr') await renderPr(decodeURIComponent(arg));
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
     else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}`));
     else if (view === 'new-review') renderNewReview();
@@ -1303,6 +1304,7 @@ function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null) {
   }
   const fg = d && d.flow_graph;
   const fgCount = fg ? ((fg.flows && fg.flows.length) || 0) + ((fg.witness_flows && fg.witness_flows.length) || 0) : 0;
+  if(fg?.coverage?.status==='PARTIAL') out.push(h('div',{class:'notice'},'Partial flow coverage · ',[...new Set(fg.coverage.gaps.map(g=>g.reason))].join(' · ')));
   if (fgCount) {
     out.push(h('h2', {}, 'Touched execution flows'),
       h('p', {}, `${fg.entrypoints || fgCount} entrypoint(s) reached (mode: ${fg.fanout_mode || 'full'}${(d.touched_flow_files || []).length ? `, ${d.touched_flow_files.length} touched flow file(s)` : ''}). `,
@@ -1418,6 +1420,8 @@ function impactView(d) {
   const order = ['broken', 'cannot_determine', 'not_answered', 'compatible', 'not_affected'];
   const out = [
     h('p', { class: 'muted small mt12' }, `Call sites of the declarations this PR changes, from a ${m.engine} index of ${m.scanned} files (comments and strings ignored). Direct callers that resolve to the changed declaration are required checks: a reviewer answers each by reading the caller.`),
+    d.flow_graph?.graph_v4 ? h('a',{class:'btn',href:'#/explore/'+encodeURIComponent(d.id)},'Explore frozen PR') : null,
+    m.coverage?.gaps.length ? h('div',{class:'notice'},'Partial caller coverage · ',m.coverage.gaps.map(g=>g.reason).join(' · ')) : null,
     Object.keys(m.tally).length ? h('div', { class: 'stats' }, order.filter((k) => m.tally[k]).map((k) => stat(m.tally[k], IMP_LABEL[k]))) : null,
     m.truncated ? h('div', { class: 'notice' }, 'The index stopped at its per-level limit: some call sites are not listed, and were not checked.') : null,
     m.ast_error ? h('div', { class: 'notice' }, `javac call graph unavailable (${m.ast_error}); structural matching only.`) : null,
@@ -1491,7 +1495,7 @@ function flowsView(d, onJumpFinding = null) {
     out.push(h('p', { class: 'muted mt12' }, 'No HTTP/event/scheduled execution spines reached from the changed declarations.'));
     return out;
   }
-  for (const fl of allFlows) {
+  for (const fl of allFlows.flatMap(f=>f.paths?.length ? f.paths.map(p=>({...f,chain:p.nodes,sinks:p.sinks})):[f])) {
     const ep = fl.entrypoint || {};
     const chainEls = [];
     (fl.chain || []).forEach((n, idx) => {
@@ -3108,6 +3112,108 @@ async function renderSetup() {
   );
 }
 
+'use strict';
+function renderExplorer(prId) {
+  const box=h('section',{class:'explorer'}),status=h('p',{role:'status',class:'small muted'});
+  const list=h('div'),panel=h('section',{class:'panel'});
+  const field=(label,value='')=>h('input',{'aria-label':label,placeholder:label,value});
+  const select=(label,items)=>h('select',{'aria-label':label},items.map(([value,text])=>h('option',{value},text)));
+  const button=(text,fn,cls='btn')=>h('button',{type:'button',class:cls,onclick:fn},text);
+  const repo=select('Repository',state.config.repos.map(r=>[r,r]));
+  const scope=select('Scope',[['','Repository at SHA'],...state.runs.prs.map(p=>[p.id,'PR · '+p.id])]);
+  const sha=field('Full commit SHA'),base=field('Indexed base SHA'),term=field('Search method or file');
+  const direction=select('Direction',[['both','Both directions'],['upstream','Callers'],['downstream','Callees']]);
+  const resolution=select('Resolution',[['','All bindings'],['RESOLVED','Resolved only'],['CANDIDATE','Candidates only']]);
+  const depth=field('Depth','5');
+  depth.type='number';depth.min=1;depth.max=8;
+  let epoch=0,chosen=null,origin=null,mode='flow';
+  function params() { return scope.value?{pr:scope.value}:{repo:repo.value,sha:sha.value.trim()}; }
+  async function fetchGraph(action,extra,renderResult) {
+    const token=++epoch;
+    if(action!=='source') put(status,'Loading…');
+    try {
+      const r=await api('GET','/api/explore/'+action+'?'+new URLSearchParams({...params(),...extra}));
+      if(epoch!==token||!box.isConnected) return;
+      if(action==='source') return renderResult(r);
+      const gaps=[...(Array.isArray(r.coverage)?r.coverage.flatMap(c=>c.gaps):r.coverage?.gaps||[]),...(r.cuts||[])];
+      const current=state.runs.prs.find(p=>p.id===scope.value);
+      put(status,r.scope||'Compare',' · ',r.revision||r.head,' · ',gaps.length?'Partial · '+[...new Set(gaps.map(g=>g.reason))].join(' · '):r.coverage?.status||'',
+        current&&state.config.repos.includes(current.repo)?button('Search entire commit',()=>{
+          scope.value='';repo.value=current.repo;sha.value=r.revision;switchScope();
+          put(status,'Index this commit or search an existing index.');
+        }):null,
+        gaps.length?h('details',{},h('summary',{},'Coverage details'),h('pre',{},JSON.stringify(gaps,null,2))):null);
+      renderResult(r);
+    } catch(e) {
+      if(epoch!==token) return;
+      if(action!=='source') put(panel,'Query unavailable for this scope.');
+      put(status,e.message);
+    }
+  }
+  const clear=()=>{epoch++;chosen=origin=null;put(list);put(panel,'Select a method to trace callers and callees.');put(status);};
+  const row=n=>button([h('strong',{},n.symbol),h('span',{class:'small muted'},n.kind,' · ',n.path,':',n.line)],()=>show(n),'explore-node');
+  function search(offset=0) {
+    chosen=null;
+    put(list);
+    put(panel,origin?'Select a destination for '+origin.symbol:'Select a method to trace callers and callees.');
+    fetchGraph('symbol',{query:term.value,offset},r=>put(list,h('h3',{},r.total+' matches'),r.nodes.map(row),
+      offset?button('Previous',()=>search(offset-50)):null,offset+50<r.total?button('Next',()=>search(offset+50)):null));
+  }
+  function show(n,action='flow') {
+    chosen=n;
+    mode=action;
+    put(panel,'Loading…');
+    fetchGraph(action,{symbol:n.id,direction:direction.value,resolution:resolution.value,depth:depth.value,
+      ...(action==='path'?{from:origin.id,to:n.id}:{})},r=>{
+      const byId=new Map(r.nodes.map(x=>[x.id,x]));
+      const jump=id=>button(byId.get(id)?.symbol||id,()=>show(byId.get(id)),'linkbtn');
+      const extra=h('div',{class:'mt12'});
+      put(panel,h('h2',{},action==='path'?origin.symbol+' → '+n.symbol:n.symbol),h('p',{class:'small muted'},n.path,':',n.line,' · Static evidence · execution unknown'),
+        h('div',{class:'row'},button('Flow',()=>show(n)),button('Impact',()=>show(n,'impact')),
+          button('Source',()=>fetchGraph('source',{symbol:n.id},s=>put(extra,h('pre',{},s.lines.map((line,i)=>(s.start+i)+'  '+line).join('\n'))))),
+          button('Set path start',()=>{origin=n;show(n);}),origin?button('Path from '+origin.symbol,()=>show(n,'path')):null),
+        extra,
+        r.routes.filter(p=>p.impact).map(p=>h('p',{class:'notice'},p.impact.relation,' · return value only · execution unknown',
+          h('br'),p.nodes.map(id=>id.split('#').at(-1).split('@')[0]).join(' → '))),
+        h('h3',{},action==='impact'?(r.hypothetical?'Hypothetical impact':'Potential callers'):action==='path'?'Shortest path in scope':'Call relationships'),
+        !r.edges.length?h('p',{},action==='path'&&r.paths.length?'Same method · zero hops.':'No edges found within this scope and filters.'):null,
+        (action==='path'?(r.paths[0]||[]).map(id=>r.edges.find(e=>e.id===id)):r.edges).map(e=>h('div',{class:'explore-edge'},jump(e.from),' → ',jump(e.to),
+          h('div',{class:'small muted'},e.kind,' · ',e.resolution,' · ',e.origin,' · ',e.evidence.path,':',e.evidence.line))),
+        h('h3',{},'Related tests in scope ('+r.tests.length+')'),r.tests.map(row),
+        h('details',{class:'mt12'},h('summary',{},'Data, effects and guards · '+r.root.symbol+' ('+r.details.length+')'),
+          !r.details.length?h('p',{},'No semantic facts recorded in this scope.'):null,
+          r.details.map(f=>h('div',{class:'explore-edge'},f.kind,' · line ',f.line,' · ',f.condition||f.target||f.operation||f.expression||f.symbol||f.method,' · ',f.resolution))));
+    });
+  }
+  const indexButton=button('Index SHA',async()=>{
+    clear();
+    const token=epoch,pre=h('pre');
+    try {
+      const job=await api('POST','/api/explore/index',params());
+      if(token!==epoch||!box.isConnected)return;
+      put(panel,h('a',{href:'#/job/'+job.id},'Index job'),pre);
+      followJob(job.id,{pre,onEnd:j=>{if(token!==epoch)return;if(j.status==='succeeded') search();else put(status,'Index '+j.status);}});
+    } catch(e) {if(token===epoch)put(status,e.message);}
+  });
+  const repoFields=h('div',{class:'row'},repo,sha,indexButton,h('details',{},h('summary',{},'Compare revisions'),base,
+    button('Compare',()=>fetchGraph('diff',{base:base.value.trim()},r=>put(panel,
+      h('h2',{},'Semantic changes ('+r.changes.length+')'),
+      h('p',{class:'small muted'},r.base,' → ',r.head),
+      r.gaps.map(g=>h('p',{class:'notice'},g)),
+      r.changes.map(c=>h('details',{class:'explore-edge'},h('summary',{},c.category,' · ',c.method),
+        h('pre',{},JSON.stringify({base:c.base,head:c.head},null,2)))))))));
+  scope.value=prId;
+  function switchScope() {clear();repoFields.hidden=!!scope.value;if(scope.value)search();}
+  scope.onchange=switchScope;
+  repo.onchange=sha.oninput=clear;
+  for(const el of [direction,resolution,depth]) el.onchange=()=>{if(chosen)show(chosen,mode);};
+  put($main,box);
+  put(box,h('h1',{},'Code Explorer'),h('p',{class:'muted'},'Inspect a frozen review or search methods across an indexed commit.'),
+    h('section',{class:'panel'},h('div',{class:'row'},scope,repoFields),
+      h('form',{class:'row mt12',onsubmit:e=>{e.preventDefault();search();}},term,h('button',{class:'btn primary'},'Search'),direction,resolution,'Depth',depth)),
+    status,h('div',{class:'explore-grid mt12'},list,panel));
+  switchScope();
+}
 // ---------- boot ----------
 function hasPreferenceDraft() {
   return Boolean(document.querySelector('.pref-actions:not([hidden])'));

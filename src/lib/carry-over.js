@@ -17,7 +17,7 @@ const { makeSources, validatePacket, validateRebuttal } = require('./validate');
 const git = require('./git');
 
 // Inputs that change with every push and are re-checked through quotes.
-const VOLATILE = new Set(['evidence-pack', 'plan', 'pr-body', 'ticket-evidence', 'knowledge-bank']);
+const VOLATILE = new Set(['static', 'flow-graph', 'evidence-pack', 'plan', 'pr-body', 'ticket-evidence', 'knowledge-bank']);
 
 function stableInputs(context) {
   return Object.fromEntries(context.inputs.filter((i) => !VOLATILE.has(i.id)).map((i) => [i.id, i.sha256]));
@@ -42,7 +42,9 @@ function unitKey(unit) {
   const { status, desc, risk, effort_boost, boost, hotspots, complexity, impacts, leads, flows, ...rest } = unit;
   const normImpacts = (impacts || []).map(impactSig).sort();
   const normLeads = (leads || []).map(leadSig).sort();
-  const normFlows = unit.kind === 'flow'
+  const normFlows = flows?.some(f=>f.paths?.length)
+    ? flows.map(f=>sha256Value((f.paths||[]).map(p=>({nodes:p.nodes,sinks:p.sinks,impact:p.impact})))).sort()
+    : unit.kind === 'flow'
     ? (flows || []).map((f) => `${f.id || ''}:${(f.entrypoint && f.entrypoint.path) || ''}:${(f.entrypoint && f.entrypoint.symbol) || ''}`).sort()
     : [];
   return canonicalJson({ ...rest, ...(normImpacts.length ? { impacts: normImpacts } : {}), ...(normLeads.length ? { leads: normLeads } : {}), ...(normFlows.length ? { flows: normFlows } : {}) });
@@ -164,7 +166,7 @@ function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
   const changed = { head: changedBetween(cwd, from.source.head_sha, to.source.head_sha), base: changedBetween(cwd, from.source.base_sha, to.source.base_sha) };
   if (!changed.head || !changed.base) return done('the previous commits are not in the repository');
 
-  const staticDoc = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
+  const staticDoc = require('./freeze').staticEvidence(runDir,to) || {};
   const neighborsByFile = buildOneHopNeighbors(staticDoc);
   const oldUnits = new Map(oldReview.units.map((u) => [u.id, u]));
   const passed = new Set(oldValidation.jobs.filter((j) => j.status === 'EXECUTED_PASS').map((j) => `${j.unit_id}/${j.role}`));

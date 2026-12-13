@@ -413,6 +413,9 @@ test('P2.5: carry-over invalidates 1-hop graph neighbors, computeFindingDelta re
     // Test retro aggregation + report rendering cleanly with a fresh isolated run record
     writeJsonAtomic(path.join(runDir, 'run.json'), { schema_version: '1.0', identity: { repo: 'acme/shop', pr: 1, title: 'T', head_sha: newHead }, phases: {}, review: { units: [] } });
     writeJsonAtomic(path.join(newRevDir, 'receipts.json'), { 'packets/technical/T1.json': [{ label: 'T1-technical', commands: 0, mcp_calls: 6, usage: { input_tokens: 100, output_tokens: 20 }, elapsed_ms: 500 }] });
+    // Report reads the integrity-checked context before choosing legacy static evidence.
+    const { context_id, context_digest, ...body } = toCtx;
+    toCtx.context_digest = sha256Value(body);
     writeJsonAtomic(path.join(runDir, 'review', 'context.json'), toCtx);
     writeJsonAtomic(path.join(newRevDir, 'context.json'), {
       ...toCtx,

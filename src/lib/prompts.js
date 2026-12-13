@@ -782,10 +782,10 @@ ${leads.map((l) => `- ${leadLine(l)}`).join('\n')}
   if (Array.isArray(unit.flows) && unit.flows.length && !unit.plain && !unit.hunt) {
     const isWitness = Boolean(unit.witness || unit.flows.some((fl) => fl && fl.witness));
     const spineSummary = unit.flows.map((fl) => {
-      const steps = (fl.chain || []).map((n) => `${n.symbol} (${n.path}:${n.line}${n.tags && n.tags.length ? ` [${n.tags.join(',')}]` : ''}${n.changed ? ' [CHANGED]' : ''})`).join(' -> ');
+      const steps = require('./graph/program').steps(fl,(n) => `${n.symbol} (${n.path}:${n.line}${n.tags && n.tags.length ? ` [${n.tags.join(',')}]` : ''}${n.changed ? ' [CHANGED]' : ''})`);
       const extras = [];
       if (fl.delta && fl.delta.length) extras.push(`Delta(base->head): ${fl.delta.slice(0, 4).join('; ')}`);
-      const hopContracts = (fl.chain || [])
+      const hopContracts = require('./graph/program').chains(fl).flat()
         .filter((n) => !n.changed && n.summary)
         .map((n) => `${n.symbol}[${[n.summary.guards && `g:${n.summary.guards}`, n.summary.effects && `e:${n.summary.effects}`, n.summary.exit && `x:${n.summary.exit}`].filter(Boolean).join(' ')}]`)
         .slice(0, 4);
@@ -888,7 +888,7 @@ function formatRebuttalFlowAndCalleeBlocks({ flowSpines = [], globalGuards = [],
     for (const fl of flowSpines.slice(0, 2)) {
       const ep = fl.entrypoint || {};
       const epTags = ep.tags && ep.tags.length ? ` [${ep.tags.join(',')}]` : '';
-      const chain = (fl.chain || []).map((n) => `${n.symbol}${n.changed ? '[CHANGED]' : ''}`).join(' -> ');
+      const chain = require('./graph/program').steps(fl,(n) => `${n.symbol}${n.changed ? '[CHANGED]' : ''}`);
       fLines.push(`- ${fl.id} [${ep.label || ep.symbol || 'entry'}]${epTags}: ${chain}`.slice(0, 260));
       if (fl.sinks && fl.sinks.length) {
         fLines.push(`  Sinks: ${fl.sinks.slice(0, 4).map((s) => `${s.kind}${s.in_tx ? '[in-tx]' : ''} ${s.symbol} (${s.path || ''}:${s.line || ''})`).join('; ')}`.slice(0, 260));

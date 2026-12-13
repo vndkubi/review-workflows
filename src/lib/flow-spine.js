@@ -1,6 +1,6 @@
 'use strict';
 // Bounded execution-flow spine builder (0 tokens, deterministic).
-// Traces reverse call edges from changed declarations (<=3 hops) back to
+// Traces reverse call edges from changed declarations (default 5 hops) back to
 // entrypoints (HTTP routes, MQ/event listeners, scheduled jobs), collects
 // auth/transaction tags, hop contract summaries, base->head flow deltas,
 // downstream sinks, async consumers, entity-anchored siblings, and applies a
@@ -149,7 +149,7 @@ function buildDeclLookup(indexes) {
 
 function resolveRange(byPath, rel, symbol, hintLine) {
   const decls = byPath.get(rel) || [];
-  const exact = decls.find((d) => d.symbol === symbol);
+  const exact = decls.find((d) => d.symbol === symbol && (!hintLine || d.start<=hintLine && hintLine<=d.end));
   if (exact) return [exact.start, exact.end];
   if (Number.isInteger(hintLine) && hintLine > 0) {
     const enclosing = decls.find((d) => d.start <= hintLine && hintLine <= d.end);
@@ -240,18 +240,21 @@ function enclosingMethodInIndex(idx, line) {
 }
 
 // Bounded reverse caller search in `indexes` (used for DI interfaces and hops > 3).
-function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces = 6, maxCallers = 8, inverted = null } = {}) {
+function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces = 6, maxCallers = 8, inverted = null, gaps = [] } = {}) {
   const methodName = shortMethod(node && node.symbol);
-  if (!methodName || methodName.length < 3 || !Array.isArray(indexes) || !indexes.length) return [];
+  if (!methodName || !Array.isArray(indexes) || !indexes.length) return [];
   const owner = ownerOfSymbol(node.symbol);
   const supertypes = owner && hierarchy && hierarchy.ancestorsOf
     ? [...hierarchy.ancestorsOf(owner)].slice(0, maxInterfaces)
     : (owner && hierarchy && hierarchy.supersOf ? (hierarchy.supersOf.get(owner) || []).slice(0, maxInterfaces) : []);
+  if(owner && hierarchy?.ancestorsOf?.(owner)?.size>maxInterfaces) gaps.push({reason:'INTERFACE_LIMIT',seed:node.symbol,limit:maxInterfaces});
   const candidateTypes = new Set([owner, ...supertypes].filter(Boolean));
   const callRe = new RegExp(`(^|[^\\w$])(${escapeRe(methodName)})\\s*\\(`, 'g');
-  const rawCands = (inverted ? inverted.lookup(methodName) : indexes).filter((idx) => idx && idx.path && !isTestPath(idx.path));
+  const short=methodName.length<3;
+  const rawCands = (inverted && !short ? inverted.lookup(methodName) : indexes).filter((idx) => idx && idx.path && !isTestPath(idx.path));
   let candidates = rawCands;
   if (rawCands.length > 150) {
+    gaps.push({reason:'INDEX_SCOPE_LIMIT',seed:node.symbol});
     const prio = [];
     const rest = [];
     for (const idx of rawCands) {
@@ -284,6 +287,7 @@ function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces =
       if (receiver && /^[A-Z]/.test(receiver) && candidateTypes.size && !candidateTypes.has(receiver) && !/^[A-Z0-9_]+$/.test(receiver)) continue;
 
       const enc = enclosingMethodInIndex(idx, line);
+      if(short && !(receiver && idx.vars?.get(receiver)?.has(owner)) && !(idx.path===node.path&&enc?.owner===owner&&!receiver)) continue;
       let via = null;
       if (candidateTypes.size) {
         const varTypes = receiver && idx.vars && typeof idx.vars.get === 'function' ? idx.vars.get(receiver) : null;
@@ -317,7 +321,7 @@ function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces =
 
       const sym = enc ? (enc.owner ? `${enc.owner}.${enc.name}` : enc.name) : '(top level)';
       if (idx.path === node.path && sym === node.symbol) continue;
-      const k = `${idx.path}\0${sym}`;
+      const k = `${idx.path}\0${sym}\0${line}`;
       if (seen.has(k)) continue;
       seen.add(k);
       out.push({
@@ -329,13 +333,16 @@ function findReverseCallersInIndexes(node, indexes, hierarchy, { maxInterfaces =
         via,
       });
     }
-    if (out.length >= maxCallers) break;
+    if (out.length >= maxCallers) {
+      gaps.push({reason:'CALLER_LIMIT',seed:node.symbol,limit:maxCallers});
+      break;
+    }
   }
   return out;
 }
 
 // Normalized sink collector + bounded Forward BFS down through helper/service/interface callees.
-function collectForwardSinks({ chainNodes, callees, indexes = [], hierarchy = null, readFileText, parsed, entrypoint = null, maxForwardHops = 3 }) {
+function collectForwardSinks({ chainNodes, callees, indexes = [], hierarchy = null, readFileText, parsed, entrypoint = null, maxForwardHops = 3, gaps = [] }) {
   const MAX_SINKS = 12;
   const sinks = [];
   const seen = new Set();
@@ -518,6 +525,7 @@ function collectForwardSinks({ chainNodes, callees, indexes = [], hierarchy = nu
         const expandedTypes = new Set(targetTypes || []);
         if (targetTypes && hierarchy && hierarchy.implsOf) {
           for (const t of targetTypes) {
+            if(hierarchy.implsOf.get(t)?.length>3) gaps.push({reason:'DISPATCH_LIMIT',seed:t,limit:3});
             for (const impl of (hierarchy.implsOf.get(t) || []).slice(0, 3)) expandedTypes.add(impl);
           }
         }
@@ -566,18 +574,21 @@ function collectForwardSinks({ chainNodes, callees, indexes = [], hierarchy = nu
             }
           }
 
+          if(nextDepth===maxForwardHops && /\w+\s*\(/.test(cAll.slice(csIdx+1,ceIdx).join('\n'))) gaps.push({reason:'FORWARD_LIMIT',seed:cSym});
           if (nextDepth < maxForwardHops) {
             queue.push({ path: cIdx.path, symbol: cSym, start: cm.start, end: cm.end, depth: nextDepth, inTx: nextInTx, viaSymbol: cSym });
           }
         }
       }
     }
+    if(queue.length) gaps.push({reason:'FORWARD_LIMIT',remaining:queue.length});
   }
 
   // Re-sync final outbox_guarded state onto any Event/Outbox sink discovered prior to finding the outbox guard.
   if (outboxGuarded) {
     for (const s of sinks) if (s.kind === 'Event/Outbox') s.outbox_guarded = true;
   }
+  if(sinks.length>=MAX_SINKS) gaps.push({reason:"SINK_LIMIT"});
   return sinks;
 }
 
@@ -758,7 +769,10 @@ function collectDownstreamRepos(impact, chainNodes, entry) {
 function detectFlowInvariants(flowData, { parsed = [], readFileText = () => null, dbSchema = null, implicitSpec = null } = {}) {
   const MAX_LEADS = 10;
   if (!flowData) return [];
-  const allFlows = [...(flowData.flows || []), ...(flowData.witness_flows || [])];
+  const allFlows = [...(flowData.flows || []), ...(flowData.witness_flows || [])].flatMap(f=>
+    f.paths?.length?f.paths.map(p=>({...f,chain:p.nodes,sinks:p.sinks.map(s=>
+      f.sinks?.some(x=>x.path===s.path&&x.line===s.line&&x.kind===s.kind&&x.outbox_guarded)
+        ? {...s,outbox_guarded:true} : s)})): [f]);
   if (!allFlows.length && !(parsed && parsed.length)) return [];
 
   const addedByFile = new Map();
@@ -1126,18 +1140,23 @@ function computeEntitySiblings({ parsed, indexes, readFileText, changedFiles }) 
 // Links emitted Kafka/Rabbit/Spring/Celery topics & event classes to listener methods across the repo.
 function stitchAsyncConsumers({ chainNodes, indexes, readFileText, cwd = null, head = 'HEAD' }) {
   if (!Array.isArray(indexes) || !indexes.length) return [];
-  const tokens = []; // { kind, value }
+  let publisher;
+  const tokens = [];
   const seenTok = new Set();
   const addTok = (kind, value) => {
     if (!value || value.length < 3) return;
     const key = `${kind}\0${value}`;
     if (!seenTok.has(key)) {
       seenTok.add(key);
-      tokens.push({ kind, value });
+      tokens.push({ kind, value, publisher });
+    } else {
+      const token=tokens.find(t=>t.kind===kind&&t.value===value);
+      if(token.publisher?.path!==publisher.path||token.publisher?.start!==publisher.start) token.publisher=null;
     }
   };
 
   for (const node of chainNodes || []) {
+    publisher={path:node.path,symbol:node.symbol,start:node.start};
     const raw = readFileText(node.path);
     if (!raw) continue;
     const all = linesOf(raw);
@@ -1177,13 +1196,14 @@ function stitchAsyncConsumers({ chainNodes, indexes, readFileText, cwd = null, h
       const sigAndBody = lines.slice(Math.max(0, m.start - 1), Math.min(lines.length, m.end || m.start)).join('\n');
       const evMatch = EVENT_ENTRY_RE.exec(above);
       if (!evMatch) continue;
-      const hit = matching.find((t) => above.includes(t.value) || sigAndBody.includes(t.value));
+      const hits = matching.filter((t) => above.includes(t.value) || sigAndBody.includes(t.value));
+      const hit = hits[0];
       if (!hit) continue;
       const sym = m.owner ? `${m.owner}.${m.name}` : m.name;
       const key = `${idx.path}\0${sym}\0${hit.value}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      consumers.push({
+      consumers.push({ publisher:hits.length===1?hit.publisher:null,
         via: `@${evMatch[1]}`,
         topic_or_event: hit.value,
         path: idx.path,
@@ -1325,18 +1345,22 @@ function extractHopSummary(rawText, start, end) {
   };
 }
 
-function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = null, indexes = [], parsed = [], maxEntrypoints, maxHops: maxHopsArg, maxForwardHops: maxFwdArg } = {}) {
+function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = null, indexes = [], parsed = [], maxEntrypoints, semantic, analysis, maxHops: maxHopsArg, maxForwardHops: maxFwdArg } = {}) {
+  const gaps=(impact?.coverage?.gaps||[]).filter(g=>g.reason==='CALLER_SCOPE_LIMIT');
+  const finish=out=>require('./graph/program').finish(out,impact,head,gaps,indexes,semantic,analysis);
   const cap = Number.isInteger(maxEntrypoints) ? maxEntrypoints : envInt('ARW_FLOW_MAX_ENTRYPOINTS', 5);
   const maxHops = Number.isInteger(maxHopsArg) ? Math.max(1, Math.min(8, maxHopsArg)) : Math.max(1, Math.min(8, envInt('ARW_FLOW_MAX_HOPS', 5)));
   const maxForwardHops = Number.isInteger(maxFwdArg) ? Math.max(0, Math.min(5, maxFwdArg)) : Math.max(0, Math.min(5, envInt('ARW_FLOW_FORWARD_HOPS', 3)));
+  if(cap<=0) gaps.push({reason:'ENTRYPOINT_LIMIT',limit:cap});
+  if(!impact||impact.error) gaps.push({reason:'IMPACT_UNAVAILABLE'});
   if (cap <= 0 || !impact || impact.error || !Array.isArray(impact.changed) || !impact.changed.length) {
-    return { flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap, global_guards: [] };
+    return finish({ flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap, global_guards: [] });
   }
 
   const changedFiles = new Set((parsed || []).filter((f) => f && f.path).map((f) => f.path));
   const changedNodes = impact.changed.filter((c) => c && c.path && !isTestPath(c.path));
   if (!changedNodes.length) {
-    return { flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap, global_guards: [] };
+    return finish({ flows: [], witness_flows: [], entrypoints: 0, fanout_capped: false, fanout_mode: 'no_entrypoint', max_entrypoints: cap, global_guards: [] });
   }
 
   const byPath = buildDeclLookup(indexes);
@@ -1356,10 +1380,30 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     pushRev(revByShort, `${e.to.path}\0${shortMethod(e.to.symbol)}`, e);
   }
 
+  // Compiler-resolved callers beyond the impact horizon are followed only
+  // when their target is reached by the bounded multi-source traversal.
+  const semanticSites=new Map(), declarations=new Map();
+  const siteKey=(file,line,name)=>JSON.stringify([file,line,name]);
+  for(const f of analysis?.facts||[]) {
+    if(f.kind!=='DECLARATION'||f.symbol||f.resolution!=='RESOLVED') continue;
+    const name=f.method.split('(')[0].split('#').at(-1);
+    const matches=(byPath.get(f.file)||[]).filter(m=>m.name===name&&m.start>=f.line&&m.start<=f.end);
+    if(matches.length===1) declarations.set(f.method,{...matches[0],path:f.file});
+  }
+  for(const f of analysis?.facts||[]) {
+    if(f.kind!=='CALL'||f.resolution!=='RESOLVED'||isTestPath(f.file)) continue;
+    const to=declarations.get(f.target),from=declarations.get(f.method);
+    if(!to||!from) continue;
+    pushRev(semanticSites,siteKey(f.file,f.line,f.operation),to);
+    const key=to.path+'\0'+to.symbol;
+    if(!(revByTarget.get(key)||[]).some(e=>e.from.path===f.file&&e.from.line===f.line))
+      pushRev(revByTarget,key,{from:{path:f.file,line:f.line,symbol:from.symbol},to,confidence:'ast'});
+  }
   const candidatePaths = new Set();
   for (const c of changedNodes) candidatePaths.add(c.path);
   for (const list of revByTarget.values()) {
     for (const e of list) {
+      if(e.to.start&&e.to.name) continue; // Expanded javac sites are read on demand.
       candidatePaths.add(e.from.path);
       candidatePaths.add(e.to.path);
     }
@@ -1378,7 +1422,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     if (fileCache.has(rel)) return fileCache.get(rel);
     if (cwd) {
       const abs = path.join(cwd, rel);
-      if (fs.existsSync(abs)) {
+      if (!/^[a-f0-9]{40,64}$/.test(head) && fs.existsSync(abs)) {
         try {
           const txt = fs.readFileSync(abs, 'utf8');
           fileCache.set(rel, txt);
@@ -1437,23 +1481,24 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
   let totalBfsVisits = 0;
   let bfsBudgetTruncated = prioritizedSeeds.length > maxBfsSeeds;
   const chainsByEntry = new Map();
-  for (const ch of bfsSeeds) {
-    if (totalBfsVisits >= maxBfsVisits) {
-      bfsBudgetTruncated = true;
-      break;
-    }
+  const reverseMemo = new Map();
+  // One multi-source BFS visits every seed before spending budget on a second hop.
+  const queue=bfsSeeds.map(ch=>{
     const start = (ch.lines && ch.lines[0]) || 1;
     const end = (ch.lines && ch.lines[1]) || start;
     const startNode = { path: ch.path, symbol: ch.symbol, line: start, start, end, changed: true };
-    const queue = [{ node: startNode, pathNodes: [startNode], visited: new Set([`${ch.path}\0${ch.symbol}`]), depth: 0 }];
-
-    while (queue.length) {
+    return { ch, node: startNode, pathNodes: [startNode], visited: new Set([`${ch.path}\0${ch.symbol}`]), depth: 0 };
+  });
+  let seedsScanned=0;
+  while (queue.length) {
       if (totalBfsVisits >= maxBfsVisits) {
         bfsBudgetTruncated = true;
+        gaps.push({reason:'VISIT_LIMIT',visits:totalBfsVisits,remaining:queue.length});
         break;
       }
       totalBfsVisits += 1;
-      const cur = queue.shift();
+      const cur = queue.shift(), ch=cur.ch;
+      if(!cur.depth) seedsScanned++;
       const raw = readFileText(cur.node.path);
       const entry = detectEntrypoint(cur.node.path, raw, cur.node.start, cur.node.end, {
         symbol: cur.node.symbol,
@@ -1461,7 +1506,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
         name: shortMethod(cur.node.symbol),
       });
       if (entry) {
-        const entryKey = `${cur.node.path}\0${cur.node.symbol}`;
+        const entryKey = `${cur.node.path}\0${cur.node.symbol}\0${cur.node.start}`;
         if (!chainsByEntry.has(entryKey)) {
           chainsByEntry.set(entryKey, {
             entrypoint: { ...entry, path: cur.node.path, symbol: cur.node.symbol, line: cur.node.start, start: cur.node.start, end: cur.node.end },
@@ -1471,26 +1516,40 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
         chainsByEntry.get(entryKey).chains.push([...cur.pathNodes].reverse());
         continue;
       }
-      if (cur.depth >= maxHops) continue;
+      if (cur.depth >= maxHops) {
+        gaps.push({reason:'DEPTH_LIMIT',direction:'upstream',seed:ch.symbol,at:cur.node.symbol,depth:cur.depth});
+        continue;
+      }
 
       const exactEdges = revByTarget.get(`${cur.node.path}\0${cur.node.symbol}`) || [];
       const fallbackEdges = exactEdges.length ? exactEdges : (revByShort.get(`${cur.node.path}\0${shortMethod(cur.node.symbol)}`) || []);
       const nextCandidates = [];
       for (const e of fallbackEdges) {
+        if(e.to.start&&e.to.start!==cur.node.start) continue;
         const callerSym = e.from.symbol || '(top level)';
         const [rs, re] = resolveRange(byPath, e.from.path, callerSym, e.from.line);
-        nextCandidates.push({ path: e.from.path, symbol: callerSym, line: e.from.line || rs, start: rs, end: re, via: e.confidence });
+        nextCandidates.push({ path: e.from.path, symbol: callerSym, line: e.from.line || rs, start: rs, end: re, boundStart:e.to.start, via: e.confidence });
       }
-      if (!nextCandidates.length || cur.depth >= 3) {
-        const idxCallers = findReverseCallersInIndexes(cur.node, indexes, hierarchy, { maxInterfaces: 6, maxCallers: 8, inverted });
+      if (!nextCandidates.length || (cur.depth >= 3 && !nextCandidates.some(c=>c.via==='ast'))) {
+        const memoKey=JSON.stringify([cur.node.path,cur.node.symbol,cur.node.start]);
+        if(!reverseMemo.has(memoKey)) reverseMemo.set(memoKey,findReverseCallersInIndexes(cur.node,indexes,hierarchy,{maxInterfaces:6,maxCallers:8,inverted,gaps}));
+        const idxCallers=reverseMemo.get(memoKey);
         for (const ic of idxCallers) {
-          if (!nextCandidates.some((c) => c.path === ic.path && c.symbol === ic.symbol)) {
+          if (!nextCandidates.some((c) => c.path === ic.path && c.symbol === ic.symbol && c.line === ic.line)) {
             nextCandidates.push(ic);
           }
         }
       }
 
+      if (!nextCandidates.length) gaps.push({reason:'NO_ENTRYPOINT_IN_SCOPE',seed:ch.symbol,at:cur.node.symbol});
       for (const cand of nextCandidates) {
+        const targets=semanticSites.get(siteKey(cand.path,cand.line,shortMethod(cur.node.symbol)));
+        if(targets&&!['ast-dispatch','di-interface','interface'].includes(cand.via)&&!targets.some(t=>t.path===cur.node.path&&t.start===cur.node.start)) continue;
+        const overloads=(byPath.get(cur.node.path)||[]).filter(m=>m.symbol===cur.node.symbol);
+        if(overloads.length>1&&!cand.boundStart&&(!targets||!targets.some(t=>t.path===cur.node.path&&t.start===cur.node.start))) {
+          gaps.push({reason:'AMBIGUOUS_DISPATCH',seed:ch.symbol,at:cur.node.symbol});
+          continue;
+        }
         const callerKey = `${cand.path}\0${cand.symbol}`;
         if (cur.visited.has(callerKey)) continue;
         const isChanged = changedNodes.some((x) => x.path === cand.path && x.symbol === cand.symbol);
@@ -1505,14 +1564,13 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
         };
         const nextVisited = new Set(cur.visited);
         nextVisited.add(callerKey);
-        queue.push({ node: nextNode, pathNodes: [...cur.pathNodes, nextNode], visited: nextVisited, depth: cur.depth + 1 });
+        queue.push({ ch, node: nextNode, pathNodes: [...cur.pathNodes, nextNode], visited: nextVisited, depth: cur.depth + 1 });
       }
-    }
   }
 
   const globalGuards = extractGlobalGuards(indexes, readFileText);
   const truncNote = bfsBudgetTruncated
-    ? ` Flow seed scan capped at ${bfsSeeds.length}/${prioritizedSeeds.length} declarations (${totalBfsVisits}/${maxBfsVisits} BFS visits).`
+    ? ` Flow seed scan capped at ${seedsScanned}/${prioritizedSeeds.length} declarations (${totalBfsVisits}/${maxBfsVisits} BFS visits).`
     : '';
   const totalEntrypoints = chainsByEntry.size;
   if (!totalEntrypoints) {
@@ -1524,14 +1582,13 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       fanout_mode: 'no_entrypoint',
       max_entrypoints: cap,
       seeds_total: prioritizedSeeds.length,
-      seeds_scanned: bfsSeeds.length,
+      seeds_scanned: seedsScanned,
       bfs_visits: totalBfsVisits,
       ...(bfsBudgetTruncated ? { seeds_truncated: true } : {}),
       global_guards: globalGuards,
       note: `No static HTTP/event/scheduled entrypoint reached within ${maxHops} hops (may be internal, CLI, or behind dynamic DI/router).${truncNote}`,
     };
-    out.graph_v3 = graphIndex.buildTypedGraph(impact, out);
-    return out;
+    return finish(out);
   }
 
   // Precompute shared entity siblings once per PR (O(indexes) single pass).
@@ -1543,7 +1600,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     const mergedChain = [];
     for (const ch of [primaryChain, ...group.chains]) {
       for (const n of ch) {
-        const k = `${n.path}\0${n.symbol}`;
+        const k = `${n.path}\0${n.symbol}\0${n.start}`;
         if (seenNode.has(k)) continue;
         seenNode.add(k);
         const raw = readFileText(n.path);
@@ -1567,8 +1624,16 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     const entryRaw = readFileText(entry.path);
     const entryTags = entryRaw ? extractTags(linesOf(entryRaw), entry.start, entry.end) : [];
     const entryMeta = { kind: entry.kind, label: entry.label, routes: entry.routes, path: entry.path, symbol: entry.symbol, line: entry.line, tags: entryTags };
-    const sinks = collectForwardSinks({
-      chainNodes: mergedChain,
+    const factsByNode=new Map(mergedChain.map(n=>[JSON.stringify([n.path,n.symbol,n.start]),n]));
+    const seenPaths=new Set();
+    const paths=[primaryChain,...group.chains].filter(chain=>{
+      const key=JSON.stringify(chain.map(n=>[n.path,n.symbol,n.line,n.via]));
+      if(seenPaths.has(key)) return false;
+      seenPaths.add(key);
+      return true;
+    }).map(chain=>({nodes:chain.map(n=>({...factsByNode.get(JSON.stringify([n.path,n.symbol,n.start])),...n}))}));
+    for(const path of paths) path.sinks = collectForwardSinks({
+      chainNodes: path.nodes, gaps,
       callees,
       indexes,
       hierarchy,
@@ -1577,10 +1642,18 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       entrypoint: entryMeta,
       maxForwardHops,
     });
+    const sinkMap=new Map();
+    for(const sink of paths.flatMap(p=>p.sinks)) {
+      const key=JSON.stringify([sink.path,sink.line,sink.kind,sink.via_symbol]);
+      // Only propagate a group-level suppression when every route is guarded.
+      if(!sinkMap.has(key)||!sink.outbox_guarded) sinkMap.set(key,sink);
+    }
+    const sinks=[...sinkMap.values()];
     const chainFileSet = new Set(mergedChain.map((n) => n.path));
     const siblings = collectSiblingEntrypoints(entry.path, entryRaw, byPath.get(entry.path) || [], entry.symbol, revByTarget, chainFileSet, readFileText, byPath);
     const entitySiblings = sharedEntitySiblings.filter((s) => s.path !== entry.path && !chainFileSet.has(s.path));
     const asyncConsumers = stitchAsyncConsumers({ chainNodes: mergedChain, indexes, readFileText, cwd, head });
+    if(asyncConsumers.length===4) gaps.push({reason:'ASYNC_LIMIT',seed:entry.symbol,limit:4});
     const delta = computeFlowDelta({ chainNodes: mergedChain, readFileText, readBaseFile });
     const downstreamRepos = collectDownstreamRepos(impact, mergedChain, entry);
 
@@ -1602,7 +1675,7 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       id,
       ...extra,
       entrypoint: entryMeta,
-      chain: mergedChain,
+      paths, chain: paths[0].nodes,
       sinks,
       siblings,
       entity_siblings: entitySiblings,
@@ -1650,14 +1723,13 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
       fanout_mode: 'contract_with_witness',
       max_entrypoints: cap,
       seeds_total: prioritizedSeeds.length,
-      seeds_scanned: bfsSeeds.length,
+      seeds_scanned: seedsScanned,
       bfs_visits: totalBfsVisits,
       ...(bfsBudgetTruncated ? { seeds_truncated: true } : {}),
       global_guards: globalGuards,
       note: `Flow expansion capped: changed declarations fan out to ${totalEntrypoints} entrypoints (limit ARW_FLOW_MAX_ENTRYPOINTS=${cap}); kept top ${witnessFlows.length} highest-risk witness flow(s) and review remaining callers via impact checks.${truncNote}`,
     };
-    out.graph_v3 = graphIndex.buildTypedGraph(impact, out);
-    return out;
+    return finish(out);
   }
 
   const flows = [];
@@ -1675,14 +1747,13 @@ function buildFlowSpines({ cwd, base = null, head = 'HEAD', impact, callees = nu
     fanout_mode: 'full',
     max_entrypoints: cap,
     seeds_total: prioritizedSeeds.length,
-    seeds_scanned: bfsSeeds.length,
+    seeds_scanned: seedsScanned,
     bfs_visits: totalBfsVisits,
     ...(bfsBudgetTruncated ? { seeds_truncated: true } : {}),
     global_guards: globalGuards,
     ...(truncNote ? { note: truncNote.trim() } : {}),
   };
-  out.graph_v3 = graphIndex.buildTypedGraph(impact, out);
-  return out;
+  return finish(out);
 }
 
 function formatHopSummary(n) {
@@ -1700,7 +1771,9 @@ function renderFlowSpines(flowData, maxChars = 3500) {
     ? (Array.isArray(flowData.witness_flows) ? flowData.witness_flows : [])
     : (Array.isArray(flowData.flows) ? flowData.flows : []);
 
+  const limits=flowData.coverage?.gaps?.length?'Flow coverage PARTIAL · '+[...new Set(flowData.coverage.gaps.map(g=>g.reason))].join(', '):'';
   if (!list.length) {
+    if(limits) return '\n'+limits+'\n'+(flowData.note||'')+'\n';
     if (flowData.fanout_capped && flowData.note) {
       return `\n## Execution flow spines (entry -> changed -> sink)\n${flowData.note}\n`;
     }
@@ -1708,23 +1781,24 @@ function renderFlowSpines(flowData, maxChars = 3500) {
   }
 
   const out = ['', '## Execution flow spines (entry -> changed -> sink)'];
+  if(limits) out.push(limits);
   if (flowData.fanout_capped && flowData.note) out.push(flowData.note);
   for (const flow of list) {
     const ep = flow.entrypoint;
     const epTags = ep.tags && ep.tags.length ? ` [${ep.tags.join(',')}]` : '';
-    const steps = flow.chain.map((n) => {
+    const steps = require('./graph/program').steps(flow,(n) => {
       const tags = n.tags && n.tags.length ? ` [${n.tags.join(',')}]` : '';
       const chTag = n.changed ? ' [CHANGED]' : '';
       return `${n.symbol} (${n.path}:${n.line})${tags}${chTag}`;
     });
-    out.push(`${flow.id} [${ep.label}]${epTags}${flow.crosses_outside_diff ? ' [crosses diff boundary]' : ''}: ${steps.join(' -> ')}`);
+    out.push(`${flow.id} [${ep.label}]${epTags}${flow.crosses_outside_diff ? ' [crosses diff boundary]' : ''}: ${steps}`);
     if (flow.global_guards && flow.global_guards.length) {
       out.push(`  Global guards: ${flow.global_guards.map((g) => `${g.framework}:${g.kind}${g.route_prefix ? `(${g.route_prefix})` : ''} (${g.path}:${g.line})`).join('; ')}`);
     }
     if (flow.delta && flow.delta.length) {
       out.push(`  Delta (base -> head): ${flow.delta.join('; ')}`);
     }
-    const hopContracts = flow.chain.map(formatHopSummary).filter(Boolean);
+    const hopContracts = require('./graph/program').chains(flow).flat().map(formatHopSummary).filter(Boolean);
     if (hopContracts.length) {
       out.push(`  Hop contracts: ${hopContracts.join(' | ').slice(0, 360)}`);
     }
@@ -1753,6 +1827,7 @@ function renderFlowSpines(flowData, maxChars = 3500) {
 }
 
 module.exports = {
+  detectEntrypoint,
   buildFlowSpines,
   renderFlowSpines,
   isTestPath,

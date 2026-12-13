@@ -24,6 +24,7 @@ Ticket pipeline (understand the requirement; stops at each human gate):
                                                linked issues, commits; never the diff), confirmed at the SPEC gate
 
 PR review (plan -> freeze -> waves -> validate -> report):
+  arw explore index|symbol|flow|impact|path|source|diff --repo owner/name (--sha SHA | --pr N) [--symbol ID] [--json]
   arw review --local [<repo dir>] [--base main] [--mode branch|staged|worktree | --head <commit>]
                                                self-review before a PR (--head: one commit range)
   arw review --repo owner/name --pr <n>[,<n>...] [--ticket KEY] [--workers 4] [--single-role]
@@ -763,6 +764,13 @@ async function cmdUi(argv) {
 async function main(argv) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
+    case 'explore': {
+      const [action,...options]=rest;
+      const args=parseArgs(options,['json']);
+      const output=require('../lib/graph/explorer').execute(action,args);
+      console.log(JSON.stringify(output,null,args.json?0:2));
+      return;
+    }
     case 'ticket':
       return cmdTicket(rest);
     case 'review':

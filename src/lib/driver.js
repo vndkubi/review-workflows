@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { sha256, sha256Value, writeJsonAtomic, readJson, readJsonIfExists, parseModelJson, envInt, nowIso, runPool, ensureDir } = require('./util');
-const { loadContext, verifyContext, revisionDir, reviewDir, readInput } = require('./freeze');
+const { evidenceFile, loadContext, verifyContext, revisionDir, reviewDir, readInput } = require('./freeze');
 const { makeSources, canonicalizeCandidate, canonicalizeSynthesis, salvageCandidate, salvagePacket, validatePacket, validateRebuttal, validateSynthesis, validatePlain } = require('./validate');
 const { findingClusters, SEVERITY_RANK } = require('./cluster');
 const { computeOutcome, changedLinesByPath, isPreExisting, isTestOnlyFinding, testPathNonBlocking, bucketOf, staticCorroborates, BLOCKING, SUGGESTION } = require('./outcome');
@@ -720,7 +720,7 @@ function selectRebuttalContext(finding, { flowGraph, staticDoc }) {
   const allFlows = flowGraph ? [...(flowGraph.flows || []), ...(flowGraph.witness_flows || [])] : [];
   const flowSpines = allFlows.filter((fl) => {
     const epPath = fl.entrypoint && fl.entrypoint.path;
-    const ch = fl.chain || [];
+    const ch = require('./graph/program').chains(fl).flat();
     const sk = fl.sinks || [];
     return (
       (epPath && evPaths.has(epPath)) ||
@@ -796,8 +796,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         checkout: context.source.checkout,
         head_sha: context.source.head_sha,
         base_sha: context.source.base_sha,
-        static_json: path.join(runDir, 'static.json'),
-        flow_graph_json: path.join(runDir, 'flow-graph.json'),
+        static_json: evidenceFile(runDir,context,'static'),
+        flow_graph_json: evidenceFile(runDir,context,'flow-graph'),
         patch_file: path.join(dir, 'review.patch'),
         reviewable: context.source.reviewable || [],
       });
@@ -840,8 +840,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // share the exact same pre-existing and caller-hint inputs.
     const patchText = readOrNull(path.join(dir, 'review.patch'));
     const changedMap = changedLinesByPath(patchText);
-    const staticDoc = readJsonIfExists(path.join(runDir, 'static.json'), {}) || {};
-    const flowGraph = readJsonIfExists(path.join(runDir, 'flow-graph.json'), null);
+    const staticDoc = readJsonIfExists(evidenceFile(runDir,context,'static'), {}) || {};
+    const flowGraph = readJsonIfExists(evidenceFile(runDir,context,'flow-graph'), null);
     const staticLinters = staticDoc.linters || null;
     const staticImpactEdges = (staticDoc.impact && Array.isArray(staticDoc.impact.edges) ? staticDoc.impact.edges : []);
     const sevLimit = process.env.ARW_REBUTTAL_SEVERITY === 'P2' ? 'P2' : 'P3';
@@ -1217,7 +1217,7 @@ function finish(runDir, optOuts = {}) {
   const drift = verifyContext(runDir, context);
   const state = collectState(runDir, context, run.review, grading);
   const patchText = readOrNull(path.join(dir, 'review.patch'));
-  const staticLinters = (readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).linters || null;
+  const staticLinters = (readJsonIfExists(evidenceFile(runDir,context,'static'), {}) || {}).linters || null;
   const sources = makeSources(runDir, context);
   const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: run.review.units, patch: patchText, sources, staticLinters });
   outcome.complete = outcome.gaps.length === 0;

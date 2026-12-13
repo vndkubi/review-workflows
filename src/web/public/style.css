@@ -385,3 +385,15 @@ ul.evidence.plain pre.code { max-width: 640px; }
   .sidebar { max-height: 220px; border-right: none; border-bottom: 1px solid var(--border); }
   .main { padding: 12px 14px 40px; overflow-x: hidden; }
 }
+
+.explorer { overflow-wrap:anywhere }
+.explorer [hidden] { display:none }
+.explorer input,.explorer select { min-width:0; max-width:100%; padding:8px; background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:6px }
+.explorer input[type=number] { width:64px }
+.explore-grid { display:grid; grid-template-columns:minmax(210px, 30%) minmax(0,1fr); gap:16px; align-items:start }
+.explore-node,.explore-edge { display:block; padding:10px; border:0; border-bottom:1px solid var(--border); background:var(--panel); color:var(--text); text-align:left }
+.explore-node { width:100%; cursor:pointer }
+.explore-node span { display:block; margin-top:4px }
+.explore-node:hover,.explore-node:focus { background:var(--panel-2); color:var(--accent) }
+.explorer pre { overflow:auto; max-height:48vh; white-space:pre-wrap }
+@media(max-width:860px) { .explore-grid { grid-template-columns:minmax(0,1fr) } .explore-grid>div { max-height:30vh; overflow:auto } }

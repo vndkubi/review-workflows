@@ -192,7 +192,8 @@ public class JavaIndex {
       String extra="";
       if(decl) {
         MethodTree m=(MethodTree)t;
-        if(m.getBody()==null) return null;
+        // Keep interface and abstract signatures for pinned method lookup.
+        // A null body uses the existing zero reference and produces no CFG.
         Element e=trees.getElement(path);
         method=signature(e);
         if(method.isEmpty()) method="?"+m.getName()+"@"+pos(t);

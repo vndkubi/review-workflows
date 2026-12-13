@@ -319,7 +319,7 @@ function buildTypedGraph(impact, flowData) {
   };
 
   const addEdge = (from, to, kind, meta = {}) => {
-    if (!from || !to || edges.length >= MAX_EDGES) return;
+    if (!from || !to || !nodeMap.has(from) || !nodeMap.has(to) || edges.length >= MAX_EDGES) return;
     const k = `${from}\0${to}\0${kind}\0${meta.via || ''}`;
     if (edgeSet.has(k)) return;
     edgeSet.add(k);
@@ -331,7 +331,7 @@ function buildTypedGraph(impact, flowData) {
   }
 
   for (const e of (impact && impact.edges) || []) {
-    if (!e || !e.from || !e.to) continue;
+    if (!e || !e.from || !e.to || e.repo || !['ast','ast-dispatch','interface','resolved','typed','config'].includes(e.confidence)) continue;
     const fromId = `${e.from.path}#${e.from.symbol}`;
     const toId = `${e.to.path}#${e.to.symbol}`;
     ensureNode(fromId, { kind: 'symbol', symbol: e.from.symbol, path: e.from.path, line: e.from.line || 1 });
@@ -344,40 +344,21 @@ function buildTypedGraph(impact, flowData) {
     addEdge(fromId, toId, edgeKind, { confidence: e.confidence, level: e.level, ...(e.via ? { via: e.via } : {}) });
   }
 
-  for (const fl of [...((flowData && flowData.flows) || []), ...((flowData && flowData.witness_flows) || [])]) {
-    const chain = fl.chain || [];
-    for (let i = 0; i < chain.length; i += 1) {
-      const n = chain[i];
-      const nId = `${n.path}#${n.symbol}`;
-      ensureNode(nId, {
-        kind: i === 0 ? 'entrypoint' : 'symbol',
-        symbol: n.symbol,
-        path: n.path,
-        line: n.line || 1,
-        changed: Boolean(n.changed),
-        tags: n.tags || [],
-      });
-      if (i > 0) {
-        const prev = chain[i - 1];
-        addEdge(`${prev.path}#${prev.symbol}`, nId, n.via ? 'implements' : 'calls', n.via ? { via: n.via } : {});
-      }
-    }
-    const anchor = chain[chain.length - 1] || fl.entrypoint;
-    const anchorId = anchor && anchor.path && anchor.symbol ? `${anchor.path}#${anchor.symbol}` : null;
-    for (const s of fl.sinks || []) {
-      const sId = `sink:${s.kind}:${s.path || ''}:${s.symbol}`;
-      ensureNode(sId, { kind: s.kind === 'DB-write' ? 'entity_rw' : 'sink', symbol: s.symbol, path: s.path || null, line: s.line || null });
-      if (anchorId) addEdge(anchorId, sId, s.kind === 'DB-write' ? 'entity_rw' : s.kind === 'Event/Outbox' ? 'async_topic' : 'calls', { in_tx: Boolean(s.in_tx) });
-    }
-    for (const ac of fl.async_consumers || []) {
-      const acId = `${ac.path}#${ac.symbol}`;
-      ensureNode(acId, { kind: 'async_consumer', symbol: ac.symbol, path: ac.path, line: ac.line || 1 });
-      if (anchorId) addEdge(anchorId, acId, 'async_topic', { topic: ac.topic_or_event });
-    }
+  const graph=flowData?.graph_v4;
+  const map=new Map();
+  for(const n of graph?.nodes||[]) {
+    const id=n.kind==='SINK'?n.id:n.path+'#'+n.symbol;
+    map.set(n.id,id);
+    ensureNode(id,{...n,id,kind:n.kind.toLowerCase()});
   }
-
+  for(const e of graph?.edges||[]) {
+    const from=map.get(e.from),to=map.get(e.to);
+    if(!edges.some(x=>x.from===from&&x.to===to))
+      addEdge(from,to,e.kind.toLowerCase(),{confidence:e.resolution,origin:e.origin});
+  }
   return {
     schema_version: '3.0',
+    omitted:{nodes:[...map.values()].filter(k=>!nodeMap.has(k)).length,edges:(graph?.edges||[]).filter(e=>!edges.some(x=>x.from===map.get(e.from)&&x.to===map.get(e.to))).length},
     nodes: [...nodeMap.values()],
     edges,
   };

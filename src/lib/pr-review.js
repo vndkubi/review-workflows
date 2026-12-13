@@ -278,19 +278,9 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     }
   }
   if (pack.flows) {
+    staticRecord.flow_coverage=pack.flows.coverage;
     staticRecord.touched_flow_files = [...new Set([...(pack.flows.flows || []), ...(pack.flows.witness_flows || [])].flatMap((f) => f.files || []).filter(Boolean))];
-    writeJsonAtomic(path.join(runDir, 'flow-graph.json'), {
-      schema_version: '1.0',
-      fanout_mode: pack.flows.fanout_mode || 'no_entrypoint',
-      entrypoints: pack.flows.entrypoints || 0,
-      fanout_capped: Boolean(pack.flows.fanout_capped),
-      max_entrypoints: pack.flows.max_entrypoints || 5,
-      global_guards: pack.flows.global_guards || [],
-      ...(pack.flows.note ? { note: pack.flows.note } : {}),
-      ...(pack.flows.graph_v3 ? { graph_v3: pack.flows.graph_v3 } : {}),
-      flows: pack.flows.flows || [],
-      witness_flows: pack.flows.witness_flows || [],
-    });
+    writeJsonAtomic(path.join(runDir, 'flow-graph.json'), { ...pack.flows, schema_version: '4.0' });
   }
   writeJsonAtomic(path.join(runDir, 'static.json'), staticRecord);
   pack.text += `\n${staticMarkdown}`;
@@ -485,11 +475,13 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
   writeFileAtomic(path.join(runDir, 'pr-review-plan.md'), planMd);
   phase(run, runDir, 'plan', 'EXECUTED_PASS', { units: built.units.length });
-  return { changed, patch, pack, reviewable, requirements, items, planMd, related };
+  return { changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related };
 }
 
 function freezePhase({ runDir, run, info, tickets, planned }) {
   const inputs = [
+    { id: 'static', kind: 'evidence', content: JSON.stringify(planned.staticRecord||{}) },
+    { id: 'flow-graph', kind: 'evidence', content: JSON.stringify(planned.pack.flows ? {...planned.pack.flows,schema_version:'4.0'} : null) },
     { id: 'evidence-pack', kind: 'evidence', content: planned.pack.text },
     { id: 'plan', kind: 'plan', content: planned.planMd },
     { id: 'pr-body', kind: 'untrusted', content: info.body || '' },

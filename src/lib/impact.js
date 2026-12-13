@@ -385,7 +385,7 @@ function receiverTypes(idx, prev) {
 
 // Bounded candidate filtering before hydrating blobs on mega-repos:
 // keeps 100% of same-package/importing/typed/AST files and caps name-only overflow.
-function filterAndHydrateCandidates(rawCandidates, target, indexes, ast = null) {
+function filterAndHydrateCandidates(rawCandidates, target, indexes, ast = null, gaps = null) {
   const family = rawCandidates.filter((idx) => idx && polyglot.sameLangFamily(idx.lang, target.index.lang));
   let chosen = family;
   if (family.length > 150) {
@@ -406,6 +406,7 @@ function filterAndHydrateCandidates(rawCandidates, target, indexes, ast = null) 
     }
     const extraCap = COMMON_NAMES.has(target.name) ? 0 : 120;
     chosen = [...likely, ...rest.slice(0, extraCap)];
+    if(chosen.length<family.length) gaps?.push({reason:'CALLER_SCOPE_LIMIT',seed:label(target),dropped:family.length-chosen.length});
   }
   if (chosen !== indexes && chosen.length) require('./repo-brain').hydrateTexts(chosen);
   return chosen;
@@ -419,7 +420,7 @@ function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes), graph
   const rawCandidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
   const candidates = rawCandidates === indexes
     ? rawCandidates.filter((idx) => polyglot.sameLangFamily(idx.lang, target.index.lang))
-    : filterAndHydrateCandidates(rawCandidates, target, indexes, null);
+    : filterAndHydrateCandidates(rawCandidates, target, indexes, null, graphCtx?.gaps);
   for (const idx of candidates) {
     for (const m of idx.text.matchAll(re)) {
       const at = m.index + m[1].length;
@@ -471,7 +472,7 @@ function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null
   const rawCandidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
   const candidates = rawCandidates === indexes
     ? rawCandidates.filter((idx) => polyglot.sameLangFamily(idx.lang, target.index.lang))
-    : filterAndHydrateCandidates(rawCandidates, target, indexes, ast);
+    : filterAndHydrateCandidates(rawCandidates, target, indexes, ast, graphCtx?.gaps);
   for (const idx of candidates) {
     for (const m of idx.text.matchAll(re)) {
       const at = m.index + m[1].length;
@@ -497,6 +498,7 @@ function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null
           const same = (c) => target.params === undefined || c.params === target.params;
           const exact = resolved.find((c) => c.owner === targetFqn && same(c));
           const dispatch = !exact && resolved.find((c) => c.owner !== targetFqn && javaAst.isSubtypeFqn(ast, targetFqn, c.owner) && same(c));
+          if(exact&&graphCtx?.accepts?.(idx.path,line,target)===false) continue;
           if (exact) out.push({ ...site, confidence: 'ast' });
           else if (dispatch) out.push({ ...site, confidence: 'ast-dispatch', via: dispatch.owner.split('.').pop() });
           continue;
@@ -691,7 +693,8 @@ function changedMethods(indexes, parsed, baseIndexes) {
       const removed = f.hunks.flatMap((h) => h.lines.filter((l) => l.type === '-').map((l) => l.old_line));
       for (const line of removed) {
         const bm = enclosing(base, line);
-        const hm = bm && idx.methods.find((x) => x.name === bm.name && x.owner === bm.owner);
+        const matches=bm ? idx.methods.filter(x=>x.name===bm.name&&x.owner===bm.owner) : [];
+        const hm=matches.length===1?matches[0]:matches.find(x=>x.params===bm.params&&x.start===bm.start);
         if (hm) add(idx, hm);
         for (const bf of base.fields || []) {
           if (bf.start <= line && line <= bf.end) {
@@ -994,6 +997,26 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
     }
   }
   if (onJava) onJava(ast);
+  // The legacy javac rows identify only owner + arity. Never transfer a
+  // binding across two same-arity overloads when full signatures exist.
+  if(ast?.analysis&&process.env.ARW_JAVA_SEMANTIC_CONTEXT==='on') {
+    const decls=new Map(),calls=new Map();
+    for(const f of ast.analysis.facts) {
+      if(f.kind==='DECLARATION'&&!f.symbol&&f.resolution==='RESOLVED') decls.set(f.method,f);
+      if(f.kind==='CALL'&&f.resolution==='RESOLVED') {
+        const key=JSON.stringify([f.file,f.line,f.operation]);
+        if(!calls.has(key)) calls.set(key,[]);
+        calls.get(key).push(f.target);
+      }
+    }
+    graphCtx.accepts=(file,line,target)=>{
+      const names=calls.get(JSON.stringify([file,line,target.name]));
+      if(!names) return null;
+      const resolved=names.map(name=>decls.get(name));
+      if(resolved.some(d=>!d||d.file!==target.path)) return null;
+      return resolved.some(d=>d.line<=target.start&&d.end>=target.start);
+    };
+  }
   const astNotes = [];
   if (ast) {
     const level = javaAst.projectJavaLevel(cwd);
@@ -1024,6 +1047,7 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
     entryHintMemo.set(filePath, hit);
     return hit;
   };
+  graphCtx.gaps=[];
   let frontier = changed;
   let frontierCapped = 0;
   if (changed.length > 60) {
@@ -1036,7 +1060,7 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
     frontier = [...changed].sort((a, b) => scoreDecl(a) - scoreDecl(b)).slice(0, 60);
     frontierCapped = changed.length - 60;
   }
-  const visited = new Set(frontier.map((m) => `${m.path}#${label(m)}`));
+  const visited = new Set(frontier.map((m) => `${m.path}#${label(m)}@${m.start}`));
   for (let level = 1; level <= depth && frontier.length; level += 1) {
     if (typeof graphCtx.inverted.prefetch === 'function') graphCtx.inverted.prefetch(frontier.map((t) => t.name));
     const next = [];
@@ -1091,9 +1115,12 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
         if (FOLLOW.has(s.confidence)) droppedSure += 1;
         continue;
       }
-      edges.push({ level, to: { path: target.path, symbol: label(target) }, from: { path: s.file, line: s.line, symbol: s.caller ? label(s.caller) : '(top level)' }, confidence: s.confidence, ...(s.via ? { via: s.via } : {}) });
+      const overloaded=target.index.methods.filter(m=>m.name===target.name&&m.owner===target.owner);
+      const knownStart=overloaded.length>1&&s.confidence==='ast'&&
+        (overloaded.filter(m=>m.params===target.params).length===1||graphCtx.accepts?.(s.file,s.line,target)===true);
+      edges.push({ level, to: { path: target.path, symbol: label(target), ...(knownStart?{start:target.start}:{}) }, from: { path: s.file, line: s.line, symbol: s.caller ? label(s.caller) : '(top level)' }, confidence: s.confidence, ...(s.via ? { via: s.via } : {}) });
       if (s.caller && FOLLOW.has(s.confidence)) {
-        const key = `${s.file}#${label(s.caller)}`;
+        const key = `${s.file}#${label(s.caller)}@${s.caller.start}`;
         if (!visited.has(key)) {
           visited.add(key);
           const idx = inverted.byPath.get(s.file);
@@ -1172,7 +1199,14 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
       }
     }
   }
+  const gaps=graphCtx.gaps;
+  if(frontier.length) gaps.push({reason:'DEPTH_LIMIT',depth,remaining:frontier.map(m=>({path:m.path,symbol:label(m)}))});
+  if(frontierCapped) gaps.push({reason:'SEED_LIMIT',dropped:frontierCapped});
+  if(truncated) gaps.push({reason:'EDGE_LIMIT',dropped});
+  if(index.skipped.count||javacScopeMode==='scoped') gaps.push({reason:'INDEX_SCOPE_LIMIT',skipped:index.skipped.count});
+  if(astError||astNotes.length) gaps.push({reason:'UNRESOLVED_BINDING'});
   return {
+    coverage:{status:gaps.length?'PARTIAL':'COMPLETE_WITHIN_SCOPE',gaps},
     scanned: indexes.length,
     index,
     ...(index.skipped.count ? { index_note: skippedText(index, max) } : {}),
@@ -1244,6 +1278,7 @@ function renderImpact(r) {
   if (other.length) lines.push(`Other repositories (${downstreamList.map(named2).join(', ')}); quote them with "repo": "<name>":`, ...other.map(fmt));
   else if (downstreamList.length) lines.push(`Other repositories searched (${downstreamList.map(named2).join(', ')}): no callers or clients found.`);
   if (!r.edges.length) lines.push('No call sites found (callers may live in repositories not configured as related).');
+  if (r.coverage?.gaps.length) lines.push('Impact coverage PARTIAL: '+r.coverage.gaps.map(g=>g.reason).join(', '));
   if (r.truncated) lines.push(r.dropped_edges != null ? `Not listed: ${r.dropped_edges} call site(s) beyond ${r.max_edges} per level (ARW_IMPACT_MAX_EDGES; 0 = all), ${r.dropped_resolved || 0} of them resolved calls: those callers are not followed or asked.` : '(truncated: some call sites per level are not listed)');
   lines.push('Confidence: ast = javac resolved the call to the changed method itself; ast-dispatch = javac resolved it to a supertype method the changed one overrides (interface or base class, e.g. injected); typed = the receiver is declared as the changed type; interface = declared as its supertype (dispatch, e.g. an injected interface); resolved = import/package/module or same class; name-only = only the name matches. config/reflection/http = referenced by name, not by a call.');
   return `${lines.join('\n')}\n`;

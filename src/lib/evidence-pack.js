@@ -275,16 +275,6 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
       callees = null;
     }
   }
-  let flows = null;
-  if (process.env.ARW_FULL_FLOW !== 'off') {
-    try {
-      const flowIndexes = sharedIndexes || (impact && !impact.error ? indexAll(cwd).indexes : []);
-      flows = buildFlowSpines({ cwd, base, head, impact, callees, indexes: flowIndexes, parsed });
-    } catch {
-      flows = null;
-    }
-  }
-  const revPaths = reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
   let javaEvidence = null;
   if (javaFlags.enabled) {
     try {
@@ -293,6 +283,16 @@ function buildEvidencePack({ cwd, base, head, changed, parsed, related = [], pro
       javaEvidence = { modules: [], facts: [], edges: [], checks: [], gaps: ['Java analysis unavailable: ' + err.message] };
     }
   }
+  let flows = null;
+  if (process.env.ARW_FULL_FLOW !== 'off') {
+    try {
+      const flowIndexes = sharedIndexes || (impact && !impact.error ? indexAll(cwd).indexes : []);
+      flows = buildFlowSpines({ cwd, base, head, impact, callees, indexes: flowIndexes, parsed, semantic: javaFlags.context ? javaEvidence?.semantic : null, analysis: javaFlags.context ? javaAst?.analysis : null });
+    } catch {
+      flows = null;
+    }
+  }
+  const revPaths = reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
   let dbSchema = null;
   try {
     dbSchema = extractDbSchema({ cwd, head, reviewable: revPaths });

@@ -1,0 +1,34 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {tmpDir,write}=require('./helpers');
+const {dir,base,head}=require('./fixtures/flow-v4')();
+const repo='local/demo';
+process.env.ARW_RUNS_DIR=tmpDir();
+process.env.ARW_REPOS_FILE=path.join(process.env.ARW_RUNS_DIR,'repos.json');
+fs.writeFileSync(process.env.ARW_REPOS_FILE,JSON.stringify({repos:{[repo]:{checkout:dir}}}));
+const {execute,identity}=require('../src/lib/graph/explorer');
+const run=(action,args={})=>execute(action,{repo,sha:head,...args});
+test('unmapped repos, refs and missing snapshots fail closed',()=>{
+ assert.throws(()=>run('index',{sha:'HEAD'}));
+ assert.throws(()=>run('index',{repo:'bad/repo'}));
+ assert.throws(()=>run('symbol',{pr:'../1'}));
+ assert.throws(()=>run('symbol'));
+});
+test('pinned methods outside diff, upstream, downstream, path, source, compare, corruption',{skip:require('../src/lib/java-ast').javaVersion()<11},()=>{
+ write(dir,'LayerOne.java','dirty');
+ run('index');
+ const find=query=>run('symbol',{query}).nodes[0].id;
+ assert.equal(run('symbol',{query:'Pricing#fee'}).nodes[0].kind,'ABSTRACT');
+ const symbol=find('LayerOne#a'),fee=find('PriceRule#fee');
+ assert.match(run('source',{symbol}).lines.join(' '),/two.b/);
+ assert.ok(run('flow',{symbol}).nodes.some(n=>n.symbol.includes('#deep')));
+ assert.ok(run('impact',{symbol:fee}).nodes.some(n=>n.id===symbol));
+ assert.equal(run('path',{symbol,to:fee}).paths[0].length,3);
+ assert.equal(run('path',{symbol:fee,to:symbol}).paths.length,0);
+ assert.ok(run('flow',{symbol,depth:1}).cuts.length);
+ run('index',{sha:base});
+ assert.ok(run('diff',{base}).changes.some(c=>c.category==='BOUNDARY_CHANGE'));
+ const file=identity(repo,head);
+ fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('LayerOne','Tampered'));
+ assert.throws(()=>run('symbol'),/Invalid cached graph/);
+});

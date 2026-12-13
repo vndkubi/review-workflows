@@ -215,4 +215,19 @@ function verifyContext(runDir, context, { checkTool = true } = {}) {
   return errors;
 }
 
-module.exports = { freezeContext, loadContext, verifyContext, readInput, revisionDir, reviewDir, planDigest, toolDigest, executionManifest, policyFiles };
+// Legacy runs did not snapshot static analysis. Once a context declares an
+// input, a missing or edited snapshot must never fall back to the run root.
+function evidenceFile(runDir, context, id) {
+  const input=context.inputs?.find(i=>i.id===id);
+  if(!input) return path.join(runDir,id+'.json');
+  const file=path.join(revisionDir(runDir,context.context_id),input.snapshot);
+  if(sha256(fs.readFileSync(file,'utf8'))!==input.sha256) throw Error('Invalid evidence snapshot: '+id);
+  return file;
+}
+
+function staticEvidence(runDir, context=null) {
+  if(!context&&fs.existsSync(path.join(reviewDir(runDir),'context.json'))) context=loadContext(runDir);
+  return readJsonIfExists(evidenceFile(runDir,context||{},'static'),null);
+}
+
+module.exports = { evidenceFile, staticEvidence, freezeContext, loadContext, verifyContext, readInput, revisionDir, reviewDir, planDigest, toolDigest, executionManifest, policyFiles };

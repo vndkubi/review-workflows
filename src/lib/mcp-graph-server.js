@@ -13,6 +13,10 @@ const READ_ONLY_ANNOTATIONS = {
   openWorldHint: false,
 };
 
+const graphTools=['symbol','callers','callees','flow','impact','path','data','effects','gaps'].map(action=>({
+  name:'arw_graph_'+action,description:'Read '+action+' from this frozen PR only. Start with symbol to obtain IDs. Execution unknown.',
+  annotations:READ_ONLY_ANNOTATIONS,inputSchema:{type:'object',properties:{query:{type:'string'},symbol:{type:'string'},to:{type:'string'},direction:{type:'string'}}}
+}));
 const TOOLS = [
   {
     name: 'arw_read_lines',
@@ -193,6 +197,13 @@ function createHandler(manifest) {
   };
 
   function callTool(name, args = {}) {
+    if(graphTools.some(t=>t.name===name)) {
+      try {
+        const result=require('./graph/query').query(getFlows().graph_v4,name.slice('arw_graph_'.length),{...args,limit:20});
+        const text=JSON.stringify(result);
+        return {text:text.length>16000?text.slice(0,15900)+' [RESULT_LIMIT]':text};
+      } catch(e) { return {error:e.message}; }
+    }
     if (name === 'arw_read_lines') {
       const rel = safeRelPath(args.path);
       if (!rel) return { error: `Invalid repository-relative path: ${JSON.stringify(args.path)}` };
@@ -229,7 +240,7 @@ function createHandler(manifest) {
       const impact = getStatic().impact || {};
       const edges = Array.isArray(impact.edges) ? impact.edges : [];
       const tiers = impact.tiers ? Object.entries(impact.tiers).map(([k, v]) => `${k}:${v}`).join(', ') : 'unknown';
-      const covHeader = `[graph coverage: engine=${impact.engine || 'structural'}, tiers=${tiers}, truncated=${Boolean(impact.truncated)}]`;
+      const covHeader = `[graph coverage: engine=${impact.engine || 'structural'}, tiers=${tiers}, truncated=${Boolean(impact.truncated)}${impact.coverage?.gaps?.length?', partial='+[...new Set(impact.coverage.gaps.map(g=>g.reason))].join(','):''}]`;
       const matches = [];
       for (const e of edges) {
         const toSym = String((e.to && e.to.symbol) || '').toLowerCase();
@@ -285,7 +296,7 @@ function createHandler(manifest) {
         for (const fl of matching.slice(0, 4)) {
           lines.push(`Flow ${fl.id}: entrypoint=${fl.entrypoint ? `${fl.entrypoint.label} (${fl.entrypoint.path}:${fl.entrypoint.line})` : 'none'}`);
           if (Array.isArray(fl.chain) && fl.chain.length) {
-            lines.push(`  chain: ${fl.chain.map((n) => `${n.symbol || n.path}@${n.path}:${n.line}`).join(' -> ')}`);
+            lines.push(`  chain: ${require('./graph/program').steps(fl,(n) => `${n.symbol || n.path}@${n.path}:${n.line}`)}`);
           }
           if (Array.isArray(fl.sinks) && fl.sinks.length) {
             lines.push(`  sinks: ${fl.sinks.map((s) => `${s.kind}:${s.symbol}@${s.path}:${s.line}${s.in_tx ? ' [in_tx]' : ''}${s.outbox_guarded ? ' [outbox]' : ''}`).join('; ')}`);
@@ -405,7 +416,7 @@ function createHandler(manifest) {
     if (method === 'notifications/initialized') return null;
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
     if (method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+      return { jsonrpc: '2.0', id, result: { tools: getFlows().graph_v4 ? [...TOOLS,...graphTools] : TOOLS } };
     }
     if (method === 'tools/call') {
       const name = params && params.name;

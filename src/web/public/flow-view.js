@@ -135,7 +135,7 @@
     nodes.forEach((n, idx) => {
       const x = PAD_X + idx * (BOX_W + GAP_X);
       const y = PAD_Y;
-      if (idx > 0) {
+      if (idx > 0 && d.flow_graph?.graph_v4) {
         const x1 = x - GAP_X;
         const x2 = x - 6;
         const cy = y + BOX_H / 2;
@@ -188,7 +188,9 @@
     if (!fg) return [h('p', { class: 'muted' }, 'No flow graph for this run. Re-run with ARW_FULL_FLOW=auto to trace flows.')];
     const flows = Array.isArray(fg.flows) ? fg.flows : [];
     const witnessFlows = Array.isArray(fg.witness_flows) ? fg.witness_flows : [];
-    const allFlows = [...flows, ...witnessFlows];
+    const allFlows = [...flows, ...witnessFlows].flatMap(fl=>fl.paths?.length ? fl.paths.map((p,i)=>({
+      ...fl,id:fl.id+' · path '+(i+1)+'/'+fl.paths.length,chain:p.nodes,sinks:p.sinks||[],impact:p.impact
+    })):[fl]);
     const touchedFiles = Array.isArray(d.touched_flow_files) ? d.touched_flow_files : [];
     const graphV3 = fg.graph_v3 || null;
 
@@ -199,6 +201,10 @@
         witnessFlows.length ? h('span', { class: 'badge warn' }, `${witnessFlows.length} witness flow(s)`) : null,
         touchedFiles.length ? h('span', { class: 'chip' }, `${touchedFiles.length} touched flow file(s)`) : null,
         graphV3 ? h('span', { class: 'chip' }, `v3 graph: ${(graphV3.nodes || []).length} nodes · ${(graphV3.edges || []).length} edges`) : null),
+      fg.graph_v4 ? h('a',{class:'btn',href:'#/explore/'+encodeURIComponent(d.id)},'Explore frozen PR') :
+        h('p',{class:'notice'},'Legacy snapshot · adjacent methods may belong to different paths. Refresh to trace individual calls.'),
+      fg.coverage ? h('p',{class:'notice'},fg.coverage.status,' · ',fg.coverage.paths||0,' paths · execution unknown ',
+        [...new Set(fg.coverage.gaps.map(g=>g.reason))].join(' · ')) : null,
       fg.note ? h('div', { class: 'notice' }, fg.note) : null,
     ];
 
@@ -221,7 +227,7 @@
     for (const fl of allFlows) {
       const ep = fl.entrypoint || {};
       const detailBox = h('div', { class: 'vp-detail flow-node-detail' });
-      const spineNodes = buildSpineNodes(fl, d);
+      const spineNodes = buildSpineNodes({...fl,sinks:[]}, d);
       const svg = renderFlowSvg(spineNodes, d, detailBox, { h, put, onJumpFinding, inlineSourceToggle });
       const deltaItems = formatDeltaItems(fl.delta);
       const hopSummaries = (fl.chain || []).filter((n) => n.summary);
@@ -238,6 +244,7 @@
           (ep.tags || []).map((t) => h('span', { class: 'badge ok' }, t)),
           guards.map((g) => h('span', { class: 'badge ok' }, `guard:${g.framework}`)),
           fl.crosses_outside_diff ? h('span', { class: 'badge warn' }, 'crosses diff boundary') : null),
+        fl.impact ? h('div',{class:'notice'},fl.impact.relation,' · return value only · side effects unknown') : null,
         h('p', { class: 'small muted mt8' }, 'Click any node in the spine to inspect its hop summary, related findings, and frozen source.'),
         h('div', { class: 'flow-svg-wrap mt8' }, svg),
         detailBox,
