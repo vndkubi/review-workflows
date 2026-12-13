@@ -450,7 +450,7 @@ function prDetail(id) {
     if(record){
       const b=record.data;
       if(!b||b.context_digest!==validation.context_digest||b.context_id!==validation.context_id||record.digest!==require('../lib/util').sha256(JSON.stringify(b)))throw Error('Stale analysis');
-      out.behavior={mode:b.config.mode,elapsed_ms:b.elapsed_ms,changes:b.changes.slice(0,100),impacts:b.impacts.slice(0,100),
+      out.behavior={mode:b.config.mode,readers:(b.readers||[]).slice(0,100),reader_count:b.readers?.length||0,elapsed_ms:b.elapsed_ms,changes:b.changes.slice(0,100),impacts:b.impacts.slice(0,100),
         services:(b.boundary?.links||[]).slice(0,100),gaps:b.gaps.slice(0,100),totals:[b.changes.length,b.impacts.length,b.boundary?.links?.length||0,b.gaps.length]};
     }
   }catch{out.behavior={gaps:[{reason:'INVALID_BEHAVIOR_SNAPSHOT'}]};}

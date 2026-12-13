@@ -1464,10 +1464,17 @@ function impactView(d) {
     d.behavior?h('details',{class:'panel'},h('summary',{},'Behavioral impact · ',d.behavior.mode||'unavailable',' · experimental'),
       h('p',{},'Static candidates only. Execution unknown. First 100 per group.'),
       d.behavior.totals?h('p',{},d.behavior.totals.join(' / '),' changes, callers, service links, gaps · ',d.behavior.elapsed_ms,' ms'):null,
+      (d.behavior.changes||[]).filter(c=>c.field).map(c=>h('details',{},
+        h('summary',{},c.state_category,' · ',c.object_key||'Unknown receiver',' · ',c.field),
+        h('p',{},c.context_kind,' · ',c.origin,' · ',c.path,':',c.line),
+        ['base','head'].map(side=>h('p',{},side,' · ',c[side]?
+          [c[side].operation,c[side].expression,c[side].binding].join(' · '):'No corresponding write')),
+        (d.behavior.readers||[]).filter(r=>r.change_id===c.id).map(r=>h('p',{},r.binding==='EXACT'?'Matching storage':'Field only',' · ',r.method,' · ',r.path,':',r.line)))),
+      d.behavior.reader_count?h('p',{},'Field reads · ',d.behavior.readers.length,' shown of ',d.behavior.reader_count,' · runtime order unknown'):null,
       (d.behavior.impacts||[]).map(b=>h('details',{},h('summary',{},b.caller,' · ',b.category,' · ',b.feasibility),
         h('p',{},b.dependencies.join(' · '),b.excluded_effect?' · Exclusion covers only '+b.excluded_effect:''),
         h('pre',{},JSON.stringify(b,null,2)))),
-      ['changes','services','gaps'].map(k=>h('details',{},h('summary',{},k),h('pre',{},JSON.stringify(d.behavior[k]||[],null,2))))):null,
+      ['changes','readers','services','gaps'].map(k=>h('details',{},h('summary',{},k),h('pre',{},JSON.stringify(d.behavior[k]||[],null,2))))):null,
     d.flow_graph?.graph_v4 ? h('a',{class:'btn',href:'#/explore/'+encodeURIComponent(d.id)},'Explore frozen PR') : null,
     m.coverage?.gaps.length ? h('div',{class:'notice'},'Partial caller coverage · ',m.coverage.gaps.map(g=>g.reason).join(' · ')) : null,
     Object.keys(m.tally).length ? h('div', { class: 'stats' }, order.filter((k) => m.tally[k]).map((k) => stat(m.tally[k], IMP_LABEL[k]))) : null,
@@ -3236,7 +3243,7 @@ async function renderWorkspace(arg){
     const refs=r.nodes.filter(n=>!['FINDING','SOURCE_LOCATION'].includes(n.kind));
     const methods=d.flow_graph?.graph_v4?.nodes||[];
     const matched=methods.filter(n=>f.evidence.some(e=>!e.repo&&e.revision!=='base'&&e.path===n.path&&n.line<=e.end_line&&(n.end||n.line)>=e.start_line));
-    put(trace,h('h3',{},'Linked evidence'),refs.map(n=>h('details',{},h('summary',{},links?.counter_evidence.includes(n.id)?'Counter · ':'',n.kind,' · ',n.category||n.symbol||n.reason||n.id),h('pre',{},JSON.stringify(n,null,2)))),
+    put(trace,h('h3',{},'Linked evidence'),refs.map(n=>h('details',{},h('summary',{},links?.counter_evidence.includes(n.id)?'Counter · ':'',n.kind,' · ',n.category||n.symbol||n.reason||n.id,n.field?' · '+(n.object_key||'Unknown receiver')+' · '+n.field:''),h('pre',{},JSON.stringify(n,null,2)))),
       r.nodes_total>r.nodes.length?h('p',{class:'notice'},'Partial view · '+r.nodes_total+' references. See CLI trace.'):null,
       r.paths?.map(p=>h('p',{},p.node.relation,' · ',(p.node.steps||[]).join(' → '))),
       matched.map(n=>h('button',{class:'btn',onclick:()=>{location.hash='#/explore/'+raw+'?'+new URLSearchParams({context,revision:d.identity.head_sha,symbol:n.id,returnTo:location.hash});}},'Explore impact · '+n.symbol)));
@@ -3341,7 +3348,7 @@ function renderExplorer(prId,link=new URLSearchParams()) {
         h('h3',{},'Related tests in scope ('+r.tests.length+')'),r.tests.map(row),
         h('details',{class:'mt12'},h('summary',{},'Data, effects and guards · '+r.root.symbol+' ('+r.details.length+')'),
           !r.details.length?h('p',{},'No semantic facts recorded in this scope.'):null,
-          r.details.map(f=>h('div',{class:'explore-edge'},f.kind,' · line ',f.line,' · ',f.condition||f.target||f.operation||f.expression||f.symbol||f.method,' · ',f.resolution))));
+          r.details.map(f=>h('div',{class:'explore-edge'},f.kind,' · line ',f.line,' · ',f.field?[f.object_key||'Unknown receiver',f.field,f.operation,f.expression].filter(Boolean).join(' · '):f.condition||f.target||f.operation||f.expression||f.symbol||f.method,' · ',f.resolution))));
     });
   }
   const indexButton=button('Index SHA',async()=>{
@@ -3359,7 +3366,7 @@ function renderExplorer(prId,link=new URLSearchParams()) {
       h('h2',{},'Semantic changes ('+r.changes.length+')'),
       h('p',{class:'small muted'},r.base,' → ',r.head),
       r.gaps.map(g=>h('p',{class:'notice'},g)),
-      r.changes.map(c=>h('details',{class:'explore-edge'},h('summary',{},c.category,' · ',c.method),
+      r.changes.map(c=>h('details',{class:'explore-edge'},h('summary',{},c.category,' · ',c.field?[c.object_key||'Unknown receiver',c.field,c.context_kind].join(' · '):c.method),
         h('pre',{},JSON.stringify({base:c.base,head:c.head},null,2)))))))));
   scope.value=prId;
   function switchScope() {clear();repoFields.hidden=!!scope.value;if(scope.value)search();}
