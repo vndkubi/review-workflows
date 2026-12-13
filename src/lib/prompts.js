@@ -823,6 +823,12 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   const anchorText = anchors.length ? renderAnchors(anchors, orderedFiles) : '';
   if (anchorText) lines.push(`DIFF ANCHORS (hunks of this unit's files at the reviewed head):\n${anchorText}`);
   lines.push(`COVERAGE IDS: ${JSON.stringify(coverageIds(unit))}`);
+  if(unit.skb?.checks.length) {
+    const data=JSON.parse(readInput(runDir,context,'system-knowledge'));
+    lines.push('SKB OBLIGATIONS: trace each change to its consumer, check guards, branches, tests and counterexamples. Cite affected code, never knowledge. If unresolved use unverified. For related code use repo and source_ref_id (full frozen SHA).');
+    lines.push(wrapUntrusted('affected flows',JSON.stringify(unit.skb.checks)));
+    lines.push(wrapUntrusted('system orientation',require('./skb/review').prompt(data,unit)));
+  }
   lines.push(`FINDING IDS: ${unit.id}-${job.role}-F1, ${unit.id}-${job.role}-F2, ...`);
   lines.push('schema_version, context_digest, unit_id, role and dependency_refs are filled in by the runtime; any value is accepted there.');
   if (process.env.ARW_PROMPT_DIET !== 'off' && !unit.plain) {
@@ -938,6 +944,7 @@ function rebuttalPrompt(runDir, context, job) {
   };
   const lines = [
     `JOB: red-team rebuttal of finding ${f.id}.`,
+    ...(context.inputs?.some(i=>i.id==='system-knowledge') ? ['Verify the actual pinned consumer and guard. A knowledge hint alone proves nothing.'] : []),
     `FINDING (blind mode — claim only): ${JSON.stringify(claim, null, 2)}`,
   ];
   if (job.noSpecMode) {
@@ -1011,6 +1018,7 @@ function synthesisPrompt(runDir, context, job) {
   });
   const lines = [
     'JOB: coordinator synthesis.',
+    ...(context.inputs?.some(i=>i.id==='system-knowledge') ? ['Preserve unverified business flows and version gaps. Do not infer client compatibility.'] : []),
     'The packets are below (code quotes in them are already verified against the head): cite those quotes; open a file only for a quote you need that is not there.',
     ...packetLines,
     `duplicate_clusters (votes = independent packets reporting it): ${JSON.stringify(job.clusters)}`,

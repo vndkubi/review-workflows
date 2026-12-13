@@ -192,6 +192,12 @@ function renderReport(runDir, validation, identity) {
   out.push(`- head \`${identity.head_sha}\` · context \`${validation.context_id}\``);
   const profile = readJsonIfExists(path.join(runDir, 'profile.json'));
   const staticSummary = require('./freeze').staticEvidence(runDir) || {};
+  if(staticSummary.skb) {
+    const k=staticSummary.skb;
+    out.push('- System Knowledge Bank '+(k.snapshot||'unavailable')+' · '+k.flows.length+' flow candidates');
+    for(const r of k.revisions) out.push('- `'+r.source+' @ '+(r.sha||'UNKNOWN')+'`');
+    if(k.gaps.length) out.push('- SKB gaps: '+k.gaps.join(', ')+'. Compatibility remains unverified.');
+  }
   for(const [name,coverage] of [['Flow',staticSummary.flow_coverage],['Impact',staticSummary.impact?.coverage]]) {
     if(coverage?.gaps?.length) out.push('- '+name+' coverage **PARTIAL** · '+[...new Set(coverage.gaps.map(g=>g.reason))].join(', '));
   }

@@ -323,6 +323,13 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       if (unit && unit.hunt) for (const cover of unit.covers || []) if (cover.startsWith('file:')) reviewed.add(cover);
     }
     for (const file of reviewable) if (!reviewed.has(`file:${file}`)) gaps.push(`file:${file} has no "reviewed" coverage in any valid packet`);
+    const skbGaps=new Set();
+    for (const unit of units||[]) if(unit.skb) {
+      // Optional enrichment gaps are reported separately. Missing required checks remain blocking.
+      for(const gap of unit.skb.gaps) if(['SKB_UNAVAILABLE','UNSUPPORTED_REVIEW_MODE','REMOTE_UNAVAILABLE','FETCH_FAILED_OR_MOVED','MISSING_REVISION'].includes(gap)) skbGaps.add('skb: '+gap);
+      for(const check of unit.skb.checks) if(!reviewed.has(check.id)) skbGaps.add(check.id+' unverified');
+    }
+    for(const gap of skbGaps) gaps.push(gap);
   }
   const verdicts = new Map();
   for (const { unit_id, role, packet } of packets) {

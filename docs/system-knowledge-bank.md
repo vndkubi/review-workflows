@@ -85,3 +85,9 @@ Dữ liệu nguồn chỉ là evidence. Kết quả COMPLETE cho biết job đã
 ## Phase 9 — góc nhìn theo PR
 
 Overlay tái dựng base và head của PR từ Git objects, dùng revision đã pin cho repo khác. Chỉ object cache dùng chung được bổ sung. Inventory hiện tại và snapshot System không bị thay thế bởi PR. Nếu master mới hơn PR thì API đã xóa trên master vẫn được tìm trong base tương ứng. Mỗi unit nhận tập flow đi qua file được chọn, consumer, nghĩa vụ điều tra và gap. Phạm vi theo file có thể lấy thêm method không thay đổi. Khác fingerprint là tín hiệu cần kiểm tra, chưa khẳng định có thay đổi nghiệp vụ.
+
+## Phase 10 — tích hợp review
+
+Đặt `ARW_SKB_MODE=shadow` để ghi skb-shadow.json độc lập hoặc `review` để tham gia planning và coverage. Mặc định off. Chọn `ARW_SKB_SYSTEM=shop` nếu nhiều System cùng chứa repo. `ARW_SKB_SYNC=before-review` đồng bộ tĩnh trước khi chọn context, còn manual chỉ kiểm tra và bỏ qua dữ liệu cũ. Không chế độ nào tự chạy reasoning.
+
+Trong review, thay đổi digest làm mất hiệu lực plan và context. Không carry over packet có SKB. Context giữ orientation theo snapshot và ref. Reviewer phải dẫn code cho các coverage ID skb, không được dẫn chính orientation. Nếu không có packet nào xác minh check bắt buộc, runtime ghi gap và review không hoàn tất. Thiếu reasoning tùy chọn xuất hiện ở phần gap riêng. Cấu hình không hợp lệ hoặc mất remote vẫn cho các worker còn lại chạy. Dùng các bước ticket, spec và gate hiện có, không tự đổi yêu cầu đã duyệt.

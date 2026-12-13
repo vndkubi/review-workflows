@@ -20,7 +20,7 @@ const SUGGESTION = new Set(['test_gap', 'process']);
 // push that touches them re-runs it.
 function coverageIds(unit) {
   if (unit.hunt) return unit.covers.filter((c) => c.startsWith('viewpoint:'));
-  return unit.covers.filter((c) => c.startsWith('file:') || c.startsWith('viewpoint:'));
+  return unit.covers.filter((c) => c.startsWith('file:') || c.startsWith('viewpoint:')).concat((unit.skb?.checks||[]).map(c=>c.id));
 }
 
 const MAX_RANGE = 200;
@@ -719,6 +719,7 @@ function itemKinds(sources) {
 
 function validateEvidence(ev, sources, at) {
   const errors = [];
+  if(ev.kind==='input' && ev.path==='system-knowledge') return [at+': system knowledge is not citable'];
   if (ev.source_ref_id !== undefined && (!ev.repo || ev.kind !== 'code')) return [at + '.source_ref_id requires related code'];
   if (ev.repo && sources.context?.source?.related) {
     const r = sources.context.source.related.find(x=>x.name===ev.repo);
@@ -815,6 +816,9 @@ function validatePacket(packet, env) {
     seen.set(row.id, (seen.get(row.id) || 0) + 1);
     if (!coverIds.includes(row.id)) errors.push(`${at}.id: "${row.id}" is not a coverage id of this unit (${coverIds.join(', ')})`);
     if (row.disposition === 'reviewed') {
+      const check=unit.skb?.checks.find(c=>c.id===row.id);
+      if(check && !row.evidence.some(e=>e.kind==='code' && !e.repo && check.paths.includes(e.path)))
+        errors.push(at+': SKB coverage needs code in an affected file');
       if (!row.evidence.length) errors.push(`${at}: disposition "reviewed" needs evidence; use "unverified" with a note if you could not check it`);
       if (row.id.startsWith('file:') && !row.evidence.some((ev) => ev.kind === 'code' && ev.path === row.id.slice(5))) {
         errors.push(`${at}: a reviewed "${row.id}" row needs at least one code evidence with path "${row.id.slice(5)}"`);
