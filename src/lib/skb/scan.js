@@ -13,7 +13,7 @@ const DATA = /\.(json|ya?ml|sql|xml|proto|graphql|properties)$/i;
 const sizeLimit = 400 * 1024;
 const batchSize = 1024;
 const maxBytes = 24 * 1024 * 1024;
-const version = sha256Value([brain.indexerDigest(), ...[__filename,require.resolve('./graph'),require.resolve('../schema-reader')].map(f=>fs.readFileSync(f,'utf8'))]);
+const version = sha256Value([brain.indexerDigest(), ...[__filename,require.resolve('./graph'),require.resolve('./clients'),require.resolve('../schema-reader')].map(f=>fs.readFileSync(f,'utf8'))]);
 const report = id => path.join(folder(id),'inventory.json');
 function coverage(id) { return readJson(report(id)).coverage; }
 

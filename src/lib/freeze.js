@@ -132,9 +132,7 @@ function freezeContext({ runDir, checkout, base, head, changed, reviewable, patc
       patch_sha256: sha256(patch),
       changed_files: changed,
       reviewable,
-      // Related repositories read at one revision each (related.js); a quote
-      // from one of them is checked at this sha.
-      ...(related.length ? { related: related.map((r) => ({ name: r.name, dir: path.resolve(r.dir), sha: r.sha })) } : {}),
+      ...(related.length ? { related: require('./related').freezeRelated(related) } : {}),
     },
     plan_sha256: planDigest(review),
     tool_sha256: toolDigest(),

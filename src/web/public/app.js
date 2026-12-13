@@ -1196,12 +1196,12 @@ function diffView(asis, tobe) {
 
 function evidenceItem(d, ev) {
   const holder = h('div', {});
-  const where = `${ev.path}:${ev.start_line}-${ev.end_line}${ev.revision === 'base' ? ' (base)' : ''}`;
+  const where = `${ev.repo ? ev.repo + (ev.source_ref_id ? '@'+ev.source_ref_id.slice(0,12) : '') + ' ' : ''}${ev.path}:${ev.start_line}-${ev.end_line}${ev.revision === 'base' ? ' (base)' : ''}`;
   if (ev.kind !== 'code') return h('li', {}, h('span', { class: 'mono small' }, `${ev.kind} ${where}`), ' — ', h('q', {}, ev.quote));
   const toggle = async () => {
     if (holder.childNodes.length) return put(holder);
     try {
-      const q = new URLSearchParams({ path: ev.path, start: ev.start_line, end: ev.end_line, revision: ev.revision || 'reviewed',repo:ev.repo||'',context:d.validation?.context_id||'' });
+      const q = new URLSearchParams({ path: ev.path, start: ev.start_line, end: ev.end_line, revision: ev.revision || 'reviewed',repo:ev.repo||'',source_ref_id:ev.source_ref_id||'',context:d.validation?.context_id||'' });
       const s = await api('GET', `/api/prs/${encodeURIComponent(d.id)}/source?${q}`);
       put(holder, h('pre', { class: 'code' }, s.lines.map((line, i) => {
         const n = s.from + i;
@@ -3271,7 +3271,7 @@ async function renderWorkspace(arg){
     if(ev.kind!=='code')return put(preview,h('pre',{},ev.quote));
     put(preview,'Reading pinned source…');
     const column=async revision=>{
-      const query=new URLSearchParams({context,revision,start:ev.start_line,end:ev.end_line,repo:ev.repo||''});
+      const query=new URLSearchParams({context,revision,start:ev.start_line,end:ev.end_line,repo:ev.repo||'',source_ref_id:ev.source_ref_id||''});
       try{
         const s=await api('GET',url+'/source?'+query);
         return h('div',{},h('strong',{},revision+' · '+s.sha.slice(0,10)),h('pre',{class:'code'},s.lines.map((line,j)=>{

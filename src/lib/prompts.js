@@ -747,6 +747,7 @@ ${callers.map((c) => `- ${impactLine(c)}`).join('\n')}
       lines.push('CALLERS IN RELATED REPOSITORIES (read-only, at the revision frozen for this review). Quote them with "repo": "<name>" and the path relative to that repository; no "revision", no anchor:');
       for (const c of elsewhere) {
         const r = related.find((x) => x.name === c.repo);
+        if (r?.source_refs) lines.push('For this caller include source_ref_id in code evidence: '+r.sha);
         const text = r ? git.showFile(r.dir, r.sha, c.from.path) : null;
         if (!text) {
           lines.push(`- ${c.id} [${c.repo}] ${c.from.path}: not readable at the frozen revision; answer "cannot_determine".`);

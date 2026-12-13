@@ -50,3 +50,9 @@ Sau khi quét, `node src/cli/arw.js kb graph shop` xuất nodes, edges và rever
 Bộ trích xuất tĩnh nhận diện một số mẫu khai báo Spring, JAX-RS, listener, XML, JSON OpenAPI và SQL. Các mẫu phức tạp, cấu hình động, XML nhiều dòng và Java annotation ghép có thể không phân giải được. Trạng thái INDEXED không xác nhận đã hiểu toàn bộ contract. Chạy scan lại sau khi nâng phiên bản bộ trích xuất.
 
 Lượt benchmark cũ chạy xuyên thời điểm thay mã scanner đã bị đổi khóa giữa hai lần đo. Phiên bản extractor được cố định lúc nạp module. Chạy lại độc lập trên 100000 đường dẫn cho kết quả 43842 ms và 11882 ms, lượt sau dùng lại 100000 bản ghi.
+
+## Phase 4 — liên kết client
+
+Graph tìm các ứng viên CONSUMES theo HTTP method và route. Phạm vi gồm một số dạng fetch, Axios, Retrofit, URLSession và đường dẫn ghép từ hằng. Trường hợp chưa nhận diện host hoặc phương thức cần xem gap. Trùng đường dẫn không chứng minh tương thích. Đối chiếu fixture cho 3 consumer tại HEAD và 4 tại v1, không dùng các tỷ lệ này để dự báo precision trên repo thực.
+
+Trích dẫn code từ repo liên quan có nhiều SHA phải kèm `source_ref_id` bằng SHA đầy đủ thuộc tập đã freeze. Trường `revision` dành riêng cho base và reviewed của repo chính. Một SHA vẫn chấp nhận packet cũ. Khi nâng runtime hoặc schema phải refresh context cũ.

@@ -62,4 +62,16 @@ function filesAt(dir, sha, re = /\.(java|py|tsx?|jsx?|mjs|cjs|go|kts?|swift|rs)$
   return all.slice(0, max);
 }
 
-module.exports = { resolveRelated, filesAt };
+function freezeRelated(entries) {
+  return entries.map(r => {
+    const refs = [...new Set([r.sha, ...(r.resolved_refs || []).map(x=>x.sha)])].sort();
+    return { name:r.name, dir:path.resolve(r.dir), sha:r.sha, ...(refs.length>1 ? { source_refs:refs } : {}) };
+  });
+}
+
+function evidenceSha(r, id) {
+  if (!r) return null;
+  if (!id) return r.source_refs?.length > 1 ? null : r.sha;
+  return (r.source_refs || [r.sha]).includes(id) ? id : null;
+}
+module.exports = { resolveRelated, filesAt, freezeRelated, evidenceSha };

@@ -82,7 +82,7 @@ function renderFinding(f, meta, rebuttal) {
   const tierTag = tier ? ` · [${tier}]` : meta.corroborated ? ' · corroborated' : '';
   out.push(`\`${f.id}\` · confidence ${f.confidence} · votes ${meta.votes}${meta.cluster_id ? ` (${meta.cluster_id})` : ''}${tierTag} · ${STATE_TEXT[meta.state] || meta.state}`);
   out.push('');
-  out.push(`**Evidence**: ${f.evidence.filter((e) => e.kind === 'code').map((e) => `\`${e.path}:${e.start_line}-${e.end_line}\`${e.revision === 'base' ? ' (base)' : ''}`).join(', ')}`);
+  out.push(`**Evidence**: ${f.evidence.filter((e) => e.kind === 'code').map((e) => `\`${e.repo ? e.repo + (e.source_ref_id ? '@'+e.source_ref_id.slice(0,12) : '')+' ' : ''}${e.path}:${e.start_line}-${e.end_line}\`${e.revision === 'base' ? ' (base)' : ''}`).join(', ')}`);
   out.push('', `**ASIS** — ${f.asis}`, '', `**TOBE** — ${f.tobe}`);
   out.push('', `**Authority**: ${f.authority.kind} \`${f.authority.id}\``);
   out.push('', '**Trigger scenario**', `1. Given ${f.trigger.given}`, `2. When ${f.trigger.when}`, `3. Then ${f.trigger.then}`);

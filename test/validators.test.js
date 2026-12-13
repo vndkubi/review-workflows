@@ -197,7 +197,8 @@ test('strict output schema: every property required, optional ones nullable; nul
   const s = outputSchema('review', 'rebuttal');
   assert.equal(s.type, 'object');
   const ev = s.$defs.evidence;
-  assert.deepEqual(ev.required.sort(), ['end_line', 'kind', 'path', 'quote', 'repo', 'revision', 'sha256', 'start_line']);
+  assert.deepEqual(ev.required.sort(), ['end_line', 'kind', 'path', 'quote', 'repo', 'revision', 'sha256', 'source_ref_id', 'start_line']);
+  assert.deepEqual(ev.properties.source_ref_id.anyOf[1], { type: 'null' });
   assert.deepEqual(ev.properties.revision.anyOf[1], { type: 'null' });
   assert.deepEqual(ev.properties.repo.anyOf[1], { type: 'null' }, 'a related repository is optional');
   // Strict mode rejects a const/enum leaf without an explicit type (seen live).
@@ -205,7 +206,7 @@ test('strict output schema: every property required, optional ones nullable; nul
   assert.equal(s.properties.verdict.type, 'string');
   const { classifyError } = require('../src/lib/codex');
   assert.equal(classifyError('{"code":"invalid_json_schema","type":"invalid_request_error"}'), 'config');
-  const cleaned = stripNulls({ kind: 'code', path: ORDER, start_line: 9, end_line: 9, quote: IF_LINE, revision: null, sha256: null });
+  const cleaned = stripNulls({ kind: 'code', path: ORDER, start_line: 9, end_line: 9, quote: IF_LINE, revision: null, sha256: null, source_ref_id: null });
   assert.deepEqual(validateAgainst('review', cleaned, 'evidence'), []);
 });
 

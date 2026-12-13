@@ -49,13 +49,12 @@ function makeSources(runDir, context) {
   const dir = revisionDir(runDir, context.context_id);
   return {
     context,
-    code(file, revision = 'reviewed', repo = null) {
-      // A related repository (related.js) is read at the one revision frozen
-      // with the context; null when it is not one of them.
+    code(file, revision = 'reviewed', repo = null, sourceRefId = null) {
       if (repo) {
         const r = (context.source.related || []).find((x) => x.name === repo);
-        if (!r) return null;
-        return cached(`code\0${repo}\0${r.sha}\0${file}`, () => git.showFile(r.dir, r.sha, file));
+        const sha = require('./related').evidenceSha(r, sourceRefId);
+        if (!sha) return null;
+        return cached(`code\0${repo}\0${sha}\0${file}`, () => git.showFile(r.dir, sha, file));
       }
       const rev = revision === 'base' ? context.source.base_sha : context.source.head_sha;
       return cached(`code\0${rev}\0${file}`, () => git.showFile(context.source.checkout, rev, file));
@@ -257,7 +256,7 @@ function locateWithin(lines, quote, from, to) {
 }
 
 function linesFor(ev, sources) {
-  if (ev.kind === 'code') return ev.repo ? sources.code(ev.path, 'reviewed', ev.repo) : sources.code(ev.path, ev.revision);
+  if (ev.kind === 'code') return ev.repo ? sources.code(ev.path, 'reviewed', ev.repo, ev.source_ref_id) : sources.code(ev.path, ev.revision);
   if (ev.kind === 'input') return sources.input(ev.path);
   return sources.artifact(ev.path);
 }
@@ -720,6 +719,11 @@ function itemKinds(sources) {
 
 function validateEvidence(ev, sources, at) {
   const errors = [];
+  if (ev.source_ref_id !== undefined && (!ev.repo || ev.kind !== 'code')) return [at + '.source_ref_id requires related code'];
+  if (ev.repo && sources.context?.source?.related) {
+    const r = sources.context.source.related.find(x=>x.name===ev.repo);
+    if (r && !require('./related').evidenceSha(r,ev.source_ref_id)) return [at + '.source_ref_id: select one frozen SHA for ' + ev.repo];
+  }
   // Canonicalization resolves anchors where they are allowed; one still here
   // is unknown, or sits where the quote is the claim.
   if (ev.anchor !== undefined) {

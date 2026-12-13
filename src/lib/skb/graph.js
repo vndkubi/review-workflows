@@ -42,6 +42,7 @@ function facts(file,text,index) {
     return out;
   }
   const methods=index.methods || [];
+  if (/\.(tsx?|jsx?|mjs|cjs|kt|swift)$/.test(file)) require('./clients').clients(file,lines,add);
   for(const m of methods) add('method',m.name,m.start,{end:m.end,owner:m.owner || ''});
   const stripped=stripByLang(index.lang,text).split('\n');
   let prefix='', inClass=false, route='', alias='', annotations=[];
@@ -148,6 +149,7 @@ function build(rows,db) {
       }
     }
   }
+  require('./clients').match(nodes,link);
   return {nodes,edges,reverse};
 }
 

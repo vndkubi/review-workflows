@@ -525,7 +525,7 @@ function prDetail(id) {
 
 // Source lines around a citation, read from the frozen commit (not the
 // working tree), so what the UI shows is what was reviewed.
-function sourceSnippet(id, file, { repo, contextId, revision = 'reviewed', start = 1, end = start, context = 8 } = {}) {
+function sourceSnippet(id, file, { repo, sourceRefId, contextId, revision = 'reviewed', start = 1, end = start, context = 8 } = {}) {
   const { dir } = prDirFromId(id);
   const pointer = readJsonIfExists(path.join(dir, 'review', 'context.json'));
   if (!pointer) throw httpError(404, 'no frozen context');
@@ -534,9 +534,10 @@ function sourceSnippet(id, file, { repo, contextId, revision = 'reviewed', start
   if (path.isAbsolute(file) || file.split('/').includes('..')) throw httpError(400, 'bad path');
   if(contextId&&contextId!==pointer.context_id)throw httpError(409,'Stale source context');
   const related=repo&&ctx.source.related?.find(r=>r.name===repo);
-  if(repo&&(!related||revision==='base'))throw httpError(400,'Invalid related source');
+  const pinned = require('../lib/related').evidenceSha(related, sourceRefId);
+  if(repo&&(!pinned||revision==='base'))throw httpError(400,'Invalid related source');
   if(repo)require('../lib/freeze').loadContext(dir);
-  const rev = related?.sha||(revision === 'base' ? ctx.source.base_sha : ctx.source.head_sha);
+  const rev = pinned||(revision === 'base' ? ctx.source.base_sha : ctx.source.head_sha);
   const text = git.showFile(related?.dir||ctx.source.checkout, rev, file);
   if (text == null) throw httpError(404, `${file} does not exist at ${rev.slice(0, 12)}`);
   const lines = text.split('\n');
