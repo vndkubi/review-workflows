@@ -1,0 +1,42 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { fixture, commit } = require('./fixtures/skb');
+const { sh } = require('./helpers');
+
+test('scan accounts for every file, resumes, refreshes changed blobs and never checks out refs', t => {
+  const { root, server, repos } = fixture(t);
+  process.env.ARW_RUNS_DIR = path.join(root, 'runs');
+  const { registry } = require('../src/lib/skb/store');
+  const { scan, coverage } = require('../src/lib/skb/scan');
+  registry('init','a',{},repos);
+  registry('add-source','a',{repo:'example/server',role:'backend',ref:'master'},repos);
+  const files = { 'binary.bin':'\0', 'big.js':'x'.repeat(420000), 'vendor/x.js':'hello',
+    'link.js':'version https://git-lfs.github.com/spec/v1\noid sha256:123' };
+  for (let i=0;i<1050;i++) files['src/a'+i+'.js']='export const x='+i;
+  commit(server.dir, files);
+  sh(server.dir,['checkout','-qb','feature']);
+  commit(server.dir,{'feature.js':'ignored'});
+  const partial = scan('a',repos,{stopAfter:1});
+  assert.ok(partial.pending > 0);
+  const done = scan('a',repos,{resume:true});
+  assert.equal(done.total,1062);
+  assert.equal(done.pending,0);
+  assert.equal(done.counts.TOO_LARGE,1);
+  assert.equal(done.counts.LFS_POINTER,1);
+  assert.equal(done.counts.BINARY,1);
+  assert.equal(done.counts.UNSUPPORTED_LANGUAGE,1);
+  assert.equal(done.counts.EXCLUDED_VENDOR,1);
+  assert.equal(done.status,'PARTIAL');
+  assert.deepEqual(coverage('a'),done);
+  const warm = scan('a',repos);
+  assert.equal(warm.misses,0);
+  assert.ok(warm.hits >= 100);
+  assert.equal(sh(server.dir,['branch','--show-current']),'feature');
+  assert.equal(sh(server.dir,['status','--porcelain']),'');
+  sh(server.dir,['branch','-f','master','HEAD']);
+  const changed = scan('a',repos);
+  assert.equal(changed.misses,1);
+  assert.equal(changed.total,1063);
+});

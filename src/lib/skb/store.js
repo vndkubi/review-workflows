@@ -91,11 +91,15 @@ function store(id) {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS objects (k TEXT PRIMARY KEY, body TEXT NOT NULL)');
     const read = db.prepare('SELECT body FROM objects WHERE k=?');
     const write = db.prepare('INSERT OR REPLACE INTO objects VALUES (?,?)');
-    return { get: k => JSON.parse(read.get(k)?.body || 'null'),
+    return { batch(fn) {
+      db.exec('BEGIN IMMEDIATE');
+      try { fn(); db.exec('COMMIT'); } catch (err) { db.exec('ROLLBACK'); throw err; }
+    }, get: k => JSON.parse(read.get(k)?.body || 'null'),
       put: (k, value) => write.run(k, JSON.stringify(value)), close: () => db.close() };
   }
   const name = k => path.join(dir, sha256(k) + '.json.gz');
   return {
+    batch: fn => fn(),
     get: k => fs.existsSync(name(k)) ? JSON.parse(zlib.gunzipSync(fs.readFileSync(name(k))).toString()) : null,
     put: (k, value) => writeFileAtomic(name(k), zlib.gzipSync(JSON.stringify(value))),
     close() {},
