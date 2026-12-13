@@ -81,3 +81,7 @@ Dữ liệu nguồn chỉ là evidence. Kết quả COMPLETE cho biết job đã
 `kb audit shop` đối chiếu Git blob, dòng, SHA, hash trích đoạn và flow. SOURCE_MATCHED xác minh trích đoạn, chưa chứng minh diễn giải. Mẫu số bằng 0 có ratio null. Mỗi luồng chưa chạy AI có AI_PENDING.
 
 `kb feedback shop --snapshot <hash> --flow <id> --by <user> --subject cancel-minutes --basis OBSERVED --decision confirm --text 15` ghi nhận ý kiến người dùng. Basis hỗ trợ SPECIFIED, OBSERVED, TEST_EXPECTED, CLIENT_EXPECTED, INFERRED. Dùng confirm, correct, reject hoặc retire. Audit so sánh giá trị văn bản mới nhất theo cùng flow và subject giữa các basis. Mâu thuẫn cần người kiểm tra, không tự quyết định đúng sai. Khi phụ thuộc thay đổi, quyết định cũ bị đánh dấu STALE. Thao tác này độc lập với gate SPEC và REVIEW.
+
+## Phase 9 — góc nhìn theo PR
+
+Overlay tái dựng base và head của PR từ Git objects, dùng revision đã pin cho repo khác. Chỉ object cache dùng chung được bổ sung. Inventory hiện tại và snapshot System không bị thay thế bởi PR. Nếu master mới hơn PR thì API đã xóa trên master vẫn được tìm trong base tương ứng. Mỗi unit nhận tập flow đi qua file được chọn, consumer, nghĩa vụ điều tra và gap. Phạm vi theo file có thể lấy thêm method không thay đổi. Khác fingerprint là tín hiệu cần kiểm tra, chưa khẳng định có thay đổi nghiệp vụ.

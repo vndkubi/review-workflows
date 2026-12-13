@@ -84,7 +84,7 @@ function summarize(revisions, hits, misses) {
   return {status,total,counts,pending,hits,misses,gaps};
 }
 
-function scan(id,repos,{resume=false,stopAfter=Infinity,revisions=null}={}) {
+function scan(id,repos,{resume=false,stopAfter=Infinity,revisions=null,transient=false}={}) {
   const system=manifest(id);
   if (!system.sources.length) throw Error('Register a source before scanning');
   const inputs=revisions || resolveSources(system,repos);
@@ -130,13 +130,14 @@ function scan(id,repos,{resume=false,stopAfter=Infinity,revisions=null}={}) {
             }
           });
         }
-        if (!prior || missing.length) writeJsonAtomic(checkpoint,{count:batch.length});
+        if (!transient && (!prior || missing.length)) writeJsonAtomic(checkpoint,{count:batch.length});
         i=end;
         batches++;
-        if (fs.existsSync(path.join(folder(id),'pause'))) stopAfter=batches;
+        if (!transient && fs.existsSync(path.join(folder(id),'pause'))) stopAfter=batches;
       }
     }
     const result={token,revisions:rows,coverage:summarize(rows,hits,misses)};
+    if(transient) return result;
     writeJsonAtomic(report(id), result);
     return result.coverage;
   } finally { db.close(); }
