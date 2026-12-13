@@ -58,7 +58,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
   function fact(n,kind,values={}) {
     const id=sha256(JSON.stringify([revision,n.file,n.method,n.pos,n.end,n.id,n.kind,kind,values.operation,values.source])).slice(0,24);
     const f={id,kind,revision,file:n.file,line:n.line,end:n.end,method:n.method,
-      execution:'UNKNOWN',resolution:'RESOLVED',...values};
+      execution:'UNKNOWN',resolution:'RESOLVED',...(values.field?{position:n.pos}:{}),...values};
     facts.push(f);
     return f;
   }
@@ -70,7 +70,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
     const object = n=>m.file+':'+m.method+'@'+n.pos;
     const objects=n=>n ? values.get(n.id)||[] : [];
     const owners=byMethod.get(m.method);
-    m.decl=fact(root,'DECLARATION',{...(root.body?{}:{abstract:true}),resolution:owners.length>1||ambiguous.has(m.method.split('#')[0])?'AMBIGUOUS':m.method.startsWith('?')?'UNRESOLVED':'RESOLVED'});
+    m.decl=fact(root,'DECLARATION',{context_kind:root.context,object_key:root.instance,enclosing:root.enclosing,...(root.body?{}:{abstract:true}),resolution:owners.length>1||ambiguous.has(m.method.split('#')[0])?'AMBIGUOUS':m.method.startsWith('?')?'UNRESOLVED':'RESOLVED'});
     for(const id of root.params) {
       const p=get(id);
       if(!p) continue;
@@ -78,6 +78,8 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
       bindings.set(p.key,[obj]);
       m.params.push(obj);
     }
+    m.writeIds=new Map();
+    const state=at('aliases')?require('./java-state').tracker({m,get,objects,partial,fact,link,gaps,expression,declarations}):null;
     function mutation(n,objs,operation,resolution,source) {
       const f=fact(n,'MUTATION',{objects:objs,operation,resolution,source});
       for(const o of objs) {
@@ -136,6 +138,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
         if(at('effects')&&n.resource) fact(n,'SIDE_EFFECT',{objects:[obj],operation:'ACQUIRE',resolution:'CANDIDATE'});
         declarations.set(obj,f.id);
       }
+      state?.inspect(n);
       if(k==='VARIABLE' || k==='ASSIGNMENT') {
         const lhs=k==='VARIABLE'?n:get(n.left), rhs=get(k==='VARIABLE'?n.init:n.right);
         if(!lhs) return;
@@ -148,11 +151,15 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
         }
         values.set(n.id,objs);
         if(k==='VARIABLE') {
-          const f=fact(n,'DECLARATION',{symbol:n.key,objects:bindings.get(n.key)||[]});
+          const f=fact(n,'DECLARATION',{symbol:n.key||'?local',objects:bindings.get(n.key)||[]});
+          if(n.member&&n.init)link(declarations.get(objs[0]),f.id,'INITIALIZES');
           if(m.params.includes(object(n))) declarations.set(object(n),f.id);
         } else if(at('aliases')) {
           const target=objects(get(lhs.receiver));
-          fact(n,'WRITE',{symbol:lhs.key,expression:expression(rhs),objects:objs,resolution:lhs.key?'RESOLVED':'UNRESOLVED'});
+          const write=state.assignment(n,lhs,rhs)||fact(n,'WRITE',{symbol:lhs.key,expression:expression(rhs),objects:objs,resolution:lhs.key?'RESOLVED':'UNRESOLVED'});
+          m.writeIds.set(n.id,write.id);
+          // A field write also mutates the receiver. Preserve the summary used
+          // by callers that pass that receiver as an argument.
           if(target.length) mutation(n,target,lhs.key||'field','CANDIDATE');
         }
         if(at('aliases') && objs.length && !['NEW_CLASS','NEW_ARRAY'].includes(rhs?.kind)) {
@@ -163,7 +170,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
       if(k==='IDENTIFIER'||k==='MEMBER_SELECT') {
         const objs=bindings.get(n.key)||[];
         values.set(n.id,objs);
-        if(at('aliases') && objs.length) {
+        if(at('aliases') && objs.length && !state.field(n)) {
           const f=fact(n,'READ',{symbol:n.key,objects:objs,resolution:partial.has(n.key)?'CANDIDATE':'RESOLVED'});
           for(const o of objs) link(declarations.get(o),f.id,'READS');
           const guard=protectedBy.get(n.key);
@@ -206,7 +213,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
         }
         const call=fact(n,'CALL',{...(exit?{exit}:{}),usage:get(n.parent)?.kind,excluded,operation:n.name,owner:n.owner,target:n.target,returns:n.returns,
           receiverType:n.receiverType,staticCall:n.staticCall,constants:n.constants,guards,objects:objs,args,resolution});
-        m.calls.push({n,call,args});
+        m.calls.push({n,call,args,setter:k==='METHOD_INVOCATION'?state?.call(n):null});
         if(at('flow') && resolution==='RESOLVED' && byMethod.get(n.target)?.length===1) {
           const callee=byMethod.get(n.target)[0];
           const body=callee.nodes.get(callee.root.body);
@@ -248,6 +255,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
       }
     }
     visit(root);
+    if(root.context?.endsWith('INITIALIZER')&&m.decl.resolution!=='RESOLVED')gaps.add('AMBIGUOUS_INITIALIZER_MAPPING '+m.method);
     if(at('control')) m.cfg=control(root,nodes,gaps);
   }
   // Finite lattice: one (parameter, operation) per method. Propagate only
@@ -256,12 +264,16 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
     const dependents=new Map();
     for(const m of methods) for(const c of m.calls) {
       const targets=byMethod.get(c.call.target);
+      if(c.setter){
+        const f=c.setter(c.call.resolution==='RESOLVED'&&targets?.length===1?targets[0]:null);
+        if(f)link(c.call.id,f.id,'WRITES');
+      }
       if(c.call.resolution!=='RESOLVED'||targets?.length!==1||c.n.kind==='MEMBER_REFERENCE') continue;
       const target=targets[0];
       if(!dependents.has(target)) dependents.set(target,[]);
       dependents.get(target).push({m,c});
       if(at('flow')) {
-        link(c.call.id,target.decl.id,'CALLS');
+        link(c.call.id,target.decl.id,['this','super'].includes(c.n.name)?'DELEGATES_TO':'CALLS');
         c.args.forEach((objs,i)=>{
           if(!objs.length||!target.params[i]) return;
           const arg=fact(c.n,'ARGUMENT_FLOW',{objects:objs,operation:String(i),source:target.decl.id,resolution:'CANDIDATE'});
@@ -287,13 +299,22 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
       }
     }
   }
+  // Join an anonymous allocation to its initializer only for a unique target.
+  const constructions=new Map();
+  for(const f of facts)if(f.kind==='WRITE'&&f.expression?.startsWith('NEW_CLASS:')&&f.symbol){
+    const key=JSON.stringify([f.file,f.method,f.symbol.replace(/@\d+$/,'')]);
+    constructions.set(key,constructions.has(key)?null:f.id);
+  }
+  for(const m of methods)if(m.root.context==='ANONYMOUS_INITIALIZER'&&m.decl.resolution==='RESOLVED'){
+    link(constructions.get(JSON.stringify([m.file,m.root.enclosing,m.root.instance])),m.decl.id,'INITIALIZES');
+  }
   const grouped=new Map();
   for(const f of facts) {
     const key=f.file+'|'+f.method;
     if(!grouped.has(key)) grouped.set(key,[]);
     grouped.get(key).push(f);
   }
-  const summaries=methods.map(m=>({method:m.method,file:m.file,line:m.root.line,
+  const summaries=methods.map(m=>({method:m.method,file:m.file,line:m.root.line,context_kind:m.root.context,object_key:m.root.instance,
     resolution:m.decl.resolution,effects:[...m.effects.values()],
     sources:at('effects')?(grouped.get(m.file+'|'+m.method)||[]).filter(f=>['MUTATION','SIDE_EFFECT','RETURN_FLOW','THROW','WRITE','ASYNC_BOUNDARY'].includes(f.kind)).map(f=>f.id):[],
     cfg:m.cfg}));
@@ -303,7 +324,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
 // Structural predicate, not raw source. Strip declaration offsets for diffing.
 function expression(n) {
   if(!n) return '?';
-  return [n.kind,n.key?.replace(/@\d+$/,''),n.name,n.type,n.value,...n.children.map(expression)].filter(x=>x!=null).join(':');
+  return [n.kind,n.key?.replace(/@\d+$/,''),n.name,n.type,n.value,n.constant,n.literalHash,...n.children.map(expression)].filter(x=>x!=null).join(':');
 }
 
 function control(root,nodes,gaps) {

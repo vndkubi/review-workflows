@@ -147,7 +147,7 @@ function astCacheKey(cwd, files, classpath, env = process.env, jdkVer = null) {
       entries.push(`${f}:${e.sha}`);
     }
     const ver = jdkVer || javaVersion({ cwd, env }) || 0;
-    return sha256(`v1|jdk=${ver}|idx=${indexerHash()}|cp=${classpath || ''}\n${entries.join('\n')}`).slice(0, 24);
+    return sha256(`v2|jdk=${ver}|idx=${indexerHash()}|cp=${classpath || ''}\n${entries.join('\n')}`).slice(0, 24);
   } catch {
     return null;
   }

@@ -49,13 +49,55 @@ test('anonymous initialization and receiver changes stay distinct',{skip:!ast.en
  for(const name of names)assert.ok(init.some(c=>c.object_key.endsWith('.'+name)&&c.field==='Base.configurable'&&c.category==='STATE_ADDED'&&c.head.expression==='BOOLEAN_LITERAL:false'));
  for(const kind of ['STATIC_INITIALIZER','INSTANCE_INITIALIZER','FIELD_INITIALIZER','CONSTRUCTOR'])
    assert.equal(diff.changes.filter(c=>c.context_kind===kind).length,1,kind);
+ assert.ok(after.facts.some(f=>f.kind==='MUTATION'&&f.operation==='Blocks.field'&&f.method.includes('#run(')), 'retain mutation on a parameter receiver');
  const writes=diff.changes.filter(c=>c.method.includes('#run(')&&c.field);
  assert.equal(writes.length,2);
  assert.match(writes[0].object_key,/param:0$/);
  assert.match(writes[1].object_key,/param:1$/);
  assert.equal(writes[1].origin,'SETTER');
  assert.ok(writes[1].head.setter);
+ assert.ok(after.edges.some(e=>e.kind==='DELEGATES_TO'));
+ assert.ok(after.edges.some(e=>e.kind==='INITIALIZES'));
  const b=analyze({analysis:after,semantic:diff,boundary:{facts:[],prior:[],links:[]}}, {});
  assert.ok(b.readers.some(r=>r.binding==='EXACT'&&r.method.includes('#read(')));
  assert.deepEqual(compare(after,index('\n\n'+source(true).replaceAll('=',' = ' ).replace('+ =','+=')),files).changes,[]);
+});
+
+test('repeated writes align within one receiver and renamed file',()=>{
+ const w=(value,i)=>({file:'Old.java',method:'A#f()',kind:'WRITE',field:'A.x',symbol:'A.x',object_key:'A#this',
+   line:i+1,expression:String(value),context_kind:'METHOD',origin:'DIRECT'});
+ const graph=(values,rename=false)=>({summaries:[],facts:values.map((v,i)=>({...w(v,i),file:rename?'New.java':'Old.java'}))});
+ const run=(a,b)=>compare(graph(a),graph(b,true),new Set(['New.java']),new Map([['Old.java','New.java']]));
+ assert.deepEqual(run([1,2,3],[1,4,2,3]).changes.map(c=>c.category),['STATE_ADDED']);
+ const removed=run([1,4,2,3],[1,2,3]).changes;
+ assert.equal(removed.length,1);
+ assert.equal(removed[0].category,'STATE_REMOVED');
+ assert.equal(removed[0].base.file,'Old.java');
+ assert.deepEqual(run([1,2],[2,1]).changes.map(c=>c.category),['STATE_REORDERED','STATE_REORDERED']);
+ assert.ok(run(Array(300).fill(1),Array(300).fill(2)).gaps.some(x=>x.includes('STATE_ALIGNMENT_LIMIT')));
+});
+test('ambiguous setters and merged aliases cannot be resolved as exact writes',{skip:!ast.enabled()},()=>{
+ const g=index(`class Blocks {
+   int n;
+   void setN(int x){this.n=x;}
+   final void setMaybe(int x){if(x>0)this.n=x;}
+   void run(Blocks a,Blocks b,boolean choice){
+    a.setN(3);
+    b.setMaybe(3);
+    Blocks x=choice?a:b;
+    x.n=9;
+    b.n++;
+    --a.n;
+    Blocks local=new Blocks();
+    local.setN(42);
+   }
+   {n=1;}
+   {n=2;}
+ }`);
+ assert.deepEqual(g.facts.filter(f=>f.origin==='SETTER').map(f=>f.expression),['INT_LITERAL:42']);
+ assert.equal(g.gaps.filter(x=>x.includes('UNVERIFIED_SETTER')).length,2);
+ assert.ok(g.gaps.some(x=>x.includes('AMBIGUOUS_INITIALIZER_MAPPING')));
+ const writes=g.facts.filter(f=>f.kind==='WRITE'&&f.method.includes('#run'));
+ assert.equal(writes[0].resolution,'CANDIDATE');
+ assert.deepEqual(writes.slice(1,3).map(f=>f.operation),['POSTFIX_INCREMENT','PREFIX_DECREMENT']);
 });
