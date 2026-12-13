@@ -6,7 +6,14 @@ function settings(env=process.env){
  const mode=env.ARW_BEHAVIORAL_IMPACT||'shadow';
  const hops=Number(env.ARW_BEHAVIOR_MAX_SERVICE_HOPS||2);
  if(!['off','shadow','review'].includes(mode)||!Number.isInteger(hops)||hops<1||hops>5)throw Error('Invalid behavioral analysis configuration');
- return {mode,transaction:env.ARW_BEHAVIOR_TRANSACTION!=='off',async:env.ARW_BEHAVIOR_ASYNC!=='off',
+ const limit=(name,d,max)=>{
+   const n=Number(env['ARW_BEHAVIOR_'+name]??d);
+   if(!Number.isInteger(n)||n<1||n>max)throw Error('Invalid behavior '+name);
+   return n;
+ };
+ return {mode,observables:env.ARW_BEHAVIOR_OBSERVABLES!=='off',effective:env.ARW_BEHAVIOR_EFFECTIVE_STATE!=='off',
+   expand:env.ARW_BEHAVIOR_EXPAND==='on',pairs:limit('PATH_PAIRS',64,1024),atoms:limit('PREDICATE_ATOMS',32,256),
+   definitions:limit('MAX_DEFINITIONS',32,256),context_chars:limit('CONTEXT_CHARS',6000,100000),transaction:env.ARW_BEHAVIOR_TRANSACTION!=='off',async:env.ARW_BEHAVIOR_ASYNC!=='off',
    cross:env.ARW_BEHAVIOR_CROSS_SERVICE!=='off',hops,depth:Number(env.ARW_FLOW_MAX_HOPS||5),visits:Number(env.ARW_FLOW_MAX_VISITS||300)};
 }
 function asyncSignals(facts){
@@ -125,6 +132,7 @@ function analyze(input,env=process.env){
  if(boundary.links.length)gaps.push({reason:'RUNTIME_ROUTING_UNKNOWN'});
  if(boundary.facts.some(f=>f.kind==='TRANSACTION'))gaps.push({reason:'TRANSACTION_INTERCEPTION_UNKNOWN'});
  if(summaries.some(s=>s.async.length))gaps.push({reason:'ASYNC_SCHEDULING_UNKNOWN'});
- return {version:1,config,repo,base,head,execution:'UNKNOWN',summaries,changes,impacts,readers,boundary,gaps,elapsed_ms:Math.round(performance.now()-start)};
+ const extra=config.observables?require('./observable').build(input,config,readers,boundary,gaps):{};
+ return {version:2,...extra,config,repo,base,head,execution:'UNKNOWN',summaries,changes,impacts,readers,boundary,gaps,elapsed_ms:Math.round(performance.now()-start)};
 }
 module.exports={settings,analyze,asyncSignals};

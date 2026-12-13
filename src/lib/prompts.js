@@ -140,7 +140,7 @@ function numbered(text) {
 
 function inputCatalog(context) {
   return context.inputs
-    .filter((i) => i.kind !== 'orientation' && (i.kind !== 'policy' || /checklist|severity/.test(i.id)))
+    .filter((i) => !['behavior-binding','project-observable-adapters'].includes(i.id) && i.kind !== 'orientation' && (i.kind !== 'policy' || /checklist|severity/.test(i.id)))
     .map((i) => `- ${i.id} (${i.kind})`)
     .join('\n');
 }

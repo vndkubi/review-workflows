@@ -100,14 +100,16 @@ function loadProject(repo) {
     const file = path.join(dir, name);
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
   };
+  const observable = read('observable-adapters.json');
   const checklist = read('checklist.md');
   const profile = read('profile.md');
   const { items, errors } = parseChecklist(checklist);
   if (errors.length) throw new Error(`project policy for ${repo} (${dir}) is invalid:\n- ${errors.join('\n- ')}\nFix it, then run: arw project check ${repo}`);
   const inputs = [];
+  if(observable!=null)inputs.push({id:'project-observable-adapters',kind:'project',content:observable});
   if (checklist != null) inputs.push({ id: 'policy-project-checklist', kind: 'policy', content: checklist });
   if (profile != null) inputs.push({ id: 'project-profile', kind: 'project', content: profile });
-  return { repo, dir, inputs, rules: items };
+  return { repo, dir, inputs, rules: items, ...(observable!=null?{adapters:require('./behavior/adapters').policy(observable)}:{}) };
 }
 
 const CHECKLIST_TEMPLATE = (repo) => `# Project checklist: ${repo}

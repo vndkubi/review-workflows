@@ -24,6 +24,8 @@ Ticket pipeline (understand the requirement; stops at each human gate):
                                                linked issues, commits; never the diff), confirmed at the SPEC gate
 
 PR review (plan -> freeze -> waves -> validate -> report):
+  arw behavior show|trace|observables|gaps|verify --repo owner/name --pr N [--change ID] [--json]
+  arw behavior import --repo owner/name --pr N --bundle result.json [--json]
   arw evidence show|trace|gaps --repo owner/name --pr N [--finding ID]
   arw explore index|symbol|flow|impact|path|source|diff --repo owner/name (--sha SHA | --pr N) [--symbol ID] [--json]
   arw review --local [<repo dir>] [--base main] [--mode branch|staged|worktree | --head <commit>]
@@ -771,6 +773,14 @@ async function cmdUi(argv) {
 async function main(argv) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
+    case 'behavior': {
+      const [action,...options]=rest,args=parseArgs(options,['json']);
+      if(!['show','trace','observables','gaps','import','verify'].includes(action)||!/^([\w.-]+\/[\w.-]+)$/.test(args.repo)||!(/^[1-9]\d*$/.test(args.pr)))throw Error('Expected behavior command --repo owner/name --pr N');
+      const result=require('../lib/behavior/view').inspect(prDir(args.repo,args.pr),action,args);
+      console.log(JSON.stringify(result,null,args.json?0:2));
+      if((action==='import'?[result]:action==='verify'?result.imports||[]:[]).some(r=>!['OBSERVED_DIFFERENCE','OBSERVED_EQUAL'].includes(r.status)))process.exitCode=1;
+      return;
+    }
     case 'evidence': {
       const [action,...options]=rest,args=parseArgs(options,['json']);
       if(!['show','trace','gaps'].includes(action)||!/^([\w.-]+)\/([\w.-]+)$/.test(args.repo)||!(/^[1-9]\d*$/.test(args.pr)))throw Error('Expected evidence show|trace|gaps --repo owner/name --pr N');

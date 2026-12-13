@@ -18,7 +18,7 @@ function evaluate(){
     fs.mkdirSync(cwd);
     fs.writeFileSync(path.join(cwd,'Runner.java'),fixture.source(side));
     const opts={cwd,encoding:'utf8',timeout:10000,windowsHide:true,env};
-    execFileSync(javac,['-proc:none','-classpath',cwd,'Runner.java'],opts);
+    execFileSync(javac,['-proc:none','-classpath',cwd,'Runner.java'],{...opts,timeout:60000});
     const runs=Array.from({length:3},()=>execFileSync(jdk.bin,['-cp',cwd,'Runner'],opts));
     assert.ok(runs.every(r=>r===runs[0]),'CONFLICTING_EVIDENCE');
     const graph=javaCallGraph(cwd,['Runner.java'],{classpath:'',env:{...process.env,ARW_INDEX_CACHE:'off',ARW_JAVA_ANALYSIS_LEVEL:'diff'}});
@@ -42,6 +42,15 @@ function evaluate(){
       const status=assessment?.status||'MISSING';
       const matches=label==='UNKNOWN'?status==='UNKNOWN':label==='EQUAL'?status==='EXCLUDED_IN_SCOPE':
         ['STATIC_DIFFERENCE','CONDITIONAL_IMPACT'].includes(status);
+      const names={DATABASE:'store',EVENT:'publish',HTTP:'send',UI_VISIBILITY:'render',USER_ACTION:'enable',
+        CONFIGURATION:'configure',SCHEDULE:'enqueue'};
+      if(matches&&label!=='UNKNOWN'){
+        const expected=side=>id+' '+assessment.inputs[0]+' '+assessment[side].map(({kind,value})=>
+          kind==='RETURN'?'return:'+value:kind==='EXCEPTION'?'throw:'+value.split('.').pop():names[kind]+'='+value+'|').join('');
+        const index=Number(assessment.inputs[0]);
+        assert.equal(a[index],expected('base'));
+        assert.equal(b[index],expected('head'));
+      }
       return {id,group,split,label,changed,status,matches,execution:'FIXTURE_CONFIRMED',base:a,head:b};
     });
     return {digest:expected,rows};

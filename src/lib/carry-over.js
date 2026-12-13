@@ -17,7 +17,9 @@ const { makeSources, validatePacket, validateRebuttal } = require('./validate');
 const git = require('./git');
 
 // Inputs that change with every push and are re-checked through quotes.
-const VOLATILE = new Set(['evidence-graph','static', 'flow-graph', 'evidence-pack', 'plan', 'pr-body', 'ticket-evidence', 'knowledge-bank']);
+// The behavior digest binds a revision. Any opt-in assessment visible
+// to a worker is compared as part of that unit's evidence contract.
+const VOLATILE = new Set(['behavior-binding','evidence-graph','static', 'flow-graph', 'evidence-pack', 'plan', 'pr-body', 'ticket-evidence', 'knowledge-bank']);
 
 function stableInputs(context) {
   return Object.fromEntries(context.inputs.filter((i) => !VOLATILE.has(i.id)).map((i) => [i.id, i.sha256]));

@@ -73,7 +73,7 @@ function compare(before,after,changed,renames=new Map()) {
   const a=group(before,true),b=group(after,false);
   const invalid=new Set([...before.summaries,...after.summaries].filter(s=>s.resolution!=='RESOLVED').map(s=>s.method));
   const token=f=>JSON.stringify([f.operation,f.condition,f.predicate,f.target,f.symbol?.replace(/@\d+$/,''),f.expression]);
-  const loc=f=>f?{file:f.file,line:f.line,end:f.end,...(f.field?{field:f.field,object_key:f.object_key,origin:f.origin,setter:f.setter,fact_id:f.id,binding:f.resolution}:{}),operation:f.operation,condition:f.condition,...(f.predicate?{predicate:f.predicate}:{}),target:f.target,symbol:f.symbol,expression:f.expression}:null;
+  const loc=f=>f?{file:f.file,line:f.line,end:f.end,...(f.field?{field:f.field,object_key:f.object_key,position:f.position,origin:f.origin,setter:f.setter,fact_id:f.id,binding:f.resolution}:{}),operation:f.operation,condition:f.condition,...(f.predicate?{predicate:f.predicate}:{}),target:f.target,symbol:f.symbol,expression:f.expression}:null;
   for(const key of new Set([...a.keys(),...b.keys()])) {
     const [file,method,kind]=JSON.parse(key);
     if(invalid.has(method)) {gaps.add(file+(method.includes('INITIALIZER')?': AMBIGUOUS_INITIALIZER_MAPPING ':': unresolved method mapping ')+method);continue;}
@@ -129,6 +129,7 @@ function diff({cwd,base,head,ast,env}) {
     [...baseGraph.analysis.gaps,...ast.analysis.gaps].some(g=>/analysis failed|attribution incomplete/.test(g)))
     throw Error(baseGraph.error||'Incomplete Java revision comparison');
   const result=compare(baseGraph.analysis,ast.analysis,new Set(changes.map(c=>c.path)),renames);
+  Object.defineProperty(result,'previous',{value:baseGraph.analysis});
   result.gaps.push(...baseGraph.analysis.gaps.map(g=>'base: '+g));
   return result;
 }

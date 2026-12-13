@@ -132,7 +132,8 @@ public class JavaIndex {
     final javax.lang.model.util.Elements elements;
     final IdentityHashMap<Tree,Integer> ids = new IdentityHashMap<>();
     final Deque<Integer> parents = new ArrayDeque<>();
-    String method = "", owner = "", allocation = "", enclosing = "";
+    String method = "", owner = "", allocation = "", enclosing = "", creationType = "";
+    int creationPos = -1;
     int serial;
     Semantic(JavacTask task, Trees t, CompilationUnitTree u, String f, PrintStream o) {
       trees=t; unit=u; file=f; out=o;
@@ -181,11 +182,16 @@ public class JavaIndex {
       if(t==null) return null;
       if(t instanceof AnnotationTree || t instanceof ModifiersTree) return null;
       if(t instanceof ClassTree) {
-        String saved=method, savedOwner=owner, savedAllocation=allocation, savedEnclosing=enclosing;
+        String saved=method, savedOwner=owner, savedAllocation=allocation, savedEnclosing=enclosing, savedType=creationType;
+        int savedPos=creationPos; creationType=""; creationPos=-1;
         TreePath parent=getCurrentPath();
         Element type=trees.getElement(new TreePath(parent,t));
         allocation=""; enclosing=method;
         if(parent.getLeaf() instanceof NewClassTree) {
+          NewClassTree creation=(NewClassTree)parent.getLeaf();
+          Element superType=trees.getElement(new TreePath(parent,creation.getIdentifier()));
+          creationType=superType instanceof TypeElement ? ((TypeElement)superType).getQualifiedName().toString() : "";
+          creationPos=(int)pos(creation);
           TreePath site=parent.getParentPath();
           Tree lhs=site.getLeaf() instanceof AssignmentTree ? ((AssignmentTree)site.getLeaf()).getVariable() : null;
           TreePath dest=lhs!=null ? new TreePath(site,lhs) : site.getLeaf() instanceof VariableTree ? site : null;
@@ -198,7 +204,7 @@ public class JavaIndex {
           owner=savedOwner+"$anonymous["+local.replace('#','.')+":"+allocation+"]";
         } else owner=type instanceof TypeElement ? ((TypeElement)type).getQualifiedName().toString() : "";
         method=""; super.scan(t,v);
-        method=saved; owner=savedOwner; allocation=savedAllocation; enclosing=savedEnclosing; return null;
+        method=saved; owner=savedOwner; allocation=savedAllocation; enclosing=savedEnclosing; creationType=savedType; creationPos=savedPos; return null;
       }
       // Source-only execution contexts. A synthetic root owns the original subtree.
       if(method.isEmpty() && getCurrentPath().getLeaf() instanceof ClassTree && pos(t)>=0 &&
@@ -213,6 +219,7 @@ public class JavaIndex {
         out.println("{\"k\":\"ir\",\"kind\":\"METHOD\",\"params\":[],\"parent\":0"+field("file",file)+
           field("id",root)+field("method",method)+field("context",kind)+field("body",id(t))+
           field("instance",anon?allocation:owner+(stat?"#static":"#this"))+field("enclosing",enclosing)+
+          field("creationType",creationType)+field("creationPos",creationPos)+field("ownerType",owner)+field("isStatic",stat)+
           field("pos",pos(t))+field("line",unit.getLineMap().getLineNumber(pos(t)))+
           field("end",unit.getLineMap().getLineNumber(Math.max(pos(t),end-1)))+"}");
         parents.push(root); scan(t,v); parents.pop(); method=""; return null;
@@ -231,19 +238,20 @@ public class JavaIndex {
         method=signature(e);
         if(method.isEmpty()) method="?"+m.getName()+"@"+pos(t);
         extra=",\"params\":"+refs(m.getParameters())+field("body",id(m.getBody()))+
-          field("context",m.getReturnType()==null?"CONSTRUCTOR":"METHOD")+field("instance",allocation.isEmpty()?owner+"#this":allocation);
+          field("ownerType",owner)+field("isPublic",m.getModifiers().getFlags().contains(Modifier.PUBLIC))+
+          field("isStatic",m.getModifiers().getFlags().contains(Modifier.STATIC))+field("context",m.getReturnType()==null?"CONSTRUCTOR":"METHOD")+field("instance",allocation.isEmpty()?owner+"#this":allocation);
       } else if(t instanceof VariableTree || t instanceof IdentifierTree || t instanceof MemberSelectTree) {
         Element e=trees.getElement(path);
         String key=variable(e);
         if(!key.isEmpty()) extra+=field("key",key);
-        if(e!=null && e.getKind()==ElementKind.FIELD) extra+=field("member",true)+field("staticField",e.getModifiers().contains(Modifier.STATIC));
+        if(e!=null && e.getKind()==ElementKind.FIELD) extra+=field("member",true)+field("fieldType",e.asType().toString())+field("staticField",e.getModifiers().contains(Modifier.STATIC));
         if(t instanceof IdentifierTree && (key.isEmpty()||((IdentifierTree)t).getName().contentEquals("this")||((IdentifierTree)t).getName().contentEquals("super"))) extra+=field("ident",((IdentifierTree)t).getName().toString());
         if(e!=null && e.getKind()==ElementKind.ENUM_CONSTANT) extra+=field("enumName",e.getEnclosingElement()+"."+e.getSimpleName());
         if(e instanceof VariableElement && ((VariableElement)e).getConstantValue() instanceof Long) extra+=field("value",((VariableElement)e).getConstantValue().toString());
         Object c=e instanceof VariableElement ? ((VariableElement)e).getConstantValue():null;
         if(c instanceof Integer || c instanceof Short || c instanceof Byte || c instanceof Boolean) extra+=field("value",c);
-        if(t instanceof VariableTree) extra+=field("init",id(((VariableTree)t).getInitializer()));
-        if(t instanceof MemberSelectTree) extra+=field("receiver",id(((MemberSelectTree)t).getExpression()));
+        if(t instanceof VariableTree) extra+=field("init",id(((VariableTree)t).getInitializer()))+field("declType",e==null?"":e.asType().toString());
+        if(t instanceof MemberSelectTree) extra+=field("receiver",id(((MemberSelectTree)t).getExpression()))+field("spelling",((MemberSelectTree)t).getIdentifier().toString());
       } else if(t instanceof LiteralTree) {
         Object c=((LiteralTree)t).getValue();
         if(c instanceof Integer || c instanceof Boolean) extra=field("value",c);
@@ -291,6 +299,7 @@ public class JavaIndex {
         Element e=trees.getElement(path);
         NewClassTree creation=(NewClassTree)t;
         if(creation.getClassBody()!=null)extra+=field("anonymous",true);
+        extra+=",\"args\":"+refs(creation.getArguments())+field("target",signature(e));
         extra+=field("type",creation.getClassBody()!=null ? creation.getIdentifier().toString() : e==null?"":e.getEnclosingElement().toString());
         if(e!=null && isType(e.getEnclosingElement().asType(),"java.lang.AutoCloseable"))
           extra+=field("resource",true);

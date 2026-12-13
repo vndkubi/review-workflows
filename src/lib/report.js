@@ -398,6 +398,14 @@ function renderReport(runDir, validation, identity) {
       out.push(...suggestions.map((s) => s.line), '');
     }
   }
+  try{
+    const behavior=require('./behavior/view');
+    if(validation.context_id&&readJsonIfExists(path.join(revisionDir(runDir,validation.context_id),'behavior.json'))){
+      const snapshot=behavior.load(runDir,validation.context_id);
+      const imports=require('./behavior/execution').records(snapshot.dir,snapshot.b,undefined,snapshot.checkout);
+      out.push(...behavior.lines(snapshot.b,imports));
+    }
+  }catch{out.push('','Observable behavior unavailable. Check the snapshot digest.','');}
   out.push(...renderRefactor(runDir, validation));
   out.push(...renderAdvisor(runDir, validation));
   out.push('## Units', '', '| Unit/role | Status | Errors |', '|---|---|---|');

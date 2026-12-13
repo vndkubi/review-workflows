@@ -232,8 +232,8 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     preprocessingGaps,
     log,
   );
-  let analysis;
-  const pack = buildEvidencePack({ onAnalysis:value=>{analysis=value;},cwd: checkout, base, head, changed, parsed, related, profile, cochange });
+  let analysis,indexed,jdkHome;
+  const pack = buildEvidencePack({ onAnalysis:(value,files,home)=>{analysis=value;indexed=files;jdkHome=home;},cwd: checkout, base, head, changed, parsed, related, profile, cochange });
   // CI results, linter hits and test impact: frozen with the pack as leads.
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, flows: pack.flows, dbSchema: pack.db_schema, implicitSpec: pack.implicit_spec, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
@@ -465,13 +465,14 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   let behavior=null;
   if(config.mode!=='off'&&files.some(f=>f.endsWith('.java'))){
     try{
-      behavior=require('./behavior').analyze({analysis,semantic:pack.java_evidence?.semantic,cwd:checkout,repo:run.identity.repo,base,head,changed:files,related});
+      behavior=require('./behavior').analyze({analysis,adapters:project?.adapters,previous:analysis?.previous,indexed,jdkHome,semantic:pack.java_evidence?.semantic,cwd:checkout,repo:run.identity.repo,base,head,changed:files,related});
       if((repoCfg.related||[]).length>related.length)behavior.gaps.push({reason:'MISSING_RELATED_REPO'});
     }catch(err){
       log('Behavior analysis unavailable: '+err.message);
-      behavior={config,head,base,impacts:[],changes:[],gaps:[{reason:'ANALYZER_UNAVAILABLE'}]};
+      behavior={version:2,repo:run.identity.repo,config,head,base,impacts:[],changes:[],gaps:[{reason:'ANALYZER_UNAVAILABLE'}]};
     }
   }
+  require('./behavior/view').carry(runDir,behavior);
   const evidenceGraph=require('./evidence-graph').build(pack,run.identity,items,config.mode==='review'?behavior:null);
   require('./evidence-graph').attach(built.units,evidenceGraph);
   const experiment = require('./hypotheses').settings(process.env);
@@ -506,6 +507,7 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
     { id: 'plan', kind: 'plan', content: planned.planMd },
     { id: 'pr-body', kind: 'untrusted', content: info.body || '' },
   ];
+  if(planned.behavior?.version===2)inputs.push({id:'behavior-binding',kind:'evidence',content:require('./behavior/view').fingerprint(planned.behavior)});
   const kind = tickets.approved ? 'requirement' : 'requirement-unapproved';
   if (planned.requirements) inputs.push({ id: 'requirements', kind, content: `${JSON.stringify(planned.requirements, null, 2)}\n` });
   if (planned.items) inputs.push({ id: 'review-items', kind, content: `${JSON.stringify(planned.items, null, 2)}\n` });

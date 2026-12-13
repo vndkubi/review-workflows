@@ -144,6 +144,7 @@ function analyze({ cwd, base, head, changed, ast, env = process.env, scoped = fa
         try {
           const result=diff({cwd,base,head,ast,env});
           report.changes=result.changes;
+          if(result.previous)Object.defineProperty(analysis,'previous',{value:result.previous,configurable:true});
           report.gaps.push(...result.gaps);
         } catch(e) { report.gaps.push('Java semantic diff unavailable: '+e.message); }
       }

@@ -318,7 +318,9 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
     resolution:m.decl.resolution,effects:[...m.effects.values()],
     sources:at('effects')?(grouped.get(m.file+'|'+m.method)||[]).filter(f=>['MUTATION','SIDE_EFFECT','RETURN_FLOW','THROW','WRITE','ASYNC_BOUNDARY'].includes(f.kind)).map(f=>f.id):[],
     cfg:m.cfg}));
-  return JSON.parse(JSON.stringify({version:1,level,facts,edges,summaries,gaps:[...gaps].sort()}));
+  const output=JSON.parse(JSON.stringify({version:1,level,facts,edges,summaries,gaps:[...gaps].sort()}));
+  if(level==='diff')output.program=methods.map(require('./behavior/ir').lower);
+  return output;
 }
 
 // Structural predicate, not raw source. Strip declaration offsets for diffing.

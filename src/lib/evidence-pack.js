@@ -283,7 +283,7 @@ function buildEvidencePack({ onAnalysis, cwd, base, head, changed, parsed, relat
       javaEvidence = { modules: [], facts: [], edges: [], checks: [], gaps: ['Java analysis unavailable: ' + err.message] };
     }
   }
-  if(onAnalysis)onAnalysis(javaAst?.analysis);
+  if(onAnalysis)onAnalysis(javaAst?.analysis,javaAst?.files,javaAst?.jdkHome);
   let flows = null;
   if (process.env.ARW_FULL_FLOW !== 'off') {
     try {
