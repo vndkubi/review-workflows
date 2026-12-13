@@ -16,6 +16,11 @@ analysis level `diff`. Set `ARW_HYPOTHESIS_REVIEW=on` and
 | H02 | Throw site with JV06 | Exceptional path, absent recovery, observable failure |
 | H03 | Callback mutation and a later source read | Async launch, premature read, missing ordering, observable failure |
 
+H01 now separates a failure during the write from a downstream effect of losing a
+value. Either can establish harm. A no-op consumer cannot clear the write branch.
+A determinate write answer must cite the write site. This structural check cannot
+establish that the explanation is semantically correct.
+
 Static candidates do not prove runtime ordering. Absence of a candidate does not
 establish safety. Check the Java analysis gaps and activation count before drawing
 conclusions. One reviewer answers each assigned site. Evidence indices start at zero
@@ -53,6 +58,21 @@ matching reminders. At most three reminders of 200 UTF-8 bytes each are selected
 The checksum detects drift, it does not authenticate a person. Do not use snapshots
 from untrusted sources. Keep blind packs and all private review data outside Git.
 
+## First H01 development pair, 2026-12-13
+
+On Appsmith #39971, trial h01v1 compared the same three units with and without
+one shared-write obligation. Each arm made four calls, had no repairs and missed
+E1. The control used 837,786 input tokens in 414,094 ms. H01 used 1,110,205 in
+681,758 ms. Both budgets were exceeded. No clean control or larger trial followed.
+Neither arm produced a finding, so precision is unknown.
+
+The technical reviewer identified shared state, possible overlap and missing
+protection. Its answer about observable failure cited the downstream consumer
+without establishing safety of the write itself. The original validator accepted
+this. The separate write and consumer checks above were introduced afterwards.
+Offline replay rejects that incomplete answer. No Luna gain has been demonstrated
+for the revised checks. One pair does not establish typical overhead.
+
 ## Benchmarks
 
 Point `ARW_EVAL_DIR` at the local Java corpus and set `ARW_JAVA_HOME` to a suitable JDK.
@@ -68,6 +88,20 @@ node scripts/java-review-matrix.js pilot-feedback --trial p2
 node scripts/java-review-matrix.js pilot-combined --trial p3
 node scripts/java-review-matrix.js holdout-hypothesis --trial p4
 ```
+
+To inspect either arm or create a fast blind pack from the two completed run IDs:
+
+```powershell
+node scripts/hypothesis-audit.js <A-id> <B-id> --blind <new-external-directory>
+```
+
+Share only items.json, labels.json and reasons.json with the judge. The coordinator
+records verified root mappings by blind ID in roots.json after the blind review.
+Repeat the audit command to produce judgements.json. Pass that file to the fast
+report with `--judgements`. For a clean pair use a separate blind directory and
+copy the completed target judgements.json into it before converting the clean
+decisions. Both scorecard keys are required. The audit also reads prompt bytes,
+usage, repairs, activation and linked matches directly from local artifacts.
 
 Fast mode uses the Appsmith and Jersey cases and judgement format described in
 [Java execution review](java-execution-review.md). Only a verified rescue opens

@@ -4,7 +4,7 @@ const {checkRole} = require('./viewpoint-checks');
 
 // A check names a necessary condition for the suspected failure, not an assertion.
 const rules = {
-  H01: ['shared_state','feasible_overlap','missing_protection','observable_failure'],
+  H01: ['shared_state','feasible_overlap','missing_protection','write_failure','consumer_effect'],
   H02: ['exception_path','missing_recovery','observable_failure'],
   H03: ['async_launch','premature_read','missing_ordering','observable_failure'],
 };
@@ -74,9 +74,9 @@ function prompt(unit,role) {
     lines.push('Optional human-approved reminders. Verify against code. Never evidence or authority.',JSON.stringify(unit.approved_hints));
   if (rows.length) lines.push(
     'REQUIRED HYPOTHESES: '+JSON.stringify(rows),
-    'Give exactly one hypothesis_verdicts entry per id. Each required_checks id is a necessary failure condition. For each provide result supported/refuted/unknown, reason, and zero-based evidence_indices into this verdict’s evidence array. Cite frozen code (anchors allowed) including the indicated site. Include trigger, counter_evidence and impact.',
-    'For callback writes test whether the write itself can throw even with an unused result. Show actual overlap, propagation and any protection. Static paths alone do not prove execution.',
-    'supported needs all conditions supported and matching finding_ids in this packet. refuted or not_applicable needs a refuted necessary condition with concrete counter-evidence. Otherwise use cannot_determine and identify the missing link. Only supported may link findings. Never invent evidence.');
+    'Give exactly one hypothesis_verdicts entry per id. Answer each required_checks id. For each provide result supported/refuted/unknown, reason, and zero-based evidence_indices into this verdict’s evidence array. Cite frozen code (anchors allowed) including the indicated site. Include trigger, counter_evidence and impact.',
+    'H01 requires shared_state AND feasible_overlap AND missing_protection AND (write_failure OR consumer_effect). Check both consequences separately. Show whether the write itself can throw and propagate even if the result is unused. A no-op consumer only refutes consumer_effect. For a determinate write_failure cite the write site itself. Missing proof is unknown. Static paths alone do not prove execution.',
+    'For other rules all conditions are required. supported needs the failure conditions met and matching finding_ids in this packet. refuted or not_applicable needs concrete counter-evidence disproving the condition as a whole. Otherwise use cannot_determine and identify the missing link. Only supported may link findings. Never invent evidence.');
   return lines.join('\n');
 }
 
@@ -99,16 +99,25 @@ function validate(packet,unit,role,verify) {
     }
     if (remaining.size) fail('missing checks '+[...remaining]);
     if (![v.trigger,v.counter_evidence,v.impact].every(s=>s.trim())) fail('explain trigger, counter-evidence and impact');
-    const has = result => v.checks.some(c=>c.result===result);
+    const consequences = o.rule==='H01' ? ['write_failure','consumer_effect'] : [];
+    const required = v.checks.filter(c=>!consequences.includes(c.id));
+    const effects = v.checks.filter(c=>consequences.includes(c.id));
+    const write = effects.find(c=>c.id==='write_failure');
+    if (write && write.result!=='unknown' && !write.evidence_indices.some(i=>v.evidence[i] && atSite(v.evidence[i])))
+      fail('write_failure must cite the write site itself');
+    const proved = required.every(c=>c.result==='supported') &&
+      (!consequences.length || effects.some(c=>c.result==='supported'));
+    const disproved = required.some(c=>c.result==='refuted') ||
+      (consequences.length && effects.every(c=>c.result==='refuted'));
     if (v.verdict==='supported') {
-      if (has('unknown') || has('refuted') || !v.finding_ids.length ||
+      if (!proved || !v.finding_ids.length ||
           v.finding_ids.some(id=>!packet.findings.some(f=>f.id===id && f.evidence.some(atSite))))
         fail('support all checks and link a finding quoting this site');
     } else {
       if (v.finding_ids.length) fail('only supported may link findings');
       if (v.verdict!=='cannot_determine' && !v.checks.some(c=>c.result==='refuted' && c.reason.trim().length>=12))
         fail('explain the concrete counter-evidence for a necessary condition');
-      if (v.verdict==='cannot_determine' ? !has('unknown') : !has('refuted')) fail('missing unknown condition or concrete refutation');
+      if (v.verdict==='cannot_determine' ? proved || disproved : !disproved) fail('missing unknown condition or concrete refutation');
     }
   }
   for (const id of pending.keys()) errors.push('Missing hypothesis '+id);

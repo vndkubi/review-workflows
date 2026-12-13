@@ -63,6 +63,7 @@ function report(ev,c,cards,clean,answers) {
   const writePilot = cards[1].java_features?.ARW_JAVA_WRITE_FAILURE==='on';
   const hPilot = cards[1].java_features?.ARW_HYPOTHESIS_REVIEW==='on';
   const activation = [];
+  const plans = [];
   const traces = [];
   const rows = cards.map((card,index)=>{
     const x = card.cases[0];
@@ -76,9 +77,14 @@ function report(ev,c,cards,clean,answers) {
       const units = JSON.parse(fs.readFileSync(file,'utf8')).units;
       const chains = units.flatMap(u=>u.java_review?.causal || []);
       if (hPilot) {
+        plans.push(units.map(({obligations,...rest})=>rest));
         const sites=units.flatMap(u=>u.obligations || []);
         const validation=JSON.parse(fs.readFileSync(path.join(path.dirname(file),'validation.json'),'utf8'));
         const answers=validation.hypotheses || [];
+        const hit=x.details.expected.find(e=>e.id==='E1');
+        if (index && !clean && hit?.found && !answers.some(v=>v.rule==='H01' &&
+            v.verdict==='supported' && v.finding_ids?.some(id=>hit.by.includes(id))))
+          missing.push('Expected match not linked to supported H01');
         activation.push({sites:sites.length,verdicts:answers.map(v=>[v.id,v.verdict])});
         if (!index && sites.length) missing.push('Unexpected baseline activation');
         const e=c.expected.find(e=>e.id==='E1');
@@ -94,6 +100,7 @@ function report(ev,c,cards,clean,answers) {
     return x;
   });
   const [a,b] = rows.map(x=>x.inputs);
+  if (hPilot && !require('node:util').isDeepStrictEqual(plans[0],plans[1])) missing.push('Non-hypothesis unit inputs differ');
   if (writePilot && !require('node:util').isDeepStrictEqual(traces[0],traces[1])) missing.push('Causal inputs differ');
   if (a.diff_sha256!==b.diff_sha256 && !(a.comparable_sha256 && a.comparable_sha256===b.comparable_sha256))
     missing.push('patch mismatch');
@@ -178,7 +185,9 @@ async function main(args,ev,cells) {
     if (gate.decision!=='TARGET_VERIFIED') throw Error('Clean run blocked: '+gate.decision);
   }
   const label = prefix+(clean?'clean':'target');
-  const cards = await pair(ev,cells,c,tool,label,mode);
+  const ordered=clean && args._[0]==='fast-hypothesis' ? [...cells].reverse() : cells;
+  const cards = await pair(ev,ordered,c,tool,label,mode);
+  if (ordered!==cells) cards.reverse();
   const result = report(ev,c,cards,clean,answers);
   if (args._[0]==='fast-hypothesis') {
     const md=['# '+label,'',result.decision,'',...result.metrics.map((m,i)=>cells[i].name+' · '+m.input_tokens+' input tokens · '+m.wall_ms+' ms · gaps '+m.gaps+' · '+(result.activation[i]?.sites??'?')+' hypotheses'),'',...result.missing];

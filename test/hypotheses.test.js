@@ -2,7 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const h = require('../src/lib/hypotheses');
-const {hypothesisVerdicts, tmpDir}=require('./helpers');
+const {hypothesisVerdicts,tmpDir,scriptedExecutor}=require('./helpers');
+process.env.ARW_RUNS_DIR=tmpDir('arw-hypothesis-test-');
 const {validateAgainst,outputSchema}=require('../src/lib/schema');
 const {computeOutcome}=require('../src/lib/outcome');
 const env = { ARW_HYPOTHESIS_REVIEW: 'on' };
@@ -14,7 +15,7 @@ test('callback sites are owned once and the consumer being absent does not clear
   assert.equal(a.obligations.length,1);
   assert.equal(b.obligations,undefined);
   assert.equal(h.assigned(a,'business').length,0);
-  assert.match(h.prompt(a,'technical'),/observable_failure/);
+  assert.match(h.prompt(a,'technical'),/write_failure/);
   assert.equal(h.matrix([a,b],[])[0].verdict,'not_answered');
   const c=unit();
   h.attach([c],{},{});
@@ -104,4 +105,35 @@ test('experiment arms and gates distinguish quality, pending labels and cost',()
   assert.equal(run({precision:null}),'INCONCLUSIVE');
   assert.equal(run({},{lost:true}),'REGRESSION');
   assert.equal(run({},{holdout:true,ci:{lo:0}}),'INCONCLUSIVE');
+});
+
+// Seen on appsmithorg/appsmith#39971. A no-op consumer alone cleared the write.
+test('a no-op consumer does not refute an unexamined failure at the write',async()=>{
+  const u=unit();
+  h.attach([u],{head_sha:'a'},env);
+  const exec=scriptedExecutor(prompt=>{
+    const [v]=hypothesisVerdicts(prompt);
+    v.verdict='refuted';
+    v.evidence=[{kind:'code',path:'A.java',start_line:9,end_line:9,quote:'items.add(value);'},
+      {kind:'code',path:'A.java',start_line:15,end_line:15,quote:'return empty();'}];
+    v.checks=['shared_state','feasible_overlap','missing_protection','observable_failure'].map((id,i)=>({
+      id,result:i===3?'refuted':'supported',evidence_indices:[i===3?1:0],
+      reason:i===3?'The consumer ignores the list. No write failure established.':'Shared callback mutation.'}));
+    return JSON.stringify({hypothesis_verdicts:[v],findings:[]});
+  });
+  const res=await exec({prompt:h.prompt(u,'technical'),attemptDir:tmpDir('arw-hypothesis-attempt-')});
+  const packet=JSON.parse(res.output);
+  const validate=()=>h.validate(packet,u,'technical',()=>[]);
+  assert.match(validate().join(' '),/write_failure/);
+  const v=packet.hypothesis_verdicts[0];
+  v.checks[3].id='consumer_effect';
+  v.checks.push({id:'write_failure',result:'unknown',reason:'No scheduling evidence',evidence_indices:[]});
+  assert.ok(validate().length);
+  v.verdict='cannot_determine';
+  assert.deepEqual(validate(),[]);
+  v.verdict='refuted';
+  Object.assign(v.checks[4],{result:'refuted',reason:'consumer is empty',evidence_indices:[1]});
+  assert.ok(validate().length);
+  Object.assign(v.checks[4],{reason:'The write is covered by recovery',evidence_indices:[0,1]});
+  assert.deepEqual(validate(),[]);
 });

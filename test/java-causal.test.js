@@ -108,6 +108,26 @@ test('a passing target needs an actual trace, identical patches and a judgement 
     JSON.stringify({units:[{java_review:{causal}}]}));
   assert.deepEqual(report().missing,[]);
   assert.equal(report().decision,'PENDING_REVIEW');
+
+  c.expected[0].lines=[2,2];
+  const hCells=matrix.cells('fast-hypothesis');
+  for (const [i,card] of cards.entries()) {
+    card.java_features=flags.settings(hCells[i].env);
+    card.cases[0].inputs.labels_sha256=require('../src/lib/util').sha256(JSON.stringify([c.expected,c.not_expected,c.clean]));
+    const file=path.join(dir,'runs',card.id,'case','review','revisions','ctx','units.json');
+    const unit={id:'T1'};
+    if (i) unit.obligations=[{id:'H01-a',rule:'H01',path:'File.java',related:[['File.java',2]]}];
+    fs.writeFileSync(file,JSON.stringify({units:[unit]}));
+  }
+  const val=path.join(dir,'runs','B','case','review','revisions','ctx','validation.json');
+  const validation=JSON.parse(fs.readFileSync(val,'utf8'));
+  validation.hypotheses=[{id:'H01-a',rule:'H01',verdict:'refuted',finding_ids:[]}];
+  fs.writeFileSync(val,JSON.stringify(validation));
+  assert.equal(report().decision,'INCONCLUSIVE','a rescue in another packet does not prove H01');
+  validation.hypotheses[0]={id:'H01-a',rule:'H01',verdict:'supported',finding_ids:['F']};
+  fs.writeFileSync(val,JSON.stringify(validation));
+  assert.equal(report().decision,'PENDING_REVIEW');
+  assert.equal(report({[report().key]:{B:{F:{value:'tp',root:'E1',reason:'verified'}}}}).decision,'TARGET_VERIFIED');
 });
 
 // Seen on appsmithorg/appsmith#39971: separate ordering hints missed the shared list.
