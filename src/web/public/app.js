@@ -336,7 +336,7 @@ function prTable(prs) {
 const PR_VIEWS = [
   { id: 'Brief & Decide', subs: null },
   { id: 'Findings', subs: null },
-  { id: 'Spec & Coverage', subs: ['Spec', 'Items', 'Viewpoints', 'Flows', 'Impact'] },
+  { id: 'Spec & Coverage', subs: ['Spec', 'Verification', 'Items', 'Viewpoints', 'Flows', 'Impact'] },
   { id: 'Diagnostics', subs: ['Progress', 'Calls', 'Timeline', 'Overview', 'Plan', 'Cost', 'Logs'] },
 ];
 
@@ -346,6 +346,7 @@ const LEGACY_TAB_MAP = {
   Findings: ['Findings', null],
   'Spec & Coverage': ['Spec & Coverage', 'Spec'],
   Spec: ['Spec & Coverage', 'Spec'],
+  Verification: ['Spec & Coverage', 'Verification'],
   Items: ['Spec & Coverage', 'Items'],
   Viewpoints: ['Spec & Coverage', 'Viewpoints'],
   Flows: ['Spec & Coverage', 'Flows'],
@@ -442,6 +443,15 @@ async function renderPr(id) {
     body,
   );
   const current = sub || primary;
+  if (current === 'Verification' && v) {
+    const center = verificationView(d);
+    add(body, center);
+    if (state.jumpVerification === id) {
+      state.jumpVerification = null;
+      center.scrollIntoView({ block: 'start' });
+    }
+    return;
+  }
   if (current === 'Spec') return add(body, await prSpecView(intent, d));
   if (current === 'Logs') return add(body, await prLogsView(id));
   // Progress, calls and timeline are useful while a run is still going.
@@ -548,6 +558,58 @@ function logTools(pres, name) {
   return h('div', { class: 'row' }, h('label', {}, errorsOnly, ' Errors only'), h('button', { class: 'btn', onclick: download }, 'Download logs'));
 }
 
+// Each count belongs to one runtime source. An issue may have more than one cause.
+function verificationView(d) {
+  const groups = [
+    { key: 'gaps', title: 'Coverage gaps', source: 'Validation', rows: d.validation.gaps || [] },
+    { key: 'cannot_determine', title: 'Undecided requirements', source: 'Review items',
+      rows: (d.items || []).filter(r => r.result === 'cannot_determine') },
+    { key: 'unverified', title: 'Unverified work', source: 'Synthesis', rows: d.overview?.unverified || [] },
+  ];
+  const query = h('input', { class: 'review-search', type: 'search', 'aria-label': 'Search verification records', placeholder: 'Search by file, unit, requirement or text…' });
+  const results = h('div', {});
+  const count = h('span', { class: 'small muted', role: 'status' });
+  let selected = 'all';
+  const choices = [{ key: 'all', title: 'All' }, ...groups].map(g => {
+    const button = h('button', { type: 'button', class: 'filter', onclick: () => { selected = g.key; update(); } },
+      g.title, g.rows ? ' (' + g.rows.length + ')' : '');
+    return { key: g.key, button };
+  });
+  const missing = groups.filter(g => d.verification?.[g.key] != null && d.verification[g.key] !== g.rows.length);
+  const total = groups.reduce((n, g) => n + g.rows.length, 0);
+  function update() {
+    const term = (query.value || '').trim().toLowerCase();
+    for (const choice of choices) choice.button.setAttribute('aria-pressed', String(choice.key === selected));
+    let shown = 0;
+    const sections = groups.map(g => {
+      if (selected !== 'all' && selected !== g.key) return null;
+      const rows = g.rows.map(row => {
+        const li = g.key === 'cannot_determine'
+          ? h('li', {}, h('strong', {}, row.id + ' · ' + (row.text || row.label || 'Requirement')),
+            row.expected ? h('p', {}, 'Expected · ', row.expected) : null,
+            (row.verdicts || []).map(v => h('div', { class: 'small' }, h('code', {}, v.unit_id + '/' + v.role), ' · ', v.verdict, ' · ', v.note)))
+          : h('li', {}, row);
+        return li.textContent.toLowerCase().includes(term) ? li : null;
+      }).filter(Boolean);
+      shown += rows.length;
+      return rows.length ? h('section', { class: 'panel' },
+        h('div', { class: 'row' }, h('h3', {}, g.title), h('span', { class: 'chip' }, g.source)),
+        h('ol', {}, rows)) : null;
+    });
+    put(count, shown + ' of ' + total + ' records');
+    put(results, shown ? sections : h('p', {}, total ? 'No records match these filters.' : 'No verification records available.'));
+  }
+  query.addEventListener('input', update);
+  update();
+  return h('div', { class: 'verification-center', tabindex: '-1' },
+    h('h2', {}, 'Verification'),
+    h('p', { class: 'muted small' }, 'Records are grouped by source. Several records can refer to the same underlying problem.'),
+    !d.overview ? h('div', { class: 'notice' }, 'Synthesis unavailable for this context. Unverified work may be missing.') : null,
+    missing.length ? h('div', { class: 'notice bad' }, 'Counts differ from the summary for ', missing.map(g => g.title).join(', '), '.') : null,
+    h('div', { class: 'row' }, query, count),
+    h('div', { class: 'filters' }, choices.map(c => c.button)), results);
+}
+
 function prSummary(d, selectView) {
   const v = d.validation;
   const c = v.counts;
@@ -557,7 +619,10 @@ function prSummary(d, selectView) {
   const blocking = d.brief?.verdict?.blocking || [];
   return h('div', { class: 'panel decision' },
     h('div', { class: 'row' },
-      h('span', { class: 'label' }, 'Recommendation'), statusBadge(v.recommendation, flagged),
+      h('strong', { class: 'decision-title' }, ({
+        changes_requested: 'Changes requested', needs_investigation: 'Investigation needed',
+        no_blocking_findings: 'No blocking findings',
+      })[v.recommendation] || v.recommendation || 'Recommendation unavailable'),
       h('span', { class: 'spacer' }),
       ['P1', 'P2', 'P3', 'P4', 'withdrawn'].map(k => h('span', { class: 'badge ' + (c[k] ? k : '') }, k + ' ' + c[k]))),
     h('div', { class: 'row my10' },
@@ -568,8 +633,11 @@ function prSummary(d, selectView) {
       selectView && blocking.length ? h('button', { class: 'btn primary', onclick: () => {
         state.focusFindingId = blocking[0].source;
         selectView('Findings');
-      } }, 'Inspect first of ' + blocking.length + ' P1/P2 findings') : null,
-      selectView && pending ? h('button', { class: 'btn', onclick: () => selectView('Spec & Coverage', 'Items') }, 'Inspect coverage') : null,
+      } }, 'Inspect first blocker · ' + blocking.length + ' total') : null,
+      selectView && pending ? h('button', { class: 'btn', onclick: () => {
+        state.jumpVerification = d.id;
+        selectView('Spec & Coverage', 'Verification');
+      } }, 'Inspect coverage · ' + verificationIssues(verification) + ' records') : null,
       h('span', { class: 'small muted' }, 'Context ' + v.context_id + ' · validated ' + fmtTime(v.validated_at))),
     v.drift && v.drift.length ? h('div', { class: 'notice bad' }, `Context drift: ${v.drift.join('; ')}. Re-run the review with “Refresh”.`) : null,
     v.warnings && v.warnings.length ? h('div', { class: 'notice bad' }, h('strong', {}, `Instruction-like text aimed at AI reviewers (${v.warnings.length}): `), v.warnings.map((w) => h('div', { class: 'small' }, h('code', {}, w.where), ` ${w.text}`))) : null,
@@ -577,9 +645,6 @@ function prSummary(d, selectView) {
       h('summary', {}, 'Large PR · ' + v.size.files + ' files · ' + v.size.lines + ' changed lines · View split'),
       'Above the limits (' + v.size.limits.files + ' files / ' + v.size.limits.lines + ' lines). Units ran riskiest first.',
       h('ul', {}, (v.split || []).map((p) => h('li', { class: 'small' }, h('strong', {}, p.units.join(' + ')), ' — ' + p.files.length + ' file(s), ' + p.lines + ' lines, risk ' + p.risk + ': ' + p.desc)))) : null,
-    v.gaps.length ? h('details', { class: 'notice fold', open: v.gaps.length <= 2 },
-      h('summary', {}, 'Not verified · ' + v.gaps.length + ' gaps'),
-      h('ul', {}, v.gaps.map(gap => h('li', {}, gap)))) : null,
     v.opt_outs && v.opt_outs.length ? h('div', { class: 'notice' }, `Opt-outs recorded: ${v.opt_outs.join(', ')}`) : null,
     v.carried_over ? h('p', { class: 'small muted' }, v.carried_over.skipped
       ? `Full re-review after the push: ${v.carried_over.skipped}.`
@@ -763,9 +828,18 @@ function findingBucketOf(x) {
   return 'blocking';
 }
 
+// The publication bucket includes lower severities. Only the runtime brief
+// identifies the blockers shown in the decision summary.
+function findingGroup(x, blockers) {
+  if (blockers?.has(x.id)) return 'blocking';
+  const bucket = findingBucketOf(x);
+  return bucket === 'blocking' ? 'other' : bucket;
+}
+
 const BUCKET_META = [
   ['all', 'All'],
-  ['blocking', 'Blocking bucket (all severities)'],
+  ['blocking', 'Blockers'],
+  ['other', 'Other findings'],
   ['needs_verification', 'Needs verification (non-blocking)'],
   ['advisory_preexisting', 'Advisory: Pre-existing in touched flow'],
   ['preexisting', 'Other pre-existing'],
@@ -775,21 +849,25 @@ const BUCKET_META = [
 
 function findingsView(d) {
   const f = state.filters;
+  const briefBlockers = d.brief?.verdict?.blocking;
+  const blockers = briefBlockers ? new Set(briefBlockers.map(row => row.source)) : null;
+  const groupOf = x => findingGroup(x, blockers);
   const TIERS = ['CORROBORATED', 'SINGLE_PASS', 'UNPROVEN', 'DISPUTED'];
   const bucketCounts = new Map();
   for (const x of d.findings) {
     if (!f.showWithdrawn && x.state === 'withdrawn') continue;
     if (f.hideDupes && (x.duplicate_of || x.canonical === false)) continue;
-    const b = findingBucketOf(x);
+    const b = groupOf(x);
     bucketCounts.set(b, (bucketCounts.get(b) || 0) + 1);
   }
   const bucketBar = h('div', { class: 'filters' }, BUCKET_META
-    .filter(([k]) => k === 'all' || k === 'blocking' || bucketCounts.get(k) || f.bucket === k)
+    .filter(([k]) => k === 'all' || (k === 'blocking' && blockers) || bucketCounts.get(k) || f.bucket === k)
     .map(([k, lbl]) => {
       const cnt = k === 'all' ? [...bucketCounts.values()].reduce((a, b) => a + b, 0) : (bucketCounts.get(k) || 0);
       return h('button', { class: `filter${f.bucket === k ? ' on' : ''}`, onclick: () => { f.bucket = k; render(); } }, `${lbl} (${cnt})`);
     }));
-  const filterBar = h('div', { class: 'filters' },
+  const filterBar = h('div', { class: 'filters refinement' },
+    !blockers ? h('span', { class: 'notice' }, 'Brief unavailable. Blocker classification is unknown.') : null,
     ['P1', 'P2', 'P3', 'P4'].map((s) => h('button', { class: `filter${f.sev.has(s) ? ' on' : ''}`, onclick: () => { f.sev.has(s) ? f.sev.delete(s) : f.sev.add(s); render(); } }, s)),
     h('span', { class: 'muted small' }, '·'),
     TIERS.map((t) => h('button', { class: `filter${f.tier.has(t) ? ' on' : ''}`, onclick: () => { f.tier.has(t) ? f.tier.delete(t) : f.tier.add(t); render(); } }, t)),
@@ -797,23 +875,23 @@ function findingsView(d) {
     h('button', { class: `filter${f.hideDupes ? ' on' : ''}`, onclick: () => { f.hideDupes = !f.hideDupes; render(); } }, 'hide duplicates'),
     h('button', { class: `filter${f.showWithdrawn ? ' on' : ''}`, onclick: () => { f.showWithdrawn = !f.showWithdrawn; render(); } }, 'show withdrawn'));
   const rank = { P1: 1, P2: 2, P3: 3, P4: 4 };
-  const bucketRank = { blocking: 0, needs_verification: 1, advisory_preexisting: 2, preexisting: 3, question: 4, suggestion: 5 };
+  const bucketRank = Object.fromEntries(BUCKET_META.map(([key], i) => [key, i]));
   const list = d.findings
     .filter((x) => f.sev.has(x.severity))
     .filter((x) => f.showWithdrawn || x.state !== 'withdrawn')
     .filter((x) => x.state === 'withdrawn' || f.tier.has(trustTierOfMeta(x)))
-    .filter((x) => f.bucket === 'all' || findingBucketOf(x) === f.bucket)
+    .filter((x) => f.bucket === 'all' || groupOf(x) === f.bucket)
     .filter((x) => !f.hideDupes || (!x.duplicate_of && x.canonical !== false))
-    .sort((a, b) => (a.state === 'withdrawn') - (b.state === 'withdrawn') || bucketRank[findingBucketOf(a)] - bucketRank[findingBucketOf(b)] || rank[a.severity] - rank[b.severity] || b.votes - a.votes);
+    .sort((a, b) => (a.state === 'withdrawn') - (b.state === 'withdrawn') || bucketRank[groupOf(a)] - bucketRank[groupOf(b)] || rank[a.severity] - rank[b.severity] || b.votes - a.votes);
   const dupesOf = (id) => d.findings.filter((x) => x.duplicate_of === id || (x.cluster_id && x.cluster_id === (d.findings.find((y) => y.id === id) || {}).cluster_id && x.id !== id));
-  const distinctBuckets = new Set(list.map(findingBucketOf));
+  const distinctBuckets = new Set(list.map(groupOf));
   let bodyNodes;
   if (!list.length) {
     bodyNodes = [h('p', { class: 'muted' }, 'No findings match the filters.')];
   } else if (f.bucket === 'all' && distinctBuckets.size > 1) {
     bodyNodes = [];
     for (const [bKey, bLbl] of BUCKET_META.slice(1)) {
-      const group = list.filter((x) => findingBucketOf(x) === bKey);
+      const group = list.filter((x) => groupOf(x) === bKey);
       if (!group.length) continue;
       bodyNodes.push(h('h3', { class: 'bucket-heading' }, `${bLbl} (${group.length})`), ...group.map((x) => findingCard(d, x, dupesOf(x.id))));
     }
@@ -840,7 +918,7 @@ function findingsView(d) {
       draw();
       card.scrollIntoView({ block: 'nearest' });
     } }, h('strong', {}, x.severity + ' · ' + x.title),
-    h('span', { class: 'small muted' }, findingBucketOf(x).replaceAll('_', ' ') + ' · ' + (path || id)));
+    h('span', { class: 'small muted' }, (BUCKET_META.find(([key]) => key === groupOf(x))?.[1] || groupOf(x)) + ' · ' + (path || id)));
     index.append(button);
     return { id, card, button, text: [id, x.title, ...(x.detail?.evidence || []).map(e => e.path)].join(' ').toLowerCase() };
   });
@@ -960,26 +1038,40 @@ function findingCard(d, meta, dupes) {
       meta.rejected ? h('span', { class: 'badge warn', title: meta.rejected.reason }, `${meta.rejected.same ? 'rejected' : 'rejected before'}${meta.rejected.kind ? ` (${meta.rejected.kind})` : ''}`) : null,
       threadBadge(d.feedback && d.feedback.findings.find((x) => x.id === meta.id)),
       h('span', { class: 'muted small mono' }, meta.id)));
-  if (!f) return card;
-  const body = h('div', { class: 'body' },
-    h('div', { class: 'row mb8' },
-      h('button', { type: 'button', class: 'btn', onclick: () => copyText(buildFixPrompt(d, meta), 'Fix prompt copied') }, 'Copy Fix Prompt')),
-    h('p', {}, h('span', { class: 'label' }, 'Current '), f.asis),
-    h('p', {}, h('span', { class: 'label' }, 'Expected '), f.tobe),
-    h('p', {}, h('span', { class: 'label' }, 'Scenario '), `Given ${f.trigger.given}; when ${f.trigger.when}; then ${f.trigger.then}.`),
-    h('p', {}, h('span', { class: 'label' }, 'Impact '), f.impact),
-    h('p', {}, h('span', { class: 'label' }, 'Authority '), `${f.authority.kind} `, h('code', {}, f.authority.id), ` · confidence ${f.confidence}`),
-    f.fix.kind === 'code_change'
-      ? [h('div', { class: 'label' }, 'Suggested fix'), h('p', { class: 'small' }, f.fix.reason), diffView(f.fix.asis, f.fix.tobe)]
-      : h('p', {}, h('span', { class: 'label' }, 'Decision needed '), f.fix.reason),
+  if (!f) return add(card, h('p', { class: 'notice' }, 'Finding details unavailable.'));
+  const requirement = f.authority.kind === 'requirement' && d.items?.find(item => item.id === f.authority.id);
+  const flows = (d.overview?.flows || []).filter(flow => flow.finding_ids?.includes(meta.id));
+  const body = h('div', { class: 'body trail' },
+    h('h3', {}, 'Expected behavior'),
+    h('p', {}, f.tobe),
+    h('details', { class: 'fold small' },
+      h('summary', {}, 'Source · ', f.authority.kind, ' · ', f.authority.id),
+      requirement ? h('p', {}, requirement.text, ' · ', requirement.result) : null,
+      f.authority.source ? h('ul', {}, evidenceItem(d, f.authority.source)) :
+        !requirement ? h('p', {}, 'No source attached.') : null),
+    h('h3', {}, 'Current behavior'),
+    h('p', {}, f.asis),
+    flows.length ? h('details', { class: 'fold small' }, h('summary', {}, 'Related flows (' + flows.length + ')'),
+      flows.map(flow => h('p', {}, h('strong', {}, flow.flow), ' · ', flow.change))) : null,
+    h('h3', {}, 'Scenario & impact'),
+    h('p', {}, 'Given ', f.trigger.given, ', when ', f.trigger.when, ', then ', f.trigger.then, '.'),
+    h('p', {}, f.impact),
+    h('h3', {}, 'Evidence'),
+    f.evidence.length ? h('ul', {}, f.evidence.map(ev => evidenceItem(d, ev))) : h('p', {}, 'No evidence attached.'),
+    h('div', { class: 'small muted' }, 'Reviewer confidence · ', f.confidence,
+      meta.rebuttal ? null : ' · No rebuttal attached'),
     meta.rebuttal ? h('div', { class: 'rebuttal-row' },
       h('p', {}, h('span', { class: 'label' }, `Rebuttal ${meta.rebuttal.verdict}${meta.rebuttal_from && meta.rebuttal_from !== meta.id ? ` (from ${meta.rebuttal_from})` : ''} `), `Tried: ${meta.rebuttal.defense_attempted} ${meta.rebuttal.reason}`),
       meta.rebuttal_gates ? h('div', { class: 'gate-pills' },
         [['R', meta.rebuttal_gates.reachable, 'reachable'], ['P', meta.rebuttal_gates.pr_introduced, 'pr_introduced'], ['C', meta.rebuttal_gates.in_repo_contract, 'in_repo_contract'], ['H', meta.rebuttal_gates.concrete_harm, 'concrete_harm']]
           .map(([short, val, full]) => h('span', { class: `badge gate-pill gate-${val}`, title: `${full}: ${val}` }, `${short}:${val}`)),
       ) : null) : null,
-    h('div', { class: 'label' }, 'Evidence'),
-    h('ul', {}, f.evidence.map((ev) => evidenceItem(d, ev))),
+    h('div', { class: 'row mt12' },
+      h('strong', {}, f.fix.kind === 'code_change' ? 'Suggested fix' : 'Decision needed'),
+      h('span', { class: 'spacer' }),
+      h('button', { type: 'button', class: 'btn', onclick: () => copyText(buildFixPrompt(d, meta), 'Fix prompt copied') }, 'Copy Fix Prompt')),
+    h('p', { class: 'small' }, f.fix.reason),
+    f.fix.kind === 'code_change' ? diffView(f.fix.asis, f.fix.tobe) : null,
     dupes.length
       ? h('details', { class: 'cluster-aliases mt8' },
           h('summary', { class: 'small muted' }, `Merged reports in cluster (${dupes.length}): ${dupes.map((x) => x.id).join(', ')}`),
@@ -1177,7 +1269,12 @@ function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null) {
 
   const out = [
     h('h2', {}, 'Verdict & blocking findings'),
-    h('p', {}, 'Runtime recommendation ', statusBadge(v.recommendation), ` (${v.complete ? 'complete' : 'incomplete'}), not an approval · also open: P3 ${v.others.P3} · P4 ${v.others.P4} · suggestions ${v.others.suggestions}.`),
+    // The header counts canonical findings. Brief.others can include merged reports.
+    d?.validation
+      ? h('p', { class: 'muted small' }, 'The human gate records the review decision.',
+        v.others.suggestions ? ' Suggestions in the brief · ' + v.others.suggestions : null)
+      : h('p', { class: 'muted small' }, 'Runtime recommendation ', statusBadge(v.recommendation),
+        ` · P3 ${v.others.P3} · P4 ${v.others.P4} · suggestions ${v.others.suggestions}.`),
     blockingNodes,
   ];
   if (b.decisions.length || v.undecided.length || v.unchecked.length) {

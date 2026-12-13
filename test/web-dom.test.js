@@ -196,6 +196,38 @@ test('h() renders model text as text, not markup', () => {
   assert.equal(elements(table).filter((el) => el.tagName === 'img').length, 0);
 });
 
+test('coverage navigation exposes all three sources, including runs without items', () => {
+  const app = makeContext();
+  const view = vm.runInContext('verificationView', app);
+  const d = { validation: { gaps: [evil], counts: {}, status: 'EXECUTED_FAIL' },
+    verification: { gaps: 1, cannot_determine: 0, unverified: 1 },
+    overview: { unverified: ['unexamined branch'] } };
+  let route;
+  const summary = app.__prSummary(d, (...args) => { route = args; });
+  elements(summary).find(el => el.tagName === 'button' && el.textContent.includes('Inspect coverage')).listeners.click();
+  assert.deepEqual(route, ['Spec & Coverage', 'Verification']);
+  const root = view(d);
+  assert.match(root.textContent, /unexamined branch/);
+  assert.ok(root.textContent.includes(evil));
+  assert.ok(!elements(root).some(el => el.tagName === 'img'));
+  d.items = [{ id: 'I1', result: 'cannot_determine', text: 'Missing proof' }, { id: 'I2', result: 'pass' }];
+  d.verification.cannot_determine = 1;
+  const all = view(d);
+  assert.match(all.textContent, /Missing proof/);
+  assert.doesNotMatch(all.textContent, /I2/);
+  d.overview = null;
+  assert.match(view(d).textContent, /unavailable/i);
+});
+
+test('only findings listed by the brief carry its blocker label', () => {
+  const group = vm.runInContext('findingGroup', makeContext());
+  const ids = new Set(['a']);
+  assert.equal(group({ id: 'a', ui_bucket: 'blocking' }, ids), 'blocking');
+  assert.equal(group({ id: 'b', ui_bucket: 'blocking', severity: 'P3' }, ids), 'other');
+  assert.equal(group({ id: 'c', ui_bucket: 'needs_verification' }, ids), 'needs_verification');
+  assert.equal(group({ id: 'd', ui_bucket: 'blocking' }, null), 'other');
+});
+
 test('prSummary separates execution complete from verification pending', () => {
   const app = makeContext();
   const summary = app.__prSummary({
@@ -312,6 +344,7 @@ test('resolvePrView maps legacy 13 tab names into 4 primary views and sub-tabs',
   const app = makeContext();
   assert.deepEqual([...app.__resolvePrView('Brief')], ['Brief & Decide', null]);
   assert.deepEqual([...app.__resolvePrView('Findings')], ['Findings', null]);
+  assert.deepEqual([...app.__resolvePrView('Verification')], ['Spec & Coverage', 'Verification']);
   assert.deepEqual([...app.__resolvePrView('Viewpoints')], ['Spec & Coverage', 'Viewpoints']);
   assert.deepEqual([...app.__resolvePrView('Impact')], ['Spec & Coverage', 'Impact']);
   assert.deepEqual([...app.__resolvePrView('Calls')], ['Diagnostics', 'Calls']);
@@ -375,11 +408,15 @@ test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Rejec
       evidence: [{ kind: 'code', path: 'src/Ctrl.java', start_line: 12, end_line: 12, quote: 'old()' }],
     },
   };
-  const prObj = { id: 'acme__app__1', identity: { repo: 'acme/app', pr: 1 }, findings: [sampleMeta], feedback: null };
+  const prObj = { id: 'acme__app__1', identity: { repo: 'acme/app', pr: 1 }, findings: [sampleMeta], feedback: null,
+    overview: { flows: [{ flow: 'linked flow', finding_ids: [sampleMeta.id] }, { flow: 'unrelated flow', finding_ids: [] }] } };
   const findRoot = new Element('div');
   findRoot.append(...app.__findingsView(prObj));
   const search = elements(findRoot).find(el => el.attributes['aria-label'] === 'Search findings');
   const card = elements(findRoot).find(el => el.attributes['data-finding-id'] === sampleMeta.id);
+  assert.match(card.textContent, /linked flow/);
+  assert.doesNotMatch(card.textContent, /unrelated flow/);
+  assert.ok(card.textContent.indexOf('Evidence') < card.textContent.indexOf('Suggested fix'));
   assert.equal(card.open, true);
   search.value = 'no-such-path';
   search.listeners.input();

@@ -181,7 +181,22 @@ textarea { min-height: 160px; font-family: var(--mono); font-size: 12.5px; }
 .inbox-item .row + .row { margin-top: 9px; }
 .inbox-item .badge, .decision .badge { white-space: normal; }
 .decision { border-left: 3px solid var(--accent); }
-.decision .label + .badge { font-size: 14px; }
+.decision-title { font-size: 19px; line-height: 1.3; }
+.verification-center { scroll-margin-top: 12px; outline: none; }
+.verification-center h3 { margin: 0; }
+.verification-center ol { margin: 10px 0 0; padding-left: 25px; }
+.verification-center li { padding: 9px 0; }
+.verification-center li + li { border-top: 1px solid var(--border); }
+.verification-center li::marker { color: var(--muted); }
+.verification-center li p { margin: 4px 0; }
+.verification-center .filter[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.refinement .filter.on { color: var(--text); background: var(--panel); border-color: var(--muted); }
+.refinement .filter.on::before { content: '✓ '; color: var(--accent); }
+.finding .trail { padding-top: 4px; }
+.trail h3 { font-size: 14px; margin: 14px 0 4px; }
+.trail ul { padding-left: 18px; }
+.trail .row.mt12 { border-top: 1px solid var(--border); padding-top: 12px; }
+.trail .diff { max-width: 100%; }
 .finding-index { display: grid; gap: 6px; align-content: start; max-height: 65vh; overflow: auto; padding: 2px; }
 .finding-pick { font: inherit; font-size: 13px; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 10px; cursor: pointer; }
 .finding-pick span { display: block; margin-top: 6px; }
@@ -198,6 +213,8 @@ textarea { min-height: 160px; font-family: var(--mono); font-size: 12.5px; }
   .split .finding-index { position: static; max-height: 28vh; }
 }
 @media (max-width: 860px) {
+  .verification-center { scroll-margin-top: 94px; }
+  .decision .btn { white-space: normal; }
   .inbox-item .status-pair { flex-basis: 100%; }
   .inbox-item .status-pair .muted { min-width: 68px; }
   .layout:not(:has(.preferences)) { display: flex; flex-direction: column; }
