@@ -69,11 +69,12 @@ function measure(c){
   const mapping=semantic.gaps;
   semantic.gaps=[...mapping,...before.analysis.gaps,...a.gaps];
   const s=performance.now();
-  const b=analyze({cwd:repo,repo:c.id,head,base,analysis:a,semantic,changed});
+  const b=analyze({cwd:repo,repo:c.id,head,base,analysis:a,previous:before.analysis,indexed:[...scoped],jdkHome:after.jdkHome,semantic,changed});
   const behavior_ms=performance.now()-s;
   const counts={};
   for(const f of a.facts)counts[f.kind]=(counts[f.kind]||0)+1;
-  return {selection_ms,index_ms:before.ms+after.ms,diff_ms,behavior_ms,total_ms:Math.round(performance.now()-start),
+  return {observations:(b.assessments||[]).map(({change_id,status,scope,reason,observable_id,attribution})=>({change_id,status,scope,reason,observable_id,attribution})),
+    observable_coverage:b.coverage,observable_kinds:[...new Set((b.observables||[]).map(x=>x.kind))],selection_ms,index_ms:before.ms+after.ms,diff_ms,behavior_ms,total_ms:Math.round(performance.now()-start),
     peak_node_rss_kb:process.resourceUsage().maxRSS,files:scoped.size,scope_hash:sha256(JSON.stringify([...scoped].sort())),
     support_errors:[...(before.parseErrors||[]),...(after.parseErrors||[])].map(e=>e.file),methods:a.summaries.length,initializers:a.summaries.filter(x=>x.context_kind?.endsWith('INITIALIZER')).length,
     counts,mapping,semantic_gaps:semantic.gaps.length,changes:semantic.changes,
@@ -84,7 +85,7 @@ function corpus(){
   const output=option('output'),split=option('split','development');
   const dir=path.resolve(process.env.ARW_EVAL_DIR||'evals/java-study','corpus','cases');
   const tool=toolDigest(),jdk=resolveJava({env:process.env});
-  const config={jdk:jdk.version,java:jdk.bin,level:'diff',limit,behavior:require('../src/lib/behavior').settings(),
+  const config={expansion:process.env.ARW_BEHAVIOR_EXPAND||'off',jdk:jdk.version,java:jdk.bin,level:'diff',limit,behavior:require('../src/lib/behavior').settings(),
     harness:sha256(fs.readFileSync(__filename)),node:process.version};
   const cases=fs.readdirSync(dir).filter(n=>n.endsWith('.json')).sort().map(n=>path.join(dir,n))
     .map(file=>({file,c:read(file)})).filter(({c})=>c.java_eval?.verified&&c.java_eval.split===split&&(!option('case')||option('case')===c.id));
