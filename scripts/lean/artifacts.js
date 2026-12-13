@@ -74,10 +74,14 @@ async function collect(root,ids) {
             v.drift?.length || v.status!==c.status) throw Error('Context mismatch');
         if (!c.complete || c.status!=='EXECUTED_PASS' || c.gap) problems.push(key+' incomplete');
         const units=new Map(plan.units.map(u=>[u.id,u]));
-        const evidence=[];
+        const evidence=[],t1Evidence=[];
         for (const ref of v.artifacts.packets) {
           const packet=read(rev,ref.path,ref.sha256);
-          for (const f of packet.findings) evidence.push(...f.evidence.filter(e=>e.kind==='code' && !e.repo));
+          for (const f of packet.findings) {
+            const code=f.evidence.filter(e=>e.kind==='code' && !e.repo);
+            evidence.push(...code);
+            if (ref.unit_id==='T1' && ref.role==='technical') t1Evidence.push(...code);
+          }
         }
         const jobs=[];
         for (const [folder,name] of [[base,'plan-work/receipts.json'],[rev,'receipts.json']]) {
@@ -91,7 +95,7 @@ async function collect(root,ids) {
             jobs.push({job,stage:folder===base?'plan':jobStage(job,units),unit,r,calls});
           }
         }
-        run.cases.push({key,c,jobs,units,evidence,phases:read(base,'run.json').phases,validation:v});
+        run.cases.push({key,c,jobs,units,evidence,t1Evidence,phases:read(base,'run.json').phases,validation:v});
       } catch (e) {
         problems.push(key+' '+(e.code || (e instanceof SyntaxError?'Malformed JSON':e.message)));
       }

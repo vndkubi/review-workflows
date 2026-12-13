@@ -36,3 +36,12 @@ Mỗi lần tạo thư mục mới bên cạnh thư mục study. Giữ kết qu�
 - Chia nhóm theo hash tool và corpus. Thiếu một encoding, mẫu dưới bốn repo, thiếu kiểm tra git, lệch text, trích dẫn sai hoặc chưa xác minh, lỗi đối soát dẫn đến INCONCLUSIVE hoặc dừng với lỗi.
 - OFFLINE_CANDIDATE đòi hỏi mỗi encoding giảm ít nhất 35% token grep và 10% token text MCP trên toàn nhóm và ít nhất 75% repo. p95 định dạng tối đa 2 ms, p95 handler cộng định dạng tăng tối đa 5% ở cả lần đầu và lần lặp. Nếu đủ dữ liệu nhưng trượt ngưỡng thì NO_GO. Đây là ngưỡng sàng lọc đề xuất.
 - Không tự động chuyển sang Luna. Chỉ đánh giá chất lượng bằng thử nghiệm ghép cặp cùng SHA, model và effort, có case sạch, chấm mù finding chưa có nhãn, kiểm tra lỗi bị mất, root, precision, gap, repair, token thực và wall. Giới hạn thử đầu tiên ở hai PR × hai cấu hình và báo kết quả trước khi mở rộng. Hai PR chỉ phát hiện tín hiệu, chưa đủ chứng minh không giảm chất lượng.
+
+## Phân tích riêng T1
+
+Dùng cùng NODE_PATH như trên rồi chạy `node scripts/t1-audit.js`. Có thể truyền đường dẫn thư mục runs của study làm đối số đầu tiên. Script yêu cầu đúng một scorecard cho từng hậu tố E3, E3plus, h01v1-target-A và h01v1-target-B. Mỗi lần chạy tạo report.md và audit.json riêng.
+
+- Chỉ tính packets/technical/T1.json bao gồm lần chạy tiếp và lần sửa. Tách bộ nhớ mỗi attempt. Đọc trùng đòi hỏi cùng file, revision, số dòng và nội dung. Giữ nguyên phản hồi không phân tích được.
+- P1 dùng impact.changed từ static.json khớp SHA. Thử giữ khoảng thay đổi duy nhất nằm trọn trong lượt đọc head từ 100 dòng và 5 dòng mỗi phía. Khoảng này có thể khác ranh giới method. So vị trí trích dẫn sau khi chọn vùng. Thiếu vị trí trong read_lines có thể do evidence đến từ tool khác.
+- P2 mô phỏng thay các dòng đã đọc bằng tham chiếu đến lần đọc trước trong cùng attempt. Chưa tính chi phí đánh số phản hồi hoặc truy xuất lại. Mỗi phương án chạy độc lập. So sánh cả kịch bản bỏ hẳn các phản hồi rộng và bỏ dòng lặp không tốn phí tham chiếu để ước lượng giới hạn.
+- Dừng nếu mức giảm text MCP dưới 25%. Mức giảm input mô phỏng 15% là điều kiện bổ sung. Ngay cả khi vượt cả hai, vẫn cần đo kiểm tra bắt buộc, evidence, overhead, chất lượng và thời gian thực. p95 local dùng 10 vòng làm nóng và 50 vòng đo hai phép biến đổi cùng nhau theo attempt có MCP.
