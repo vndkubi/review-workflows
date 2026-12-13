@@ -48,6 +48,7 @@ What people did with the findings:
   arw memory [--repo owner/name] [--forget RJ-...]
 
 Measuring the reviewer:
+  arw kb list | init | sources | add-source | update-source | remove-source | status <system>
   arw eval cases | run | list | show | rescore | compare | audit | diagnose | label | add   (arw eval for details)
   arw retro [--since 30] [--save]              where calls go, what the validator rejects, suggestions
   arw checklist propose | accept <id> [--text "..."] [--category BZ]
@@ -774,6 +775,13 @@ async function cmdUi(argv) {
 async function main(argv) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
+    case 'kb': {
+      const [action, id, ...options] = rest;
+      const args = parseArgs(options, ['json', 'check', 'failed']);
+      const result = await require('../lib/skb/store').registry(action, id, args);
+      console.log(JSON.stringify(result, null, args.json ? 0 : 2));
+      return;
+    }
     case 'behavior': {
       const [action,...options]=rest,args=parseArgs(options,['json']);
       if(!['show','trace','observables','gaps','import','verify'].includes(action)||!/^([\w.-]+\/[\w.-]+)$/.test(args.repo)||!(/^[1-9]\d*$/.test(args.pr)))throw Error('Expected behavior command --repo owner/name --pr N');

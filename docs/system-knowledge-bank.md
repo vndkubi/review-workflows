@@ -18,3 +18,21 @@ Mốc f755554, Node 22.23.4 trên Windows. Chạy `node scripts/test.js test/skb
 Đối chứng HTTP của đường cũ ở HEAD ghi nhận 2 đúng, 2 nhầm, 1 thiếu. Đổi ref chính làm Old.swift xuất hiện. Đây là kết quả tìm ứng viên trên fixture, chưa đo chất lượng finding.
 
 Cây server có 8 file. Index cũ đọc 5 file Java. Ba lượt đọc v1, v1, HEAD có số cache miss lần lượt 5, 0, 1. Thời gian tương ứng 930, 1224, 2197 ms khi cùng chạy bộ test đầy đủ, RSS đỉnh của tiến trình test 58192 KiB. Không dùng thời gian này để ước tính tốc độ trên máy nhàn rỗi.
+
+## Phase 1 — đăng ký nguồn
+
+Đăng ký checkout bằng onboarding hiện có. Dữ liệu System nằm dưới `ARW_RUNS_DIR/knowledge-bank` và không thay đổi cấu hình repo gốc.
+
+```powershell
+node src/cli/arw.js kb init shop
+node src/cli/arw.js kb add-source shop --repo example/server --role backend --ref origin/master
+node src/cli/arw.js kb add-source shop --repo example/client --role android --id mobile --root app --refs v1,v2
+node src/cli/arw.js kb update-source shop --id mobile --refs v2,v3
+node src/cli/arw.js kb sources shop
+node src/cli/arw.js kb status shop
+node src/cli/arw.js kb remove-source shop --id mobile
+```
+
+Dùng ID chữ thường, chữ số, dấu gạch ngang hoặc gạch dưới. Đặt ID khác nhau nếu nhiều source dùng chung repo. Khi không truyền `--ref`, ARW tìm nhánh mặc định qua remote HEAD cục bộ, sau đó thử nhánh hiện tại rồi HEAD. Kiểm tra lại bằng `kb sources` trước khi scan.
+
+Chọn `kb init shop --backend pack` để dùng bản nén, kể cả khi cần chuyển dữ liệu sang Node 20. Mặc định dùng SQLite nếu runtime có hỗ trợ. Backend được ghi vào manifest khi tạo. Manifest khác phiên bản bị từ chối để bảo toàn dữ liệu. Xóa source chỉ thay đổi registry và bỏ liên kết snapshot đang dùng, giữ nguyên checkout.
