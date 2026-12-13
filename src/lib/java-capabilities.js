@@ -20,7 +20,12 @@ function features(env = process.env) {
   const writeFailure = flag('ARW_JAVA_WRITE_FAILURE');
   if (writeFailure && !causal) throw new Error('Java write failure checks require ARW_JAVA_CAUSAL_TRACE=on');
   if ((ordering || followup || causal) && !checks) throw new Error('Java ordering, causal trace and follow-up require ARW_JAVA_BUSINESS_CHECKS=on');
-  return { enabled, graph, checks, ordering, followup, causal, writeFailure };
+  const level = env.ARW_JAVA_ANALYSIS_LEVEL || 'legacy';
+  const context = flag('ARW_JAVA_SEMANTIC_CONTEXT');
+  if (!require('./java-analysis').levels.includes(level)) throw new Error('Invalid ARW_JAVA_ANALYSIS_LEVEL');
+  if (level !== 'legacy' && !enabled) throw new Error('Java analysis requires ARW_JAVA_CAPABILITIES=on');
+  if (context && (!checks || level === 'legacy')) throw new Error('Java semantic context requires business checks and non-legacy analysis');
+  return { enabled, graph, checks, ordering, followup, causal, writeFailure, level, context };
 }
 
 const groups = {
@@ -73,7 +78,7 @@ function annotationKind(name) {
   return kinds.get(name.split('.').pop());
 }
 
-function analyze({ cwd, head, changed, ast, env = process.env, scoped = false, parsed = [] }) {
+function analyze({ cwd, base, head, changed, ast, env = process.env, scoped = false, parsed = [] }) {
   const flags = features(env);
   if (!flags.enabled || !changed.some(p => p.endsWith('.java') || descriptorPath.test(p))) return null;
   const facts = [], gaps = new Set(), modules = new Map();
@@ -125,7 +130,36 @@ function analyze({ cwd, head, changed, ast, env = process.env, scoped = false, p
   const activeModules = new Set(facts.filter(f => scope.has(f.file)).map(f => f.module));
   const relevant = facts.filter(f => scope.has(f.file) || (['xml','build'].includes(f.source) && activeModules.has(f.module)));
   const causal = flags.causal ? require('./java-causal').trace(ast, changed, gaps) : null;
+  let semantic;
+  if (flags.level !== 'legacy') {
+    const analysis=ast?.analysis;
+    const report={version:1,level:flags.level,gaps:[...(analysis?.gaps||[])],selected:[],changes:[]};
+    if (!analysis) report.gaps.push('Java semantic analysis unavailable');
+    else {
+      const {select,diff}=require('./java-diff');
+      report.metrics={facts:analysis.facts.length,edges:analysis.edges.length,methods:analysis.summaries.length};
+      report.selected=select(analysis,parsed,changed);
+      if(flags.level==='diff') {
+        try {
+          const result=diff({cwd,base,head,ast,env});
+          report.changes=result.changes;
+          report.gaps.push(...result.gaps);
+        } catch(e) { report.gaps.push('Java semantic diff unavailable: '+e.message); }
+      }
+    }
+    if (flags.context && flags.causal && causal) {
+      // Legacy hints may identify an operator lexically. In semantic mode a
+      // guard must also have a matching compiler binding at the call site.
+      for (const hint of causal) {
+        const calls=(analysis?.facts||[]).filter(f=>f.kind==='CALL'&&f.file===hint.file&&f.operation===hint.operator&&f.line<=hint.launch&&f.end>=hint.launch);
+        hint.guards=calls.length===1?calls[0].guards:[];
+        hint.binding=calls.length===1&&calls[0].owner==='reactor.core.publisher.Flux'?calls[0].resolution:'UNRESOLVED';
+      }
+    }
+    semantic={...report,context:flags.context};
+  }
   return {
+    ...(semantic ? {semantic} : {}),
     ...(causal ? { causal } : {}),
     modules: [...modules.values()].map(m => ({path:m.path, frameworks:[...m.frameworks].sort(), capabilities:[...m.capabilities].sort()})),
     facts: relevant, gaps: [...gaps], edges: graph?.edges || [],
@@ -149,7 +183,7 @@ function render(data, paths) {
   return '\n' + lines.join('\n') + '\n';
 }
 function settings(env = process.env) {
-  return Object.fromEntries(['ARW_JAVA_CAPABILITIES','ARW_JAVA_SEMANTIC_GRAPH','ARW_JAVA_BUSINESS_CHECKS',
-    'ARW_JAVA_ASYNC_ORDERING','ARW_JAVA_REBUTTAL_FOLLOWUP','ARW_JAVA_CAUSAL_TRACE','ARW_JAVA_WRITE_FAILURE'].map(k => [k, env[k] || 'off']));
+  return {ARW_JAVA_ANALYSIS_LEVEL:features(env).level, ...Object.fromEntries(['ARW_JAVA_CAPABILITIES','ARW_JAVA_SEMANTIC_GRAPH','ARW_JAVA_BUSINESS_CHECKS','ARW_JAVA_SEMANTIC_CONTEXT',
+    'ARW_JAVA_ASYNC_ORDERING','ARW_JAVA_REBUTTAL_FOLLOWUP','ARW_JAVA_CAUSAL_TRACE','ARW_JAVA_WRITE_FAILURE'].map(k => [k, env[k] || 'off']))};
 }
 module.exports = { features, settings, descriptor, analyze, annotationKind, render };

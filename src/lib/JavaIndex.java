@@ -121,6 +121,139 @@ public class JavaIndex {
     }
   }
 
+  // Compiler-attributed, method-local IR. Only emit identifiers, positions and
+  // numeric constants. Never serialize a method body or a string literal.
+  static class Semantic extends TreePathScanner<Void,Void> {
+    final Trees trees;
+    final CompilationUnitTree unit;
+    final String file;
+    final PrintStream out;
+    final javax.lang.model.util.Types types;
+    final javax.lang.model.util.Elements elements;
+    final IdentityHashMap<Tree,Integer> ids = new IdentityHashMap<>();
+    final Deque<Integer> parents = new ArrayDeque<>();
+    String method = "";
+    int serial;
+    Semantic(JavacTask task, Trees t, CompilationUnitTree u, String f, PrintStream o) {
+      trees=t; unit=u; file=f; out=o;
+      types=task.getTypes(); elements=task.getElements();
+    }
+    long pos(Tree t) { return trees.getSourcePositions().getStartPosition(unit,t); }
+    int id(Tree t) { return t == null ? 0 : ids.computeIfAbsent(t,k->++serial); }
+    String refs(List<? extends Tree> list) {
+      StringJoiner j=new StringJoiner(",","[","]");
+      for(Tree t:list) j.add(Integer.toString(id(t)));
+      return j.toString();
+    }
+    String signature(Element e) {
+      if (!(e instanceof ExecutableElement)) return "";
+      ExecutableElement m=(ExecutableElement)e;
+      StringJoiner params=new StringJoiner(",");
+      for(VariableElement v:m.getParameters()) params.add(types.erasure(v.asType()).toString());
+      return e.getEnclosingElement()+"#"+m.getSimpleName()+"("+params+")";
+    }
+    String field(String k,Object v) {
+      return ","+esc(k)+":"+(v instanceof String ? esc((String)v) : String.valueOf(v));
+    }
+    String variable(Element e) {
+      if (!(e instanceof VariableElement)) return "";
+      Tree t=trees.getTree(e);
+      if (e.getKind()==ElementKind.FIELD) return e.getEnclosingElement()+"."+e.getSimpleName();
+      return t==null ? "" : e.getSimpleName()+"@"+pos(t);
+    }
+    boolean isType(TypeMirror mirror,String name) {
+      TypeElement e=elements.getTypeElement(name);
+      return e!=null && mirror!=null && mirror.getKind()==TypeKind.DECLARED &&
+        types.isSubtype(types.erasure(mirror),types.erasure(e.asType()));
+    }
+    String methodFields(Element e,ExpressionTree receiver,TreePath path) {
+      String sig=signature(e);
+      if (sig.isEmpty()) return "";
+      TypeMirror r=receiver==null ? null : trees.getTypeMirror(new TreePath(path,receiver));
+      String family=isType(r,"java.util.Collection")?"collection":isType(r,"java.util.Map")?"map":
+        isType(r,"java.lang.AutoCloseable")?"resource":"";
+      return field("target",sig)+field("owner",e.getEnclosingElement().toString())+
+        field("receiverType",r==null?"":r.toString())+field("family",family)+
+        field("returns",((ExecutableElement)e).getReturnType().toString())+
+        field("staticCall",e.getModifiers().contains(Modifier.STATIC));
+    }
+    @Override public Void scan(Tree t,Void v) {
+      if(t==null) return null;
+      if(t instanceof AnnotationTree || t instanceof ModifiersTree) return null;
+      if(t instanceof ClassTree) {
+        String saved=method; method="";
+        super.scan(t,v); method=saved; return null;
+      }
+      boolean decl=t instanceof MethodTree;
+      if(!decl && method.isEmpty()) return super.scan(t,v);
+      if(pos(t)<0) return null;
+      TreePath path=new TreePath(getCurrentPath(),t);
+      String previous=method;
+      String extra="";
+      if(decl) {
+        MethodTree m=(MethodTree)t;
+        if(m.getBody()==null) return null;
+        Element e=trees.getElement(path);
+        method=signature(e);
+        if(method.isEmpty()) method="?"+m.getName()+"@"+pos(t);
+        extra=",\"params\":"+refs(m.getParameters())+field("body",id(m.getBody()));
+      } else if(t instanceof VariableTree || t instanceof IdentifierTree || t instanceof MemberSelectTree) {
+        Element e=trees.getElement(path);
+        String key=variable(e);
+        if(!key.isEmpty()) extra+=field("key",key);
+        Object c=e instanceof VariableElement ? ((VariableElement)e).getConstantValue():null;
+        if(c instanceof Integer || c instanceof Short || c instanceof Byte || c instanceof Boolean) extra+=field("value",c);
+        if(t instanceof VariableTree) extra+=field("init",id(((VariableTree)t).getInitializer()));
+        if(t instanceof MemberSelectTree) extra+=field("receiver",id(((MemberSelectTree)t).getExpression()));
+      } else if(t instanceof LiteralTree) {
+        Object c=((LiteralTree)t).getValue();
+        if(c instanceof Integer || c instanceof Boolean) extra=field("value",c);
+      } else if(t instanceof MethodInvocationTree) {
+        MethodInvocationTree call=(MethodInvocationTree)t;
+        ExpressionTree sel=call.getMethodSelect();
+        ExpressionTree receiver=sel instanceof MemberSelectTree ? ((MemberSelectTree)sel).getExpression():null;
+        String name=sel instanceof MemberSelectTree ? ((MemberSelectTree)sel).getIdentifier().toString():sel.toString();
+        extra=field("name",name)+field("receiver",id(receiver))+",\"args\":"+refs(call.getArguments())+
+          methodFields(trees.getElement(path),receiver,new TreePath(path,sel));
+      } else if(t instanceof MemberReferenceTree) {
+        MemberReferenceTree ref=(MemberReferenceTree)t;
+        ExpressionTree receiver=ref.getQualifierExpression();
+        extra=field("name",ref.getName().toString())+field("receiver",id(receiver))+",\"args\":[]"+
+          methodFields(trees.getElement(path),receiver,path);
+      } else if(t instanceof AssignmentTree) {
+        AssignmentTree a=(AssignmentTree)t;
+        extra=field("left",id(a.getVariable()))+field("right",id(a.getExpression()));
+      } else if(t instanceof IfTree) {
+        IfTree a=(IfTree)t;
+        extra=field("condition",id(a.getCondition()))+field("yes",id(a.getThenStatement()))+field("no",id(a.getElseStatement()));
+      } else if(t instanceof ConditionalExpressionTree) {
+        ConditionalExpressionTree a=(ConditionalExpressionTree)t;
+        extra=field("condition",id(a.getCondition()))+field("yes",id(a.getTrueExpression()))+field("no",id(a.getFalseExpression()));
+      } else if(t instanceof TryTree) {
+        TryTree a=(TryTree)t;
+        extra=field("body",id(a.getBlock()))+field("cleanup",id(a.getFinallyBlock()))+",\"handlers\":"+refs(a.getCatches());
+      } else if(t instanceof BinaryTree) {
+        BinaryTree a=(BinaryTree)t;
+        extra=field("left",id(a.getLeftOperand()))+field("right",id(a.getRightOperand()));
+      } else if(t instanceof NewClassTree) {
+        Element e=trees.getElement(path);
+        extra=field("type",e==null?"":e.getEnclosingElement().toString());
+        if(e!=null && isType(e.getEnclosingElement().asType(),"java.lang.AutoCloseable"))
+          extra+=field("resource",true);
+      }
+      long end=trees.getSourcePositions().getEndPosition(unit,t);
+      out.println("{\"k\":\"ir\""+field("file",file)+field("method",method)+field("id",id(t))+
+        field("parent",decl||parents.isEmpty()?0:parents.peek())+field("kind",t.getKind().name())+
+        field("pos",pos(t))+field("line",unit.getLineMap().getLineNumber(pos(t)))+
+        field("end",unit.getLineMap().getLineNumber(Math.max(pos(t),end-1)))+extra+"}");
+      parents.push(id(t));
+      super.scan(t,v);
+      parents.pop();
+      method=previous;
+      return null;
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     Path root = Paths.get(args[0]).toAbsolutePath();
     List<String> rels = Files.readAllLines(Paths.get(args[1]), StandardCharsets.UTF_8);
@@ -187,6 +320,7 @@ public class JavaIndex {
     for (CompilationUnitTree u : all) {
       String rel = relPath(realRoot, u);
       if (args.length > 4 && args[4].equals("causal")) new Captures(trees,u,rel,out).scan(new TreePath(u),null);
+      if (args.length > 5 && args[5].equals("semantic")) new Semantic(task,trees,u,rel,out).scan(new TreePath(u),null);
       if (args.length > 3 && args[3].equals("facts")) new TreePathScanner<Void,Void>() {
         final Map<String,String> imports = new HashMap<>();
         @Override public Void visitImport(ImportTree i, Void v) {

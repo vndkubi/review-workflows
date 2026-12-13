@@ -1003,7 +1003,7 @@ async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs =
   }
   const baseConfig = card.config && CONFIGS[card.config] ? card.config : null;
   const configFlags = resolveConfigFlags(baseConfig, card.config_flags || null);
-  if (card.java_features && Object.entries(require('./java-capabilities').settings()).some(([k, v]) => (card.java_features[k] || 'off') !== v)) {
+  if (card.java_features && Object.entries(require('./java-capabilities').settings()).some(([k, v]) => (card.java_features[k] || (k==='ARW_JAVA_ANALYSIS_LEVEL'?'legacy':'off')) !== v)) {
     throw new Error('restore original Java feature settings before resuming this evaluation');
   }
   const repeat = card.repeat || 1;

@@ -50,6 +50,7 @@ function cells(phase) {
       ...(improvement ? {CODEX_EFFORT:'max'} : {}),
       CODEX_MODEL:'gpt-6-luna', CODEX_REVIEW_MODEL:'gpt-6-luna', CODEX_PLAN_MODEL:'gpt-6-luna', CODEX_JUDGE_MODEL:'gpt-6-luna',
       ARW_JAVA_CAUSAL_TRACE:'off', ARW_JAVA_WRITE_FAILURE:'off',
+      ARW_JAVA_ANALYSIS_LEVEL:'legacy', ARW_JAVA_SEMANTIC_CONTEXT:'off',
       ARW_JAVA_ASYNC_ORDERING:i===5?'on':'off', ARW_JAVA_REBUTTAL_FOLLOWUP:i===5?'on':'off',
       ARW_JAVA_CAPABILITIES:i>=1?'on':'off', ARW_JAVA_SEMANTIC_GRAPH:i>=2?'on':'off', ARW_JAVA_BUSINESS_CHECKS:i>=3?'on':'off',
     },

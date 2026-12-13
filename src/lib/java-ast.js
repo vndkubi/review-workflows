@@ -162,6 +162,7 @@ function readAstCache(cacheFile) {
       types: new Map(raw.types || []),
       calls: new Map(raw.calls || []),
       ...(raw.causal ? { causal: raw.causal } : {}),
+      ...(raw.analysis ? { analysis: raw.analysis } : {}),
       ...(raw.facts ? { facts: raw.facts } : {}),
       parseErrors: raw.parseErrors || [],
       ambiguous: new Set(raw.ambiguous || []),
@@ -180,6 +181,7 @@ function writeAstCache(cacheFile, graph) {
       types: [...graph.types.entries()],
       calls: [...graph.calls.entries()],
       ...(graph.causal ? { causal: graph.causal } : {}),
+      ...(graph.analysis ? { analysis: graph.analysis } : {}),
       ...(graph.facts ? { facts: graph.facts } : {}),
       parseErrors: graph.parseErrors || [],
       ambiguous: [...(graph.ambiguous || [])],
@@ -290,23 +292,43 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
   const jdk = resolveJava({ cwd, env, findJdks });
   if (!(jdk.version >= 11 && jdk.compiler)) return { error: jdk.error || 'JDK 11+ with javac not found' };
   const started = Date.now();
-  const key = astCacheKey(cwd, files, classpath, env, jdk.version);
+  const level = env.ARW_JAVA_ANALYSIS_LEVEL || 'legacy';
+  const advanced = level !== 'legacy';
+  if (advanced) {
+    require('./java-capabilities').features(env);
+    files = [...new Set(files)].sort();
+  }
+  let key = astCacheKey(cwd, files, classpath, env, jdk.version);
+  if (advanced && key) {
+    // A directory, wildcard or manifest can add transitive inputs. Disable
+    // reuse when we cannot establish their full content fingerprint.
+    if (classpath) key = null;
+    else try {
+      const binary = fs.realpathSync(path.isAbsolute(jdk.bin) ? jdk.bin :
+        process.env.PATH.split(path.delimiter).map(dir=>path.join(dir,process.platform==='win32'?'java.exe':'java')).find(p=>fs.existsSync(p)));
+      const release = fs.readFileSync(path.resolve(binary,'../../release'),'utf8');
+      key = sha256(JSON.stringify([key,level,binary,release,require('./freeze').toolDigest()]));
+    } catch { key = null; }
+  }
   const withFacts = env.ARW_JAVA_CAPABILITIES === 'on';
   const withCausal = withFacts && env.ARW_JAVA_CAUSAL_TRACE === 'on';
   const cacheFile = key ? path.join(javaAstCacheDir(env), key + (withCausal ? '.causal' : withFacts ? '.facts' : '') + '.json.gz') : null;
   if (cacheFile) {
     const cached = readAstCache(cacheFile);
-    if (cached) return { ...cached, ms: Date.now() - started, cached: true, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
+    const valid = !advanced || (cached?.analysis?.level===level && cached.analysis.version===1 &&
+      ['facts','edges','summaries','gaps'].every(k=>Array.isArray(cached.analysis[k])));
+    if (cached && valid) return { ...cached, ...(advanced?{files}:{}), ms: Date.now() - started, cached: true, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
   }
   const list = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'arw-javaidx-')), 'files.txt');
   fs.writeFileSync(list, `${files.join('\n')}\n`);
-  const r = spawnSync(jdk.bin, [INDEXER, cwd, list, classpath, ...(withFacts ? ['facts'] : []), ...(withCausal ? ['causal'] : [])], { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024, windowsHide: true });
+  const opts = advanced ? ['facts',withCausal?'causal':'off','semantic'] : [...(withFacts ? ['facts'] : []), ...(withCausal ? ['causal'] : [])];
+  const r = spawnSync(jdk.bin, [INDEXER, cwd, list, classpath, ...opts], { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024, windowsHide: true });
   fs.rmSync(path.dirname(list), { recursive: true, force: true });
   if (r.error || r.status !== 0) return { error: (r.error ? r.error.message : `exit ${r.status}: ${String(r.stderr || '').trim().split('\n').pop()}`).slice(0, 300) };
   const types = new Map();
   const calls = new Map();
   const parseErrors = [];
-  const facts = [], causal = [];
+  const facts = [], causal = [], rows = [];
   // A fully qualified name declared in two files (two modules, or Java 8 and
   // 11 variants of one API): javac kept one of them, so its answers for that
   // name cannot be trusted.
@@ -317,10 +339,12 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
     try {
       x = JSON.parse(line);
     } catch {
+      if (advanced) return {error:'Invalid javac analysis record'};
       continue;
     }
     if (x.k === 'parse_error') parseErrors.push({ file: x.file, line: x.line, msg: x.msg });
     else if (x.k === 'causal') causal.push(x);
+    else if (x.k === 'ir') rows.push(x);
     else if (x.k === 'fact') facts.push(x);
     else if (x.k === 'type') {
       if (types.has(x.fqn) && types.get(x.fqn).file !== x.file) ambiguous.add(x.fqn);
@@ -334,7 +358,18 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
   const res = { types, calls, parseErrors, ambiguous, ms: Date.now() - started, cached: false, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
   if (withCausal) res.causal = causal;
   if (withFacts) res.facts = facts;
-  if (cacheFile) writeAstCache(cacheFile, res);
+  if (advanced) {
+    res.files = files;
+    try {
+      res.analysis = require('./java-analysis').analyze(rows,level,new Set(parseErrors.map(e=>e.file)),ambiguous);
+      if (/^analyze:/m.test(r.stderr)) res.analysis.gaps.push('javac attribution incomplete');
+    } catch (e) {
+      res.analysis = {version:1,level,facts:[],edges:[],summaries:[],gaps:['Semantic analysis failed: '+e.message]};
+      key = null;
+    }
+    res.ms = Date.now()-started;
+  }
+  if (cacheFile && key) writeAstCache(cacheFile, res);
   return res;
 }
 

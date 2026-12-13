@@ -99,7 +99,9 @@ test('pilot fingerprints change with labels and revision, flags remain opt-in',(
   const row={id:'x',base:'b',head:'h',expected:[{id:'A'}]};
   assert.notEqual(ev.corpusDigest([row]),ev.corpusDigest([{...row,head:'y'}]));
   assert.notEqual(ev.corpusDigest([row]),ev.corpusDigest([{...row,expected:[{id:'B'}]}]));
-  assert.ok(Object.values(flags.settings({})).every(x=>x==='off'));
+  const {ARW_JAVA_ANALYSIS_LEVEL,...switches}=flags.settings({});
+  assert.equal(ARW_JAVA_ANALYSIS_LEVEL,'legacy');
+  assert.ok(Object.values(switches).every(x=>x==='off'));
   const e3=matrix.cells('development').at(-1);
   assert.equal(flags.features(e3.env).ordering,false);
   assert.equal(flags.features(e3.env).followup,false);

@@ -18,6 +18,9 @@ test('pilot is balanced, holdout is isolated and E0 through E4 stay on Luna', ()
   assert.deepEqual(cells('holdout').map(c=>c.name),['E0','E4']);
   assert.deepEqual(cells('development').map(c=>c.name),['E0','E1','E2','E3']);
   assert.ok(cells('pilot').every(c=>c.env.CODEX_REVIEW_MODEL==='gpt-6-luna'));
+  for(const phase of ['pilot','fast-causal','fast-write','development','holdout']) {
+    assert.ok(cells(phase).every(c=>c.env.ARW_JAVA_ANALYSIS_LEVEL==='legacy'&&c.env.ARW_JAVA_SEMANTIC_CONTEXT==='off'));
+  }
   cases[1].repo=cases[0].repo;
   assert.throws(()=>prepare(cases,'holdout'), /leakage/);
   assert.throws(()=>prepare([], 'pilot'),/core/);

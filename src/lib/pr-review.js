@@ -273,6 +273,9 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   if (pack.java_evidence) {
     staticRecord.java_evidence = pack.java_evidence;
     preprocessingGaps.push(...pack.java_evidence.gaps);
+    if (pack.java_evidence.semantic?.gaps.length) {
+      preprocessingGaps.push('Java semantic analysis incomplete: '+pack.java_evidence.semantic.gaps.length+' gaps (see static evidence)');
+    }
   }
   if (pack.flows) {
     staticRecord.touched_flow_files = [...new Set([...(pack.flows.flows || []), ...(pack.flows.witness_flows || [])].flatMap((f) => f.files || []).filter(Boolean))];

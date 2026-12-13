@@ -14,6 +14,8 @@ const MCP_FILE = () => (process.env.ARW_MCP_CONFIG ? path.resolve(process.env.AR
 
 // key, group, type, default, help. type: string | number | bool | enum | secret | url
 const ENV_SETTINGS = [
+  ['ARW_JAVA_ANALYSIS_LEVEL', 'static', 'enum', 'legacy', 'Opt-in Java analysis. Non-legacy levels require Java capabilities.', ['legacy','symbols','aliases','effects','flow','control','diff']],
+  ['ARW_JAVA_SEMANTIC_CONTEXT', 'review', 'enum', 'off', 'Include scoped Java semantic evidence. Requires business checks and non-legacy analysis.', ['on','off']],
   ['ARW_JAVA_CAPABILITIES', 'static', 'enum', 'off', 'Index Java Core, Java EE, Jakarta EE and Spring evidence.', ['on', 'off']],
   ['ARW_JAVA_SEMANTIC_GRAPH', 'static', 'enum', 'off', 'Trace implicit Java execution. Requires ARW_JAVA_CAPABILITIES.', ['on', 'off']],
   ['ARW_JAVA_ASYNC_ORDERING', 'review', 'enum', 'off', 'Trace Java asynchronous ordering hints. Requires business checks.', ['on', 'off']],

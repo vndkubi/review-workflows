@@ -239,6 +239,10 @@ missing from `ARW_JAVA_CLASSPATH`) keep the structural result; if javac fails or
 the synthetic 3,000-file repository: about 26 s with javac against 5 s structural, same 20 callers.
 `ARW_JAVA_AST=off` turns it off.
 
+Experimental [Java semantic analysis](docs/java-ast-analysis.md) uses
+`ARW_JAVA_ANALYSIS_LEVEL=legacy` and `ARW_JAVA_SEMANTIC_CONTEXT=off` by default.
+Use the offline benchmark before enabling additional review context.
+
 Setup on the machine that runs `arw` (nothing on the reviewed project's side, no build): a **JDK 11+** with
 javac — `java` on PATH, or `ARW_JAVA_HOME` pointing at one — **at least as new as the Java the projects build
 with** (javac reads older source, not newer: JDK 11 cannot read records or sealed classes). `arw doctor` checks
