@@ -21,6 +21,15 @@
       "additionalProperties": false,
       "required": ["id", "kind", "given", "when", "then", "evidence", "risk"],
       "properties": {
+        "risk_dimensions": { "type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["domain", "source", "evidence"],
+          "properties": {
+            "domain": { "enum": ["money", "security", "data", "async"] },
+            "source": { "const": "requirement" },
+            "evidence": { "type": "string", "minLength": 1 }
+          }
+        } },
         "id": { "type": "string", "pattern": "^AC[1-9][0-9]*$" },
         "kind": { "enum": ["acceptance", "constraint", "edge-case", "nonfunctional", "inferred"] },
         "given": { "type": "string", "pattern": "\\S" },

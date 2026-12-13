@@ -8,6 +8,9 @@ const { parseModelJson, writeJsonAtomic, readJsonIfExists, envInt, nowIso, ensur
 const { stripNulls } = require('./schema');
 
 async function runLooseJob({ executor, label, workDir, cwd, model, effort, buildPrompt, validate, outputSchema, images = [], log = () => {}, budget = null }) {
+  // All ticket stages share one work/receipts.json, including resumed attempts.
+  if (!budget && ['research','requirements','requirements-audit','spec','analysis'].includes(label))
+    budget = { calls:envInt('ARW_TICKET_MAX_CALLS',0), input:envInt('ARW_TICKET_MAX_INPUT_TOKENS',0) };
   const repairs = envInt('ARW_REPAIR_ATTEMPTS', 2);
   const receiptsFile = path.join(workDir, 'receipts.json');
   const receipts = readJsonIfExists(receiptsFile, {});
@@ -27,11 +30,13 @@ async function runLooseJob({ executor, label, workDir, cwd, model, effort, build
     // Review planning shares the run ceiling: the caller passes it in. A job
     // that would start past the ceiling stops instead of overshooting it.
     if (budget && budget.calls && usedCalls() >= budget.calls) {
-      return { ok: false, errors: [`budget exceeded: ${usedCalls()} model calls (limit ${budget.calls}) before ${label}`] };
+      return { ok: false, blocked:true, errors: [`budget exceeded: ${usedCalls()} model calls (limit ${budget.calls}) before ${label}`] };
     }
+    if (budget?.input && Object.values(receipts).flat().some(r=>!Number.isSafeInteger(r.usage?.input_tokens) || r.usage.input_tokens<0))
+      return { ok:false, blocked:true, errors:['budget: missing token usage before '+label] };
     const estimate = Math.ceil(prompt.length / 3); // tokens, on the high side
     if (budget && budget.input && usedInput() + estimate > budget.input) {
-      return { ok: false, errors: [`budget exceeded: ${usedInput()} input tokens${estimate ? ` + ~${estimate} for this call` : ''} (limit ${budget.input}) before ${label}`] };
+      return { ok: false, blocked:true, errors: [`budget exceeded: ${usedInput()} input tokens${estimate ? ` + ~${estimate} for this call` : ''} (limit ${budget.input}) before ${label}`] };
     }
     log(`start ${label} attempt=${attempt + 1} mode=${mode}`);
     const res = await executor({ prompt, cwd, attemptDir, model, effort, sandbox: 'read-only', outputSchema: useSchema ? outputSchema : undefined, images });

@@ -77,6 +77,8 @@ function executionManifest() {
     }
   }
   return {
+    assurance:process.env.ARW_ASSURANCE || 'shadow',
+    assurance_escalate:process.env.ARW_ASSURANCE_ESCALATE==='on',
     evidence_links:process.env.ARW_EVIDENCE_LINKS||'required',
     evidence_chars:Number(process.env.ARW_EVIDENCE_CONTEXT_CHARS||6000),
     behavior:require('./behavior').settings(),

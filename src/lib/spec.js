@@ -338,6 +338,32 @@ function pairwiseRows(lists) {
   return rows;
 }
 
+// Cover triples explicitly constrained by a critical rule. The full domain
+// is already checked against MAX_COMBOS. Keep the untouched axes at that
+// rule's first witness and report any incomplete expansion.
+function targetedTriples(feature, requirements, first, rows, maxExtra = 128) {
+  const known = new Set(rows.map(r=>JSON.stringify(r)));
+  const high = new Set((requirements?.items || []).filter(i=>domainsOf(i).length).map(i=>i.id));
+  const axes = new Map(feature.variables.map((v,i)=>[v.id,i]));
+  let added=0, attempts=0;
+  for (const rule of feature.rules) {
+    if (!first.has(rule.id) || !rule.acs.some(id=>high.has(id)) || rule.conditions.length<3) continue;
+    const c = rule.conditions;
+    for (let i=0;i<c.length-2;i++) for(let j=i+1;j<c.length-1;j++) for(let k=j+1;k<c.length;k++) {
+      const triple=[c[i],c[j],c[k]];
+      for (const values of combinations(triple.map(t=>t.classes))) {
+        const row=first.get(rule.id).slice();
+        triple.forEach((t,n)=>{row[axes.get(t.variable)]=values[n];});
+        const key=JSON.stringify(row);
+        if (++attempts>10000 || (!known.has(key) && added===maxExtra))
+          return {added,complete:false,rule:rule.id};
+        if (!known.has(key)) { known.add(key);rows.push(row);added++; }
+      }
+    }
+  }
+  return {added,complete:true};
+}
+
 function riskOf(acs, requirements) {
   const byId = new Map(((requirements && requirements.items) || []).map((i) => [i.id, i]));
   let best = 'normal';
@@ -473,6 +499,10 @@ function buildSpec({ model, requirements, ticket, blocks }) {
       const seen = new Set(rowCombos.map((c) => c.join('\u0000')));
       for (const combo of firstComboOfRule.values()) if (!seen.has(combo.join('\u0000'))) rowCombos.push(combo);
     }
+    const triples = mode==='exhaustive' ? {added:0,complete:true} :
+      process.env.ARW_ASSURANCE==='review' ? targetedTriples(f, requirements, firstComboOfRule, rowCombos) :
+      {added:0,complete:null};
+    if (triples.complete===false) warnings.push(f.id+' targeted three-way scenarios incomplete from '+triples.rule);
     const scenarios = rowCombos.map((combo) => {
       const out = resultByCombo.get(combo.join('\u0000'));
       sCounter += 1;
@@ -573,6 +603,7 @@ function buildSpec({ model, requirements, ticket, blocks }) {
       nature: natureOf.get(f.id),
       combinations: total,
       mode,
+      triples,
       gaps: gaps.length,
       variables: f.variables.map((v) => ({ id: v.id, description: v.description, type: v.type, unit: v.unit || null, classes: v.classes.map((c) => ({ id: c.id, label: c.label, validity: c.validity, range: rangeText(v, c), example: representative(v, c) })) })),
       outcomes: f.outcomes,
@@ -598,7 +629,10 @@ function buildSpec({ model, requirements, ticket, blocks }) {
   }
 
   const inferred = m.features.reduce((n, f) => n + f.rules.filter((r) => r.label === 'INFERRED').length, 0);
-  const missingDimensions = checkMissingDimensions(m, requirements);
+  const conflictsByAc = new Set(items.filter(i=>i.kind==='contradiction').flatMap(i=>i.acs));
+  const dimensions = assessDimensions(requirements);
+  for (const d of dimensions) if (conflictsByAc.has(d.ac)) d.status = 'CONFLICT';
+  const missingDimensions = dimensions.filter(d=>d.status!=='SPECIFIED');
   const stats = {
     features: features.length,
     rules: m.features.reduce((n, f) => n + f.rules.length, 0),
@@ -622,10 +656,11 @@ function buildSpec({ model, requirements, ticket, blocks }) {
       features,
       questions,
       warnings,
+      dimensions,
       missing_dimensions: missingDimensions,
       review_items: items,
       stats,
-      clean: stats.gaps === 0 && stats.contradictions === 0 && inferred === 0,
+      clean: features.every(f=>f.triples.complete!==false) && stats.gaps === 0 && stats.contradictions === 0 && inferred === 0,
     },
   };
 }
@@ -656,35 +691,49 @@ const DIMENSION_CHECKLIST = {
   ],
 };
 
-const ASYNC_TRIGGER = /\b(async|queue|kafka|rabbit|sqs|webhook|event|retry|worker|celery|job|cron|background|poll)\b/i;
+const { domainsOf } = require('./risk');
 
-function checkMissingDimensions(model, requirements) {
-  const reqItems = (requirements && requirements.items) || [];
-  const reqText = reqItems.map((i) => `${i.given || ''} ${i.when || ''} ${i.then || ''}`).join('\n');
-  const activeDomains = new Set(reqItems.map((i) => i.risk).filter((r) => r && r !== 'normal' && DIMENSION_CHECKLIST[r]));
-  if (ASYNC_TRIGGER.test(reqText)) activeDomains.add('async');
-  if (!activeDomains.size) return [];
+// Only an explicit behavior in this AC can satisfy a dimension. Model notes,
+// examples and rules for other ACs cannot discharge an obligation.
+const SPECIFIED = {
+  currency: /\b(?:only|in|use|accept|reject|require|charge|refund|currency:?)\s+(?:USD|VND|EUR|GBP|JPY)\b/i,
+  rounding: /\b(?:round(?:ing)?|use)\b.{0,32}\b(?:half[ -]?(?:up|even|down)|floor|ceiling|\d+ decimal places)\b/i,
+  zero_or_negative: /\b(?:allow|accept|reject|deny|forbid)\s+(?:zero|negative|non-positive)\b/i,
+  idempotency: /\b(?:ignore|reject|deduplicate)\s+duplicate (?:requests?|charges?|payments?)\b/i,
+  authz_denial: /\b(?:deny|reject|forbid)\s+(?:unauthori[sz]ed|unauthenticated)\b|\b(?:unauthori[sz]ed|unauthenticated)\b.{0,30}\b(?:401|403)\b/i,
+  ownership: /\bonly (?:the )?owner (?:can|may)\b|\b(?:deny|reject|forbid) cross-tenant\b/i,
+  malformed_input: /\b(?:reject|deny) (?:malformed|invalid|oversized) (?:input|requests?|payloads?)\b/i,
+  missing_or_empty: /\b(?:reject|ignore) (?:null|empty|missing)\b/i,
+  concurrency: /\b(?:reject|retry) (?:concurrent|conflicting|stale) (?:updates?|writes?)\b/i,
+  partial_failure: /\broll back (?:all|the) .{1,40}on failure\b/i,
+  duplicate_delivery: /\b(?:ignore|reject|deduplicate) duplicate (?:events?|deliveries|messages?)\b/i,
+  timeout_or_order: /\b(?:ignore|reject) (?:stale|out-of-order) events?\b|\bretry (?:once|\d+ times) on timeout\b/i,
+};
 
-  const corpus = [
-    reqText,
-    ...(model.features || []).flatMap((f) => [
-      f.name || '',
-      ...(f.variables || []).flatMap((v) => [v.id, v.description, v.unit || '', ...(v.classes || []).map((c) => `${c.id} ${c.label} ${c.special || ''} ${c.value || ''}`)]),
-      ...(f.outcomes || []).map((o) => `${o.id} ${o.description}`),
-      ...(f.rules || []).flatMap((r) => [...(r.results || []).map((x) => x.value), (r.source && r.source.quote) || '']),
-    ]),
-    ...(model.other_acs || []).map((o) => o.reason || ''),
-    model.notes || '',
-  ].join('\n');
-
-  const missing = [];
-  for (const domain of ['money', 'security', 'data', 'async']) {
-    if (!activeDomains.has(domain)) continue;
-    for (const [dimension, re, prompt] of DIMENSION_CHECKLIST[domain]) {
-      if (!re.test(corpus)) missing.push({ domain, dimension, prompt });
+function assessDimensions(requirements) {
+  const rows = [];
+  for (const item of requirements?.items || []) {
+    const domains = domainsOf(item);
+    const quote = item.evidence?.quote || '';
+    const text = quote || [item.given,item.when,item.then].join(' ');
+    const uncertain = !quote || item.kind === 'inferred' || /\b(?:todo|tbd|pending|unspecified|unknown|not|never|no|example)\b|[?]|không rõ/i.test(text);
+    for (const [domain, checks] of Object.entries(DIMENSION_CHECKLIST)) {
+      if (!domains.includes(domain)) continue;
+      for (const [dimension, re, prompt] of checks) {
+        const rule = SPECIFIED[dimension].exec(text);
+        const mentioned = rule || re.exec(text);
+        let status = mentioned ? 'MENTIONED' : 'ABSENT';
+        if (rule && !uncertain) status = 'SPECIFIED';
+        if (item.kind === 'inferred') status = 'UNKNOWN';
+        rows.push({ac:item.id, domain, dimension, prompt, status, evidence:quote && mentioned ? mentioned[0] : ''});
+      }
     }
   }
-  return missing;
+  return rows;
+}
+
+function checkMissingDimensions(_model, requirements) {
+  return assessDimensions(requirements).filter(d=>d.status !== 'SPECIFIED');
 }
 
 // Fallback when no approved spec exists: one item per requirement item.
@@ -706,17 +755,19 @@ function renderSpecMarkdown(spec) {
   const cell = (s) => String(s == null ? '' : s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
   const out = [`# Spec — ${spec.ticket}`, ''];
   const s = spec.stats;
-  out.push(`${s.features} feature(s) · ${s.rules} rules · ${s.combinations} combinations analysed exhaustively · ${s.scenarios} scenarios · ${s.items} review items`);
+  out.push(`${s.features} feature(s) · ${s.rules} rules · ${s.combinations} possible combinations · ${s.scenarios} scenarios · ${s.items} review items`);
   out.push(`gaps ${s.gaps} · contradictions ${s.contradictions} · inferred rules ${s.inferred_rules} · ${spec.clean ? 'CLEAN' : 'needs a decision'}`, '');
   if (spec.questions.length) out.push('## Open questions', '', ...spec.questions.map((q) => `- **${q.id}** (${q.kind}) ${q.text}`), '');
   if (spec.missing_dimensions && spec.missing_dimensions.length) {
-    out.push('## Missing-dimension checklist (advisory)', '', ...spec.missing_dimensions.map((d) => `- [${d.domain}/${d.dimension}] ${d.prompt}`), '');
+    out.push('## Missing-dimension checklist (advisory)', '', ...spec.missing_dimensions.map((d) => `- [${d.domain}/${d.dimension}] ${d.ac || ''} ${d.status || ''} ${d.prompt}`), '');
   }
   if (spec.warnings.length) out.push('## Warnings', '', ...spec.warnings.map((w) => `- ${w}`), '');
   for (const f of spec.features) {
     out.push(`## ${f.id} — ${f.name} (${f.nature || 'business'})`, '');
     out.push(`### Input matrix (${f.combinations} combinations; scenarios: ${f.mode})`, '', '| Variable | Type | Class | Validity | Range / value | Example |', '|---|---|---|---|---|---|');
     for (const v of f.variables) for (const c of v.classes) out.push(`| ${v.id} | ${v.type}${v.unit ? ` (${v.unit})` : ''} | ${cell(c.label)} | ${c.validity} | ${cell(c.range)} | ${cell(c.example)} |`);
+    if (f.triples?.added || f.triples?.complete===false)
+      out.push('', 'Targeted three-way scenarios added: '+f.triples.added+(f.triples.complete?'':' (incomplete)'));
     const vars = f.variables.map((v) => v.id);
     const outs = f.outcomes.map((o) => o.id);
     out.push('', '### Decision table', '', `| Rule | ${vars.join(' | ')} | → ${outs.join(' | ')} | AC | Label |`, `|${'---|'.repeat(vars.length + outs.length + 3)}`);
@@ -737,7 +788,7 @@ const FORMAL_DECISION_CUE = /\b(\d+|at least|at most|above|below|over|under|betw
 // threshold/tier/branching language.
 function shouldUseFormalSpec(requirements) {
   const items = (requirements && requirements.items) || [];
-  const highRisk = items.filter((i) => i && (i.risk === 'money' || i.risk === 'security'));
+  const highRisk = items.filter((i) => i && domainsOf(i).some(d=>d==='money'||d==='security'));
   if (highRisk.length < 2) return false;
   const text = highRisk.map((i) => `${i.given || ''} ${i.when || ''} ${i.then || ''}`).join('\n');
   return FORMAL_DECISION_CUE.test(text);
@@ -752,11 +803,11 @@ function renderLightweightSpecMarkdown(ticket, requirements, items, missingDimen
     '',
   ];
   if (missingDimensions && missingDimensions.length) {
-    out.push('## Missing-dimension checklist (advisory)', '', ...missingDimensions.map((d) => `- [${d.domain}/${d.dimension}] ${d.prompt}`), '');
+    out.push('## Missing-dimension checklist (advisory)', '', ...missingDimensions.map((d) => `- [${d.domain}/${d.dimension}] ${d.ac || ''} ${d.status || ''} ${d.prompt}`), '');
   }
   out.push('## Review items', '', '| ID | Kind | Risk | Label | Item |', '|---|---|---|---|---|');
   for (const i of items) out.push(`| ${i.id} | ${i.kind} | ${i.risk} | ${i.label} | ${cell(i.text)} |`);
   return `${out.join('\n')}\n`;
 }
 
-module.exports = { buildSpec, checkModel, checkMissingDimensions, itemsFromRequirements, shouldUseFormalSpec, renderLightweightSpecMarkdown, renderSpecMarkdown, pairwiseRows, compressPatterns, generalizePatterns, rangeOf, representative, EXHAUSTIVE_LIMIT };
+module.exports = { targetedTriples, assessDimensions, buildSpec, checkModel, checkMissingDimensions, itemsFromRequirements, shouldUseFormalSpec, renderLightweightSpecMarkdown, renderSpecMarkdown, pairwiseRows, compressPatterns, generalizePatterns, rangeOf, representative, EXHAUSTIVE_LIMIT };

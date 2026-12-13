@@ -549,6 +549,8 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     redteam_withdrew_real: expected.filter((e) => !e.found && e.withdrawn_by.length).map((e) => e.id),
     // Shell commands the workers ran (reads, mostly): how deep they looked.
     reads: measure.readsOf(receipts),
+    usage_complete: receipts.length === (u.calls || 0) + (plan.calls || 0) &&
+      receipts.every(r=>['input_tokens','output_tokens'].every(k=>Number.isSafeInteger(r.usage?.[k]) && r.usage[k]>=0)),
     cost: { calls: (u.calls || 0) + (plan.calls || 0), input_tokens: (u.input_tokens || 0) + (plan.input_tokens || 0), cached_input_tokens: receipts.reduce((n, r) => n + ((r.usage && r.usage.cached_input_tokens) || 0), 0), output_tokens: (u.output_tokens || 0) + (plan.output_tokens || 0), elapsed_ms: u.elapsed_ms || 0, usd: priced.usd, by_model: priced.by_model, unpriced: priced.unpriced },
     evidence: { final: measure.quoteStats(src, shown), attempts: measure.quoteStats(src, measure.attemptFindings(measure.attemptDirs(runDir))) },
     time: measure.timeOf(runDir, receipts),
@@ -914,7 +916,7 @@ function corpusDigest(cases) {
   return sha256(JSON.stringify(cases.map(c=>[c.id,c.base,c.head,c.source?.pr,c.java_eval,c.expected,c.not_expected,c.clean,c.ground_truth_confidence,c.fix_revision_available])));
 }
 
-async function runEval({ only, label, config = null, extraFlags = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), repeat = 1, shouldStop = null, now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+async function runEval({ only, label, stopOnQuota = false, config = null, extraFlags = null, log = () => {}, arw, timeoutMs = envInt('ARW_EVAL_TIMEOUT_MS', 3600000), repeat = 1, shouldStop = null, now = () => new Date(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (!Number.isInteger(repeat) || repeat < 1) throw new Error('--repeat: a positive integer');
   const configFlags = resolveConfigFlags(config, extraFlags);
   require('./java-capabilities').features();
@@ -940,6 +942,10 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
     executor: process.env.ARW_EXECUTOR_MODULE ? 'custom' : 'codex',
     config: config || 'per-case flags',
     java_features: javaFeatures,
+    assurance_mode: process.env.ARW_ASSURANCE || 'shadow',
+    assurance_controls: sha256(JSON.stringify(['ARW_ASSURANCE_ESCALATE','ARW_WORKERS','ARW_MAX_CALLS',
+      'ARW_MAX_INPUT_TOKENS','ARW_UNIT_CHECKS','ARW_HOTSPOT_VOTE','ARW_HOTSPOT_REHUNT',
+      'ARW_BEHAVIORAL_IMPACT','ARW_EVIDENCE_LINKS','ARW_PROMPT_DIET'].map(k=>[k,process.env[k] ?? null]))),
     config_sha256: configDigest(configFlags, javaFeatures, cases),
     ...(extraFlags && Object.keys(extraFlags).length ? { config_flags: extraFlags } : {}),
     prices: pricesNote(measure.loadPrices()),
@@ -971,7 +977,7 @@ async function runEval({ only, label, config = null, extraFlags = null, log = ()
         const limit = usageLimitOf(res, now());
         if (!limit) break;
         const wait = limit.reset ? limit.reset.getTime() - now().getTime() + QUOTA_MARGIN_MS : null;
-        if (wait == null || wait > maxWaitMs || waits >= 2) {
+        if (stopOnQuota || wait == null || wait > maxWaitMs || waits >= 2) {
           const left = [...cases.slice(i).map((x) => x.id), ...(r < repeat ? [`repeats ${r + 1}-${repeat}`] : [])];
           card.stopped = `usage limit until ${limit.reset ? limit.reset.toISOString() : 'an unknown time'}${waits >= 2 ? ' (still hit after two waits)' : ''}; not run: ${left.join(', ')}`;
           log(`stopped: ${card.stopped}`);
@@ -1006,6 +1012,8 @@ async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs =
       (card.tool_sha256 !== toolDigest() || card.corpus_sha256 !== corpusDigest(loadCases({only:card.planned_cases})))) {
     throw new Error('restore original tool and pilot cases before resuming');
   }
+  if (card.assurance_mode && card.assurance_mode !== (process.env.ARW_ASSURANCE || 'shadow'))
+    throw Error('Restore original ARW_ASSURANCE before resuming');
   const baseConfig = card.config && CONFIGS[card.config] ? card.config : null;
   const configFlags = resolveConfigFlags(baseConfig, card.config_flags || null);
   if (card.java_features && ['ARW_HYPOTHESIS_REVIEW','ARW_FEEDBACK_HINTS'].some(k=>(card.java_features[k]||'off')!==(process.env[k]||'off')))
@@ -1299,10 +1307,28 @@ function pairedStats(a, b, { n = 10000, seed = 42, allowToolDiff = false } = {})
 }
 
 // ---------- matrix ----------
+// A campaign cap stops admission between cases. It cannot interrupt a running provider call.
+function tokenStop(cards, budget) {
+  if (!budget.input && !budget.output) return null;
+  const scores = cards.flatMap(c=>c.cases);
+  if (scores.some(s=>!s.usage_complete || !s.cost || s.status==='NO_RESULT'))
+    return 'budget: incomplete token receipts';
+  for (const key of ['input','output']) {
+    const used = scores.reduce((n,s)=>n+s.cost[key+'_tokens'],0);
+    if (budget[key] && (!Number.isSafeInteger(used) || used>=budget[key]))
+      return 'budget: '+used+' '+key+' tokens (limit '+budget[key]+')';
+  }
+  return null;
+}
+
 // Cells run one after another, each with its env (model, effort...) set for
 // its review processes. Before every case the accumulated spend is checked
 // against the budget; reaching it stops cleanly and keeps every scorecard.
 async function runMatrix({ cells, label = 'matrix', budget = {}, repeat = 1, only, log = () => {}, arw } = {}) {
+  for (const key of ['input','output']) {
+    if (budget[key] != null && (!Number.isSafeInteger(budget[key]) || budget[key]<=0))
+      throw Error('budget-'+key+'-tokens must be a positive integer');
+  }
   const started = Date.now();
   const done = [];
   let stopped = null;
@@ -1320,7 +1346,9 @@ async function runMatrix({ cells, label = 'matrix', budget = {}, repeat = 1, onl
       const before = spentBefore();
       const calls = before.calls + ((card.totals && card.totals.calls) || 0);
       const usd = before.usd == null || !card.totals || card.totals.usd == null ? null : before.usd + card.totals.usd;
-      if (label === 'java-pilot-improvement' && done.length && done[0].card.corpus_sha256 !== card.corpus_sha256) return 'the pilot corpus changed during the matrix';
+      const limit = tokenStop([...done.map(d=>d.card),card], budget);
+      if (limit) return limit;
+      if (done.length && done[0].card.corpus_sha256 !== card.corpus_sha256) return 'the corpus changed during the matrix';
       if (tool && card.tool_sha256 !== tool) return `the tool code changed during the matrix (${tool.slice(0, 12)} -> ${card.tool_sha256.slice(0, 12)})`;
       if (budget.calls && calls >= budget.calls) return `budget: ${budget.calls} model calls reached (${calls})`;
       if (budget.usd && card.cases.length && usd == null) return `budget: ${budget.usd} USD cannot be checked, a price is missing (${(card.totals.unpriced || []).join(', ') || 'unknown'})`;
@@ -1330,10 +1358,11 @@ async function runMatrix({ cells, label = 'matrix', budget = {}, repeat = 1, onl
     };
     try {
       log(`cell ${cell.name}: ${cell.config} ${JSON.stringify(cell.env || {})}${cell.flags ? ` flags=${JSON.stringify(cell.flags)}` : ''}`);
-      const { card } = await runEval({ only, label: `${label}-${cell.name}`, config: cell.config, extraFlags: cell.flags || null, repeat, shouldStop, log, arw });
+      const { card } = await runEval({ only, label: `${label}-${cell.name}`, stopOnQuota:Boolean(budget.input || budget.output), config: cell.config, extraFlags: cell.flags || null, repeat, shouldStop, log, arw });
       tool = tool || card.tool_sha256;
       done.push({ name: cell.name, card });
       if (card.stopped) stopped = card.stopped;
+      else stopped = tokenStop(done.map(d=>d.card),budget);
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
@@ -1649,4 +1678,4 @@ function corpusHealth(cases, { minClean = 15 } = {}) {
   };
 }
 
-module.exports = { configDigest, corpusDigest, runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+module.exports = { tokenStop, configDigest, corpusDigest, runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, nearMisses, assignProse, keywordsOf };

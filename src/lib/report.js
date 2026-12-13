@@ -407,6 +407,8 @@ function renderReport(runDir, validation, identity) {
     }
   }catch{out.push('','Observable behavior unavailable. Check the snapshot digest.','');}
   out.push(...renderRefactor(runDir, validation));
+  if (validation.assurance && loadContext(runDir).execution.assurance==='review')
+    out.push(...require('./assurance').summary(validation.assurance));
   out.push(...renderAdvisor(runDir, validation));
   out.push('## Units', '', '| Unit/role | Status | Errors |', '|---|---|---|');
   for (const j of validation.jobs) out.push(`| ${j.unit_id}/${j.role} | ${j.status} | ${(j.errors[0] || '').replace(/\|/g, '\\|').slice(0, 160)} |`);

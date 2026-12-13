@@ -148,6 +148,11 @@ function strictSchema(schema) {
 function outputSchema(schemaName, def, hypotheses = false, links = 'optional') {
   if (!def) return strictSchema(loadSchema(schemaName));
   const pruned = prunedSchema(schemaName, def);
+  if (schemaName === 'requirements' && pruned.$defs.item) {
+    // The runtime derives these from verified quotes, not the worker.
+    const item = pruned.$defs.item = structuredClone(pruned.$defs.item);
+    delete item.properties.risk_dimensions;
+  }
   if (schemaName==='review' && def==='packet' && !hypotheses) {
     const {hypothesis_verdicts, ...properties}=pruned.$defs.packet.properties;
     pruned.$defs.packet={...pruned.$defs.packet,properties};

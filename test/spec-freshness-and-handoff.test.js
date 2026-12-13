@@ -94,6 +94,11 @@ test('stale formal spec is never reused after requirements update in lightweight
     assert.match(loaded.items.map((i) => i.text).join('\n'), /2000000/);
 
     // handoff.md must exist with Req IDs and verification command.
+    const brief=JSON.parse(fs.readFileSync(path.join(r2.dir,'implementation-handoff.json'),'utf8'));
+    assert.equal(brief.implementation_authorized,false);
+    assert.equal(brief.spec_digest,null);
+    assert.equal(brief.readiness,'NEEDS_CLARIFICATION');
+    assert.equal(brief.oracle.obligations.length,2);
     const handoffPath = path.join(r2.dir, 'handoff.md');
     assert.equal(fs.existsSync(handoffPath), true, 'handoff.md must be written in LIGHTWEIGHT_READY');
     const handoff = fs.readFileSync(handoffPath, 'utf8');

@@ -469,9 +469,10 @@ async function cmdEval(argv) {
     return c.rows.some((r) => r.newly_missed.length) ? 1 : 0;
   }
   if (sub === 'matrix') {
-    if (!args.file) throw new Error('usage: arw eval matrix --file cells.json [--label name] [--repeat k] [--case a,b] [--budget-usd x] [--budget-calls n] [--budget-hours h]');
+    if (!args.file) throw new Error('usage: arw eval matrix --file cells.json [--label name] [--repeat k] [--case a,b] [--budget-usd x] [--budget-calls n] [--budget-hours h] [--budget-input-tokens n] [--budget-output-tokens n]');
     const cells = JSON.parse(fs.readFileSync(path.resolve(String(args.file)), 'utf8'));
-    const budget = { usd: args.budgetUsd ? Number(args.budgetUsd) : null, calls: args.budgetCalls ? Number(args.budgetCalls) : null, hours: args.budgetHours ? Number(args.budgetHours) : null };
+    const tokens = value => value == null ? null : typeof value==='boolean' ? NaN : Number(value);
+    const budget = { input:tokens(args.budgetInputTokens), output:tokens(args.budgetOutputTokens), usd: args.budgetUsd ? Number(args.budgetUsd) : null, calls: args.budgetCalls ? Number(args.budgetCalls) : null, hours: args.budgetHours ? Number(args.budgetHours) : null };
     const res = await evals.runMatrix({ cells, label: args.label || 'matrix', budget, repeat: args.repeat ? Number(args.repeat) : 1, only: args.case ? String(args.case).split(',') : undefined, log });
     for (const c of res.cells) console.log(`${c.name.padEnd(28)} ${c.card.id} · recall ${pct(c.card.totals.recall)} · precision ${evals.precisionText(c.card.totals)} · ${c.card.totals.calls} calls · ${c.card.totals.usd == null ? 'USD ?' : `${c.card.totals.usd}`}`);
     if (res.stopped) console.log(`stopped: ${res.stopped}`);
@@ -570,7 +571,7 @@ async function cmdEval(argv) {
                                                   compare: McNemar and bootstrap 95% CIs; audit: matching overlap, near misses, unit yield, red-team & repairs
   arw eval diagnose <run> [--case <id>] [--json]   trace missed labels and recorded job gaps without rescoring
   arw eval yield <run>... [--json]                per stage: calls, tokens, reads per job, findings, TP, labels only it found
-  arw eval matrix --file cells.json [--repeat k] [--budget-usd x] [--budget-calls n] [--budget-hours h]
+  arw eval matrix --file cells.json [--repeat k] [--budget-usd x] [--budget-calls n] [--budget-hours h] [--budget-input-tokens n] [--budget-output-tokens n]
                                                   cells [{name, config, env}] one after another; stops cleanly at the budget
   arw eval blind <run>... --out <dir outside the repo> | blind-import --key key.json --labels labels.json
                                                   unlabelled findings shuffled, source hidden; labels applied back

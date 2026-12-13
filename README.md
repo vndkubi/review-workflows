@@ -7,6 +7,8 @@ lines and gaps in coverage. You can inspect the same evidence in a local dashboa
 A model proposes findings. The Node.js runtime checks their evidence against a
 pinned revision. You decide which findings to submit.
 
+[Kiểm chứng nghiệp vụ, handoff và đo chi phí offline](docs/assurance.md)
+
 ## Quickstart
 
 For a first review, stage a change in an existing Git repository. Replace

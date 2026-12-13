@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "task_id", "source_revision", "requirements_digest", "spec_digest", "analysis_digest", "requirement_ids", "oracle", "oracle_digest", "open_questions", "blocking_gaps", "readiness", "implementation_authorized"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "task_id": { "type": "string" },
+    "source_revision": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{40}([a-f0-9]{24})?$"
+    },
+    "requirements_digest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "spec_digest": {
+      "type": ["string", "null"],
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "analysis_digest": {
+      "type": ["string", "null"],
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "requirement_ids": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "oracle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["obligations", "tests", "controls", "invariants"],
+      "properties": {
+        "obligations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/obligation"
+          }
+        },
+        "tests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["item", "description"],
+            "properties": {
+              "item": { "type": "string" },
+              "description": { "type": "string" }
+            }
+          }
+        },
+        "controls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ac", "control", "requirement", "verification"],
+            "properties": {
+              "ac": { "type": "string" },
+              "control": { "type": "string" },
+              "requirement": { "type": "string" },
+              "verification": { "const": "UNKNOWN" }
+            }
+          }
+        },
+        "invariants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "ac", "kind", "args", "span", "authority"],
+            "properties": {
+              "id": { "type": "string" },
+              "ac": { "type": "string" },
+              "kind": { "type": "string" },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "span": { "type": "string" },
+              "authority": { "const": "CANDIDATE" }
+            }
+          }
+        }
+      }
+    },
+    "oracle_digest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "open_questions": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "blocking_gaps": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "readiness": {
+      "enum": ["STALE", "BLOCKED", "NEEDS_EVIDENCE", "NEEDS_CLARIFICATION", "READY_FOR_PLANNING"]
+    },
+    "implementation_authorized": { "const": false }
+  },
+  "$defs": {
+    "obligation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "acs", "authority", "risks", "condition", "expected", "scenarios", "transition", "sequences", "evidence_count", "mapping", "observation", "tests"],
+      "properties": {
+        "id": { "type": "string" },
+        "acs": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "authority": {
+          "enum": ["APPROVED", "UNCONFIRMED"]
+        },
+        "risks": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "condition": { "type": "string" },
+        "expected": { "type": "string" },
+        "scenarios": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "transition": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["from", "to", "status"],
+          "properties": {
+            "from": { "type": "string" },
+            "to": { "type": "string" },
+            "status": { "const": "CANDIDATE" }
+          }
+        },
+        "sequences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "outcome"],
+            "properties": {
+              "kind": { "type": "string" },
+              "outcome": { "const": "UNKNOWN" }
+            }
+          }
+        },
+        "evidence_count": { "type": "number" },
+        "mapping": {
+          "enum": ["MAPPED", "UNMAPPED", "INCONCLUSIVE"]
+        },
+        "observation": { "type": "string" },
+        "tests": {
+          "type": "array",
+          "items": { "type": "number" }
+        }
+      }
+    }
+  }
+}

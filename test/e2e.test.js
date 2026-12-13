@@ -310,6 +310,10 @@ test('ticket pipeline -> PR review, end to end', async (t) => {
     recordGate(tdir, 'SPEC', 'approved');
     res = await advanceTicket({ key: 'ACME-7', executor: exec, repoDir: repo.dir });
     assert.equal(res.state, 'READY', res.message);
+    const brief = JSON.parse(fs.readFileSync(path.join(tdir,'implementation-handoff.json'),'utf8'));
+    assert.equal(brief.source_revision,repo.head);
+    assert.equal(brief.implementation_authorized,false);
+    assert.equal(brief.oracle.obligations.length,s.review_items.length);
     const analysisCalls = exec.calls.filter((c) => c.prompt.includes('requirement analyst'));
     assert.equal(analysisCalls.length, 2, 'a non-existent impacted path forces one repair');
     assert.match(analysisCalls[1].prompt, /Nope\.java" does not exist/);
@@ -377,6 +381,15 @@ test('ticket pipeline -> PR review, end to end', async (t) => {
     const text = fs.readFileSync(report, 'utf8');
     assert.match(text, /## ⚠ Instruction-like text aimed at AI reviewers \(2\)/);
     assert.match(text, /## Review items \(/);
+    if (process.env.ARW_ASSURANCE!=='off') {
+      const trace = validation.assurance;
+      assert.equal(trace.workload,'approved-spec');
+      assert.equal(trace.context_digest,validation.context_digest);
+      assert.ok(trace.items.some(row=>row.findings.length && row.candidate_paths.length));
+      assert.ok(trace.changes.some(file=>file.candidate_items.length));
+      assert.equal(trace.security.assessment,'NOT_RUN');
+      assert.equal(text.includes('## Traceability (approved-spec)'),process.env.ARW_ASSURANCE==='review');
+    }
     // The runtime asked B1 about the changed comparison; the boundary finding fails that cell.
     const cell = (u, vp) => (validation.checks.find((c) => c.unit_id === u && c.viewpoint === vp) || {}).verdict;
     assert.equal(cell('B1', 'CK-BZ-1'), 'fail');

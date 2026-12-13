@@ -261,7 +261,11 @@ function budgetExceeded(env, estimate = 0) {
   const maxCalls = envInt('ARW_MAX_CALLS', 0);
   const maxInput = envInt('ARW_MAX_INPUT_TOKENS', 0);
   if (!maxCalls && !maxInput) return null;
-  const plan = sumUsage(readJsonIfExists(path.join(env.runDir, 'plan-work', 'receipts.json'), {}));
+  const planning = readJsonIfExists(path.join(env.runDir, 'plan-work', 'receipts.json'), {});
+  if (maxInput && [planning,env.receipts].some(group=>Object.values(group).some(rows=>
+      rows.some(r=>!Number.isSafeInteger(r.usage?.input_tokens) || r.usage.input_tokens<0))))
+    return 'budget exceeded: cannot account for missing input token usage';
+  const plan = sumUsage(planning);
   const run = sumUsage(env.receipts);
   const calls = plan.calls + run.calls + (env.inflight || 0);
   const input = plan.input_tokens + run.input_tokens + (env.inflightTokens || 0);
@@ -819,7 +823,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       breaker: new ProviderBreaker(),
     };
     const setJob = (key, result) => {
-      jobsState[key] = { status: result.status, errors: (result.errors || []).slice(0, 20), at: nowIso() };
+      jobsState[key] = { status: result.status, errors: (result.errors || []).slice(0, 20), at: nowIso(),
+        ...(result.assurance_reason ? {assurance_reason:result.assurance_reason} : {}) };
       writeJsonAtomic(jobsFile, jobsState);
     };
     log(`batch start context=${context.context_id} workers=${workers}`);
@@ -1109,6 +1114,18 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     }
     await runPool(w2Jobs, workers, async (spec) => setJob(spec.key, await runModelJob(env, spec)));
 
+    if (context.execution.assurance==='review' && context.execution.assurance_escalate &&
+        (review.mode || 'multi-agent')==='multi-agent' && envInt('ARW_MAX_INPUT_TOKENS',0)>0 &&
+        envInt('ARW_MAX_CALLS',0)>0 && !Object.values(jobsState).some(j=>j.assurance_reason)) {
+      const target = require('./assurance').independentTarget(review.units,state.packets,state.jobs);
+      if (target) {
+        const job = packetJob(voteUnitFor(target.unit),'technical',[],[],{ reverseOrder:true, assuranceReason:target.reason });
+        log('Independent review '+job.key+' for unresolved '+target.reason);
+        const result = await runModelJob(env,job);
+        setJob(job.key,{...result,assurance_reason:target.reason});
+      }
+    }
+
     // W3: one blind rebuttal per cluster with challengeable members (P1..P3 by
     // default, configurable via ARW_REBUTTAL_SEVERITY); a withdrawal or an
     // unresolved verdict hands the cluster to its next challengeable member.
@@ -1288,7 +1305,16 @@ function finish(runDir, optOuts = {}) {
     },
   };
   if(!drift.length&&context.inputs.some(i=>i.id==='evidence-graph')){
-    const graph=require('./evidence-graph').review(readJson(evidenceFile(runDir,context,'evidence-graph')),context,state);
+    const frozenGraph=readJson(evidenceFile(runDir,context,'evidence-graph'));
+    const graph=require('./evidence-graph').review(frozenGraph,context,state);
+    if (['shadow','review'].includes(context.execution.assurance)) {
+      const input = id => context.inputs.some(i=>i.id===id) ? readJson(evidenceFile(runDir,context,id)) : null;
+      validation.assurance = require('./assurance').project({
+        context, graph:frozenGraph, units:readJson(path.join(dir,'units.json')).units,
+        requirements:input('requirements')?.items || [], items:input('review-items') || [],
+        validation, findings:state.findingById
+      });
+    }
     validation.evidence_digest=require('./util').sha256(JSON.stringify(graph));
     validation.evidence_gaps=graph.findings.filter(f=>f.limitations.length).map(f=>({id:f.id,limitations:f.limitations}));
     writeJsonAtomic(path.join(dir,'review-evidence-graph.json'),graph);

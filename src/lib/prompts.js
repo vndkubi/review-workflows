@@ -664,6 +664,7 @@ ${wrapUntrusted(`plain review ${unit.id}`, plainText(runDir, context, unit))}`);
 The lines above are the reviewed head, numbered with their real line numbers (never copy the "N| " prefix into a quote): quote from the code above; run a command only for a line it does not show.`);
     }
   } else if (unit.vote) {
+    if (job.assuranceReason) lines.push('Independently trace the behavior relevant to '+job.assuranceReason+' in the frozen checklist. Seek counter-evidence before reporting a defect.');
     const orderedVoteFiles = job.reverseOrder
       ? [...unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5))].reverse()
       : unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5));
@@ -678,6 +679,9 @@ The lines above are the reviewed head, numbered with their real line numbers (ne
   } else if (unit.kind === 'viewpoint') lines.push(`VIEWPOINT ${unit.id}: sweep the whole diff from this angle; most coverage rows will be short.`);
   else {
     lines.push('ORDER OF WORK: first read the change and hunt for defects as you would without any list; record them. Only then answer the required item, viewpoint and impact checks below, reusing what you already read. A check you answer "pass" is not a reason to stop looking.');
+  }
+  if (context.execution?.assurance==='review' && ['business','technical'].includes(job.role)) {
+    lines.push('For each relevant obligation, trace trigger, actor, preconditions, reachable path, expected vs observed effect and counter-evidence. Check base vs head, existing guards, caller contracts, retry and partial completion where relevant. Distinguish inferred intent from approved rules. Record uncertainty when evidence is missing. Branch counts and static links alone prove no defect.');
   }
   if (itemIds.length) {
     lines.push(
@@ -1175,6 +1179,7 @@ For each standing defect cluster below, propose 1-4 concrete remediation options
 - "refactor": cleaner local restructuring
 - "contract_change": explicit API/schema/caller contract update
 - "design_change": deeper architectural fix when a local patch is the wrong shape
+${context.execution?.assurance==='review' ? 'Use tradeoffs to identify preserved invariants, caller/security impact, available reuse, resource costs and rollback. Include verification tests in plan_steps. Never claim measured performance without evidence.' : ''}
 Pick one recommended_option_id with a concise rationale, 1-8 concrete plan_steps, and an optional follow_up_pr note (empty string "" when no follow-up PR is needed).
 Do NOT modify files or run builds/tests. Give one clusters[] entry per listed cluster_id.`,
     `STANDING DEFECT CLUSTERS:\n${JSON.stringify(clusters, null, 1)}`,

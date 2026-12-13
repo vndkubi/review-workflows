@@ -175,6 +175,17 @@ function renderAnalysisMarkdown(a, items) {
   return `${out.join('\n')}\n`;
 }
 
+const { buildHandoff, revision } = require('./implementation-handoff');
+
+function writeHandoff(dir, inputs) {
+  const data = buildHandoff(inputs);
+  writeJsonAtomic(path.join(dir, 'implementation-handoff.json'), data);
+  writeFileAtomic(path.join(dir, 'handoff.md'), renderHandoffMarkdown(inputs) +
+    '\n## Planning readiness\n\n' + data.readiness + ' · implementation not authorized\n\n' +
+    'Oracle digest: ' + data.oracle_digest + '\n' +
+    data.blocking_gaps.map(gap=>'- '+gap).join('\n') + '\n');
+}
+
 function renderHandoffMarkdown({ ticket, requirements, items = [], spec = null, analysis = null, missingDimensions = [], specMode = 'lightweight', approved = false, repoDir = null }) {
   const cell = (s) => String(s == null ? '' : s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
   const reqDigest = requirements ? sha256Value(requirements) : '';
@@ -203,7 +214,7 @@ function renderHandoffMarkdown({ ticket, requirements, items = [], spec = null, 
   }
   if (missingDimensions && missingDimensions.length) {
     out.push('', '## Missing dimensions to clarify before implementing', '');
-    for (const d of missingDimensions) out.push(`- [${d.domain}/${d.dimension}] ${d.prompt}`);
+    for (const d of missingDimensions) out.push(`- [${d.domain}/${d.dimension}] ${d.ac || ''} ${d.status || ''} ${d.prompt}`);
   }
   if (spec && spec.questions && spec.questions.length) {
     out.push('', '## Open spec questions', '');
@@ -294,6 +305,11 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
       effort: models.effort,
       log,
     });
+    if (req.blocked || req.audit?.blocked) {
+      const message = req.audit?.error || req.note;
+      setStage(dir, run, 'requirements', 'ENVIRONMENT_BLOCKED', { errors:[message] });
+      return {dir,state:'FAILED',message};
+    }
     writeJsonAtomic(path.join(dir, 'requirements.json'), req);
     writeFileAtomic(path.join(dir, 'requirements.md'), renderRequirementsMarkdown(req));
     setStage(dir, run, 'requirements', req.extraction === 'none' ? 'EXECUTED_FAIL' : 'EXECUTED_PASS', { items: req.items.length, extraction: req.extraction });
@@ -319,10 +335,8 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
     } else if (!fs.existsSync(specFile)) {
       setStage(dir, run, 'spec', 'SKIPPED', { mode: 'lightweight', items: items.length, missing_dimensions: missing.length });
     }
-    writeFileAtomic(
-      path.join(dir, 'handoff.md'),
-      renderHandoffMarkdown({ ticket: key, requirements, items, missingDimensions: missing, specMode: 'lightweight', approved: false, repoDir }),
-    );
+    writeHandoff(dir, { ticket:key, requirements, items, missingDimensions:missing, specMode:'lightweight',
+      approved:false, repoDir, sourceRevision:revision(repoDir) });
     return {
       dir,
       state: 'LIGHTWEIGHT_READY',
@@ -377,10 +391,10 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
   // Intent read from a PR is its author's claim: no policy confirms it.
   const fromAuthor = run.stages.intake && run.stages.intake.intent === 'pr';
   if (!isApproved(dir, 'SPEC')) {
-    const highRiskMissing = (spec.missing_dimensions || []).filter((d) => d.domain === 'money' || d.domain === 'security');
+    const highRiskMissing = checkMissingDimensions(spec.model, requirements).filter((d) => d.domain === 'money' || d.domain === 'security');
     const strictDims = process.env.ARW_STRICT_SPEC_DIMENSIONS !== 'off';
     const dimBlocked = strictDims && highRiskMissing.length > 0;
-    if (process.env.ARW_AUTO_APPROVE_SPEC === '1' && spec.clean && !dimBlocked && !fromAuthor && gateState(dir, 'SPEC').decision !== 'rejected') {
+    if (process.env.ARW_AUTO_APPROVE_SPEC === '1' && spec.requirements_sha256===sha256Value(requirements) && spec.clean && !dimBlocked && !fromAuthor && gateState(dir, 'SPEC').decision !== 'rejected') {
       recordGate(dir, 'SPEC', 'approved', { by: 'policy:clean-spec', note: 'auto-approved: no gaps, no contradictions, no inferred rules' });
       log('SPEC auto-approved by policy (clean spec)');
     } else {
@@ -404,7 +418,9 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
   // A review needs the confirmed spec, not the analysis of the repository.
   if (stopAtSpec) return { dir, state: 'SPEC_APPROVED', message: `Spec approved: ${spec.review_items.length} review items.` };
   const items = spec.review_items;
-  const stale =run.stages.analysis && run.stages.analysis.spec_sha256 !== gateState(dir, 'SPEC').record.bound.sha256;
+  const sourceRevision = revision(repoDir);
+  const stale = run.stages.analysis && (run.stages.analysis.spec_sha256 !== gateState(dir, 'SPEC').record.bound.sha256 ||
+    run.stages.analysis.source_revision !== sourceRevision || run.stages.analysis.repo_dir !== (repoDir || null));
   if (!run.stages.analysis || run.stages.analysis.status !== 'EXECUTED_PASS' || stale) {
     if (!executor) return { dir, state: 'FAILED', message: 'analysis needs a model executor' };
     log('analysis');
@@ -429,12 +445,12 @@ async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles
     }
     writeJsonAtomic(path.join(dir, 'analysis.json'), res.value);
     writeFileAtomic(path.join(dir, 'analysis.md'), renderAnalysisMarkdown(res.value, items));
-    writeFileAtomic(
-      path.join(dir, 'handoff.md'),
-      renderHandoffMarkdown({ ticket: key, requirements, items, spec, analysis: res.value, missingDimensions: spec.missing_dimensions || [], specMode: 'formal', approved: true, repoDir }),
-    );
-    setStage(dir, run, 'analysis', 'EXECUTED_PASS', { spec_sha256: gateState(dir, 'SPEC').record.bound.sha256, repo_dir: repoDir || null });
+    setStage(dir, run, 'analysis', 'EXECUTED_PASS', { spec_sha256:gateState(dir,'SPEC').record.bound.sha256,
+      repo_dir:repoDir || null, source_revision:sourceRevision });
   }
+  const analysis = readJson(path.join(dir, 'analysis.json'));
+  writeHandoff(dir, { ticket:key, requirements, items, spec, analysis, missingDimensions:spec.missing_dimensions || [],
+    specMode:'formal', approved:true, repoDir, sourceRevision:revision(repoDir)===sourceRevision ? sourceRevision : null });
   setStage(dir, run, 'ready', 'READY');
   return { dir, state: 'READY', message: `Spec approved and analysed: ${items.length} review items will grade PRs for ${key}.` };
 }

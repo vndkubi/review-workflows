@@ -15,13 +15,7 @@ const ANY_HEADING = /^\s*(?:#{1,6}\s+\S|h[1-6]\.\s+\S|\*\*[^*]+\*\*\s*:?\s*$)/;
 // so "#" here always means a Markdown heading.
 const BULLET = /^\s*(?:[-*•]|\d+[.)]|\[[ xX]?\])\s+(?:\[[ xX]?\]\s+)?(.+)$/;
 
-function classifyRisk(text) {
-  const t = String(text).toLowerCase();
-  if (/amount|balance|charge|price|payment|refund|invoice|discount|\d\s*% off|fee|tax|money|currency|円|tiền|giá|thanh toán|giảm giá/.test(t)) return 'money';
-  if (/auth|permission|role|token|password|pii|personal data|secret|encrypt|login|quyền|bảo mật/.test(t)) return 'security';
-  if (/delete|purge|migrat|corrupt|backfill|truncate|overwrite|xóa|di chuyển dữ liệu/.test(t)) return 'data';
-  return 'normal';
-}
+const { classifyRisk, classifyDimensions } = require('./risk');
 
 function splitGWT(text) {
   const m = text.match(/given\s+(.+?)\s*,?\s+when\s+(.+?)\s*,?\s+then\s+(.+)/i);
@@ -67,6 +61,7 @@ function normalizeItems(items, blocks, notes) {
     }
     if (item.kind === 'inferred') item.evidence.quote = '';
     if (!item.evidence.source) item.evidence.source = blocks[0] ? blocks[0].name : 'ticket';
+    delete item.risk_dimensions; // never adopt model-supplied evidence
     item.id = `AC${out.length + 1}`;
     const errs = validateAgainst('requirements', item, 'item');
     if (errs.length) {
@@ -109,7 +104,7 @@ async function extractRequirements({ ticket, blocks, images = [], executor, work
       validate: (c) => validateAgainst('requirements', c, 'modelItems'),
     });
     if (!res.ok) {
-      return { ...base, extraction: 'none', note: `model extraction failed: ${res.errors.join('; ')}`, items: [] };
+      return { ...base, extraction: 'none', ...(res.blocked ? {blocked:true} : {}), note: `model extraction failed: ${res.errors.join('; ')}`, items: [] };
     }
     items = normalizeItems(res.value.items, blocks, notes);
     extraction = 'model';
@@ -147,9 +142,10 @@ async function extractRequirements({ ticket, blocks, images = [], executor, work
       };
       items = merged;
     } else {
-      audit = { error: res.errors.join('; ') };
+      audit = { error: res.errors.join('; '), blocked:!!res.blocked };
     }
   }
+  for (const item of items) item.risk_dimensions = classifyDimensions(item.evidence.quote);
   const result = { ...base, extraction, items };
   if (notes.length) result.note = notes.join('\n');
   if (audit) result.audit = audit;
@@ -163,7 +159,7 @@ function renderRequirementsMarkdown(req) {
   if (req.note) out.push('> ' + req.note.split('\n').join('\n> '), '');
   out.push('| ID | Kind | Risk | Given | When | Then | Quote |', '|---|---|---|---|---|---|---|');
   const cell = (s) => String(s || '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
-  for (const i of req.items) out.push(`| ${i.id} | ${i.kind} | ${i.risk} | ${cell(i.given)} | ${cell(i.when)} | ${cell(i.then)} | ${cell(i.evidence.quote).slice(0, 120)} |`);
+  for (const i of req.items) out.push(`| ${i.id} | ${i.kind} | ${i.risk_dimensions?.map(x=>x.domain).join(', ') || i.risk} | ${cell(i.given)} | ${cell(i.when)} | ${cell(i.then)} | ${cell(i.evidence.quote).slice(0, 120)} |`);
   if (req.audit) out.push('', `Audit: ${JSON.stringify(req.audit)}`);
   return `${out.join('\n')}\n`;
 }
