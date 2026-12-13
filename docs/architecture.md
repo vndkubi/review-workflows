@@ -115,6 +115,10 @@ The dashboard is intended for one local user. Keep it on loopback. Worker
 configuration reduces unintended instruction loading. It does not isolate
 arbitrary host commands. Review any locally configured tools before enabling them.
 
+## Finding evidence
+
+The [evidence lifecycle](behavioral-impact.md) separates the frozen graph available to workers from links produced after packet validation. Behavioral analysis defaults to a separate shadow artifact.
+
 ## Run layout
 
 ```

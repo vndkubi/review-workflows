@@ -43,6 +43,10 @@ function replay(root,id,mode,corpus) {
     errors,gaps:[...new Set(current.coverage.gaps.map(g=>g.reason))],ms:Math.round(performance.now()-start)};
 }
 function main([mode,root,corpus='evals/java-study/corpus/cases']) {
+  if(['fixtures','correctness'].includes(mode)){
+    require('node:child_process').execFileSync(process.execPath,['scripts/test.js','test/graph-contract.test.js','test/flow-v4.test.js','test/explorer.test.js'],{stdio:'inherit'});
+    return;
+  }
   if(!['audit','replay','compare'].includes(mode)||!root) throw Error('Expected audit|replay|compare RUN_DIR [CASE_DIR]');
   const rows=fs.readdirSync(path.join(root,'cases'),{withFileTypes:true}).filter(d=>d.isDirectory()).map(d=>{
     try {return replay(root,d.name,mode,corpus);} catch(e) {return {id:d.name,error:e.message};}

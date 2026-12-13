@@ -90,6 +90,18 @@ Standalone indexing uses temporary snapshots and an empty javac classpath
 when available. Structural analysis can fill gaps when javac is unavailable.
 See [Java analysis](java-ast-analysis.md) for review settings and limitations.
 
+## Interpret a bounded search
+
+A path query returns FOUND, NOT_FOUND_IN_SCOPE or INCOMPLETE_SEARCH.
+The search checks direct edges before limiting presentation. A depth or
+visit cut leaves unexplored work. Matching routes respect direction,
+resolution, depth and returned edges. Other known paths list omitted route
+IDs and reasons. Reset filters to investigate them. Oversized MCP responses
+return typed records and a next_cursor when more records remain. Repeat
+the same query with that cursor. A single oversized record is marked omitted.
+
+See [finding evidence and behavioral impact](behavioral-impact.md).
+
 ## Check a stored graph offline
 
 ```powershell
