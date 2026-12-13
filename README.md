@@ -66,3 +66,10 @@ GitHub PR           -> preview -> pending review -> human submission
 Run `npm test` for the offline suite or `node src/cli/arw.js --help` for available
 commands. `npm run doctor` makes a live model call. Keep the dashboard on loopback
 and keep `runs/` private. Reports and prompts can contain source code and ticket text.
+
+## System Knowledge Bank
+
+Open **Knowledge** in the local dashboard or run `node src/cli/arw.js kb list`.
+Register sources and sync a pinned snapshot before selecting a flow for manual AI analysis.
+Reviews default to `ARW_SKB_MODE=off`. See the [System Knowledge Bank guide](docs/system-knowledge-bank.md)
+for version selection, optional shadow and review modes, coverage gaps and budgets.

@@ -90,6 +90,7 @@ async function reason(id,args,repos,executor) {
   return lock(id,async()=>{
     const snap=snapshot(id);
     if(!snap?.discovery) throw Error('Run kb sync first');
+    if(args.snapshot && args.snapshot!==snap.id) throw Error('Requested snapshot changed');
     const nodes=new Map(snap.graph.nodes.map(n=>[n.id,n]));
     const all=snap.discovery.flows;
     const rows=args.flow?all.filter(f=>f.id===args.flow):args.mode==='deep'?all:all.filter(f=>f.effects.length);

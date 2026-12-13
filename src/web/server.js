@@ -217,6 +217,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
   const watchEnqueue = (j) => queue.enqueue({ kind: 'review', title: `${j.repo}#${j.pr} (watch)`, args: ['review', '--repo', j.repo, '--pr', String(j.pr)], target: { type: 'pr', id: `${j.repo.replace('/', '__')}__${j.pr}` } });
 
   const routes = [
+    ...require('./skb-api').routes({queue,who}),
     ['POST', /^\/api\/explore\/index$/, (m,q,body) => {
       const repo=knownRepo(String(body.repo||'')),sha=String(body.sha||'');
       if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) throw data.httpError(400,'Full commit SHA required');

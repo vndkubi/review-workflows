@@ -91,3 +91,7 @@ Overlay tái dựng base và head của PR từ Git objects, dùng revision đã
 Đặt `ARW_SKB_MODE=shadow` để ghi skb-shadow.json độc lập hoặc `review` để tham gia planning và coverage. Mặc định off. Chọn `ARW_SKB_SYSTEM=shop` nếu nhiều System cùng chứa repo. `ARW_SKB_SYNC=before-review` đồng bộ tĩnh trước khi chọn context, còn manual chỉ kiểm tra và bỏ qua dữ liệu cũ. Không chế độ nào tự chạy reasoning.
 
 Trong review, thay đổi digest làm mất hiệu lực plan và context. Không carry over packet có SKB. Context giữ orientation theo snapshot và ref. Reviewer phải dẫn code cho các coverage ID skb, không được dẫn chính orientation. Nếu không có packet nào xác minh check bắt buộc, runtime ghi gap và review không hoàn tất. Thiếu reasoning tùy chọn xuất hiện ở phần gap riêng. Cấu hình không hợp lệ hoặc mất remote vẫn cho các worker còn lại chạy. Dùng các bước ticket, spec và gate hiện có, không tự đổi yêu cầu đã duyệt.
+
+## Phase 11 — dashboard
+
+Mở Knowledge, tạo System, chọn repo đã onboarding và nhánh theo dõi, thêm tag nếu cần. Sync sources cập nhật snapshot. Quick scan chỉ kiểm kê cục bộ. Chọn Business flows để xem trích đoạn mã theo SHA. Quyết định của người dùng được lưu qua Save decision. Các trang API, quan hệ, quyết định, khoảng trống và mâu thuẫn phân trang 30 mục. Mở Manual AI analysis rồi chọn Analyze this flow hoặc một chế độ theo nhóm để chủ động khởi chạy. Các nút scan và sync không gọi model.

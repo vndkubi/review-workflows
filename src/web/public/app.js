@@ -219,6 +219,7 @@ async function render() {
   refreshSidebar();
   try {
     if(view==='workspace')await renderWorkspace(arg);
+    else if(view==='kb')await renderKnowledge(arg||'');
     else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
     else if (view === 'pr') await renderPr(decodeURIComponent(arg));
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
@@ -1216,6 +1217,12 @@ function evidenceItem(d, ev) {
 
 function overviewView(d) {
   const out = [];
+  if(d.static?.skb) {
+    const k=d.static.skb;
+    out.push(...section('System knowledge', h('p',{},k.snapshot?.slice(0,12)||'Unavailable',' · ',k.flows.length,' affected flows'),
+      k.revisions.map(r=>h('p',{},r.source,' · ',r.ref,' · ',r.sha?.slice(0,12)||'Unknown')),
+      k.gaps.length?h('div',{class:'notice'},'Compatibility not established · ',k.gaps.join(', ')):null));
+  }
   if (d.overview) {
     out.push(...section('Flows', h('ul', {}, d.overview.flows.map((fl) => h('li', {}, h('strong', {}, fl.flow), ` — ${fl.change}`, fl.finding_ids.length ? h('span', { class: 'muted small' }, ` (${fl.finding_ids.join(', ')})`) : null)))));
     if (d.overview.unverified.length) out.push(...section('Unverified', h('ul', {}, d.overview.unverified.map((u) => h('li', {}, u)))));
@@ -2849,6 +2856,104 @@ async function memoryPanel() {
         e.reason, h('span', { class: 'small muted' }, `${e.source} ${fmtTime(e.at)}`),
         h('button', { type: 'button', class: 'btn', onclick: forget(e.id) }, 'Forget')]))
       : h('p', { class: 'muted small' }, 'Nothing rejected yet.'));
+}
+
+async function renderKnowledge(arg) {
+  const [id,tab='coverage',flow]=arg.split('/');
+  const box=h('section',{class:'skb'}),systems=await api('GET','/api/kb/systems');
+  if(state.route!==location.hash) return;
+  const button=(label,fn,cls='btn')=>h('button',{class:cls,type:'button',onclick:fn},label);
+  const field=(label,value='',type='text')=>h('input',{'aria-label':label,placeholder:label,value,type});
+  const select=(label,options)=>h('select',{'aria-label':label},options.map(o=>h('option',{value:o},o)));
+  const panel=(...children)=>h('div',{class:'panel'},...children);
+  const row=(...children)=>h('div',{class:'row'},...children);
+  const small=text=>h('span',{class:'small muted'},text);
+  const link=(text,href,active)=>h('a',{class:active?'btn primary':'btn',href},text);
+  const base='/api/kb/'+id,home='#/kb/'+id;
+  const write=async (url,body,go)=>{
+    try { await api('POST',url,body); if(go && go!==location.hash) location.hash=go; else render(); }
+    catch(e) { toast(e.message); }
+  };
+  const job=(action,body={})=>startJob(api('POST',base+'/'+action,body),'Knowledge '+action);
+  const code=obj=>h('pre',{class:'log'},JSON.stringify(obj,null,2));
+  put($main,box);
+  add(box,row(h('h1',{},'Knowledge Bank'),h('span',{class:'spacer'}),link('Jobs','#/jobs'),link('All systems','#/kb')));
+  if(!id) {
+    const name=field('System ID');
+    return add(box,h('p',{},'Group repositories, track revisions and inspect the source behind each business flow.'),
+      panel(h('h2',{},'Systems'),row(systems.map(s=>link(s,'#/kb/'+s))),
+        h('p',{},small('Use lowercase letters, digits, underscores and hyphens.')),
+        row(name,button('Create system',()=>write('/api/kb/systems',{id:name.value},'#/kb/'+name.value),'btn primary'))));
+  }
+  if(!systems.includes(id)) return add(box,h('p',{},'Unknown system'));
+  const s=await api('GET',base+'/status');
+  add(box,row(h('h2',{},id),small(s.active?'Snapshot '+s.active.slice(0,12):'No snapshot'),
+    small(s.checked_at?'Checked '+new Date(s.checked_at).toLocaleString():''),
+    h('span',{class:'spacer'}),button('Refresh',render),button('Sync sources',()=>job('sync'),'btn primary')));
+  const tabs={coverage:'Overview',sources:'Sources',features:'Business flows',contracts:'API & consumers',architecture:'Relations',rules:'Decisions',gaps:'Gaps',contradictions:'Conflicts',history:'Snapshots'};
+  add(box,row(Object.entries(tabs).map(([k,v])=>link(v,home+'/'+k,k===tab))));
+  if(tab==='sources' || !s.sources.length) {
+    const repo=select('Repository',state.config.repos),role=select('Role',['backend','web','android','ios','sdk','library','gateway','database','spec','flutter','other']);
+    const name=field('Source ID'),root=field('Root','.'),ref=field('Tracking ref'),refs=field('Release tags');
+    add(box,panel(h('h2',{},'Add source'),row(link('Onboard folder','#/onboard'),repo,role,name,root,ref,refs,
+      button('Add source',()=>write(base+'/sources',{repo:repo.value,role:role.value,id:name.value,root:root.value,ref:ref.value,refs:refs.value},home+'/sources'))),
+      h('p',{},small('Use origin/master for remote tracking. Separate release tags with commas.'))));
+    for(const src of s.sources) {
+      const track=field('Tracking ref '+src.id,src.tracking_ref),tags=field('Release tags '+src.id,src.supported_refs.join(','));
+      add(box,panel(row(h('strong',{},src.id),src.repo,small(src.role+' · '+src.root)),row(track,tags,
+        button('Save',()=>write(base+'/sources',{action:'update-source',id:src.id,ref:track.value,refs:tags.value})),
+        button('Remove',()=>{if(confirm('Remove '+src.id+' from this system? The checkout will stay on disk.'))write(base+'/sources',{action:'remove-source',id:src.id});}))));
+    }
+    return;
+  }
+  if(tab==='history') return add(box,s.history?.slice().reverse().map(r=>panel(row(r.at,r.status,r.freshness),h('code',{},r.id))));
+  if(tab==='coverage') {
+    const inv=await api('GET',base+'/inventory');
+    add(box,panel(row(h('strong',{},'Local scan'),small(inv?inv.status+' · '+inv.total+' files · '+inv.pending+' pending':'Not started')),
+      row(button('Quick scan',()=>job('scan')),button('Pause scan',()=>write(base+'/pause',{})),button('Resume scan',()=>job('resume')),button('Retry failed',()=>job('retry'))),
+      small('Quick scan updates inventory only. Sync sources to refresh the published snapshot.')));
+  }
+  if(!s.active) return add(box,panel('Sync sources to publish the first snapshot. No AI calls are made.'));
+  const ai=(selected)=>{
+    const calls=field('Calls','1','number'),input=field('Input tokens','20000','number'),output=field('Output tokens','3000','number');
+    const run=mode=>job('analyze',{snapshot:s.active,flow:selected,mode,calls:Number(calls.value),input:Number(input.value),output:Number(output.value)});
+    return h('details',{class:'panel'},h('summary',{},'Manual AI analysis · gpt-6-luna'),
+      h('p',{},'Cumulative budget for this snapshot. A call may exceed the token estimate.'),
+      row(...[['Calls',calls],['Input tokens',input],['Output tokens',output]].map(([label,input])=>h('label',{},label,' ',input))),
+      row(selected?button('Analyze this flow',()=>run(null)): [button('Analyze flows with effects',()=>run('standard')),button('Deep scan',()=>run('deep'))]));
+  };
+  if(tab==='coverage') {
+    const a=await api('GET',base+'/coverage');
+    add(box,panel(row(h('strong',{},a.status),a.flows+' flows · '+a.gaps+' gaps · '+a.contradictions+' conflicts',small('Static sync never starts AI.')),
+      h('div',{class:'skb-metrics'},Object.entries(a.coverage).map(([label,v])=>h('div',{},small(label),h('strong',{},v.total?v.n+' / '+v.total:'N/A')))),
+      a.revisions.map(r=>row(h('strong',{},r.source),r.ref,h('code',{},r.sha||r.error||'Unavailable'))),
+      h('details',{},h('summary',{},'File inventory'),code(a.files))),
+      ai());
+    return;
+  }
+  if(!Object.hasOwn(tabs,tab) && tab!=='flows') return;
+  const list=h('div');
+  add(box,list);
+  async function page(offset) {
+    const view=tab==='flows'?'flows/'+flow:tab;
+    const r=await api('GET',base+'/'+view+'?offset='+offset+'&limit=30&snapshot='+s.active);
+    put(list,row(offset?button('Previous',()=>page(Math.max(offset-30,0))):null,small(r.total+' records'),offset+30<r.total?button('Next',()=>page(offset+30)):null));
+    if(tab==='flows') {
+      const subject=field('Subject'),value=field('Value'),basis=select('Basis',['OBSERVED','SPECIFIED','CLIENT_EXPECTED','TEST_EXPECTED','INFERRED']);
+      const decision=select('Decision',['confirm','correct','reject','retire']);
+      add(list,panel(h('h2',{},r.name),small('Candidate flow · '+s.active.slice(0,12)),
+        r.reasoning?code(r.reasoning):h('p',{},'AI analysis pending'),ai(flow)),
+        panel(h('h3',{},'Record a decision'),row(subject,basis,value,decision,
+          button('Save decision',()=>write(base+'/feedback',{snapshot:s.active,flow,subject:subject.value,text:value.value,basis:basis.value,decision:decision.value},home+'/rules')))),
+        h('h3',{},'Source evidence'),r.nodes.map(n=>panel(row(h('strong',{},n.kind),n.name,small(n.source+' @ '+n.sha.slice(0,12))),
+          h('code',{},n.path+':'+n.line),h('pre',{},n.excerpt||'Source unavailable'))));
+    } else for(const v of r.items) {
+      if(tab==='features') add(list,panel(row(h('a',{href:home+'/flows/'+v.id},v.name),v.source,small(v.ref+' · '+v.effects+' effects'))));
+      else if(tab==='contracts') add(list,panel(row(h('strong',{},v.name),v.kind,v.source,small(v.ref)),h('code',{},v.path+':'+v.line)));
+      else add(list,panel(code(v)));
+    }
+  }
+  await page(0);
 }
 
 async function renderSettings(workspace) {
