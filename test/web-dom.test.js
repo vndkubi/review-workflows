@@ -29,6 +29,8 @@ class Element extends Node {
     super();
     this.tagName = tag;
     this.className = '';
+    this.classList = { toggle: () => {} };
+    this.value = '';
     this.attributes = {};
     this.dataset = {};
   }
@@ -41,6 +43,9 @@ class Element extends Node {
   }
   setAttribute(name, value) {
     this.attributes[name] = String(value);
+  }
+  getAttribute(name) {
+    return this.attributes[name] ?? null;
   }
   addEventListener(type, listener) {
     this.listeners ??= {};
@@ -67,7 +72,7 @@ function makeContext() {
     },
     querySelector: (selector) => (selector.includes('arw-token') ? { content: 'test-token' } : null),
   };
-  const window = { addEventListener() {} };
+  const window = { addEventListener() {}, matchMedia: () => ({ matches: true }) };
   const context = vm.createContext({
     console,
     document,
@@ -144,6 +149,19 @@ const row = {
   gaps: 0,
   updated_at: '2026-11-04T00:00:00.000Z',
 };
+
+test('review inbox keeps attention separate from execution and searches beyond recent PRs', () => {
+  const match = vm.runInContext('reviewMatches', makeContext());
+  const clean = { ...row, unverified: 0, cannot_determine: 0 };
+  assert.equal(match(clean, '', 'attention'), false);
+  for (const item of [row, { ...clean, recommendation: 'changes_requested' }, { ...clean, validated: false }, { ...clean, status: 'INCONCLUSIVE' }]) {
+    assert.ok(match(item, '', 'attention'));
+  }
+  assert.ok(match({ ...clean, ticket: 'OPS-987' }, 'ops-987', 'all'));
+  assert.ok(match(clean, 'Appsmith#42411', 'all'));
+  assert.equal(match(clean, '', 'active'), false);
+  assert.equal(match(row, '', 'unchecked'), true);
+});
 
 test('a row with unverified work warns and never gets a green badge', () => {
   const app = makeContext();
@@ -360,6 +378,15 @@ test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Rejec
   const prObj = { id: 'acme__app__1', identity: { repo: 'acme/app', pr: 1 }, findings: [sampleMeta], feedback: null };
   const findRoot = new Element('div');
   findRoot.append(...app.__findingsView(prObj));
+  const search = elements(findRoot).find(el => el.attributes['aria-label'] === 'Search findings');
+  const card = elements(findRoot).find(el => el.attributes['data-finding-id'] === sampleMeta.id);
+  assert.equal(card.open, true);
+  search.value = 'no-such-path';
+  search.listeners.input();
+  assert.equal(card.hidden, true);
+  search.value = 'ctrl.java';
+  search.listeners.input();
+  assert.equal(card.hidden, false);
   assert.equal(elements(findRoot).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
   assert.match(findRoot.textContent, /CORROBORATED/);
   assert.match(findRoot.textContent, /Copy Fix Prompt/);

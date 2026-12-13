@@ -167,6 +167,47 @@ textarea { min-height: 160px; font-family: var(--mono); font-size: 12.5px; }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
 .file-view { max-height: 420px; }
 
+/* Review inbox, decisions and finding inspection */
+.main { min-width: 0; overflow-wrap: anywhere; }
+.main label.field { grid-template-columns: minmax(0, 1fr); }
+.status-pair { display: inline-flex; align-items: center; gap: 6px; }
+.tabs, .subtabs { flex-wrap: wrap; }
+.fold > summary { color: var(--accent); cursor: pointer; font-weight: 600; }
+.review-search { border: 1px solid var(--border); border-radius: 7px; padding: 8px 12px; font: inherit; flex: 1 1 260px; min-width: 0; background: var(--panel); color: var(--text); }
+.inbox-list { background: var(--panel); border-radius: 9px; border: 1px solid var(--border); }
+.inbox-item { padding: 16px; }
+.inbox-item + .inbox-item { border-top: 1px solid var(--border); }
+.inbox-item:hover { background: var(--panel-2); }
+.inbox-item .row + .row { margin-top: 9px; }
+.inbox-item .badge, .decision .badge { white-space: normal; }
+.decision { border-left: 3px solid var(--accent); }
+.decision .label + .badge { font-size: 14px; }
+.finding-index { display: grid; gap: 6px; align-content: start; max-height: 65vh; overflow: auto; padding: 2px; }
+.finding-pick { font: inherit; font-size: 13px; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 10px; cursor: pointer; }
+.finding-pick span { display: block; margin-top: 6px; }
+.finding-pick[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 3px 0 var(--accent); }
+.finding-pane { min-width: 0; }
+.inspector.split { margin-top: 12px; display: grid; grid-template-columns: minmax(200px, 28%) minmax(0, 1fr); align-items: start; gap: 14px; }
+.split .finding-index { position: sticky; top: 10px; }
+.split .finding { margin-top: 2px; }
+.main :is(input, select, textarea, pre) { max-width: 100%; }
+.main .stack { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 1050px) {
+  .main table { display: block; max-width: 100%; overflow-x: auto; }
+  .inspector.split { grid-template-columns: minmax(0, 1fr); }
+  .split .finding-index { position: static; max-height: 28vh; }
+}
+@media (max-width: 860px) {
+  .inbox-item .status-pair { flex-basis: 100%; }
+  .inbox-item .status-pair .muted { min-width: 68px; }
+  .layout:not(:has(.preferences)) { display: flex; flex-direction: column; }
+  .layout .sidebar { order: 2; }
+  .main .badge, .main .btn, .main .chip { white-space: normal; }
+  .main .minw, .main .field, .main .wide { min-width: 0; }
+  .main .finding .title { min-width: 0; flex-basis: 85%; }
+  .main .tab { padding: 7px; }
+}
+
 /* settings */
 .layout:has(.preferences) { grid-template-columns: minmax(0, 1fr); }
 .layout:has(.preferences) .sidebar { display: none; }

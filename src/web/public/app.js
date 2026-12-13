@@ -135,6 +135,7 @@ async function refreshSidebar() {
   } catch (err) {
     return;
   }
+  state.refreshInbox?.();
   const route = location.hash;
   const prItems = state.runs.prs.map((p) =>
     h('a', { class: `side-item${route === `#/pr/${p.id}` ? ' active' : ''}`, href: `#/pr/${p.id}` },
@@ -146,9 +147,10 @@ async function refreshSidebar() {
       h('div', { class: 'line1' }, t.key),
       h('div', { class: 'line2' }, `${t.state} · ${t.items} items`)),
   );
-  put($sidebar, 
-    h('div', { class: 'side-title' }, 'Pull requests'),
-    prItems.length ? prItems : h('div', { class: 'side-empty' }, 'No reviews yet.'),
+  put($sidebar,
+    !route || route === '#/' ? h('a', { class: 'side-item active', href: '#/' }, 'Review inbox · ' + prItems.length) : [
+      h('div', { class: 'side-title' }, 'Pull requests'),
+      prItems.length ? prItems : h('div', { class: 'side-empty' }, 'No reviews yet.')],
     h('div', { class: 'side-title' }, 'Tickets'),
     ticketItems.length ? ticketItems : h('div', { class: 'side-empty' }, 'No tickets yet.'),
   );
@@ -208,6 +210,7 @@ async function startJob(promise, label) {
 
 // ---------- router ----------
 async function render() {
+  state.refreshInbox = null;
   clearInterval(state.viewTimer);
   closeStreams();
   const hash = location.hash || '#/';
@@ -229,28 +232,64 @@ async function render() {
     else if (view === 'onboard') await renderOnboard(arg ? decodeURIComponent(arg) : null);
     else renderHome();
   } catch (err) {
+    if ((location.hash || '#/') !== hash) return;
     put($main, h('div', { class: 'notice bad' }, err.message));
   }
+  if ((location.hash || '#/') !== hash) return;
   $main.focus({ preventScroll: true });
 }
 
+function reviewMatches(p, query, mode) {
+  if (query && ![p.repo + '#' + p.pr, p.title, p.ticket, p.id].join(' ').toLowerCase().includes(query.trim().toLowerCase())) return false;
+  const unchecked = p.validated === false || verificationIssues(p) > 0;
+  if (mode === 'active') return Boolean(activeJobFor('pr', p.id));
+  if (mode === 'unchecked') return unchecked;
+  if (mode === 'attention') return unchecked || p.status !== 'EXECUTED_PASS' || !p.complete ||
+    p.recommendation !== 'no_blocking_findings' || Boolean(p.counts?.P1 || p.counts?.P2);
+  return true;
+}
+
 function renderHome() {
-  const prs = state.runs.prs;
-  const open = prs.reduce((n, p) => n + (p.counts ? p.counts.P1 + p.counts.P2 : 0), 0);
-  const acceptance = h('div', {});
+  const prefs = state.inbox || (state.inbox = { mode: 'all', query: '' });
+  const search = h('input', { type: 'search', class: 'review-search', 'aria-label': 'Search reviews', placeholder: 'Search repository, PR, title or ticket…', value: prefs.query });
+  const results = h('div', {});
+  const totals = h('span', { class: 'small muted', role: 'status' });
+  const summary = h('div', { class: 'row small muted' });
+  const modes = [['all', 'All'], ['attention', 'Needs attention'], ['unchecked', 'Verification pending'], ['active', 'Running or queued']];
+  const buttons = modes.map(([key]) => h('button', { class: 'filter', onclick: () => { prefs.mode = key; update(); } }));
+  function update() {
+    const prs = state.runs.prs;
+    const matching = prs.filter(p => reviewMatches(p, prefs.query, prefs.mode));
+    modes.forEach(([key, label], i) => {
+      buttons[i].className = 'filter' + (prefs.mode === key ? ' on' : '');
+      buttons[i].setAttribute('aria-pressed', String(prefs.mode === key));
+      put(buttons[i], label + ' (' + prs.filter(p => reviewMatches(p, prefs.query, key)).length + ')');
+    });
+    const open = prs.reduce((n, p) => n + (p.counts?.P1 || 0) + (p.counts?.P2 || 0), 0);
+    put(summary, open + ' open P1/P2 · ' + state.runs.tickets.length + ' tickets · ',
+      h('a', { href: '#/jobs' }, state.jobs.filter(j => ['queued', 'running'].includes(j.status)).length + ' active jobs'));
+    put(totals, matching.length + ' of ' + prs.length + ' reviews');
+    put(results, matching.length ? prTable(matching) : h('p', { class: 'panel' }, prs.length ? 'No reviews match these filters.' : 'Start a review with “New review”.'));
+  }
+  search.addEventListener('input', () => { prefs.query = search.value; update(); });
+  const acceptance = h('details', { class: 'panel fold' }, h('summary', {}, 'Acceptance by group'));
+  const feedback = h('div', {});
+  acceptance.append(feedback);
   put($main,
-    h('h1', {}, 'Reviews and tickets'),
-    h('p', { class: 'muted' }, 'Models propose; the runtime validates every quote; you decide at the gates.'),
-    h('div', { class: 'stats' },
-      stat(prs.length, 'PR reviews'),
-      stat(state.runs.tickets.length, 'tickets'),
-      stat(open, 'open P1/P2'),
-      stat(state.jobs.filter((j) => ['queued', 'running'].includes(j.status)).length, 'active jobs')),
-    !state.config.repos.length ? h('div', { class: 'notice' }, h('strong', {}, 'New here? '), 'Set up arw in three steps: check this machine, choose how to review, add a repository. ', h('a', { class: 'btn primary', href: '#/setup' }, 'Start setup')) : null,
-    ...section('Recent reviews', prs.length ? prTable(prs.slice(0, 15)) : h('p', { class: 'muted' }, 'Start one with “New review”.')),
-    acceptance,
-  );
-  api('GET', '/api/acceptance').then((s) => put(acceptance, acceptanceView(s))).catch(() => {});
+    h('div', { class: 'row' }, h('h1', {}, 'Review inbox'), totals, h('span', { class: 'spacer' }),
+      summary),
+    !state.config.repos.length ? h('div', { class: 'notice' }, 'No repositories configured. ', h('a', { href: '#/setup' }, 'Open setup')) : null,
+    h('div', { class: 'filters' }, search, buttons),
+    results, acceptance);
+  update();
+  const snapshot = () => JSON.stringify([state.runs.prs, state.runs.tickets.length, state.jobs.map(j => [j.id, j.status])]);
+  let previous = snapshot();
+  state.refreshInbox = () => {
+    const next = snapshot();
+    if (next !== previous) update();
+    previous = next;
+  };
+  api('GET', '/api/acceptance').then(s => put(feedback, acceptanceView(s))).catch(() => put(feedback, 'Acceptance unavailable.'));
 }
 
 // Of the findings a person decided on (submitted GitHub reviews read back),
@@ -274,21 +313,23 @@ function stat(n, label) {
 }
 
 function prTable(prs) {
-  return h('table', {},
-    h('thead', {}, h('tr', {}, ['PR', 'Title', 'Status', 'Verification', 'Recommendation', 'Open', 'Calls', 'Tokens in / out', 'Updated'].map((c) => h('th', {}, c)))),
-    h('tbody', {}, prs.map((p) => {
-      const pending = p.validated === false || verificationIssues(p) > 0;
-      return h('tr', {},
-        h('td', {}, h('a', { href: `#/pr/${p.id}` }, `${p.repo}#${p.pr}`), activeJobFor('pr', p.id) ? h('span', { class: 'pulse' }) : null),
-        h('td', {}, p.title || ''),
-        h('td', {}, statusBadge(p.status, pending)),
-        h('td', {}, verificationBadge(p)),
-        h('td', {}, p.recommendation ? statusBadge(p.recommendation, pending) : '–'),
-        h('td', {}, sevCounts(p.counts) || '–'),
-        h('td', {}, p.usage ? fmtNum(p.usage.calls) : '–'),
-        h('td', { class: 'small' }, p.usage ? `${fmtNum(p.usage.tokens_in)} / ${fmtNum(p.usage.tokens_out)}` : '–'),
-        h('td', { class: 'muted small' }, fmtTime(p.updated_at)));
-    })));
+  return h('div', { class: 'inbox-list' }, prs.map(p => {
+    const pending = p.validated === false || verificationIssues(p) > 0 || p.complete === false;
+    const job = activeJobFor('pr', p.id);
+    const counts = ['P1', 'P2', 'P3', 'P4'].filter(key => p.counts?.[key]);
+    return h('article', { class: 'inbox-item' },
+      h('div', { class: 'row' },
+        h('a', { href: '#/pr/' + p.id }, h('strong', {}, p.repo + '#' + p.pr), ' · ', p.title || 'Open review'),
+        job ? h('a', { href: '#/job/' + job.id }, job.status) : null,
+        h('span', { class: 'spacer' }), h('span', { class: 'muted small' }, fmtTime(p.updated_at))),
+      h('div', { class: 'row' },
+        statusBadge(p.recommendation, pending),
+        counts.map(key => h('span', { class: 'badge ' + key }, key + ' ' + p.counts[key])),
+        h('span', { class: 'status-pair' }, h('span', { class: 'muted small' }, 'Execution'), statusBadge(p.status, pending)),
+        h('span', { class: 'status-pair' }, h('span', { class: 'muted small' }, 'Verification'), verificationBadge(p)),
+        p.usage ? h('details', { class: 'small fold' }, h('summary', {}, fmtNum(p.usage.calls) + ' calls'),
+          fmtNum(p.usage.tokens_in) + ' tokens in · ' + fmtNum(p.usage.tokens_out) + ' out') : null));
+  }));
 }
 
 // ---------- PR view ----------
@@ -336,6 +377,7 @@ async function renderPr(id) {
     if (pending) return put($main, h('h1', {}, pending.title), livePanel(pending, () => prProgressView(id)));
     throw err;
   }
+  if (location.hash !== '#/pr/' + encodeURIComponent(id) && location.hash !== '#/pr/' + id) return;
   const v = d.validation;
   const idn = d.identity;
   const job = activeJobFor('pr', id);
@@ -374,13 +416,15 @@ async function renderPr(id) {
     : null;
 
   put($main,
+    h('a', { href: '#/', class: 'small' }, '← Review inbox'),
     h('h1', {}, idn.title || `${idn.repo}#${idn.pr}`),
     h('div', { class: 'row muted small' },
       idn.url ? h('a', { href: idn.url, target: '_blank', rel: 'noopener noreferrer' }, `${idn.repo}#${idn.pr}`) : h('span', {}, `${idn.repo}#${idn.pr}`),
       h('span', { class: 'mono' }, `head ${String(idn.head_sha || '').slice(0, 12)}`),
       h('span', { class: 'mono' }, `base ${String(idn.base_sha || '').slice(0, 12)}`),
       idn.ticket ? h('a', { href: `#/ticket/${idn.ticket}` }, idn.ticket) : h('span', {}, 'no ticket')),
-    job ? livePanel(job, () => prProgressView(id)) : progress ? stepsView(progress.steps) : null,
+    job ? livePanel(job, () => prProgressView(id)) : progress ? h('details', { class: 'fold my10', open: !v },
+      h('summary', {}, 'Execution timeline · ' + progress.steps.length + ' steps'), stepsView(progress.steps)) : null,
     !job && awaiting
       ? h('div', { class: 'notice' }, 'This PR has no ticket. Its intent (business or technical) was derived from what the author wrote, and the review waits until you confirm it: read Spec & Coverage → Spec below, answer its open questions by approving or rejecting with a note, then review the PR with the confirmed spec.')
       : null,
@@ -391,7 +435,7 @@ async function renderPr(id) {
       : null,
     d.intent && d.intent.error ? h('div', { class: 'notice' }, `No intent: ${d.intent.error}. The review graded the code without requirement items.`) : null,
     v && awaiting ? h('div', { class: 'notice' }, 'The results below are from an earlier review that did not use a confirmed intent. They are replaced when you review again after confirming it.') : null,
-    v ? prSummary(d) : job || awaiting ? null : h('div', { class: 'notice' }, 'This review has no validation yet.'),
+    v ? prSummary(d, selectView) : job || awaiting ? null : h('div', { class: 'notice' }, 'This review has no validation yet.'),
     prActions(d),
     tabBar,
     subBar,
@@ -422,11 +466,21 @@ async function renderPr(id) {
       selectView('Findings');
     }, () => selectView('Spec & Coverage', 'Flows')));
   } else if (current === 'Findings') {
+    if (state.focusFindingId) {
+      const target = d.findings.find(x => x.id === state.focusFindingId);
+      if (target) {
+        state.filters.bucket = 'all';
+        state.filters.sev.add(target.severity);
+        state.filters.tier.add(trustTierOfMeta(target));
+        if (target.state === 'withdrawn') state.filters.showWithdrawn = true;
+        if (target.duplicate_of || target.canonical === false) state.filters.hideDupes = false;
+      }
+    }
     add(body, findingsView(d), advisorView(d), refactorView(d));
     if (state.focusFindingId) {
       const targetId = state.focusFindingId;
       state.focusFindingId = null;
-      const el = body.querySelector(`[data-finding-id="${targetId.replace(/"/g, '\\"')}"]`);
+      const el = [...body.querySelectorAll('[data-finding-id]')].find(node => node.getAttribute('data-finding-id') === targetId);
       if (el) {
         el.open = true;
         if (el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -494,25 +548,38 @@ function logTools(pres, name) {
   return h('div', { class: 'row' }, h('label', {}, errorsOnly, ' Errors only'), h('button', { class: 'btn', onclick: download }, 'Download logs'));
 }
 
-function prSummary(d) {
+function prSummary(d, selectView) {
   const v = d.validation;
   const c = v.counts;
   const verification = d.verification || verificationCountsOf(v);
   const pending = verificationIssues(verification) > 0;
-  return h('div', {},
+  const flagged = pending || !v.complete || Boolean(v.drift?.length);
+  const blocking = d.brief?.verdict?.blocking || [];
+  return h('div', { class: 'panel decision' },
+    h('div', { class: 'row' },
+      h('span', { class: 'label' }, 'Recommendation'), statusBadge(v.recommendation, flagged),
+      h('span', { class: 'spacer' }),
+      ['P1', 'P2', 'P3', 'P4', 'withdrawn'].map(k => h('span', { class: 'badge ' + (c[k] ? k : '') }, k + ' ' + c[k]))),
     h('div', { class: 'row my10' },
-      statusBadge(v.status, pending), statusBadge(v.recommendation, pending),
-      h('span', { class: `badge ${pending ? 'warn' : v.complete ? 'ok' : 'warn'}` }, v.complete ? (pending ? 'execution complete' : 'complete') : 'incomplete'),
-      verificationBadge(verification),
-      h('span', { class: 'muted small' }, `context ${v.context_id} · validated ${fmtTime(v.validated_at)}`)),
-    h('div', { class: 'stats' }, stat(c.P1, 'P1'), stat(c.P2, 'P2'), stat(c.P3, 'P3'), stat(c.P4, 'P4'), stat(c.withdrawn, 'withdrawn')),
+      h('span', { class: 'small muted' }, 'Execution'), statusBadge(v.status, flagged),
+      h('span', { class: 'badge ' + (flagged ? 'warn' : 'ok') }, v.complete ? (pending ? 'execution complete' : 'complete') : 'incomplete'),
+      h('span', { class: 'small muted' }, 'Verification'), verificationBadge(verification)),
+    h('div', { class: 'row' },
+      selectView && blocking.length ? h('button', { class: 'btn primary', onclick: () => {
+        state.focusFindingId = blocking[0].source;
+        selectView('Findings');
+      } }, 'Inspect first of ' + blocking.length + ' P1/P2 findings') : null,
+      selectView && pending ? h('button', { class: 'btn', onclick: () => selectView('Spec & Coverage', 'Items') }, 'Inspect coverage') : null,
+      h('span', { class: 'small muted' }, 'Context ' + v.context_id + ' · validated ' + fmtTime(v.validated_at))),
     v.drift && v.drift.length ? h('div', { class: 'notice bad' }, `Context drift: ${v.drift.join('; ')}. Re-run the review with “Refresh”.`) : null,
     v.warnings && v.warnings.length ? h('div', { class: 'notice bad' }, h('strong', {}, `Instruction-like text aimed at AI reviewers (${v.warnings.length}): `), v.warnings.map((w) => h('div', { class: 'small' }, h('code', {}, w.where), ` ${w.text}`))) : null,
-    v.size && v.size.large ? h('div', { class: 'notice' },
-      h('strong', {}, `Large PR: ${v.size.files} files, ${v.size.lines} changed lines. `),
-      `Above the limits (${v.size.limits.files} files / ${v.size.limits.lines} lines); units ran riskiest first. Possible split:`,
-      h('ul', {}, (v.split || []).map((p) => h('li', { class: 'small' }, h('strong', {}, p.units.join(' + ')), ` — ${p.files.length} file(s), ${p.lines} lines, risk ${p.risk}: ${p.desc}`)))) : null,
-    v.gaps.length ? h('div', { class: 'notice' }, h('strong', {}, 'Not verified: '), v.gaps.join(' · ')) : null,
+    v.size && v.size.large ? h('details', { class: 'notice fold' },
+      h('summary', {}, 'Large PR · ' + v.size.files + ' files · ' + v.size.lines + ' changed lines · View split'),
+      'Above the limits (' + v.size.limits.files + ' files / ' + v.size.limits.lines + ' lines). Units ran riskiest first.',
+      h('ul', {}, (v.split || []).map((p) => h('li', { class: 'small' }, h('strong', {}, p.units.join(' + ')), ' — ' + p.files.length + ' file(s), ' + p.lines + ' lines, risk ' + p.risk + ': ' + p.desc)))) : null,
+    v.gaps.length ? h('details', { class: 'notice fold', open: v.gaps.length <= 2 },
+      h('summary', {}, 'Not verified · ' + v.gaps.length + ' gaps'),
+      h('ul', {}, v.gaps.map(gap => h('li', {}, gap)))) : null,
     v.opt_outs && v.opt_outs.length ? h('div', { class: 'notice' }, `Opt-outs recorded: ${v.opt_outs.join(', ')}`) : null,
     v.carried_over ? h('p', { class: 'small muted' }, v.carried_over.skipped
       ? `Full re-review after the push: ${v.carried_over.skipped}.`
@@ -698,7 +765,7 @@ function findingBucketOf(x) {
 
 const BUCKET_META = [
   ['all', 'All'],
-  ['blocking', 'Blocking'],
+  ['blocking', 'Blocking bucket (all severities)'],
   ['needs_verification', 'Needs verification (non-blocking)'],
   ['advisory_preexisting', 'Advisory: Pre-existing in touched flow'],
   ['preexisting', 'Other pre-existing'],
@@ -753,7 +820,50 @@ function findingsView(d) {
   } else {
     bodyNodes = list.map((x) => findingCard(d, x, dupesOf(x.id)));
   }
-  return [bucketBar, filterBar, ...bodyNodes];
+  const cards = bodyNodes.filter(node => node.getAttribute('data-finding-id'));
+  if (!cards.length) return [bucketBar, filterBar, ...bodyNodes];
+  const index = h('div', { class: 'finding-index' });
+  const pane = h('div', { class: 'finding-pane' }, bodyNodes);
+  const entries = new Map(list.map(x => [x.id, x]));
+  const search = h('input', { type: 'search', class: 'review-search', 'aria-label': 'Search findings', placeholder: 'Search finding, file or ID…' });
+  const status = h('span', { class: 'small muted', role: 'status' });
+  const mode = h('button', { class: 'btn', onclick: () => { split = !split; draw(); } });
+  let split = window.matchMedia('(min-width: 1200px)').matches;
+  let selected = state.focusFindingId || state.inspected?.[d.id];
+  const items = cards.map(card => {
+    const id = card.getAttribute('data-finding-id');
+    const x = entries.get(id);
+    const path = x.detail?.evidence?.find(e => e.path)?.path || '';
+    const button = h('button', { class: 'finding-pick', onclick: () => {
+      selected = id;
+      state.inspected = { ...state.inspected, [d.id]: id };
+      draw();
+      card.scrollIntoView({ block: 'nearest' });
+    } }, h('strong', {}, x.severity + ' · ' + x.title),
+    h('span', { class: 'small muted' }, findingBucketOf(x).replaceAll('_', ' ') + ' · ' + (path || id)));
+    index.append(button);
+    return { id, card, button, text: [id, x.title, ...(x.detail?.evidence || []).map(e => e.path)].join(' ').toLowerCase() };
+  });
+  const grid = h('div', { class: 'inspector' }, index, pane);
+  function draw() {
+    const query = search.value.toLowerCase().trim();
+    const matches = items.filter(item => item.text.includes(query));
+    const current = matches.find(item => item.id === selected) || matches[0];
+    grid.classList.toggle('split', split);
+    index.hidden = !split;
+    put(mode, split ? 'List view' : 'Split view');
+    put(status, matches.length + ' of ' + items.length + ' findings');
+    for (const item of items) {
+      item.button.hidden = !item.text.includes(query);
+      item.button.setAttribute('aria-pressed', String(current === item));
+      item.card.hidden = split ? current !== item : item.button.hidden;
+      if (split && current === item) item.card.open = true;
+    }
+    for (const node of bodyNodes) if (node.className === 'bucket-heading') node.hidden = split || Boolean(query);
+  }
+  search.addEventListener('input', draw);
+  draw();
+  return [bucketBar, filterBar, h('div', { class: 'row' }, search, status, mode), grid];
 }
 
 function advisorView(d) {
@@ -1376,10 +1486,12 @@ async function renderTicket(key) {
     throw err;
   }
   const extras = await ticketExtras(key).catch(() => []);
+  if (location.hash !== '#/ticket/' + encodeURIComponent(key) && location.hash !== '#/ticket/' + key) return;
   const repo = repoSelect(true);
   const advance = (redo) => () => startJob(api('POST', `/api/tickets/${encodeURIComponent(key)}/advance`, { repo: repo.value || undefined, redo }), 'Ticket');
   const s = t.spec;
   put($main,
+    h('a', { href: '#/', class: 'small' }, '← Review inbox'),
     h('h1', {}, key),
     h('div', { class: 'row' }, statusBadge(t.state), s ? h('span', { class: `badge ${s.clean ? 'ok' : 'warn'}` }, s.clean ? 'spec clean' : 'spec needs a decision') : null,
       h('span', { class: 'muted small' }, `model calls ${t.usage.calls} · ${fmtNum(t.usage.input_tokens)} input tokens`)),
@@ -1400,7 +1512,7 @@ async function renderTicket(key) {
     section('Requirement items', t.requirements ? requirementsTable(t.requirements) : h('p', { class: 'muted' }, 'Not extracted yet.')),
     extras,
     section('Ticket evidence', t.evidence ? h('details', {}, h('summary', {}, 'Show ticket text (untrusted)'), h('pre', { class: 'log' }, t.evidence)) : h('p', { class: 'muted' }, 'None.')),
-    section('Stages', h('table', {}, h('tbody', {}, Object.entries(t.stages).map(([name, st]) => h('tr', {}, h('td', {}, name), h('td', {}, statusBadge(st.status)), h('td', { class: 'small muted' }, fmtTime(st.at))))))),
+    h('details', { class: 'panel fold' }, h('summary', {}, 'Stage history (' + Object.keys(t.stages).length + ')'), h('table', {}, h('tbody', {}, Object.entries(t.stages).map(([name, st]) => h('tr', {}, h('td', {}, name), h('td', {}, statusBadge(st.status)), h('td', { class: 'small muted' }, fmtTime(st.at))))))),
   );
 }
 
@@ -1524,7 +1636,7 @@ function renderNewReview() {
     h('span', {}, deepRadio, h('strong', {}, 'Deep Audit (recommended)')),
     h('span', { class: 'small muted' }, 'Full multi-agent pipeline: planner, cohesive units, callers, viewpoints, blind red-team, and synthesis.'));
   const quickCard = h('label', { class: `mode-card${depth === 'quick' ? ' active' : ''}` },
-    h('span', {}, quickRadio, h('strong', {}, 'Quick Triage (~3–5m)')),
+    h('span', {}, quickRadio, h('strong', {}, 'Quick Triage')),
     h('span', { class: 'small muted' }, 'Whole-PR free review (--free-review): skips planner and unit splits for fast early signal. Review items are not graded.'));
   const syncDepth = (next) => {
     depth = next;
@@ -1572,7 +1684,15 @@ function renderNewReview() {
     h('label', { class: 'field' }, 'Base branch', base),
     h('label', { class: 'field' }, 'What to review', mode),
     h('p', { class: 'small muted' }, 'Staged and working-tree reviews use a snapshot commit; your branch, index and files are not changed. The result cannot be published until a PR exists.'));
+  const options = h('summary', {});
+  const updateOptions = () => {
+    const enabled = Object.keys(flags).filter(k => boxes[k].checked && (k !== 'refresh' || source.value !== 'local'));
+    put(options, 'Run options · ' + workers.value + ' workers', enabled.length ? ' · ' + enabled.map(k => flags[k]).join(', ') : '');
+  };
+  for (const input of [workers, ...Object.values(boxes)]) input.addEventListener('input', updateOptions);
+  updateOptions();
   const syncSource = () => {
+    updateOptions();
     const local = source.value === 'local';
     prPart.hidden = local;
     localPart.hidden = !local;
@@ -1581,6 +1701,7 @@ function renderNewReview() {
     boxes.refresh.closest('label').hidden = local;
   };
   source.addEventListener('change', syncSource);
+  if (!state.config.repos.length) source.value = 'local';
   const submit = (e) => {
     e.preventDefault();
     if (source.value === 'local') {
@@ -1597,24 +1718,31 @@ function renderNewReview() {
   };
   put($main,
     h('h1', {}, 'New review'),
-    !state.config.repos.length ? h('div', { class: 'notice bad' }, 'No repositories in config/repos.json.') : null,
+    !state.config.repos.length ? h('div', { class: 'notice' }, 'For GitHub reviews, ', h('a', { href: '#/settings/workspace' }, 'add a repository'), '. Local changes can be reviewed directly.') : null,
     h('form', { class: 'stack', onsubmit: submit },
       h('label', { class: 'field' }, 'Review', source),
       prPart,
       localPart,
       h('div', { class: 'field' }, 'Depth', h('div', { class: 'mode-grid' }, deepCard, quickCard)),
-      h('label', { class: 'field' }, 'Parallel workers', workers),
-      h('div', { class: 'checks' }, Object.entries(flags).map(([k, label]) => h('label', {}, boxes[k], ` ${label}`))),
+      h('details', { class: 'panel fold' }, options,
+        h('label', { class: 'field' }, 'Parallel workers', workers),
+        h('div', { class: 'checks' }, Object.entries(flags).map(([k, label]) => h('label', {}, boxes[k], ' ' + label)))),
       h('p', { class: 'small muted' }, `Defaults from Settings${state.config.preset ? ` (preset ${state.config.preset})` : ''}: ${state.config.review_mode === 'single-agent' ? 'one reviewer over the whole diff' : 'multi-agent review'}. Opt-outs are recorded in validation.json and shown in the report.`),
       h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Start review'))),
   );
+  syncSource();
   loadPrs();
 }
 
 function renderNewTicket() {
   const key = h('input', { type: 'text', placeholder: 'ABC-123', required: true, pattern: '[A-Z][A-Z0-9]+-[0-9]+' });
   const repo = repoSelect(true);
-  const text = h('textarea', { placeholder: 'Paste the ticket (Markdown). Leave empty to fetch it from Jira.' });
+  const text = h('textarea', { placeholder: 'Paste ticket text or Markdown here.' });
+  const intake = h('p', { class: 'small muted', role: 'status' });
+  const describe = () => put(intake, text.value.trim() ? 'Using pasted text · ' + text.value.length + ' characters' :
+    'Without pasted text, ticket intake needs a configured source. ', text.value.trim() ? null : h('a', { href: '#/settings/workspace' }, 'Check ticket source'));
+  text.addEventListener('input', describe);
+  describe();
   const submit = (e) => {
     e.preventDefault();
     startJob(api('POST', '/api/tickets', { key: key.value.trim(), repo: repo.value || undefined, text: text.value }), 'Ticket');
@@ -1625,8 +1753,9 @@ function renderNewTicket() {
     h('form', { class: 'stack', onsubmit: submit },
       h('label', { class: 'field' }, 'Ticket key', key),
       h('label', { class: 'field' }, 'Repository for the analysis (read-only)', repo),
-      h('label', { class: 'field' }, `Ticket text${state.config.jira ? ' (optional: Jira is configured)' : ' (required: Jira is not configured)'}`, text),
-      h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Start'))),
+      h('label', { class: 'field' }, 'Ticket text', text),
+      intake,
+      h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Extract requirements'))),
   );
 }
 
@@ -1643,6 +1772,8 @@ function renderJobs() {
   };
   put($main,
     h('h1', {}, 'Jobs'),
+    h('div', { class: 'row' }, [...new Set(state.jobs.map(j => j.status))].map(status =>
+      h('span', { class: 'chip' }, state.jobs.filter(j => j.status === status).length + ' ' + status))),
     h('p', { class: 'muted small' }, `Jobs run one at a time, oldest first${waiting.length ? ` · ${waiting.length} waiting` : ''}. Each is an arw CLI command you can also run in a terminal.`),
     state.jobs.length ? h('table', {},
       h('thead', {}, h('tr', {}, ['Job', 'Status', 'Queued', 'Finished', 'Command', ''].map((c) => h('th', {}, c)))),
@@ -1651,10 +1782,13 @@ function renderJobs() {
         h('td', {}, statusBadge(j.status), position.has(j.id) ? h('span', { class: 'small muted' }, ` #${position.get(j.id)} in queue`) : null),
         h('td', { class: 'small muted' }, fmtTime(j.queued_at)),
         h('td', { class: 'small muted' }, fmtTime(j.finished_at)),
-        h('td', { class: 'mono small' }, j.command),
+        h('td', {}, h('details', { class: 'fold' }, h('summary', {}, 'Show command'), h('code', {}, j.command))),
         h('td', {}, ['queued', 'running'].includes(j.status) ? h('button', { class: 'btn danger', onclick: cancel(j) }, 'Cancel') : null))))) : h('p', { class: 'muted' }, 'No jobs yet.'),
   );
-  state.viewTimer = setInterval(() => { if (location.hash === '#/jobs') renderJobs(); }, 3000);
+  clearInterval(state.viewTimer);
+  const signature = () => JSON.stringify(state.jobs.map(j => [j.id, j.status]));
+  const shown = signature();
+  state.viewTimer = setInterval(() => { if (location.hash === '#/jobs' && signature() !== shown) renderJobs(); }, 3000);
 }
 
 // The log streams over Server-Sent Events as the job writes it.
@@ -2299,7 +2433,11 @@ async function renderInsights() {
     h('h1', {}, 'Insights'),
     h('p', { class: 'muted' }, 'Measured from run directories and your decisions; no model involved. Suggestions name the evidence they rest on.'),
     h('div', { class: 'row' }, pick),
-    retroTop, proposalsBox, retroBottom, acceptanceBox, knowledgeBox,
+    retroTop,
+    h('details', { class: 'panel fold', open: true }, h('summary', {}, 'Feedback & acceptance'), acceptanceBox),
+    h('details', { class: 'panel fold' }, h('summary', {}, 'Jobs, validation and reviewers'), retroBottom),
+    h('details', { class: 'panel fold' }, h('summary', {}, 'Checklist proposals'), proposalsBox),
+    h('details', { class: 'panel fold' }, h('summary', {}, 'Knowledge bank'), knowledgeBox),
   );
   api('GET', `/api/retro${since === 'all' ? '' : `?since=${since}`}`).then((r) => {
     const t = r.totals;
@@ -2366,7 +2504,10 @@ const precisionCell = (t) => [pctText(t.precision), precisionRange(t) ? ` (${pre
 async function renderEvals(runId) {
   if (runId && runId.startsWith('compare:')) return renderEvalCompare(...runId.slice(8).split('..'));
   if (runId) return renderEvalRun(runId);
+  const route = location.hash;
+  put($main, h('p', { role: 'status' }, 'Loading evaluation cases…'));
   const e = await api('GET', '/api/evals');
+  if (location.hash !== route) return;
   const running = state.jobs.find((j) => j.kind === 'eval' && ['queued', 'running'].includes(j.status));
   const label = h('input', { type: 'text', placeholder: 'label, e.g. prompt-v2', pattern: '[A-Za-z0-9._\\-]{1,40}', class: 'minw' });
   const picks = Object.fromEntries(e.cases.filter((c) => !c.errors.length).map((c) => [c.id, h('input', { type: 'checkbox', checked: true })]));
@@ -2376,6 +2517,14 @@ async function renderEvals(runId) {
     h('option', { value: '' }, 'flags of each case'),
     h('option', { value: 'single-agent' }, 'single-agent (baseline: one reviewer)'),
     h('option', { value: 'multi-agent' }, 'multi-agent (planner, waves, red team)'));
+  const runCases = h('button', { class: 'btn primary', onclick: () => start() });
+  const updateCount = () => {
+    const count = Object.values(picks).filter(box => box.checked).length;
+    runCases.disabled = Boolean(running) || !count;
+    put(runCases, 'Run selected cases (' + count + ')');
+  };
+  Object.values(picks).forEach(box => box.addEventListener('change', updateCount));
+  updateCount();
   const start = () => startJob(api('POST', '/api/evals/run', { cases: Object.entries(picks).filter(([, b]) => b.checked).map(([id]) => id), label: label.value.trim() || undefined, config: config.value || undefined }), 'Eval');
   put($main,
     h('h1', {}, 'Evals'),
@@ -2386,7 +2535,11 @@ async function renderEvals(runId) {
         picks[c.id] || '', h('strong', {}, c.id), h('span', { class: 'mono small' }, c.repo || ''), c.expected, c.not_expected,
         c.errors.length ? h('span', { class: 'err small' }, c.errors.join('; ')) : h('span', { class: 'badge ok' }, 'ok')]))
         : h('p', { class: 'muted small' }, `No cases yet. Write JSON files in ${e.dir}/cases (see the README), or build one from a reviewed PR: arw eval add --repo owner/name --pr N.`),
-      e.cases.length ? h('div', { class: 'row mt8' }, config, label, h('button', { class: 'btn primary', disabled: Boolean(running) || !Object.keys(picks).length, onclick: start }, 'Run selected cases')) : null,
+      e.cases.length ? h('div', { class: 'row mt8' }, config, label, h('button', { class: 'btn', onclick: () => {
+        const select = !Object.values(picks).every(box => box.checked);
+        Object.values(picks).forEach(box => { box.checked = select; });
+        updateCount();
+      } }, 'Toggle all valid cases'), runCases) : null,
       h('p', { class: 'small muted' }, 'Each case runs as a full review (real model calls).')),
     ...section('Runs', e.runs.length ? [
       table(['Run', 'Config', 'Recall', 'Precision', 'TP / FP / unlabelled', 'Cases', 'Calls', 'Model', 'Started'], e.runs.map((r) => [
