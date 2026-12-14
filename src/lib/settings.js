@@ -108,6 +108,8 @@ const ENV_SETTINGS = [
   ['ARW_SINGLE_PASS_BLOCKS', 'review', 'enum', 'off', 'Whether speculative SINGLE_PASS findings (1 vote across >=2 file voters, no tool hit, not Class I deterministic or F* flow) block merge (off = route to non-blocking needs_verification bucket; on = keep blocking).', ['off', 'on']],
   ['ARW_SPEC_MODE', 'review', 'enum', 'lightweight', 'Ticket/PR requirement mode: lightweight = atomic AC checklist + zero-token missing-dimension check (no decision table LLM call); formal = full decision table + SPEC gate; auto = formal only for high-risk multi-rule money/security specs.', ['lightweight', 'formal', 'auto']],
   ['ARW_STRICT_SPEC_DIMENSIONS', 'review', 'enum', 'on', 'Block ARW_AUTO_APPROVE_SPEC=1 when deterministic missing-dimension checks flag money or security gaps.', ['on', 'off']],
+  ['CODEX_OUTPUT_SCHEMA_OFF_FOR', 'executor', 'string', '', 'Disable native schema for these exact model names (comma-separated, case-insensitive).'],
+  ['ARW_PACKET_COMPLETION', 'review', 'enum', 'legacy', 'Complete missing packet fields for Codex without native schema.', ['legacy', 'targeted']],
   ['CODEX_OUTPUT_SCHEMA', 'executor', 'bool', '1', 'Enforce JSON output with --output-schema (falls back automatically if output degenerates).'],
   ['CODEX_USE_USER_CONFIG', 'executor', 'bool', '0', 'Load ~/.codex/*.toml (plugins, MCP servers, profiles) into the workers\' private CODEX_HOME. Off = lean workers. Never the global AGENTS.md or skills.'],
   ['CODEX_PROFILE', 'executor', 'string', '', 'codex profile (-p); only with user config.'],

@@ -31,6 +31,37 @@ Untracked files are outside the staged snapshot.
 For a PR, sign in with `gh auth login`, [map the local clone](docs/setup.md#map-the-repository-before-your-first-pr)
 and run `node src/cli/arw.js review --repo your-org/payment-api --pr 123`.
 
+## Codex BYOK and missing packet fields
+
+For a provider that can read files only with native structured output disabled,
+set the exact model names used by your endpoint. For example,
+
+```dotenv
+CODEX_MODEL=DeepSeek-V4.1-Flash
+CODEX_OUTPUT_SCHEMA_OFF_FOR=GLM-5.3,DeepSeek-V4.1-Flash
+ARW_PACKET_COMPLETION=targeted
+```
+
+Names are comma-separated, trimmed and case-insensitive. Set
+`CODEX_OUTPUT_SCHEMA=0` to disable native schemas globally. Inline JSON
+instructions and runtime validation still apply. The provider doctor checks
+tools and schema together only for models configured for native schemas.
+It makes real model calls.
+
+`ARW_PACKET_COMPLETION` defaults to `legacy`. With `targeted`, Codex review and
+rehunt packets without native schema can omit runtime identity, empty
+unassigned verdict lists and a unique coverage ID. The runtime requests
+only missing fields when their paths are unambiguous. Other failures use
+the existing full repair budget. Review obligations, evidence validation and
+human gates stay in force. Two consecutive placeholder responses without
+evidence or tool activity stop a job as `INCONCLUSIVE`. Two such jobs stop
+additional packet dispatch for that model and effort within the batch.
+
+Inspect `receipts.json` for schema and completion modes, filled fields,
+repair reasons and repair output bytes. Drafts and diagnostics stay under
+each attempt directory. Switch back to `legacy` to disable targeted repairs.
+Changes to the runtime or execution settings require a fresh frozen context.
+
 ## From spec text to review items
 
 Suppose a ticket says “Waive the fee for totals above 100.” A reviewer needs

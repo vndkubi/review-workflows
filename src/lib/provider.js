@@ -8,6 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ensureDir } = require('./util');
 
+const { validate } = require('./schema');
+const { nativeAllowed } = require('./output-policy');
 const SCHEMA = { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } };
 
 // run: executor-like function ({ prompt, cwd, attemptDir, model, effort,
@@ -30,15 +32,31 @@ async function probeProvider({ run, models, dir, effort }) {
     else if (!String(t.output).includes(token)) checks.push([`tools (${model})`, 'FAIL', 'the model did not read the file with a shell command: it needs tool (function) calling on the server']);
     else checks.push([`tools (${model})`, 'ok', 'reads files with shell commands']);
 
-    // Structured output: --output-schema; without it the repair loop alone
-    // keeps the JSON valid (more repair calls).
-    const s = await run({ prompt: 'Reply with the JSON object {"ok": true} and nothing else.', cwd: canary, attemptDir: ensureDir(path.join(base, 'schema')), model, outputSchema: SCHEMA, timeoutMs: 120000 });
-    let parsed = null;
-    try { parsed = s.ok ? JSON.parse(String(s.output).trim()) : null; } catch { parsed = null; }
-    if (parsed && parsed.ok === true) checks.push([`structured output (${model})`, 'ok', 'accepts --output-schema']);
-    else {
-      checks.push([`structured output (${model})`, 'WARN', s.ok ? 'the reply did not follow the schema' : `${s.error_class}: ${s.error_message}; set CODEX_OUTPUT_SCHEMA=0 (the repair loop keeps output valid)`]);
-      recommend.CODEX_OUTPUT_SCHEMA = '0';
+    // A provider can support tools and schema separately but suppress tools
+    // when constrained decoding is active. Never probe a disabled flag.
+    if (!nativeAllowed(model)) {
+      checks.push([`structured output (${model})`, 'SKIP', 'native output disabled by configuration']);
+    } else {
+      const probe = async (name, prompt, schema) => {
+        const result = await run({ prompt, cwd: canary, attemptDir: ensureDir(path.join(base, name)), model, outputSchema: schema, timeoutMs: 120000 });
+        if (!result.ok) return false;
+        try {
+          const value = JSON.parse(String(result.output));
+          return !validate(schema, schema, value).length && (name === 'schema' ? value.ok === true : result.commands > 0 && value.token === token);
+        } catch { return false; }
+      };
+      const shape = await probe('schema', 'Reply with the JSON object {"ok": true} and nothing else.', SCHEMA);
+      checks.push([`structured output (${model})`, shape ? 'ok' : 'WARN', shape ? 'simple schema passed' : 'simple JSON schema failed']);
+      let combined = true;
+      if (shape && t.ok && String(t.output).includes(token)) {
+        combined = await probe('combined', 'Read canary.txt with a shell command and return its first line as the JSON token field.',
+          {type:'object', required:['token'], properties:{token:{type:'string'}}, additionalProperties:false});
+        checks.push([`tools with schema (${model})`, combined ? 'ok' : 'WARN', combined ? 'read token under schema' : 'could not verify a tool read under schema']);
+      }
+      if (!shape || !combined) {
+        const prior = recommend.CODEX_OUTPUT_SCHEMA_OFF_FOR || process.env.CODEX_OUTPUT_SCHEMA_OFF_FOR;
+        recommend.CODEX_OUTPUT_SCHEMA_OFF_FOR = [prior, model].filter(Boolean).join(',');
+      }
     }
 
     // Reasoning effort: never probed when managed.

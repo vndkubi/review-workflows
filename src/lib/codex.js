@@ -60,7 +60,7 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
   // fixes the effort, or a server that rejects the parameter); no stage of
   // the review may send one.
   if (effort && effort !== 'managed' && process.env.CODEX_EFFORT !== 'managed') args.push('-c', `model_reasoning_effort="${effort}"`);
-  if (schemaFile) args.push('--output-schema', schemaFile);
+  if (schemaFile && require('./output-policy').nativeAllowed(model, 'codex')) args.push('--output-schema', schemaFile);
   args.push(...mcpArgs(mcpServer));
   args.push('-');
   return args;
@@ -92,7 +92,7 @@ function codexResumeArgs({ threadId, outFile, model, effort, sandbox = 'read-onl
   }
   if (model) args.push('-m', model);
   if (effort && effort !== 'managed' && process.env.CODEX_EFFORT !== 'managed') args.push('-c', `model_reasoning_effort="${effort}"`);
-  if (schemaFile) args.push('--output-schema', schemaFile);
+  if (schemaFile && require('./output-policy').nativeAllowed(model, 'codex')) args.push('--output-schema', schemaFile);
   args.push(...mcpArgs(mcpServer));
   args.push(threadId, '-');
   return args;
@@ -259,7 +259,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
   fs.writeFileSync(path.join(attemptDir, 'prompt.txt'), prompt);
   if (fs.existsSync(outFile)) fs.unlinkSync(outFile);
   let schemaFile = null;
-  if (outputSchema && process.env.CODEX_OUTPUT_SCHEMA !== '0') {
+  if (outputSchema && require('./output-policy').nativeAllowed(model, 'codex')) {
     schemaFile = path.join(attemptDir, 'output-schema.json');
     fs.writeFileSync(schemaFile, JSON.stringify(outputSchema));
   }

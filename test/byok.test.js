@@ -47,7 +47,7 @@ function provider({ tools = true, schema = true, effort = true } = {}) {
     if (opts.outputSchema && !schema) return { ok: false, error_class: 'config', error_message: 'response_format json_schema is not supported' };
     if (/canary/.test(opts.prompt)) {
       const token = require('node:fs').readFileSync(require('node:path').join(opts.cwd, 'canary.txt'), 'utf8').trim();
-      return { ok: true, output: tools ? token : 'I cannot run commands', usage: { input_tokens: 10 }, elapsed_ms: 5, commands: tools ? 1 : 0 };
+      return { ok: true, output: tools ? (opts.outputSchema ? JSON.stringify({token}) : token) : 'I cannot run commands', usage: { input_tokens: 10 }, elapsed_ms: 5, commands: tools ? 1 : 0 };
     }
     return { ok: true, output: '{"ok":true}', usage: { input_tokens: 10 }, elapsed_ms: 5, commands: 0 };
   };
@@ -61,6 +61,7 @@ test('doctor --provider: a capable server passes every probe', async () => {
   assert.deepEqual(res.checks.map(([n, s]) => [n, s]), [
     ['tools (deepseek-v4-flash)', 'ok'],
     ['structured output (deepseek-v4-flash)', 'ok'],
+    ['tools with schema (deepseek-v4-flash)', 'ok'],
     ['reasoning effort "high" (deepseek-v4-flash)', 'ok'],
   ]);
   assert.deepEqual(res.recommend, {});
@@ -73,7 +74,7 @@ test('doctor --provider: what the server lacks becomes a setting to change', asy
   assert.equal(status['tools (glm-5.3)'], 'ok');
   assert.equal(status['structured output (glm-5.3)'], 'WARN');
   assert.equal(status['reasoning effort "high" (deepseek-v4-flash)'], 'WARN');
-  assert.deepEqual(res.recommend, { CODEX_OUTPUT_SCHEMA: '0', CODEX_EFFORT: 'managed' });
+  assert.deepEqual(res.recommend, { CODEX_OUTPUT_SCHEMA_OFF_FOR: 'glm-5.3,deepseek-v4-flash', CODEX_EFFORT: 'managed' });
 });
 
 test('doctor --provider: a model that cannot run commands fails; managed effort is not probed', async () => {
@@ -110,4 +111,28 @@ test('settings: managed effort and the BYOK keys are documented', () => {
   const byKey = Object.fromEntries(settings.ENV_SETTINGS.map((s) => [s.key, s]));
   assert.ok(byKey.CODEX_EFFORT.options.includes('managed'));
   for (const k of ['CODEX_HUNT_MODEL', 'CODEX_REVIEW_MODEL', 'ARW_HUNT_LENSES', 'ARW_HUNT_MODELS']) assert.ok(byKey[k], k);
+});
+
+test('OFF_FOR disables schema for the exact model on full and resume calls', () => {
+  const { codexResumeArgs } = require('../src/lib/codex');
+  withEnv({ CODEX_OUTPUT_SCHEMA:'1', CODEX_OUTPUT_SCHEMA_OFF_FOR:' GLM-5.3, DeepSeek-V4.1-Flash ' }, () => {
+    for (const args of [codexArgs,codexResumeArgs]) {
+      const has = model => args({model,cwd:'.',threadId:'t',outFile:'o',schemaFile:'s',sandbox:'read-only'}).includes('--output-schema');
+      assert.equal(has('deepseek-v4.1-flash'),false);
+      assert.equal(has('GLM-5.3'),false);
+      assert.equal(has('GLM-5.30'),true);
+      process.env.CODEX_OUTPUT_SCHEMA='0';
+      assert.equal(has('other'),false);
+      process.env.CODEX_OUTPUT_SCHEMA='1';
+    }
+  });
+});
+
+test('provider diagnostics reject extra fields and detect tools lost only under schema', async () => {
+  for (const extra of [false,true]) {
+    const basic = provider();
+    const run = opts => opts.outputSchema ? {ok:true,commands:0,output:extra?'{"ok":true,"unexpected":"x"}':'{"ok":true}'} : basic(opts);
+    const {checks} = await probeProvider({run,models:['mock'],dir:tmpDir('arw-probe-')});
+    assert.ok(checks.some(([label,status])=>label.startsWith(extra?'structured output':'tools with schema') && status==='WARN'));
+  }
 });

@@ -10,7 +10,13 @@ const { prunedSchema, outputSchema, loadSchema } = require('./schema');
 // structured outputs every key is required (optional ones nullable); showing
 // the lax schema instead made a model try to omit keys and degenerate.
 function schemaFor(name, def) {
-  if (process.env.CODEX_OUTPUT_SCHEMA === '0') return JSON.stringify(def ? prunedSchema(name, def) : loadSchema(name));
+  const scope = require('./output-policy').promptScope.getStore();
+  if (scope?.packetSchema && name === 'review' && def === 'packet') {
+    return JSON.stringify(scope.packetSchema) + (scope.patch
+      ? '\nUse this draft schema to determine missing field types. Return only the changes object.'
+      : '\nThe runtime supplies packet identity and unassigned verdict lists. Supply all required fields, even when findings is empty. Use only the listed coverage IDs.');
+  }
+  if (!(scope?.native ?? require('./output-policy').nativeAllowed())) return JSON.stringify(def ? prunedSchema(name, def) : loadSchema(name));
   return `${JSON.stringify(outputSchema(name, def))}\nEvery property above is required: write null for any field that does not apply (never leave a key out).`;
 }
 const { readInput, revisionDir } = require('./freeze');
@@ -104,7 +110,9 @@ function languageRule() {
 
 function globalRules() {
   const mcp = graphMcpActive();
+  const scope = require('./output-policy').promptScope.getStore();
   const base = GLOBAL_RULES_BASE
+    .replace('that matches the JSON Schema at the end', scope?.patch ? 'containing only the changes requested at the end. The packet schema describes the draft, not your response' : 'that matches the JSON Schema at the end')
     .replace('__ARW_SEARCH_RULE__', mcp ? GLOBAL_RULES_MCP_SEARCH : GLOBAL_RULES_SHELL_SEARCH)
     .replace('__ARW_READ_RULE__', mcp ? GLOBAL_RULES_MCP_READ : GLOBAL_RULES_SHELL_READ);
   return `${base}\n\n${languageRule()}`;
@@ -126,7 +134,7 @@ const packetRules = (skb = false) => `FINDINGS
 - The evidence pack's "Machine evidence" section (CI results, linter hits, test impact) gives leads, not findings: check each relevant lead in the code yourself and cite the code. A failing CI check or a linter hit on an added line in your unit deserves a look; a changed source whose tests were not changed supports a "missing tests for changed behaviour" finding only when the changed behaviour is real.
 
 COVERAGE
-- ${skb ? 'Exactly one coverage row per ID in COVERAGE IDS, including "skb:..." IDs, files and viewpoints. Each reviewed SKB row needs code evidence from an affected primary file. If unresolved use unverified with a note. Never omit an ID.' : 'Exactly one coverage row per "file:..." and "viewpoint:..." id in the unit\'s covers, and no other rows.'} Review item ids (I<n>) are not coverage rows; they are answered in item_verdicts.
+- ${skb ? 'Exactly one coverage row per ID in COVERAGE IDS, including "skb:..." IDs, files and viewpoints. Each reviewed SKB row needs code evidence from an affected primary file. If unresolved use unverified with a note. Never omit an ID.' : 'Exactly one coverage row per ID in COVERAGE IDS, and no other rows.'} Review item ids (I<n>) are not coverage rows; they are answered in item_verdicts.
 - A "reviewed" row needs evidence; a reviewed "file:<path>" row needs at least one code evidence with that path.
 - DIFF ANCHORS: in coverage rows, item_verdicts and viewpoint_verdicts, cite a changed hunk instead of quoting: {"kind":"code","anchor":"H3","path":"-","start_line":0,"end_line":0,"quote":"-"} is the hunk's first changed line; "anchor":"H3:47" is line 47 inside it. The runtime fills path, lines and quote from the frozen diff. Prefer an anchor whenever the code you mean is inside a changed hunk; quote verbatim only for code outside the diff. Findings (evidence, authority, verification) always quote verbatim, never an anchor.
 - An "unverified" row says in its note why it could not be checked.
@@ -621,6 +629,17 @@ function buildUnitDossier(runDir, context, unit, role, anchors = null, { reverse
 }
 
 // job: { type:'packet', unit, role, dependencyRefs, packetPaths, repair }
+// Unassigned lists and dependency_refs are supplied by the draft builder.
+function packetJobText(lines) {
+  const schema = require('./output-policy').promptScope.getStore()?.packetSchema;
+  if (!schema) return lines.join('\n');
+  const fields = schema.$defs.packet.properties;
+  return lines.filter(line => {
+    const match = /^(item_verdicts|viewpoint_verdicts|impact_verdicts): \[\]/.exec(line);
+    return (!match || fields[match[1]]) && !line.startsWith('schema_version, context_digest, unit_id,');
+  }).map(line => line.replace('dependency_refs must be [].', 'The runtime supplies dependency_refs.')).join('\n');
+}
+
 function packetPrompt(runDir, context, job) {
   const agentId = job.role === 'business' ? 'business-reviewer' : 'technical-reviewer';
   const { unit } = job;
@@ -654,7 +673,7 @@ function packetPrompt(runDir, context, job) {
 - keep the reviewer's severity within the severity rules above; a remark only about tests or process gets category "test_gap" or "process";
 - an issue that, once you read the code, is plainly not real: leave it out and name it in summary as "dropped: <title> - <reason>";
 - add nothing the review does not say.
-- One coverage row only (${unit.id}): "reviewed" with code evidence of what you checked.
+- One coverage row only (${coverageIds(unit)[0]}): "reviewed" with code evidence of what you checked.
 ${wrapUntrusted(`plain review ${unit.id}`, plainText(runDir, context, unit))}`);
     // The cited lines are given, so quoting needs no shell (vnstock#1: the
     // conversion spent 6-17 commands re-opening them).
@@ -669,12 +688,12 @@ The lines above are the reviewed head, numbered with their real line numbers (ne
       ? [...unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5))].reverse()
       : unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5));
     lines.push(`HOTSPOT INDEPENDENT VOTE (${unit.id}): independently review ONLY the files below (presented in reversed order to counter position bias) as a second-pass technical reviewer. Hunt for real defects (logic, state, nullability, concurrency, security, contracts) without style nitpicks. If you find none, return "findings": [] and "recommendation": "no_findings".
-- One coverage row only (viewpoint:${unit.id}): "reviewed" with code evidence of what you checked.
+- One coverage row only (${coverageIds(unit)[0]}): "reviewed" with code evidence of what you checked.
 - Files: ${orderedVoteFiles.join(', ')}`);
   } else if (unit.hunt) {
     const lens = LENSES.find((l) => l.name === unit.lens) || LENSES[0];
     lines.push(`FREE REVIEW ${unit.id}${unit.lens && unit.lens !== 'general' ? ` (lens: ${unit.lens})` : ''}: review this pull request. ${lens.brief} Read the diff of the files below and whatever surrounding code you need (callers, persistence, configuration, tests). Hunt for real defects: wrong business behaviour, data loss or inconsistent state, security, concurrency and transactions, error handling, money and rounding, compatibility for callers. Think through concrete inputs and sequences; go deep on the riskiest change rather than wide on everything. Ignore style. Exception to the search budget: ${dependencyCheck(context)} Planned units review these files too; your job is what a unit-by-unit reading misses: behaviour across files and the paths a whole-PR reading reveals.
-- One coverage row only (${unit.id}): "reviewed" with code evidence of what you read.
+- One coverage row only (${coverageIds(unit)[0]}): "reviewed" with code evidence of what you read.
 - Files: ${unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5)).join(', ')}`);
   } else if (unit.kind === 'viewpoint') lines.push(`VIEWPOINT ${unit.id}: sweep the whole diff from this angle; most coverage rows will be short.`);
   else {
@@ -844,7 +863,7 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   if (kbText && !unit.plain) {
     lines.push(wrapUntrusted('product knowledge bank (orientation only, NOT citable as evidence or authority)', kbText));
   }
-  return [globalRules(), runBlock(runDir, context), packetRules(unit.skb?.checks.length), roleBlock(runDir, context, agentId, 'packet', { inlineSchema: job.inlineSchema !== false }), lines.join('\n'), repairBlock(job.repair)]
+  return [globalRules(), runBlock(runDir, context), packetRules(unit.skb?.checks.length), roleBlock(runDir, context, agentId, 'packet', { inlineSchema: job.inlineSchema !== false }), packetJobText(lines), repairBlock(job.repair)]
     .filter(Boolean)
     .join('\n\n');
 }
@@ -876,7 +895,7 @@ function rehuntPrompt(runDir, context, job) {
 - ordering assumptions (e.g. dict values vs key sequence), concurrency, race conditions, or transaction scope
 - silent data loss, partial failure, wrong field/key alignment, or stale cache/state
 If you find NO distinct new defect, return "findings": [] and "recommendation": "no_findings" (never invent a weak finding).
-- One coverage row only (viewpoint:${rehuntUnit.id}): "reviewed" with code evidence of what you inspected.`,
+- One coverage row only (${coverageIds(rehuntUnit)[0]}): "reviewed" with code evidence of what you inspected.`,
     'item_verdicts: [] (rehunt covers no review items).',
     'viewpoint_verdicts: [] (rehunt has no viewpoint checks).',
     'impact_verdicts: [] (rehunt has no impact checks).',
@@ -888,7 +907,7 @@ If you find NO distinct new defect, return "findings": [] and "recommendation": 
   lines.push(`COVERAGE IDS: ${JSON.stringify(coverageIds(rehuntUnit))}`);
   lines.push(`FINDING IDS: ${rehuntUnit.id}-technical-F1, ${rehuntUnit.id}-technical-F2, ...`);
   lines.push('schema_version, context_digest, unit_id, role and dependency_refs are filled in by the runtime; any value is accepted there.');
-  return [globalRules(), runBlock(runDir, context), packetRules(), roleBlock(runDir, context, 'technical-reviewer', 'packet', { inlineSchema: job.inlineSchema !== false }), lines.join('\n'), repairBlock(job.repair)]
+  return [globalRules(), runBlock(runDir, context), packetRules(), roleBlock(runDir, context, 'technical-reviewer', 'packet', { inlineSchema: job.inlineSchema !== false }), packetJobText(lines), repairBlock(job.repair)]
     .filter(Boolean)
     .join('\n\n');
 }

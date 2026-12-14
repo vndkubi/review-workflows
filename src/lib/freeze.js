@@ -89,7 +89,10 @@ function executionManifest() {
     model: cfg.model,
     judge_model: cfg.judgeModel,
     effort: cfg.effort,
-    output_schema: !copilot && process.env.CODEX_OUTPUT_SCHEMA !== '0',
+    output_schema: !copilot && require('./output-policy').nativeAllowed(cfg.model),
+    schema_enabled: !copilot && process.env.CODEX_OUTPUT_SCHEMA !== '0',
+    schema_off_for: require('./output-policy').exclusions(),
+    packet_completion: require('./output-policy').completionMode(),
     user_config: process.env.CODEX_USE_USER_CONFIG === '1' ? process.env.CODEX_PROFILE || 'default' : null,
   };
 }
