@@ -1,4 +1,7 @@
 'use strict';
+// This suite checks the native schema prompt and its inline fallback.
+process.env.CODEX_OUTPUT_SCHEMA = '1';
+delete process.env.CODEX_OUTPUT_SCHEMA_OFF_FOR;
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

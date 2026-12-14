@@ -223,7 +223,13 @@ test('evidence pack: Java and Python symbols, callers, skips, boundary signals',
   sh(repo.dir, ['status']);
 });
 
-test('a degenerate structured response is stopped and retried without the output schema', async () => {
+test('a degenerate structured response is stopped and retried without the output schema', async (t) => {
+  const previous = process.env.CODEX_OUTPUT_SCHEMA;
+  process.env.CODEX_OUTPUT_SCHEMA = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODEX_OUTPUT_SCHEMA;
+    else process.env.CODEX_OUTPUT_SCHEMA = previous;
+  });
   const { runLooseJob } = require('../src/lib/loose-job');
   const fs = require('node:fs');
   const os = require('node:os');

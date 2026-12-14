@@ -34,7 +34,7 @@ function systemInfo() {
       model: cfg.model,
       judge_model: cfg.judgeModel,
       effort: cfg.effort || 'default',
-      output_schema: flag('CODEX_OUTPUT_SCHEMA', '1') !== '0',
+      output_schema: require('../lib/output-policy').nativeAllowed(cfg.model),
       user_config: flag('CODEX_USE_USER_CONFIG', '0') === '1',
       windows_sandbox: process.platform === 'win32' ? flag('CODEX_WINDOWS_SANDBOX', 'unelevated') : 'n/a',
       timeout_ms: Number(flag('CODEX_TIMEOUT_MS', 1800000)),

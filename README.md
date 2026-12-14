@@ -33,18 +33,19 @@ and run `node src/cli/arw.js review --repo your-org/payment-api --pr 123`.
 
 ## Codex BYOK and missing packet fields
 
-For a provider that can read files only with native structured output disabled,
-set the exact model names used by your endpoint. For example,
+ARW requests JSON in the prompt and validates it locally by default for all
+models. To try targeted completion with a BYOK model, use its exact name.
 
 ```dotenv
 CODEX_MODEL=DeepSeek-V4.1-Flash
-CODEX_OUTPUT_SCHEMA_OFF_FOR=GLM-5.3,DeepSeek-V4.1-Flash
+CODEX_OUTPUT_SCHEMA=0
 ARW_PACKET_COMPLETION=targeted
 ```
 
-Names are comma-separated, trimmed and case-insensitive. Set
-`CODEX_OUTPUT_SCHEMA=0` to disable native schemas globally. Inline JSON
-instructions and runtime validation still apply. The provider doctor checks
+Set `CODEX_OUTPUT_SCHEMA=1` to opt in to native structured output. Existing
+explicit settings still apply. Only when enabled, you can exclude models with
+`CODEX_OUTPUT_SCHEMA_OFF_FOR=GLM-5.3,DeepSeek-V4.1-Flash`. Names are
+comma-separated, trimmed and case-insensitive. The provider doctor checks
 tools and schema together only for models configured for native schemas.
 It makes real model calls.
 

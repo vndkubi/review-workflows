@@ -46,7 +46,7 @@ test('6A: globalRules avoids advising PowerShell Get-Content and recommends git 
 });
 
 test('6B: codexResumeArgs enforces read-only sandbox and isolation flags', () => {
-  withEnv({ CODEX_USE_USER_CONFIG: null, CODEX_WINDOWS_SANDBOX: 'unelevated', CODEX_EFFORT: null }, () => {
+  withEnv({ CODEX_OUTPUT_SCHEMA: '1', CODEX_OUTPUT_SCHEMA_OFF_FOR: null, CODEX_USE_USER_CONFIG: null, CODEX_WINDOWS_SANDBOX: 'unelevated', CODEX_EFFORT: null }, () => {
     const args = codexResumeArgs({
       threadId: '019a0000-1111-2222-3333-444444444444',
       outFile: '/tmp/out.txt',

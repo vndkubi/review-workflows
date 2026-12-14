@@ -13,6 +13,9 @@ const { probeProvider } = require('../src/lib/provider');
 const { huntUnits, LENSES } = require('../src/lib/plan');
 const { modelFor } = require('../src/lib/driver');
 const settings = require('../src/lib/settings');
+// Native capability probes below exercise an explicit opt-in.
+process.env.CODEX_OUTPUT_SCHEMA = '1';
+delete process.env.CODEX_OUTPUT_SCHEMA_OFF_FOR;
 
 function withEnv(vars, fn) {
   const before = {};
@@ -111,6 +114,23 @@ test('settings: managed effort and the BYOK keys are documented', () => {
   const byKey = Object.fromEntries(settings.ENV_SETTINGS.map((s) => [s.key, s]));
   assert.ok(byKey.CODEX_EFFORT.options.includes('managed'));
   for (const k of ['CODEX_HUNT_MODEL', 'CODEX_REVIEW_MODEL', 'ARW_HUNT_LENSES', 'ARW_HUNT_MODELS']) assert.ok(byKey[k], k);
+});
+
+test('native schema is opt-in for all models, including resume and the frozen manifest', () => {
+  const { codexResumeArgs } = require('../src/lib/codex');
+  const { executionManifest } = require('../src/lib/freeze');
+  for (const value of [null, '', '0', '1']) withEnv({ CODEX_OUTPUT_SCHEMA: value, ARW_EXECUTOR: 'codex' }, () => {
+    const enabled = value === '1';
+    for (const model of ['gpt-6-luna','DeepSeek-V4.1-Flash','other']) {
+      for (const args of [codexArgs,codexResumeArgs]) {
+        assert.equal(args({model,cwd:'.',threadId:'t',outFile:'o',schemaFile:'s',sandbox:'read-only'}).includes('--output-schema'),enabled);
+      }
+    }
+    const manifest = executionManifest();
+    assert.equal(manifest.output_schema, enabled);
+    assert.equal(manifest.schema_enabled, enabled);
+  });
+  assert.equal(settings.ENV_SETTINGS.find(s => s.key === 'CODEX_OUTPUT_SCHEMA').default, '0');
 });
 
 test('OFF_FOR disables schema for the exact model on full and resume calls', () => {

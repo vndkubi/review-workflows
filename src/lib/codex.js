@@ -231,10 +231,8 @@ function killTree(child) {
 
 // Returns { ok, output, exit_code, elapsed_ms, usage, turns, commands,
 // error_class, error_message, model }. Never throws for model-side failures.
-// outputSchema: a strict JSON schema (schema.strictSchema) enforced by the
-// provider's structured outputs; it removes JSON syntax errors entirely.
-// Verified with codex 0.147 that tools stay usable with --output-schema.
-// Disable with CODEX_OUTPUT_SCHEMA=0 for providers that do not support it.
+// Native output schemas are opt-in. Some providers cannot use tools
+// with --output-schema, even when each capability works separately.
 // One line of codex --json output: an error event telling the response was
 // cut at max_output_tokens.
 function degenerateEvent(line) {

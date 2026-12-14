@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {tmpDir,scriptedExecutor} = require('./helpers');
 process.env.ARW_RUNS_DIR = tmpDir('arw-completion-');
+process.env.CODEX_OUTPUT_SCHEMA = '1';
 process.env.CODEX_OUTPUT_SCHEMA_OFF_FOR = 'flash';
 process.env.ARW_PACKET_COMPLETION = 'targeted';
 process.env.ARW_REPAIR_ATTEMPTS = '2';
