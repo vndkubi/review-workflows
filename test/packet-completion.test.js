@@ -7,7 +7,7 @@ const {tmpDir,scriptedExecutor} = require('./helpers');
 process.env.ARW_RUNS_DIR = tmpDir('arw-completion-');
 process.env.CODEX_OUTPUT_SCHEMA = '1';
 process.env.CODEX_OUTPUT_SCHEMA_OFF_FOR = 'flash';
-process.env.ARW_PACKET_COMPLETION = 'targeted';
+delete process.env.ARW_PACKET_COMPLETION;
 process.env.ARW_REPAIR_ATTEMPTS = '2';
 const {runModelJob} = require('../src/lib/driver');
 const {validatePacket} = require('../src/lib/validate');
@@ -165,5 +165,75 @@ test('retry under the legacy strategy keeps the complete packet contract',async(
     assert.equal((await j.run()).status,'EXECUTED_PASS');
     assert.ok(j.env.receipts['v.json'].every(r=>r.completion_mode==='legacy'));
     assert.ok(j.executor.calls[1].prompt.includes('previous'));
-  } finally {process.env.ARW_PACKET_COMPLETION=old;}
+  } finally {
+    if (old === undefined) delete process.env.ARW_PACKET_COMPLETION;
+    else process.env.ARW_PACKET_COMPLETION=old;
+  }
+});
+
+// Incident: without native schema, missing coverage rows were the dominant
+// rejection and a full rewrite could omit previously supplied evidence.
+test('default completion asks for only missing coverage, including an absent or empty array', async () => {
+  for (const coverage of [undefined, []]) {
+    const j = job((prompt, opts, i) => {
+      if (!i) return JSON.stringify({...packet,coverage});
+      const template = JSON.parse(prompt.split('\n').at(-1));
+      assert.deepEqual(template, {coverage:[{id:row.id,disposition:null,evidence:null,note:null}]});
+      return JSON.stringify({coverage:[row]});
+    });
+    assert.deepEqual((await j.run()).value, packet);
+    assert.equal(j.executor.calls.length, 2);
+    assert.equal(j.env.receipts['v.json'][1].completion_mode,'targeted');
+  }
+});
+
+test('coverage verdict is an alias only for an unambiguous disposition', async () => {
+  const j = job(()=>JSON.stringify({...packet,coverage:[{...row,disposition:undefined,verdict:'reviewed'}]}));
+  assert.deepEqual((await j.run()).value,packet);
+  assert.equal(j.executor.calls.length,1);
+  for (const extra of [{verdict:'pass'}, {verdict:'reviewed',disposition:'unverified'}]) {
+    const p = {coverage:[{id:row.id,...extra}]};
+    completion.fillDraft(p,unit,'technical');
+    assert.deepEqual(p.coverage[0],{id:row.id,...extra});
+  }
+});
+
+test('business technical repairs preserve reviewed rows, reject substitution and check new evidence', async () => {
+  const business = {...unit,id:'B1',kind:'business',hunt:false,covers:['file:x.js','file:y.js','file:z.js']};
+  const rows = business.covers.map(id=>({...row,id,evidence:[{...row.evidence[0],path:id.slice(5)}]}));
+  const draft = {...packet,unit_id:'B1',coverage:[rows[0]]};
+  const spec = {unit:business,packetRole:'technical'};
+  const env = {unit:business,role:'technical',sources};
+  const t = completion.target(draft,validatePacket(draft,env),context,spec);
+  assert.ok(t);
+  const valid = {coverage:[rows[2],rows[1]]};
+  const merged = completion.merge(t,valid,context,spec);
+  assert.deepEqual(merged.coverage,rows);
+  assert.deepEqual(validatePacket(merged,env),[]);
+  assert.equal(draft.coverage.length,1);
+  for (const invalid of [{coverage:[rows[1]]},{coverage:[rows[1],rows[1]]},
+    {coverage:[rows[0],rows[1]]},{...valid,findings:[]},{...valid,changes:[]}]) {
+    assert.throws(()=>completion.merge(t,invalid,context,spec));
+  }
+  const bad = structuredClone(valid);
+  bad.coverage[0].evidence[0].quote='fabricated';
+  const j = job((prompt,opts,i)=>JSON.stringify(i?bad:draft));
+  j.spec.unit = business;
+  j.spec.validate = p=>validatePacket(p,env);
+  assert.notEqual((await j.run()).status,'EXECUTED_PASS');
+  assert.match(j.env.receipts['v.json'][1].errors.join(' '),/quote/);
+  assert.equal(j.executor.calls.length,3);
+  assert.equal(j.env.receipts['v.json'][2].completion_mode,'targeted');
+});
+
+test('a wrong coverage ID retries only missing rows, and missing fields can share the repair', async () => {
+  const j = job((prompt, opts, i) => {
+    if (!i) return JSON.stringify({...packet,coverage:[],summary:undefined});
+    const template = JSON.parse(prompt.split('\n').at(-1));
+    assert.deepEqual(template.changes,[{path:'/summary',value:null}]);
+    assert.equal(template.coverage[0].id, row.id);
+    return JSON.stringify({changes:[{path:'/summary',value:'checked'}],coverage:[i===1?{...row,id:'x'}:row]});
+  });
+  assert.deepEqual((await j.run()).value,packet);
+  assert.equal(j.executor.calls.length,3);
 });

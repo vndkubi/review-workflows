@@ -328,18 +328,24 @@ async function runModelJob(env, spec) {
 
   try {
     for (let attempt = 0; attempt < modes.length; attempt += 1) {
+      // Once a coverage repair has been attempted, a fresh full rewrite
+      // could discard already validated rows. Stop at the repair limit.
+      if (modes[attempt] === 'fresh' && repair?.target?.missing.length && repair.target.rejected) {
+        return { status: STATUS.INCONCLUSIVE, errors: lastErrors };
+      }
       const mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
       if (mode !== 'repair') repair = null;
       const executorName = String(process.env.ARW_EXECUTOR || 'codex').trim().toLowerCase();
       const nativeSchema = Boolean(useSchema && spec.outputSchema && outputPolicy.nativeAllowed(spec.model, executorName));
       const targeted = Boolean(spec.packetRole && executorName === 'codex' && !nativeSchema && outputPolicy.completionMode() === 'targeted');
-      const target = targeted && repair?.target;
+      const target = targeted ? repair?.target : null;
       const packetSchema = targeted ? completion.template(spec.unit,spec.packetRole) : null;
       const strategy = {
         schema_mode: !spec.outputSchema ? 'none' : nativeSchema ? 'native' : 'inline',
         completion_mode: target ? 'targeted' : targeted ? 'draft' : 'legacy',
       };
-      const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, patch: Boolean(target) }, () =>
+      const coverageOnly = target?.missing.length && !target.paths.length ? target.missing : null;
+      const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, patch: Boolean(target), coverageOnly }, () =>
         spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
         (target ? '\n'+completion.instructions(target) : '') + (followup ? '\n'+followup : '');
       let callPrompt = basePrompt;
@@ -368,7 +374,7 @@ async function runModelJob(env, spec) {
           log('blocked '+spec.label+': '+detail);
           return {status:STATUS.INCONCLUSIVE, errors:[detail]};
         }
-        if (target && callMode === 'resume') callPrompt = 'Continue the targeted completion. Return ONLY the JSON changes object for the allowed paths.';
+        if (target && callMode === 'resume') callPrompt = 'Continue the targeted completion. Return ONLY the requested repair object for the allowed fields and coverage IDs.';
         const estimate = Math.ceil(callPrompt.length / 3); // tokens, on the high side
         // Every call, rate-limit/network/resume retries included, takes a budget slot first.
         const over = budgetExceeded(env, estimate);
@@ -554,7 +560,8 @@ async function runModelJob(env, spec) {
             receipt.repair_reason = 'invalid_patch';
             flushReceipts();
             log('rejected '+spec.label+': '+lastErrors[0]);
-            repair = {errors:repair.errors, previous:JSON.stringify(target.packet)};
+            if (target.missing.length) target.rejected = lastErrors;
+            else repair = {errors:repair.errors, previous:JSON.stringify(target.packet)};
             continue;
           }
         } else candidate = stripNulls(raw);
@@ -563,7 +570,8 @@ async function runModelJob(env, spec) {
         receipt.repair_reason = 'syntax';
         receipt.errors = [lastErrors[0].slice(0, 300)];
         flushReceipts();
-        repair = target ? { errors: repair.errors, previous: JSON.stringify(target.packet) } : { errors: lastErrors, previous: res.output };
+        if (target?.missing.length) target.rejected = lastErrors;
+        else repair = target ? { errors: repair.errors, previous: JSON.stringify(target.packet) } : { errors: lastErrors, previous: res.output };
         log(`invalid JSON ${spec.label}`);
         continue;
       }
@@ -626,6 +634,15 @@ async function runModelJob(env, spec) {
       flushReceipts();
       if (errors.length) {
         lastErrors = errors;
+        if (target?.missing.length && errors.every(error => {
+          const match = /^\$\.coverage\[(\d+)\]/.exec(error);
+          return match && Number(match[1]) >= (target.packet.coverage?.length || 0);
+        })) {
+          // The proposed addition failed validation. Keep the original draft.
+          target.rejected = receipt.errors;
+          log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
+          continue;
+        }
         if (placeholder) {
           if (placeholderAttempt === attempt - 1 && attempt > 0) {
             if (!stopped.has(profile)) stopped.set(profile,new Set());
@@ -637,8 +654,9 @@ async function runModelJob(env, spec) {
           placeholderAttempt = attempt;
         }
         repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
-        if (targeted && !placeholder && repair.previous.length <= 60000) {
-          repair.target = completion.target(candidate,errors,context,spec);
+        if (targeted && !placeholder) {
+          const next = completion.target(candidate,errors,context,spec);
+          if (next && (!next.paths.length || repair.previous.length <= 60000)) repair.target = next;
         }
         log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
         continue;

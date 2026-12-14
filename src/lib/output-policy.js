@@ -15,7 +15,7 @@ function nativeAllowed(model, executor = process.env.ARW_EXECUTOR || 'codex') {
     !exclusions().includes(String(model || process.env.CODEX_MODEL || '').trim().toLowerCase());
 }
 function completionMode() {
-  return process.env.ARW_PACKET_COMPLETION === 'targeted' ? 'targeted' : 'legacy';
+  return process.env.ARW_PACKET_COMPLETION === 'legacy' ? 'legacy' : 'targeted';
 }
 
 module.exports = { nativeEnabled, nativeAllowed, exclusions, completionMode, promptScope };

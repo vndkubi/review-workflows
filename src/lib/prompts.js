@@ -13,7 +13,7 @@ function schemaFor(name, def) {
   const scope = require('./output-policy').promptScope.getStore();
   if (scope?.packetSchema && name === 'review' && def === 'packet') {
     return JSON.stringify(scope.packetSchema) + (scope.patch
-      ? '\nUse this draft schema to determine missing field types. Return only the changes object.'
+      ? '\nUse this draft schema for field types. Return only the repair object shown at the end.'
       : '\nThe runtime supplies packet identity and unassigned verdict lists. Supply all required fields, even when findings is empty. Use only the listed coverage IDs.');
   }
   if (!(scope?.native ?? require('./output-policy').nativeAllowed())) return JSON.stringify(def ? prunedSchema(name, def) : loadSchema(name));
@@ -112,7 +112,7 @@ function globalRules() {
   const mcp = graphMcpActive();
   const scope = require('./output-policy').promptScope.getStore();
   const base = GLOBAL_RULES_BASE
-    .replace('that matches the JSON Schema at the end', scope?.patch ? 'containing only the changes requested at the end. The packet schema describes the draft, not your response' : 'that matches the JSON Schema at the end')
+    .replace('that matches the JSON Schema at the end', scope?.patch ? 'matching the repair template at the end. The packet schema describes the existing draft' : 'that matches the JSON Schema at the end')
     .replace('__ARW_SEARCH_RULE__', mcp ? GLOBAL_RULES_MCP_SEARCH : GLOBAL_RULES_SHELL_SEARCH)
     .replace('__ARW_READ_RULE__', mcp ? GLOBAL_RULES_MCP_READ : GLOBAL_RULES_SHELL_READ);
   return `${base}\n\n${languageRule()}`;
@@ -640,6 +640,17 @@ function packetJobText(lines) {
   }).map(line => line.replace('dependency_refs must be [].', 'The runtime supplies dependency_refs.')).join('\n');
 }
 
+function coverageInstructions(unit) {
+  const scope = require('./output-policy').promptScope.getStore();
+  const ids = scope?.coverageOnly || coverageIds(unit);
+  const header = `COVERAGE IDS: ${JSON.stringify(ids)}`;
+  if (!scope?.packetSchema || scope.patch) return header;
+  return [header,
+    `Before answering, check coverage has exactly ${ids.length} rows, one per listed ID, even with no findings. Copy each ID exactly.`,
+    'Each row needs id, disposition ("reviewed" or "unverified"), evidence (array) and note (nonempty string). Never use verdict in coverage.',
+    'Every finding needs impact describing the concrete consequence.'].join('\n');
+}
+
 function packetPrompt(runDir, context, job) {
   const agentId = job.role === 'business' ? 'business-reviewer' : 'technical-reviewer';
   const { unit } = job;
@@ -841,7 +852,7 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   const orderedFiles = job.reverseOrder ? [...rawUnitFiles].reverse() : rawUnitFiles;
   const anchorText = anchors.length ? renderAnchors(anchors, orderedFiles) : '';
   if (anchorText) lines.push(`DIFF ANCHORS (hunks of this unit's files at the reviewed head):\n${anchorText}`);
-  lines.push(`COVERAGE IDS: ${JSON.stringify(coverageIds(unit))}`);
+  lines.push(coverageInstructions(unit));
   if(unit.skb?.checks.length) {
     const data=JSON.parse(readInput(runDir,context,'system-knowledge'));
     lines.push('SKB OBLIGATIONS: trace each change to its consumer, check guards, branches, tests and counterexamples. Cite affected code, never knowledge. If unresolved use unverified. For related code use repo and source_ref_id (full frozen SHA).');
@@ -904,7 +915,7 @@ If you find NO distinct new defect, return "findings": [] and "recommendation": 
   const anchorText = anchors.length ? renderAnchors(anchors, files) : '';
   if (anchorText) lines.push(`DIFF ANCHORS (hunks of these files at the reviewed head):\n${anchorText}`);
   lines.push('Inspect the full methods and any cross-file callees/callers they rely on (including nullability, authorization, and state contracts outside the diff hunks) directly in the checkout.');
-  lines.push(`COVERAGE IDS: ${JSON.stringify(coverageIds(rehuntUnit))}`);
+  lines.push(coverageInstructions(rehuntUnit));
   lines.push(`FINDING IDS: ${rehuntUnit.id}-technical-F1, ${rehuntUnit.id}-technical-F2, ...`);
   lines.push('schema_version, context_digest, unit_id, role and dependency_refs are filled in by the runtime; any value is accepted there.');
   return [globalRules(), runBlock(runDir, context), packetRules(), roleBlock(runDir, context, 'technical-reviewer', 'packet', { inlineSchema: job.inlineSchema !== false }), packetJobText(lines), repairBlock(job.repair)]

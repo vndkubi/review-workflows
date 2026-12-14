@@ -34,7 +34,8 @@ and run `node src/cli/arw.js review --repo your-org/payment-api --pr 123`.
 ## Codex BYOK and missing packet fields
 
 ARW requests JSON in the prompt and validates it locally by default for all
-models. To try targeted completion with a BYOK model, use its exact name.
+models. With native schema off, Codex uses targeted packet completion by
+default. A BYOK configuration can explicitly select both defaults.
 
 ```dotenv
 CODEX_MODEL=DeepSeek-V4.1-Flash
@@ -49,10 +50,14 @@ comma-separated, trimmed and case-insensitive. The provider doctor checks
 tools and schema together only for models configured for native schemas.
 It makes real model calls.
 
-`ARW_PACKET_COMPLETION` defaults to `legacy`. With `targeted`, Codex review and
+`ARW_PACKET_COMPLETION` defaults to `targeted`. Codex review and
 rehunt packets without native schema can omit runtime identity, empty
 unassigned verdict lists and a unique coverage ID. The runtime requests
-only missing fields when their paths are unambiguous. Other failures use
+only the missing rows when a coverage list is incomplete. It preserves
+existing rows, checks each new ID against the unit and validates the entire
+packet again. A coverage `verdict` is treated as `disposition` only when
+the latter is absent and the value is exactly `reviewed` or `unverified`.
+Other missing fields are requested by path when unambiguous. Other failures use
 the existing full repair budget. Review obligations, evidence validation and
 human gates stay in force. Two consecutive placeholder responses without
 evidence or tool activity stop a job as `INCONCLUSIVE`. Two such jobs stop
@@ -60,7 +65,8 @@ additional packet dispatch for that model and effort within the batch.
 
 Inspect `receipts.json` for schema and completion modes, filled fields,
 repair reasons and repair output bytes. Drafts and diagnostics stay under
-each attempt directory. Switch back to `legacy` to disable targeted repairs.
+each attempt directory. An explicit `ARW_PACKET_COMPLETION=legacy` still
+requests full rewrites. Remove that override to use the default.
 Changes to the runtime or execution settings require a fresh frozen context.
 
 ## From spec text to review items
