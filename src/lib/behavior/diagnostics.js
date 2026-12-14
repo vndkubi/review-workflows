@@ -4,10 +4,11 @@ const stages=[
   ['comparisons','COMPARE',require('./compare').compare],
   ['negative_paths','NEGATIVE_PATHS',require('./negative').negative]
 ];
-function modes(env){
+function modes(env,parent){
   const options={};
   for(const [name,key] of stages){
-    const mode=env['ARW_BEHAVIOR_'+key]||'off';
+    const override=env['ARW_BEHAVIOR_'+key];
+    const mode=!override||override==='inherit'?parent:override;
     if(!['off','shadow','review'].includes(mode))throw Error('Invalid behavior '+key);
     options[name]=mode;
   }

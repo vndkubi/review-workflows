@@ -11,7 +11,7 @@ function settings(env=process.env){
    if(!Number.isInteger(n)||n<1||n>max)throw Error('Invalid behavior '+name);
    return n;
  };
- return {mode,diagnostics:require('./diagnostics').modes(env),observables:env.ARW_BEHAVIOR_OBSERVABLES!=='off',effective:env.ARW_BEHAVIOR_EFFECTIVE_STATE!=='off',
+ return {mode,diagnostics:require('./diagnostics').modes(env,mode),observables:env.ARW_BEHAVIOR_OBSERVABLES!=='off',effective:env.ARW_BEHAVIOR_EFFECTIVE_STATE!=='off',
    expand:env.ARW_BEHAVIOR_EXPAND==='on',pairs:limit('PATH_PAIRS',64,1024),atoms:limit('PREDICATE_ATOMS',32,256),
    definitions:limit('MAX_DEFINITIONS',32,256),context_chars:limit('CONTEXT_CHARS',6000,100000),transaction:env.ARW_BEHAVIOR_TRANSACTION!=='off',async:env.ARW_BEHAVIOR_ASYNC!=='off',
    cross:env.ARW_BEHAVIOR_CROSS_SERVICE!=='off',hops,depth:Number(env.ARW_FLOW_MAX_HOPS||5),visits:Number(env.ARW_FLOW_MAX_VISITS||300)};
