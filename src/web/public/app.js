@@ -2367,8 +2367,7 @@ async function prProgressView(id) {
     : null;
   return [
     stepsView(p.steps),
-    total ? h('div', { class: 'prog-bar', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' },
-      h('div', { class: 'prog-fill', style: `width: ${pct}%` })) : null,
+    total ? h('progress', { class: 'prog-bar', value: pct, max: 100, 'aria-label': 'Review progress' }) : null,
     h('div', { class: 'row small' }, h('span', { class: 'muted' }, etaParts.join(' · '))),
     earlyPanel,
     p.units.length

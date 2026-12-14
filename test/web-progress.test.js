@@ -88,3 +88,32 @@ test('a dashboard job that fails leaves its stack trace in the job log', async (
   assert.match(text, /^error: /m);
   assert.match(text, /^\s+at /m, 'ARW_DEBUG is on for dashboard jobs');
 });
+
+test('a cancelled or interrupted review never leaves a phantom running step', () => {
+  const run = { phases: { batch: { status: 'RUNNING' } } };
+  for (const jobStatus of ['cancelled','interrupted']) {
+    for (const msg of ['', 'W1 3 job(s)', 'W3 1 cluster(s) need a rebuttal', 'start synthesis attempt=1 mode=full']) {
+      const driverLog = [line('batch start context=c workers=4'), line(msg)].join('\n');
+      const steps = reviewSteps({ run, driverLog, jobStatus });
+      assert.ok(!steps.some(s=>s.state==='running'));
+      assert.match(steps.find(s=>s.state==='failed')?.detail || '', new RegExp(jobStatus));
+      if (msg) assert.ok(reviewSteps({run, driverLog, jobStatus, active:true}).some(s=>s.state==='running'));
+    }
+  }
+  assert.equal(run.phases.batch.status,'RUNNING');
+});
+
+test('only reviews of this PR contribute to review progress', () => {
+  const {reviewActivity} = require('../src/web/insights');
+  const review = {kind:'review',status:'cancelled',target:{type:'pr',id:'p'},queued_at:'1'};
+  const jobs = [review,...['publish','validate'].map(kind=>({...review,kind,status:'running',queued_at:'2'}))];
+  assert.equal(reviewActivity(jobs,'p').jobStatus,'cancelled');
+  assert.equal(reviewActivity(jobs,'p').active,false);
+  assert.equal(reviewActivity([...jobs,{...review,queued_at:'3',status:'running'}],'p').active,true);
+  assert.equal(reviewActivity(jobs,'q').jobStatus,undefined);
+});
+
+test('the dashboard progress indicator works without CSP-blocked inline styles', () => {
+  const source = fs.readFileSync(path.join(__dirname,'../src/web/public/app.js'),'utf8');
+  assert.match(source, /h\('progress', \{ class: 'prog-bar', value: pct, max: 100/);
+});

@@ -136,14 +136,25 @@ function reviewSteps({ run, driverLog = '', active = false, jobStatus = null, ha
     steps.splice(steps.findIndex((s) => s.id === 'report'), 0, { id: 'refactor', label: 'Refactor', state: done ? 'done' : r.status === 'SKIPPED' ? 'skipped' : 'warn', detail });
   }
   // A job that ended without finishing: the step it was in failed.
-  if (!active && jobStatus === 'failed') {
-    const current = steps.find((s) => s.state === 'running');
-    if (current) current.state = 'failed';
+  if (!active && ['failed', 'cancelled', 'interrupted'].includes(jobStatus)) {
+    const current = steps.find(s => s.state === 'running') ||
+      (phases.batch?.status === 'RUNNING' && !hasReport && !batchDone && !synth && !waves.some(w => /^W/.test(w.wave)) && out.get('W1'));
+    if (current) {
+      current.state = 'failed';
+      current.detail = jobStatus === 'cancelled' ? 'Review cancelled by user' :
+        jobStatus === 'interrupted' ? 'Worker interrupted' : 'Review failed';
+    }
   }
   return steps;
 }
 
-function prProgress(id, { active = false, jobStatus = null } = {}) {
+function reviewActivity(jobs, id) {
+  const mine = jobs.filter(j => j.kind === 'review' && j.target?.type === 'pr' && j.target.id === id);
+  const latest = mine.sort((a,b) => String(b.queued_at).localeCompare(String(a.queued_at)))[0];
+  return { active: mine.some(j => ['queued','running'].includes(j.status)), jobStatus: latest?.status, finishedAt: latest?.finished_at };
+}
+
+function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
   const { dir } = prDirFromId(id);
   const run = readJsonIfExists(path.join(dir, 'run.json'), {});
   const rev = currentRevision(dir);
@@ -164,6 +175,13 @@ function prProgress(id, { active = false, jobStatus = null } = {}) {
   const logFile = path.join(dir, 'review', 'driver.log');
   const logText = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
   const parsed = logText ? parseDriverLog(logText) : { jobs: [], waves: [] };
+  // A later CLI review can have started after the last dashboard job.
+  const batchStart = [...parsed.waves].reverse().find(w => w.wave === 'start');
+  const newerPhase = Object.values(run.phases || {}).some(p => p?.status === 'RUNNING' && Date.parse(p.at) > Date.parse(finishedAt));
+  if (newerPhase || Date.parse(batchStart?.at) > Date.parse(finishedAt)) jobStatus = null;
+  if (!active && ['cancelled','interrupted','failed'].includes(jobStatus)) {
+    for (const j of parsed.jobs) if (['running','rejected'].includes(j.state)) j.state = 'failed';
+  }
   out.waves = parsed.waves.slice(-12);
   out.steps = reviewSteps({ run, driverLog: logText, active, jobStatus, hasReport: Boolean(rev && fs.existsSync(path.join(rev.dir, 'report.md'))) });
   const live = new Map(parsed.jobs.map((j) => [j.label, j]));
@@ -278,4 +296,4 @@ function ticketIntake(key) {
   return { source: intake.source || null, confluence_pages: intake.confluence_pages || [], extras: intake.extras || [], evidence, spec_history: history, docs };
 }
 
-module.exports = { safeRead, prFile, ticketFile, prProgress, prCalls, ticketCalls, ticketIntake, parseDriverLog, reviewSteps };
+module.exports = { reviewActivity, safeRead, prFile, ticketFile, prProgress, prCalls, ticketCalls, ticketIntake, parseDriverLog, reviewSteps };
