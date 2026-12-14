@@ -217,7 +217,6 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
   const watchEnqueue = (j) => queue.enqueue({ kind: 'review', title: `${j.repo}#${j.pr} (watch)`, args: ['review', '--repo', j.repo, '--pr', String(j.pr)], target: { type: 'pr', id: `${j.repo.replace('/', '__')}__${j.pr}` } });
 
   const routes = [
-    ...require('./skb-api').routes({queue,who}),
     ['POST', /^\/api\/explore\/index$/, (m,q,body) => {
       const repo=knownRepo(String(body.repo||'')),sha=String(body.sha||'');
       if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) throw data.httpError(400,'Full commit SHA required');
@@ -289,7 +288,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     }],
     ['GET', /^\/api\/prs\/([^/]+)\/live-findings$/, (m) => data.prLiveFindings(m[1])],
     ['GET', /^\/api\/prs\/([^/]+)\/log$/, (m) => data.prDriverLog(m[1])],
-    ['GET', /^\/api\/prs\/([^/]+)\/calls$/, (m) => insights.prCalls(m[1])],
+    ['GET', /^\/api\/prs\/([^/]+)\/calls$/, (m, q) => insights.prCalls(m[1], q.get('breakdown') === '1' ? queue.list() : null)],
     ['GET', /^\/api\/prs\/([^/]+)\/file$/, (m, q) => insights.prFile(m[1], q.get('path'))],
     ['GET', /^\/api\/tickets\/([^/]+)\/calls$/, (m) => insights.ticketCalls(m[1])],
     ['GET', /^\/api\/tickets\/([^/]+)\/intake$/, (m) => insights.ticketIntake(m[1])],
@@ -390,6 +389,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         r[k+'_total']=r[k].length;
         r[k]=r[k].slice(offset,offset+50);
       }
+      if(r.diagnostics)r.diagnostics=require('../lib/behavior/diagnostics').select(r.diagnostics,change);
       delete r.imports;
       return r;
     }],
@@ -509,7 +509,6 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       return labelled;
     })],
     ['GET', /^\/api\/memory$/, () => memory.loadMemory().entries.slice().reverse()],
-    ['GET', /^\/api\/knowledge$/, () => insightsCached('knowledge', () => data.listKnowledge())],
     ['POST', /^\/api\/memory\/(RJ-[0-9a-f]+)\/forget$/, (m) => {
       if (!memory.forget(m[1])) throw data.httpError(404, 'no such memory entry');
       cache.invalidate('insights:');

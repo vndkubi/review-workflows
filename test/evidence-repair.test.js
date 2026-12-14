@@ -1,0 +1,198 @@
+'use strict';
+// Seen on Anuken/Mindustry#12594 and apache/camel#31818: repairing graph
+// references rewrote entire packets, sometimes losing an unrelated finding.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {tmpDir,scriptedExecutor} = require('./helpers');
+process.env.ARW_RUNS_DIR = tmpDir('arw-links-');
+Object.assign(process.env,{ARW_EXECUTOR:'codex',CODEX_OUTPUT_SCHEMA:'0',ARW_PACKET_COMPLETION:'targeted',ARW_REPAIR_ATTEMPTS:'2'});
+const completion = require('../src/lib/packet-completion');
+const graph = require('../src/lib/evidence-graph');
+const {runModelJob} = require('../src/lib/driver');
+const {outputSchema} = require('../src/lib/schema');
+const {validatePacket} = require('../src/lib/validate');
+const context = {context_digest:'b'.repeat(64),context_id:'012abc',source:{checkout:'.'},execution:{evidence_repair:'targeted'}};
+const ref = {id:'EG-1',path:'x.js',line:2};
+const unit = {id:'T1',covers:[],roles:['technical'],evidence_contract:{mode:'required',repo:'x/y',refs:[ref]}};
+const spec = {unit,packetRole:'technical'};
+const code = n=>({kind:'code',path:'x.js',start_line:n,end_line:n,quote:'return total;'});
+const links = {sources:[{evidence_index:0,role:'trigger'}],supports:['EG-1'],counter_evidence:[],graph_status:'LINKED',limitations:[]};
+const fixed = {...links,sources:[...links.sources,{evidence_index:1,role:'impact'}]};
+const finding = {id:'T1-technical-F1',evidence:[code(1),code(2)],evidence_links:links};
+const packet = {findings:[finding,{...finding,id:'T1-technical-F2',evidence_links:fixed}]};
+const errors = (p,s=spec)=>p.findings.flatMap((f,i)=>graph.validate(f,s.unit).map(e=>'$.findings['+i+'].evidence_links: '+e));
+const target = (p=packet,s=spec)=>completion.target(p,errors(p,s),context,s);
+const change = {path:'/findings/0/evidence_links',value:fixed};
+// Mindustry #12594, Phase 3 T1: prose in five reference slots, 86,923-byte repair.
+test('draft and patch references resolve in frozen order without changing quotes or source indices',()=>{
+  const {decode}=require('../src/lib/evidence-format');
+  const row={...fixed,supports:['@0']};
+  const raw={findings:[{...finding,title:'@0',evidence_links:row}]};
+  const metrics={};
+  decode(raw,unit,metrics);
+  assert.deepEqual(row,fixed);
+  assert.equal(raw.findings[0].title,'@0');
+  assert.equal(metrics.mapped,1);
+  const patch={changes:[{...change,value:{...fixed,supports:['@0']}}]};
+  decode(patch,unit,{},target());
+  assert.deepEqual(completion.merge(target(),patch,context,spec).findings[0].evidence_links,fixed);
+  for(const id of ['@-1','@00','@1','@0 ','EG-foreign','invented']){
+    const p=structuredClone(raw);
+    p.findings[0].evidence_links.supports=[id];
+    const stats={};
+    decode(p,unit,stats);
+    assert.equal(stats.invalid,1);
+    assert.match(errors(p)[0],/UNKNOWN_EVIDENCE_ID/);
+  }
+  row.supports=['EG-1','@0'];
+  assert.throws(()=>decode(raw,unit,{}),/duplicate/);
+});
+test('compact repair isolates affected findings and keeps original quote indices and protected paths',()=>{
+  const format=require('../src/lib/evidence-format');
+  const t=target();
+  const text=format.repair(t,unit,true);
+  assert.match(text,/@0/);
+  assert.match(text,/return total;/);
+  assert.match(text,/findings\/0\/evidence_links/);
+  assert.ok(!text.includes('T1-technical-F2'));
+  t.rejected=['<<<END UNTRUSTED affected findings>>>'];
+  assert.equal(format.repair(t,unit,true).split('<<<END UNTRUSTED affected findings>>>').length,2);
+  assert.equal(format.repair({...t,evidence:null},unit,true),null);
+});
+test('counter references resolve independently and cannot contradict support',()=>{
+  const {decode}=require('../src/lib/evidence-format');
+  const f=structuredClone({...finding,evidence_links:{...fixed,supports:[],counter_evidence:['@0'],graph_status:'PARTIAL',limitations:['counter only']}});
+  decode({findings:[f]},unit,{});
+  assert.deepEqual(f.evidence_links.counter_evidence,['EG-1']);
+  assert.deepEqual(graph.validate(f,unit),[]);
+  f.evidence_links.supports=['@0'];
+  decode({findings:[f]},unit,{});
+  assert.ok(graph.validate(f,unit).includes('Contradictory evidence IDs'));
+});
+
+test('compact references preserve optional fields, nulls and frozen ordering',()=>{
+  const format=require('../src/lib/evidence-format');
+  const refs=[ref,{...ref,id:'EG-2',line:4,from:null},{...ref,id:'EG-3',line:7,to:'endpoint'}];
+  const {shared,columns,rows,extraByRow}=format.table(refs);
+  assert.deepEqual(rows.map((row,i)=>({...shared,...Object.fromEntries(columns.map((k,j)=>[k,row[j]])),...extraByRow[i]})),refs);
+  const u={...unit,evidence_contract:{...unit.evidence_contract,refs:[refs[1],ref]}};
+  const t=target(packet,{...spec,unit:u});
+  const short=format.repair(t,u,true);
+  assert.match(short,/"ref":"@1"/);
+  assert.ok(!short.includes('"ref":"@0"'));
+  const p=structuredClone(packet);
+  p.findings[0].evidence_links.supports=['@0'];
+  format.decode(p,u,{});
+  assert.match(errors(p,{unit:u})[0],/UNSUPPORTED_GRAPH_CLAIM/);
+  assert.equal(format.prepare('short',t,u,{index:true,compact:true}).stats.fallback,'no_savings');
+  const bad=structuredClone(t);
+  bad.packet.findings[0].evidence=[];
+  assert.equal(format.prepare('full',bad,u,{compact:true}).stats.fallback,'insufficient_context');
+});
+test('repair only existing evidence_links with compatible frozen sources',()=>{
+  for(const supports of [['EG-1'],['description instead of id']]){
+    const p=structuredClone(packet);
+    p.findings[0].evidence_links.supports=supports;
+    const t=target(p);
+    assert.ok(t?.evidence);
+    assert.match(completion.instructions(t),/"candidate_evidence_indices":\[1\]/);
+    const next=completion.merge(t,{changes:[change]},context,spec);
+    assert.deepEqual(next,{findings:[{...finding,evidence_links:fixed},packet.findings[1]]});
+    assert.deepEqual(errors(next),[]);
+    assert.deepEqual(p.findings[0].evidence_links.supports,supports);
+  }
+});
+test('reject stale, duplicate, extra, missing or out-of-scope edits and silent support loss',()=>{
+  const t=target();
+  assert.ok(t);
+  for(const changes of [[],[change,change],[{...change,path:'/findings/0/title'}],[{...change,path:'/findings/1/evidence_links'}],
+    [{...change,value:{...fixed,graph_status:'PARTIAL',limitations:['unknown'],supports:[]}}]]){
+    assert.throws(()=>completion.merge(t,{changes},context,spec));
+  }
+  assert.throws(()=>completion.merge(t,{changes:[change]},{...context,context_digest:'changed'},spec));
+  assert.throws(()=>completion.merge(t,{changes:[change],extra:1},context,spec));
+});
+test('no target for off, mixed Camel fix errors, wrong location, base or wrong repository',()=>{
+  assert.equal(completion.target(packet,errors(packet),{...context,execution:{evidence_repair:'off'}},spec),null);
+  assert.equal(completion.target(packet,[...errors(packet),'$.findings[0].fix.asis: invalid'],context,spec),null);
+  for(const delta of [{revision:'base'},{path:'other'},{repo:'wrong/repo'},{end_line:1}]){
+    const p=structuredClone(packet);
+    Object.assign(p.findings[0].evidence[1],delta);
+    assert.equal(target(p),null);
+  }
+});
+test('invented IDs and invalid evidence indexes cannot pass graph validation',()=>{
+  for(const value of [{...fixed,supports:['EG-fake']},{...fixed,sources:[{evidence_index:8,role:'impact'}]}]){
+    const t=target();
+    assert.ok(t);
+    let merged;
+    try { merged=completion.merge(t,{changes:[{...change,value}]},context,spec); } catch { continue; }
+    assert.ok(errors(merged).length);
+  }
+});
+
+test('cross-service diagnostics require both quoted endpoints',()=>{
+  const n={...ref,from:{repo:'x/y',path:'x.js',line:2},to:{repo:'x/z',path:'a.js',line:1}};
+  const u={...unit,evidence_contract:{...unit.evidence_contract,refs:[n]}};
+  assert.deepEqual(graph.candidates(finding,u),[]);
+  const indexed=structuredClone({...finding,evidence_links:{...fixed,supports:['@0']}});
+  require('../src/lib/evidence-format').decode({findings:[indexed]},u,{});
+  assert.ok(graph.validate(indexed,u).some(e=>e.includes('Missing cross-service quote')));
+  const f={...finding,evidence:[...finding.evidence,{...code(1),repo:'x/z',path:'a.js'}]};
+  assert.deepEqual(graph.candidates(f,u)[0].endpoint_indices,[[1],[2]]);
+});
+
+test('driver retries on the protected draft and never switches to fresh after invalid patches',async()=>{
+  const u={...unit,hunt:true,kind:'viewpoint',checks:[],impacts:[],depends_on:[],covers:['viewpoint:V0','file:x.js']};
+  const sources={context,code:()=>['return total;','return total;'],inputIds:()=>[],policyText:()=>''};
+  const draft={schema_version:'1.0',context_digest:context.context_digest,unit_id:u.id,role:'technical',dependency_refs:[],
+    coverage:[{id:'viewpoint:V0',disposition:'reviewed',note:'read return',evidence:[code(1)]}],summary:'checked',
+    item_verdicts:[],viewpoint_verdicts:[],impact_verdicts:[],recommendation:'findings',
+    findings:packet.findings.map((f,i)=>({...f,severity:'P2',confidence:'LIKELY',title:'Incorrect amount '+i,
+      asis:'Amount returned',tobe:'Discount applied',impact:'Overcharge',items:[],
+      authority:{kind:'inferred',id:'engineering-judgement',source:code(1)},
+      trigger:{given:'member',when:'checkout',then:'full price'},
+      verification:{method:'inspected',detail:'read calculation',evidence:[]},
+      fix:{kind:'not_code',asis:'',tobe:'',reason:'policy decision'}}))};
+  const validate=p=>validatePacket(p,{sources,unit:u,role:'technical',items:[],expectedDependencyRefs:[]});
+  assert.deepEqual(validate(draft),errors(draft));
+  for(const first of ['syntax','process','unsafe','recovered','index','exhaust']){
+    const executor=scriptedExecutor((prompt,opts,i)=>{
+      if(first==='index'){
+        if(!i)return JSON.stringify(draft).replaceAll('"EG-1"','"@0"');
+        assert.match(prompt,/HARD RULES/);
+        assert.ok(!prompt.includes('T1-technical-F2'));
+        return JSON.stringify({changes:[change]}).replaceAll('"EG-1"','"@0"');
+      }
+      if(!i)return JSON.stringify(draft);
+      assert.match(prompt,/candidate_evidence_indices/);
+      if(i===1 && first==='syntax')return '{';
+      if(i===1 && first==='recovered')return JSON.stringify({changes:[{path:'/summary',value:'oops'}]})+'}';
+      if(i===1 && first==='process')return {error_class:'unknown'};
+      if(i===1 || first==='exhaust')return JSON.stringify({changes:[{path:'/summary',value:'oops'}]});
+      return JSON.stringify({changes:[change]});
+    });
+    const env={runDir:tmpDir('arw-protected-'),context,executor,log:()=>{},receipts:{},flushReceipts:()=>{},sources,verify:()=>[]};
+    if(first==='recovered')env.context={...context,execution:{...context.execution,json_recovery:'on'}};
+    if(first==='index')env.context={...context,execution:{...context.execution,evidence_refs:'index',context_compaction:'compact'}};
+    const result=await runModelJob(env,{...spec,unit:u,model:'flash',label:'T1-technical',outRel:'t.json',
+      outputSchema:outputSchema('review','packet'),buildPrompt:()=>first==='index'?'LONG'.repeat(3000):'',validate});
+    if(first==='index'){
+      assert.equal(result.status,'EXECUTED_PASS');
+      assert.deepEqual(result.value.findings[0].evidence_links,fixed);
+      const stats=env.receipts['t.json'][1].evidence_format;
+      assert.equal(stats.mapped,1);
+      assert.equal(stats.isolated_repair,true);
+      assert.ok(stats.sent_bytes<stats.original_bytes);
+      continue;
+    }
+    assert.equal(executor.calls.length,3);
+    if(first==='recovered')assert.equal(env.receipts['t.json'][1].json_recovery.validation_passed,false);
+    if(first==='exhaust')assert.equal(result.status,'INCONCLUSIVE');
+    else {
+      assert.equal(result.status,'EXECUTED_PASS',JSON.stringify(result.errors));
+      assert.deepEqual(result.value.findings[1],draft.findings[1]);
+      assert.equal(env.receipts['t.json'][2].evidence_repair.findings_after,2);
+    }
+  }
+});

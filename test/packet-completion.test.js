@@ -3,8 +3,9 @@
 // hid independent coverage errors until after a full rewrite.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {tmpDir,scriptedExecutor} = require('./helpers');
+const {tmpDir,scriptedExecutor,coverageIdsOf} = require('./helpers');
 process.env.ARW_RUNS_DIR = tmpDir('arw-completion-');
+process.env.ARW_EXECUTOR = 'codex';
 process.env.CODEX_OUTPUT_SCHEMA = '1';
 process.env.CODEX_OUTPUT_SCHEMA_OFF_FOR = 'flash';
 delete process.env.ARW_PACKET_COMPLETION;
@@ -44,6 +45,24 @@ test('two ungrounded placeholder responses end the job as inconclusive', async (
 });
 
 const completion = require('../src/lib/packet-completion');
+// Offline reproduction at 74eed60: a missing summary widened COVERAGE IDS
+// to include an already reviewed file, contradicting the repair template.
+test('mixed repairs scope the real packet prompt to missing rows even on retry', async () => {
+  const {repairCase} = require('./fixtures/coverage-repair');
+  for (const invalid of [null,'existing','outside','quote']) {
+    const {result,expected,calls,receipts} = await repairCase(tmpDir(),2,1,true,invalid);
+    assert.deepEqual(result.value,expected,result.errors?.join('\n'));
+    assert.equal(calls.length,invalid ? 3 : 2);
+    assert.deepEqual(coverageIdsOf(calls[0].prompt),['file:f0.js','file:f1.js']);
+    for (const {prompt} of calls.slice(1)) {
+      assert.deepEqual(coverageIdsOf(prompt),['file:f1.js']);
+      const template = JSON.parse(prompt.split('\n').at(-1));
+      assert.deepEqual(template.coverage.map(r=>r.id),['file:f1.js']);
+      assert.deepEqual(template.changes,[{path:'/summary',value:null}]);
+    }
+    if (invalid) assert.ok(receipts[1].errors.length);
+  }
+});
 test('runtime fills only unambiguous fields and never manufactures a review', () => {
   for (const id of [undefined,'V0','V','x','viewpoint:V1']) {
     const p = JSON.parse(JSON.stringify({coverage:[{id}]}));
@@ -157,6 +176,15 @@ test('a completion with a fabricated source quote fails full validation',async()
   assert.notEqual((await j.run()).status,'EXECUTED_PASS');
   assert.match(j.env.receipts['v.json'][1].errors.join('\n'),/quote/);
 });
+test('native schema retries keep the full packet contract for mixed omissions', async () => {
+  const j = job((prompt,opts,i)=>JSON.stringify(i ? packet : {...packet,summary:undefined,coverage:[]}));
+  j.spec.model = 'other';
+  assert.deepEqual((await j.run()).value,packet);
+  assert.equal(j.executor.calls.length,2);
+  assert.ok(j.env.receipts['v.json'].every(r=>r.schema_mode==='native' && r.completion_mode==='legacy'));
+  assert.ok(j.executor.calls[1].prompt.includes('previous'));
+});
+
 test('retry under the legacy strategy keeps the complete packet contract',async()=>{
   const old=process.env.ARW_PACKET_COMPLETION;
   try {

@@ -150,4 +150,42 @@ function publishAction(f, match) {
   return ['P1', 'P2'].includes(f.severity) ? 'publish_with_note' : 'omit';
 }
 
-module.exports = { memoryFile, loadMemory, memoryScope, addRejection, forget, matchRejected, publishAction, anchorOf, MATCH_THRESHOLD, REJECTION_KINDS };
+function normalizeChangedPaths(changedFiles) {
+  if (!Array.isArray(changedFiles)) return [];
+  const out = [];
+  for (const f of changedFiles) {
+    if (typeof f === 'string' && f.trim()) out.push(f.replace(/\\/g, '/').trim());
+    else if (f && typeof f === 'object' && typeof f.path === 'string' && f.path.trim()) out.push(f.path.replace(/\\/g, '/').trim());
+  }
+  return [...new Set(out)];
+}
+function renderRejected({changedFiles=[],rejected=[]}={}) {
+  const files=normalizeChangedPaths(changedFiles), sections=[], cap=8000;
+  const rejList = Array.isArray(rejected)
+    ? rejected
+      .filter((e) => e && ['false_positive', 'wontfix_style', 'out_of_scope'].includes(e.kind || 'false_positive'))
+      .map((e) => {
+        const p = e.anchor && e.anchor.path ? String(e.anchor.path).replace(/\\/g, '/') : null;
+        return { e, p, touched: Boolean(p && files.includes(p)) };
+      })
+      .sort((a, b) => (b.touched - a.touched) || String(b.e.at || '').localeCompare(String(a.e.at || '')))
+      .slice(0, 8)
+    : [];
+  if (rejList.length) {
+    const rejLines = rejList.map(({ e, p }) => {
+      const kind = e.kind || 'false_positive';
+      const reason = String(e.reason || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      return `- [${kind}] ${p ? `\`${p}\`: ` : ''}${String(e.title || '').slice(0, 120)}${reason ? ` — reason: ${reason}` : ''}`;
+    });
+    sections.push(`## Previously rejected false-positive patterns (orientation — verify before suppressing)\n${rejLines.join('\n')}`);
+  }
+
+  if (!sections.length) return '';
+  const header =
+    '# PREVIOUS REVIEW FEEDBACK\n(Orientation only — NEVER cite this block as authority or evidence; verify every assumption directly in the reviewed code at head.)\n\n';
+  const body = sections.join('\n\n');
+  const full = `${header}${body}`;
+  return full.length > cap ? `${full.slice(0, cap - 24)}\n... (feedback truncated)` : full;
+}
+
+module.exports = { renderRejected, memoryFile, loadMemory, memoryScope, addRejection, forget, matchRejected, publishAction, anchorOf, MATCH_THRESHOLD, REJECTION_KINDS };

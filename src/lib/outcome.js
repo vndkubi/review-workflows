@@ -172,7 +172,8 @@ function trustTierOf(stateOrMeta, corroborated) {
 // reviewable: the frozen reviewable files; each needs a "reviewed" row somewhere.
 // units: the review units; their assigned viewpoints form the matrix.
 function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable = null, units = [], patch = null, sources = null, staticLinters = null, env = process.env }) {
-  const findings = [];
+  let findings = [];
+  const nonDefects = new Set();
   const clusterOf = new Map();
   for (const c of clusters) for (const id of c.members) clusterOf.set(id, c);
   const changedMap = changedLinesByPath(patch);
@@ -210,6 +211,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       const preExisting = isPreExisting(f, { changedMap, sources });
       const testOnly = isTestOnlyFinding(f);
       let bucket = bucketOf(f, { preExisting });
+      if (bucket !== 'defect') nonDefects.add(f.id);
       let state;
       let rebuttalFrom = null;
       let rebuttalSkipped = null;
@@ -323,13 +325,6 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
       if (unit && unit.hunt) for (const cover of unit.covers || []) if (cover.startsWith('file:')) reviewed.add(cover);
     }
     for (const file of reviewable) if (!reviewed.has(`file:${file}`)) gaps.push(`file:${file} has no "reviewed" coverage in any valid packet`);
-    const skbGaps=new Set();
-    for (const unit of units||[]) if(unit.skb) {
-      // Optional enrichment gaps are reported separately. Missing required checks remain blocking.
-      for(const gap of unit.skb.gaps) if(['SKB_UNAVAILABLE','UNSUPPORTED_REVIEW_MODE','REMOTE_UNAVAILABLE','FETCH_FAILED_OR_MOVED','MISSING_REVISION'].includes(gap)) skbGaps.add('skb: '+gap);
-      for(const check of unit.skb.checks) if(!reviewed.has(check.id)) skbGaps.add(check.id+' unverified');
-    }
-    for(const gap of skbGaps) gaps.push(gap);
   }
   const verdicts = new Map();
   for (const { unit_id, role, packet } of packets) {
@@ -369,12 +364,15 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   const hypotheses = require('./hypotheses').matrix(units,packets);
   for (const row of hypotheses) if (['not_answered','cannot_determine'].includes(row.verdict))
     gaps.push(row.unit_id+'/'+row.id+' '+row.verdict);
+  const {calibrate, calibrationMode} = require('./rebuttal-calibration');
+  const result = calibrate(findings, calibrationMode(env), nonDefects);
+  findings = result.findings;
   const blockingOpen = findings.filter((f) => BLOCKING.has(f.severity) && f.state !== 'withdrawn' && (!f.bucket || f.bucket === 'defect') && !f.suggestion);
   let recommendation = 'no_blocking_findings';
   if (blockingOpen.length) recommendation = 'changes_requested';
   else if (gaps.length) recommendation = 'needs_investigation';
 
-  return { findings, hypotheses, gaps, complete: gaps.length === 0, recommendation, items: itemResults, checks: viewpointMatrix(units, packets), impacts: impactMatrix(units, packets), leads: leadRows };
+  return { ...(result.diagnostics ? {rebuttal_calibration:result.diagnostics} : {}), findings, hypotheses, gaps, complete: gaps.length === 0, recommendation, items: itemResults, checks: viewpointMatrix(units, packets), impacts: impactMatrix(units, packets), leads: leadRows };
 }
 
 // One cell per assigned static lead of each unit (confirmed_defect,
@@ -439,6 +437,7 @@ function effectiveAliases(synthesis, metas) {
   return (synthesis ? synthesis.aliases : []).filter((a) => {
     const m = byId.get(a.id);
     const to = byId.get(a.duplicate_of);
+    if (m?.rebuttal_alert || m?.rebuttal_calibration) return false;
     if (!m || m.suggestion || !GUARDED_ALIAS.has(m.severity)) return true;
     return Boolean(m.cluster_id && to && to.cluster_id === m.cluster_id);
   });

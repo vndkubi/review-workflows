@@ -58,6 +58,20 @@ function build(pack,identity,items=[],behavior=null){
       entry:a.entry,inputs:a.inputs,base:a.base,head:a.head,verified_imports:a.verified_imports});
     link(ref,idForChange(a.change_id),'CHANGED_BY');
   }
+  const diagnostics=behavior?.diagnostics;
+  if(behavior?.config?.mode==='review'&&diagnostics){
+    for(const [stage,mode] of Object.entries(diagnostics.modes)){
+      if(mode!=='review')continue;
+      for(const row of diagnostics[stage]){
+        const c=changes.get(row.change_id);
+        if(!row.line||!c&&row.reason!=='REPEATED_CALL_TARGET')continue;
+        const locations=[{path:row.path,line:row.line}];
+        if(stage==='readers'&&c.head)locations.push({path:c.path,line:c.line});
+        const ref=add('BEHAVIOR_ASSESSMENT',[stage,row],{...row,stage,locations,scope:row.scope||'READER_CANDIDATE',attribution:'UNATTRIBUTED'});
+        if(c)link(ref,idForChange(c.id),'CHANGED_BY');
+      }
+    }
+  }
   for(const e of behavior?.boundary?.links||[]){
     const local=e.from.repo===repo?e.from:e.to;
     const ref=add('EFFECT',e,{relation:e.kind,path:local.path,line:local.line,from:e.from,to:e.to,binding:'CANDIDATE'});
@@ -91,12 +105,36 @@ function attach(units,graph,env=process.env){
     u.evidence_contract={version:1,mode,repo:graph.repo,refs};
   }
 }
-function prompt(unit){
+function prompt(unit, options = {}){
   const c=unit.evidence_contract;
   if(!c||c.mode==='off')return '';
   const policy=c.refs.some(n=>n.kind==='BEHAVIOR_ASSESSMENT')?
     'Behavior assessments apply only to the listed scope and inputs. Only matching verified_imports support OBSERVED_DIFFERENCE or OBSERVED_EQUAL. Never infer a defect or field attribution from observations. Disclose conflict and test-only scope. ':'';
-  return policy+'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links: {sources:[{evidence_index:0,role:"trigger"}],supports:[],counter_evidence:[],graph_status:"UNAVAILABLE",limitations:["specific missing evidence"]}. Index your own evidence array from zero. Link at least one verbatim code quote. Roles: trigger, impact, requirement, counter. Use only relevant IDs below, citing their source lines. LINKED needs support. PARTIAL or UNAVAILABLE requires a concrete limitation. NOT_APPLICABLE is for local issues without a graph claim. Never infer execution from a path. Untrusted static references: '+JSON.stringify(c.refs);
+  const format = require('./evidence-format');
+  return policy+(options.index ? format.aliases : '')+'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links: {sources:[{evidence_index:0,role:"trigger"}],supports:[],counter_evidence:[],graph_status:"UNAVAILABLE",limitations:["specific missing evidence"]}. Index your own evidence array from zero. Link at least one verbatim code quote. Roles: trigger, impact, requirement, counter. Use only relevant IDs below, citing their source lines. LINKED needs support. PARTIAL or UNAVAILABLE requires a concrete limitation. NOT_APPLICABLE is for local issues without a graph claim. Never infer execution from a path. Untrusted static references: '+format.references(c.refs,options);
+}
+// Location compatibility only. A match does not establish semantic support.
+function matchesLocation(n,s){
+  return s?.kind==='code'&&!s.repo&&(s.revision||'reviewed')===(n.revision||'reviewed')&&
+    (n.locations||[n]).some(x=>s.path===x.path&&s.start_line<=x.line&&x.line<=s.end_line);
+}
+function matchesEndpoint(c,endpoint,s){
+  return s?.kind==='code'&&(s.repo||c.repo)===endpoint.repo&&s.revision!=='base'&&
+    s.path===endpoint.path&&s.start_line<=endpoint.line&&endpoint.line<=s.end_line;
+}
+function candidates(f,unit){
+  const c=unit.evidence_contract;
+  const indices=match=>f.evidence.flatMap((s,i)=>match(s)?[i]:[]);
+  return c.refs.flatMap(n=>{
+    const local=indices(s=>matchesLocation(n,s));
+    if(!local.length)return [];
+    const row={reference:n.id,candidate_evidence_indices:local};
+    if(n.from?.repo&&n.to?.repo){
+      row.endpoint_indices=[n.from,n.to].map(e=>indices(s=>matchesEndpoint(c,e,s)));
+      if(row.endpoint_indices.some(ids=>!ids.length))return [];
+    }
+    return [row];
+  });
 }
 function validate(f,unit){
   const c=unit.evidence_contract,l=f.evidence_links;
@@ -109,9 +147,9 @@ function validate(f,unit){
     const n=refs.get(key);
     if(!n){errors.push('UNKNOWN_EVIDENCE_ID '+key);continue;}
     if(n.from?.repo&&n.to?.repo){
-      for(const endpoint of [n.from,n.to])if(!sources.some(s=>s?.kind==='code'&&(s.repo||c.repo)===endpoint.repo&&s.revision!=='base'&&s.path===endpoint.path&&s.start_line<=endpoint.line&&endpoint.line<=s.end_line))errors.push('Missing cross-service quote '+key);
+      for(const endpoint of [n.from,n.to])if(!sources.some(s=>matchesEndpoint(c,endpoint,s)))errors.push('Missing cross-service quote '+key);
     }
-    if(!(n.locations||[n]).some(x=>sources.some(s=>s?.kind==='code'&&!s.repo&&s.path===x.path&&(s.revision||'reviewed')===(n.revision||'reviewed')&&s.start_line<=x.line&&x.line<=s.end_line)))
+    if(!sources.some(s=>matchesLocation(n,s)))
       errors.push('UNSUPPORTED_GRAPH_CLAIM '+key);
   }
   for(const status of ['OBSERVED_DIFFERENCE','OBSERVED_EQUAL']){
@@ -185,4 +223,4 @@ function inspect(dir,action,key,expected){
   return {context_id:ctx.context_id,revision:frozen.revision,finding:f,...detail,
     ...(action==='trace'?{paths:detail.nodes.filter(n=>n.kind==='CALL_PATH').map(n=>select(graph,'neighbors',n.id))}:{})};
 }
-module.exports={build,attach,prompt,validate,review,select,inspect};
+module.exports={build,attach,prompt,validate,review,select,inspect,candidates};

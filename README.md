@@ -57,17 +57,71 @@ only the missing rows when a coverage list is incomplete. It preserves
 existing rows, checks each new ID against the unit and validates the entire
 packet again. A coverage `verdict` is treated as `disposition` only when
 the latter is absent and the value is exactly `reviewed` or `unverified`.
-Other missing fields are requested by path when unambiguous. Other failures use
+Other missing fields are requested by path when unambiguous.
+With `ARW_EVIDENCE_REPAIR=targeted` (default `off`), inline Codex targeted
+completion can also replace only the affected `evidence_links` for isolated
+graph ID or quote binding errors. Candidate indices show location matches.
+The reviewer still decides relevance. The runtime preserves known references,
+revalidates the complete packet and stops as incomplete if repairs run out.
+Other failures use
 the existing full repair budget. Review obligations, evidence validation and
 human gates stay in force. Two consecutive placeholder responses without
 evidence or tool activity stop a job as `INCONCLUSIVE`. Two such jobs stop
 additional packet dispatch for that model and effort within the batch.
+
+After a repair, findings with valid quotes but no graph support remain visible
+with a NO_GRAPH_SUPPORT warning unless the graph is inapplicable or disabled.
+This warning alone never triggers another call. Calls shows separate stage and
+attempt totals. Observed MCP response sizes are bytes, not token estimates.
+
+Inline Codex targeted completion supports two independent opt-ins.
+`ARW_EVIDENCE_REFS=index` (default `id`) lets a worker use unit-local
+`@0`, `@1`, ... in supports and counter_evidence. The runtime resolves these
+against the frozen unit before validation. MCP and stored packets use the
+original IDs. Source indices still refer to quotes within a finding.
+`ARW_CONTEXT_COMPACTION=compact` (default `off`) factors out shared graph
+fields and sends only affected findings for isolated evidence repairs when
+smaller. The runtime checks the patch against the full protected draft.
+Receipts expose `evidence_format` with byte counts and mapping diagnostics.
+Use `node scripts/phase4-replay.js` with the saved local pilot runs to
+compare the four settings offline. Byte reductions do not measure billing.
+
+`ARW_MCP_COMPACTION=off` (default), `grep`, `read` or `both` controls
+per-response formatting in the frozen graph MCP server. Grouped grep uses
+`FILE path` followed by `:number:match` or `-number-context`. Numbered
+reads marked `[N|code]` start the exact source immediately after the pipe.
+The server keeps existing caps and falls back to original text unless the
+result is smaller and decodes exactly. It emits aggregate [MCP_COMPACTION]
+counters on stderr at normal shutdown. Use `node scripts/phase4-d3-replay.js`
+with the local study artifacts to compare text and serialized payload sizes.
+
+`ARW_JSON_RECOVERY=off` (default), `shadow` or `on` controls a fallback for
+one complete object with up to eight redundant closing brackets or braces.
+Shadow records validation only. On uses the normal validation and repair gates.
+Raw attempts stay unchanged. Changes to frozen runtime files require a refresh
+of older review contexts.
 
 Inspect `receipts.json` for schema and completion modes, filled fields,
 repair reasons and repair output bytes. Drafts and diagnostics stay under
 each attempt directory. An explicit `ARW_PACKET_COMPLETION=legacy` still
 requests full rewrites. Remove that override to use the default.
 Changes to the runtime or execution settings require a fresh frozen context.
+
+### Rebuttal calibration
+
+`ARW_REBUTTAL_CALIBRATION` defaults to `off`. Use `shadow` to record
+proposals and cluster alerts in validation.json while retaining the original
+decisions. With `on`, a P1/P2 defect whose direct rebuttal confirms reachability,
+PR introduction and harm but lacks a repository contract goes to Needs
+verification. Stronger blocking policies still apply. The dashboard, report
+and draft preview highlight independent conflicting verdicts and repeated
+withdrawals of reachable PR changes. A warning never proves a defect or
+approves a review. Older reviews without all four gates keep their decisions.
+
+For a local, model-free comparison, run
+`node scripts/rebuttal-calibration-benchmark.js --baseline`, then repeat
+without `--baseline` on the same snapshots. Output goes to
+`_study/rebuttal-calibration/`. This replays stored metadata only.
 
 ## From spec text to review items
 
@@ -104,10 +158,3 @@ GitHub PR           -> preview -> pending review -> human submission
 Run `npm test` for the offline suite or `node src/cli/arw.js --help` for available
 commands. `npm run doctor` makes a live model call. Keep the dashboard on loopback
 and keep `runs/` private. Reports and prompts can contain source code and ticket text.
-
-## System Knowledge Bank
-
-Open **Knowledge** in the local dashboard or run `node src/cli/arw.js kb list`.
-Register sources and sync a pinned snapshot before selecting a flow for manual AI analysis.
-Reviews default to `ARW_SKB_MODE=off`. See the [System Knowledge Bank guide](docs/system-knowledge-bank.md)
-for version selection, optional shadow and review modes, coverage gaps and budgets.

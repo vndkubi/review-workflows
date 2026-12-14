@@ -9,6 +9,9 @@
     optional  JDK 17 (-WithJava): precise Java impact analysis (javac)
   Then runs `arw setup` (project files, -Preset fast|thorough) and `arw doctor`.
   It asks before every install (unless -Yes) and is safe to run again.
+  Without admin rights it installs per user (winget --scope user, or a portable
+  Node in %LOCALAPPDATA%\Programs\nodejs). -Byok: codex uses your own provider
+  key (AI-SETUP.md step 3b), so no codex login is offered.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
@@ -21,6 +24,7 @@ param(
   [switch]$WithJava,    # also offer Temurin JDK 17
   [switch]$SkipLogin,   # do not run gh auth login / codex login
   [switch]$SkipDoctor,  # do not run arw doctor (it makes one tiny codex call)
+  [switch]$Byok,        # codex uses a BYOK provider: no codex login
   [ValidateSet('', 'fast', 'thorough')]
   [string]$Preset = ''  # apply a preset: fast | thorough (see arw setup)
 )
@@ -45,14 +49,62 @@ function Ask($question) {
   return ($answer -match '^(y|yes)$')
 }
 
+function Is-Admin {
+  return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+$IsAdmin = Is-Admin
+
 function Install-Winget($id, $what) {
   if (-not (Has 'winget')) {
     Say "  winget is not available: install $what yourself, then run this script again."
     return $false
   }
-  & winget install --id $id -e --accept-source-agreements --accept-package-agreements
+  $wingetArgs = @('install', '--id', $id, '-e', '--accept-source-agreements', '--accept-package-agreements')
+  # Without admin rights a machine-wide installer needs a UAC prompt that cannot succeed.
+  if (-not $IsAdmin) { $wingetArgs += @('--scope', 'user') }
+  & winget @wingetArgs | Out-Host
+  $code = $LASTEXITCODE
   Refresh-Path
-  return ($LASTEXITCODE -eq 0)
+  if ($code -ne 0) { Say "  winget could not install $what (exit $code): install it yourself, then run this script again." }
+  return ($code -eq 0)
+}
+
+# Node without admin rights or winget: the official zip, checked against the
+# release's SHASUMS256.txt, unpacked under %LOCALAPPDATA% and put on the user Path.
+function Install-PortableNode {
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $base = 'https://nodejs.org/dist/latest-v22.x'
+    $sums = (Invoke-WebRequest -UseBasicParsing "$base/SHASUMS256.txt").Content
+    $line = ($sums -split "`n") | Where-Object { $_ -match '^([0-9a-f]{64})\s+(node-v22\.[\d.]+-win-x64\.zip)\s*$' } | Select-Object -First 1
+    if (-not $line -or $line -notmatch '^([0-9a-f]{64})\s+(\S+)') { Say '  could not find the Node zip in SHASUMS256.txt'; return $false }
+    $hash = $Matches[1]; $file = $Matches[2]
+    $zip = Join-Path $env:TEMP $file
+    Say "  downloading $base/$file"
+    Invoke-WebRequest -UseBasicParsing "$base/$file" -OutFile $zip
+    $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+    if ($got -ne $hash) { Say "  checksum mismatch for $file (expected $hash, got $got): not installed"; Remove-Item $zip -Force; return $false }
+    $unpack = Join-Path $env:TEMP 'arw-node-unpack'
+    if (Test-Path $unpack) { Remove-Item $unpack -Recurse -Force }
+    Expand-Archive -Path $zip -DestinationPath $unpack -Force
+    $dest = Join-Path $env:LOCALAPPDATA 'Programs\nodejs'
+    if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+    New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+    Move-Item (Get-ChildItem $unpack -Directory | Select-Object -First 1).FullName $dest
+    Remove-Item $zip, $unpack -Recurse -Force
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    # npm -g puts the codex shim in %APPDATA%\npm; the Node MSI adds it to Path, the zip does not.
+    $npmBin = Join-Path $env:APPDATA 'npm'
+    $parts = @($userPath -split ';' | Where-Object { $_ })
+    $add = @($dest, $npmBin) | Where-Object { $parts -notcontains $_ }
+    if ($add) { [Environment]::SetEnvironmentVariable('Path', (@($add) + $parts) -join ';', 'User') }
+    Refresh-Path
+    Say "  Node installed for this user in $dest"
+    return $true
+  } catch {
+    Say "  portable Node install failed: $($_.Exception.Message)"
+    return $false
+  }
 }
 
 function Node-Major {
@@ -80,12 +132,16 @@ function Run-Codex {
 Say ''
 Say "agent-review-workflows setup ($Root)"
 if ($CheckOnly) { Say '(check only: nothing is installed or changed)' }
+if ($IsAdmin) { Say 'admin: yes' } else { Say 'admin: no (per-user installs)' }
 Say ''
 Say 'Tools'
 
 # Node 20+ (the runtime; npm comes with it)
-if ((Node-Major) -lt 20) {
+if ((Node-Major) -lt 20 -and (Has 'winget')) {
   if (Ask 'Node 20+ is required. Install Node LTS with winget?') { [void](Install-Winget 'OpenJS.NodeJS.LTS' 'Node 20+') }
+}
+if ((Node-Major) -lt 20) {
+  if (Ask 'Install Node 22 for this user only (zip from nodejs.org, checksum-checked, no admin rights)?') { [void](Install-PortableNode) }
 }
 if ((Node-Major) -ge 20) { Ok 'node' (& node --version) } else { Miss 'node' 'Node 20+ is required: https://nodejs.org' }
 
@@ -93,7 +149,7 @@ if ((Node-Major) -ge 20) { Ok 'node' (& node --version) } else { Miss 'node' 'No
 if (-not (Has 'git')) {
   if (Ask 'git is required. Install Git with winget?') { [void](Install-Winget 'Git.Git' 'Git') }
 }
-if (Has 'git') { Ok 'git' (& git --version) } else { Miss 'git' 'required: https://git-scm.com' }
+if (Has 'git') { Ok 'git' (& git --version) } else { Miss 'git' 'required: winget install Git.Git, or Portable Git from https://git-scm.com/download/win (no admin rights)' }
 
 # codex CLI (every model call)
 if (-not (Codex-Found)) {
@@ -108,7 +164,7 @@ if (Codex-Found) { Ok 'codex' ((Run-Codex --version) | Select-Object -First 1) }
 if (-not (Has 'gh')) {
   if (Ask 'GitHub CLI is needed to review GitHub PRs. Install it with winget?') { [void](Install-Winget 'GitHub.cli' 'GitHub CLI') }
 }
-if (Has 'gh') { Ok 'gh' ((& gh --version) | Select-Object -First 1) } else { Miss 'gh' 'needed for GitHub PRs: winget install GitHub.cli' }
+if (Has 'gh') { Ok 'gh' ((& gh --version) | Select-Object -First 1) } else { Miss 'gh' 'needed for GitHub PRs: winget install GitHub.cli, or the zip from https://github.com/cli/cli/releases (no admin rights)' }
 
 # Optional: JDK 17
 $hasJdk = Has 'javac'
@@ -129,8 +185,15 @@ if (-not $SkipLogin) {
   if (Codex-Found) {
     Run-Codex login status *> $null
     if ($LASTEXITCODE -eq 0) { Ok 'codex login' 'signed in' }
-    elseif (Ask 'Sign in to codex now (codex login)?') { Run-Codex login }
-    else { Miss 'codex login' 'run: codex login' }
+    elseif ($Byok) {
+      Say '  BYOK: no codex login. What it needs (AI-SETUP.md step 3b):'
+      Say '    1. your provider in %USERPROFILE%\.codex\config.toml (model_provider, [model_providers.<id>] with env_key)'
+      Say '    2. the env_key variable set by you (setx NAME value), then a new terminal'
+      Say '    3. CODEX_USE_USER_CONFIG=1 and CODEX_MODEL=<provider model> in .env'
+      Say '    4. node src/cli/arw.js doctor --provider (a few tiny calls)'
+    }
+    elseif (Ask 'Sign in with a ChatGPT/codex subscription now (codex login)? n = BYOK, see AI-SETUP.md step 3b') { Run-Codex login }
+    else { Miss 'codex login' 'run: codex login (subscription), or set up BYOK (AI-SETUP.md step 3b, then -Byok)' }
   }
 }
 

@@ -33,6 +33,7 @@ function jitteredBackoff(baseMs, retryIndex) {
 
 const outputPolicy = require('./output-policy');
 const completion = require('./packet-completion');
+const evidenceFormat = require('./evidence-format');
 
 const STATUS = {
   INCONCLUSIVE: 'INCONCLUSIVE',
@@ -325,12 +326,14 @@ async function runModelJob(env, spec) {
   const profile = JSON.stringify([spec.model, spec.effort, 'inline']);
   const stopped = env.placeholderStops || (env.placeholderStops = new Map());
   let retainedIds = [];
+  let previousFindings;
+  const recoveryMode=context.execution?.json_recovery || 'off';
 
   try {
     for (let attempt = 0; attempt < modes.length; attempt += 1) {
       // Once a coverage repair has been attempted, a fresh full rewrite
       // could discard already validated rows. Stop at the repair limit.
-      if (modes[attempt] === 'fresh' && repair?.target?.missing.length && repair.target.rejected) {
+      if (modes[attempt] === 'fresh' && (repair?.target?.evidence || (repair?.target?.missing.length && repair.target.rejected))) {
         return { status: STATUS.INCONCLUSIVE, errors: lastErrors };
       }
       const mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
@@ -339,16 +342,32 @@ async function runModelJob(env, spec) {
       const nativeSchema = Boolean(useSchema && spec.outputSchema && outputPolicy.nativeAllowed(spec.model, executorName));
       const targeted = Boolean(spec.packetRole && executorName === 'codex' && !nativeSchema && outputPolicy.completionMode() === 'targeted');
       const target = targeted ? repair?.target : null;
+      if (target?.evidence) for (const e of target.evidence) {
+        log('[EVIDENCE_REPAIR] '+spec.label+' finding='+e.finding_id+' errors='+e.errors.join(',')+' candidates='+e.candidates.length);
+      }
       const packetSchema = targeted ? completion.template(spec.unit,spec.packetRole) : null;
       const strategy = {
         schema_mode: !spec.outputSchema ? 'none' : nativeSchema ? 'native' : 'inline',
         completion_mode: target ? 'targeted' : targeted ? 'draft' : 'legacy',
+        ...(target?.evidence ? {evidence_repair: {
+          findings_before: target.packet.findings.length,
+          targets: target.evidence.map(e=>({id:e.finding_id, errors:e.errors, candidates:e.candidates.length})),
+        }} : {}),
       };
-      const coverageOnly = target?.missing.length && !target.paths.length ? target.missing : null;
-      const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, patch: Boolean(target), coverageOnly }, () =>
+      const coverageOnly = target?.missing.length ? target.missing : null;
+      const index = context.execution?.evidence_refs === 'index';
+      const compact = context.execution?.context_compaction === 'compact';
+      const format = targeted && (index || compact) && spec.unit.evidence_contract?.mode !== 'off' &&
+        spec.unit.evidence_contract?.refs?.length ? {index,compact} : null;
+      const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
         spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
         (target ? '\n'+completion.instructions(target) : '') + (followup ? '\n'+followup : '');
       let callPrompt = basePrompt;
+      if (format) {
+        const prepared = evidenceFormat.prepare(basePrompt, target, spec.unit, format);
+        strategy.evidence_format = prepared.stats;
+        callPrompt = prepared.prompt;
+      }
       let callMode = mode;
       let activeThreadId = null;
       let resumeCount = 0;
@@ -431,6 +450,8 @@ async function runModelJob(env, spec) {
             label: spec.label,
             attempt: attempt + 1,
             mode: retryMode,
+            prompt_bytes: res.prompt_bytes,
+            output_bytes: res.output == null ? null : Buffer.byteLength(res.output),
             ...strategy,
             model: res.model,
             exit_code: res.exit_code,
@@ -438,6 +459,7 @@ async function runModelJob(env, spec) {
             ...(waitMs != null ? { wait_ms: waitMs } : {}),
             usage: res.usage,
             turns: res.turns,
+            missing_usage: res.missing_usage,
             commands: res.commands,
             mcp_calls: res.mcp_calls || 0,
             ...(res.thread_id ? { thread_id: res.thread_id } : {}),
@@ -494,6 +516,8 @@ async function runModelJob(env, spec) {
         label: spec.label,
         attempt: attempt + 1,
         mode: callMode,
+        output_bytes: res.output == null ? null : Buffer.byteLength(res.output),
+        transport_retry: subCall > 1,
         ...strategy,
         model: res.model,
         exit_code: res.exit_code,
@@ -501,6 +525,7 @@ async function runModelJob(env, spec) {
         prompt_bytes: res.prompt_bytes,
         usage: res.usage,
         turns: res.turns,
+        missing_usage: res.missing_usage,
         commands: res.commands,
         mcp_calls: res.mcp_calls || 0,
         ...(res.thread_id ? { thread_id: res.thread_id } : {}),
@@ -521,7 +546,7 @@ async function runModelJob(env, spec) {
       if (!res.ok || res.output == null) {
         lastErrors = [`process failed (${res.error_class || 'no output'}): ${res.error_message || ''}`];
         log(`process failure ${spec.label}: ${lastErrors[0]}`);
-        repair = null;
+        if (!target?.evidence) repair = null;
         continue;
       }
       fs.writeFileSync(path.join(attemptDir, 'raw-candidate.txt'), res.output);
@@ -548,8 +573,38 @@ async function runModelJob(env, spec) {
         return { status: STATUS.PASS, value: candidate };
       }
       try {
-        const raw = parseModelJson(res.output);
+        let raw;
+        try {
+          raw = parseModelJson(res.output);
+        } catch (parseError) {
+          const fixed = recoveryMode !== 'off' && require('./json-recovery').recover(res.output);
+          if (!fixed) throw parseError;
+          const info = receipt.json_recovery = {mode:recoveryMode,strategy:'trailing_closers',
+            removed_chars:fixed.removed_chars,parse_recovered:true,validation_passed:false,model_retry_avoided:false};
+          if (recoveryMode === 'shadow') {
+            // Never feed a shadow candidate to the real repair loop.
+            try {
+              if (!completion.safeKeys(fixed.value)) throw Error('unsafe key');
+              if (format?.index) evidenceFormat.decode(fixed.value,spec.unit,{},target);
+              const probe = target ? completion.merge(target,fixed.value,context,spec) : stripNulls(fixed.value);
+              spec.fill?.(probe);
+              if (targeted) completion.fillDraft(probe,spec.unit,spec.packetRole);
+              if (!targeted || !validateAgainst('review',probe,'packet').length) {
+                spec.canonicalize?.(probe);
+                canonicalizeCandidate(probe,env.sources,spec.unit || null);
+                info.validation_passed = !spec.validate(probe).length &&
+                  retainedIds.every(id=>probe.findings?.some(f=>f.id===id));
+                if (target?.evidence) completion.evidenceDelta(target,probe);
+              }
+            } catch { info.validation_passed=false; }
+            throw parseError;
+          }
+          if (recoveryMode !== 'on' || !completion.safeKeys(fixed.value)) throw parseError;
+          raw = fixed.value;
+          log('[JSON_RECOVERY] '+spec.label+' removed='+info.removed_chars+' awaiting validation');
+        }
         if (targeted && !completion.safeKeys(raw)) throw Error('unsafe JSON property');
+        if (format?.index) evidenceFormat.decode(raw,spec.unit,receipt.evidence_format,target);
         if (target) {
           receipt.candidate_hash = target.hash;
           try {
@@ -560,19 +615,21 @@ async function runModelJob(env, spec) {
             receipt.repair_reason = 'invalid_patch';
             flushReceipts();
             log('rejected '+spec.label+': '+lastErrors[0]);
-            if (target.missing.length) target.rejected = lastErrors;
+            if (target.missing.length || target.evidence) target.rejected = lastErrors;
             else repair = {errors:repair.errors, previous:JSON.stringify(target.packet)};
             continue;
           }
         } else candidate = stripNulls(raw);
       } catch (err) {
-        lastErrors = [`output is not one JSON object: ${err.message}`];
-        receipt.repair_reason = 'syntax';
+        const duplicate = err.code === 'DUPLICATE_REFERENCE';
+        lastErrors = duplicate ? [err.message] : [`output is not one JSON object: ${err.message}`];
+        receipt.repair_reason = duplicate ? 'evidence' : 'syntax';
+        if (duplicate) receipt.validation_errors = 1;
         receipt.errors = [lastErrors[0].slice(0, 300)];
         flushReceipts();
-        if (target?.missing.length) target.rejected = lastErrors;
+        if (target?.missing.length || target?.evidence) target.rejected = receipt.errors;
         else repair = target ? { errors: repair.errors, previous: JSON.stringify(target.packet) } : { errors: lastErrors, previous: res.output };
-        log(`invalid JSON ${spec.label}`);
+        log(duplicate ? `rejected ${spec.label}: duplicate evidence reference` : `invalid JSON ${spec.label}`);
         continue;
       }
       // Values the runtime already knows (refs, hashes) are filled, not copied:
@@ -592,7 +649,7 @@ async function runModelJob(env, spec) {
       // After at least one standard repair turn, salvage purely mechanical
       // failures (prose in fix.tobe, or unverified coverage quotes) instead of
       // burning extra retries, while keeping attempt 0 strictly repairable.
-      if (errors.length && attempt >= 1 && !malformed && !placeholder && !target) {
+      if (errors.length && attempt >= 1 && !malformed && !placeholder && !target && !receipt.json_recovery) {
         const isFinal = attempt === modes.length - 1;
         const onlyProseFix = errors.every((e) => /fix\.tobe: must be replacement code, not prose/.test(e));
         const onlyCoverageErrs = errors.every((e) => /^\$\.coverage\[/.test(e));
@@ -614,6 +671,17 @@ async function runModelJob(env, spec) {
           }
         }
       }
+      if (target?.evidence) {
+        const info = receipt.evidence_repair;
+        info.findings_after = candidate.findings.length;
+        try {
+          info.references = completion.evidenceDelta(target,candidate);
+        } catch (err) {
+          errors.push('invalid completion: '+err.message);
+        }
+        log('[EVIDENCE_REPAIR] '+spec.label+' preserved_findings='+info.findings_after+'/'+info.findings_before+
+          ' result='+(errors.length?'REJECTED':'ACCEPTED')+' references='+JSON.stringify(info.references));
+      }
       if (changes.length) fs.writeFileSync(path.join(attemptDir, 'canonicalized.txt'), `${changes.join('\n')}\n`);
       if (targeted) {
         const prefix = spec.unit.id + '-' + spec.packetRole + '-F';
@@ -630,10 +698,18 @@ async function runModelJob(env, spec) {
         writeJsonAtomic(path.join(attemptDir,'draft.json'),candidate);
       }
       receipt.validation_errors = errors.length;
+      if (receipt.json_recovery) receipt.json_recovery.validation_passed = !errors.length;
+      if (errors.length && spec.packetRole && Array.isArray(candidate?.findings)) previousFindings = candidate.findings;
       if (errors.length) receipt.errors = errors.slice(0, 5).map((e) => e.slice(0, 300));
       flushReceipts();
       if (errors.length) {
         lastErrors = errors;
+        if (target?.evidence) {
+          // Retry against the original protected draft, never a failed patch.
+          target.rejected = receipt.errors;
+          log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
+          continue;
+        }
         if (target?.missing.length && errors.every(error => {
           const match = /^\$\.coverage\[(\d+)\]/.exec(error);
           return match && Number(match[1]) >= (target.packet.coverage?.length || 0);
@@ -656,7 +732,7 @@ async function runModelJob(env, spec) {
         repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
         if (targeted && !placeholder) {
           const next = completion.target(candidate,errors,context,spec);
-          if (next && (!next.paths.length || repair.previous.length <= 60000)) repair.target = next;
+          if (next && (!next.paths.length || repair.previous.length <= 60000) && !(malformed && next.evidence)) repair.target = next;
         }
         log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
         continue;
@@ -670,6 +746,13 @@ async function runModelJob(env, spec) {
           log('targeted follow-up '+spec.label);
           continue;
         }
+      }
+      if (receipt.json_recovery) receipt.json_recovery.model_retry_avoided = attempt+1 < modes.length;
+      if (previousFindings && spec.packetRole) {
+        receipt.evidence_integrity = completion.integrity(target?.evidence ? target.packet.findings : previousFindings,
+          candidate.findings,spec.unit);
+        for (const row of receipt.evidence_integrity) if (row.warning)
+          log('[EVIDENCE_INTEGRITY] '+row.id+' '+row.warning+' candidates='+row.candidates);
       }
       const out = path.join(dir, spec.outRel);
       writeJsonAtomic(out, candidate);
@@ -892,6 +975,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     if (String(process.env.ARW_GRAPH_MCP || 'on').trim().toLowerCase() !== 'off' && (process.env.ARW_EXECUTOR || 'codex').trim().toLowerCase() === 'codex') {
       const manifestPath = path.join(dir, 'mcp-manifest.json');
       writeJsonAtomic(manifestPath, {
+        mcp_compaction: context.execution?.mcp_compaction || 'off',
         checkout: context.source.checkout,
         head_sha: context.source.head_sha,
         base_sha: context.source.base_sha,
@@ -1339,7 +1423,12 @@ function finish(runDir, optOuts = {}) {
   outcome.complete = outcome.gaps.length === 0;
   const synth = synthesisCheck(runDir, context, state, outcome);
   const injection = readJsonIfExists(path.join(runDir, 'injection.json'), { hits: [] }).hits;
-  const usage = sumUsage(readJsonIfExists(path.join(dir, 'receipts.json'), {}));
+  const reviewReceipts = readJsonIfExists(path.join(dir, 'receipts.json'), {});
+  const usage = sumUsage(reviewReceipts);
+  const integrity = Object.values(reviewReceipts).flatMap(history => {
+    const accepted = history.findLast(r => r.output_sha256 && state.packets.some(p => p.ref.sha256 === r.output_sha256));
+    return accepted?.evidence_integrity || [];
+  });
   // Planning happens before the freeze; its cost is reported, not hidden.
   usage.plan = sumUsage(readJsonIfExists(path.join(runDir, 'plan-work', 'receipts.json'), {}));
   const gate = readJsonIfExists(path.join(runDir, 'gates', 'REVIEW.json'));
@@ -1384,6 +1473,8 @@ function finish(runDir, optOuts = {}) {
     jobs: state.jobs,
     clusters: state.clusters,
     findings: outcome.findings,
+    ...(integrity.length ? { evidence_integrity: integrity } : {}),
+    ...(outcome.rebuttal_calibration ? {rebuttal_calibration:outcome.rebuttal_calibration} : {}),
     synthesis: synth,
     opt_outs: Object.entries(optOuts).filter(([, v]) => v).map(([k]) => k),
     carried_over: carriedInfo,

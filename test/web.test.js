@@ -397,7 +397,7 @@ test('dashboard reads historical PR runs containing legacy repro/impacted_tests 
   assert.equal(detail.json.findings[0].trust_tier, 'CORROBORATED', 'legacy findings derive fallback trust_tier');
 });
 
-test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, handoff on ticketDetail, structured rejection kind, publish needs_verification', async (t) => {
+test('Action Hub endpoints: retired knowledge route, flow_graph/advisor on prDetail, handoff on ticketDetail, structured rejection kind, publish needs_verification', async (t) => {
   const { prDir, ticketDir } = require('../src/lib/runs');
   const { revisionDir } = require('../src/lib/freeze');
   const { sha256Value, writeJsonAtomic } = require('../src/lib/util');
@@ -586,8 +586,7 @@ test('Action Hub endpoints: knowledge bank, flow_graph/advisor on prDetail, hand
   const auth = { 'X-ARW-Token': TOKEN };
 
   const kn = await call(port, 'GET', '/api/knowledge');
-  assert.equal(kn.status, 200);
-  assert.ok(kn.json.some((x) => x.repo === 'acme/hub' && x.result_codes.includes('ERR_UNAUTHORIZED')));
+  assert.equal(kn.status, 404);
 
   const tk = await call(port, 'GET', '/api/tickets/HUB-9');
   assert.equal(tk.status, 200);

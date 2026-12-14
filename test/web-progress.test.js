@@ -117,3 +117,33 @@ test('the dashboard progress indicator works without CSP-blocked inline styles',
   const source = fs.readFileSync(path.join(__dirname,'../src/web/public/app.js'),'utf8');
   assert.match(source, /h\('progress', \{ class: 'prog-bar', value: pct, max: 100/);
 });
+
+test('a running CLI batch follows progress without a dashboard job or a cancel control', async () => {
+  const source = fs.readFileSync(path.join(__dirname,'../src/web/public/app.js'),'utf8');
+  const snippet = source.match(/function cliReviewPanel\(id, initial\) \{[\s\S]*?\n\}/);
+  assert.ok(snippet);
+  const timers = [];
+  const progress = {phases:{batch:{status:'RUNNING',at:new Date(Date.now()-60000).toISOString()}}, steps:[{state:'running'}]};
+  let start, poll, stopped, rendered, snapshot;
+  const requests = [];
+  const panel = require('node:vm').runInNewContext('('+snippet[0]+')', {
+    h:()=>({isConnected:true}), state:{timers}, setInterval:fn=>{poll=fn;return 1;},
+    clearInterval:id=>{stopped=id;}, queueMicrotask:fn=>{start=fn;}, render:()=>{rendered=true;},
+    api:async(method,url)=>{
+      requests.push([method,url]);
+      return url.endsWith('/log') ? {text:'started'} : {...progress,phases:{batch:{status:'EXECUTED_PASS'}}};
+    },
+    prProgressView:async(id,p)=>{snapshot=p;return [];}, stepsView:()=>[], put:()=>{},
+  });
+  assert.equal(panel('p',{...progress,steps:[{state:'failed'}]}),null);
+  assert.equal(panel('p',{...progress,phases:{batch:{status:'EXECUTED_PASS'}}}),null);
+  assert.equal(timers.length,0);
+  assert.ok(panel('p',progress));
+  assert.equal(timers.length,1);
+  await start();
+  assert.ok(snapshot.elapsed_ms>=60000);
+  await poll();
+  assert.deepEqual(requests,[['GET','/api/prs/p/log'],['GET','/api/prs/p/progress']]);
+  assert.equal(stopped,1);
+  assert.equal(rendered,true);
+});

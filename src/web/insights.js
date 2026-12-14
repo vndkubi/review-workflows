@@ -265,7 +265,7 @@ function filesIn(base, relDir) {
 }
 
 // Every model call of a PR run (planning + review), with its attempt files.
-function prCalls(id) {
+function prCalls(id, jobs = null) {
   const { dir } = prDirFromId(id);
   const rev = currentRevision(dir);
   const rows = [
@@ -273,6 +273,14 @@ function prCalls(id) {
     ...(rev ? flattenReceipts(readJsonIfExists(path.join(rev.dir, 'receipts.json'), {}), `review/revisions/${rev.id}/`) : []),
   ];
   for (const r of rows) r.files = filesIn(dir, r.dir);
+  if (jobs) {
+    const stats = require('../lib/token-attribution').attribution(dir, rev?.dir);
+    const job = jobs.filter(j => j.kind === 'review' && j.target?.id === id)
+      .sort((a,b) => String(b.queued_at).localeCompare(String(a.queued_at)))[0];
+    const wall = Date.parse(job?.finished_at) - Date.parse(job?.started_at);
+    stats.wall_ms = wall >= 0 ? wall : null;
+    return { rows: rows.sort((a,b) => String(a.at).localeCompare(String(b.at))), stats };
+  }
   return rows.sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 

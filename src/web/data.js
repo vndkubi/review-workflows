@@ -59,7 +59,8 @@ function countBySeverity(findings, aliased = new Set()) {
   const out = { P1: 0, P2: 0, P3: 0, P4: 0, withdrawn: 0 };
   for (const f of findings || []) {
     if (f.state === 'withdrawn') out.withdrawn += 1;
-    else if (!aliased.has(f.id) && f.canonical !== false) out[f.severity] += 1;
+    else if (f.rebuttal_calibration) out.needs_verification = (out.needs_verification || 0) + 1;
+    else if (f.review_visible || (!aliased.has(f.id) && f.canonical !== false)) out[f.severity] += 1;
   }
   return out;
 }
@@ -373,7 +374,7 @@ function computePublishSummary(dir, validation, findings) {
       complete: Boolean(validation.complete),
     };
   } catch {
-    const open = (findings || []).filter((f) => f.state !== 'withdrawn' && !f.duplicate_of && f.canonical !== false);
+    const open = (findings || []).filter((f) => f.state !== 'withdrawn' && (f.review_visible || (!f.duplicate_of && f.canonical !== false)));
     const omitted = open.filter((f) => f.publish_action === 'omit').length;
     const blocking = open.filter((f) => f.ui_bucket === 'blocking' && ['P1', 'P2', 'P3'].includes(f.severity) && f.publish_action !== 'omit').length;
     const advPre = open.filter((f) => (f.ui_bucket === 'advisory_preexisting' || f.ui_bucket === 'preexisting') && ['P1', 'P2'].includes(f.severity)).length;
@@ -459,14 +460,16 @@ function prDetail(id) {
         return {id:a.id,change_id:a.change_id,status:a.status,scope:a.scope,reason:a.reason,observations:a.observations,
           field:c?.field,base:c?.base,head:c?.head,method:c?.method};
       });
-      out.behavior={assessments,coverage:view?.coverage,imports:view?.imports,mode:b.config.mode,readers:(b.readers||[]).slice(0,100),reader_count:b.readers?.length||0,elapsed_ms:b.elapsed_ms,changes:b.changes.slice(0,100),impacts:b.impacts.slice(0,100),
+      out.behavior={diagnostics:require('../lib/behavior/diagnostics').select(b.diagnostics),assessments,coverage:view?.coverage,imports:view?.imports,mode:b.config.mode,readers:(b.readers||[]).slice(0,100),reader_count:b.readers?.length||0,elapsed_ms:b.elapsed_ms,changes:b.changes.slice(0,100),impacts:b.impacts.slice(0,100),
         services:(b.boundary?.links||[]).slice(0,100),gaps:b.gaps.slice(0,100),totals:[b.changes.length,b.impacts.length,b.boundary?.links?.length||0,b.gaps.length]};
     }
   }catch{out.behavior={gaps:[{reason:'INVALID_BEHAVIOR_SNAPSHOT'}]};}
   out.viewpoints = viewpointView(validation.checks, packets, checklistText);
   const synthesis = validation.synthesis?.valid ? rawSynthesis : null;
-  const aliasOf = new Map((synthesis?.aliases || []).map((a) => [a.id, a.duplicate_of]));
-  const aliasReasonOf = new Map((synthesis?.aliases || []).map((a) => [a.id, a.reason || '']));
+  const aliases = validation.rebuttal_calibration?.mode === 'on'
+    ? require('../lib/outcome').effectiveAliases(synthesis,validation.findings) : synthesis?.aliases || [];
+  const aliasOf = new Map(aliases.map((a) => [a.id, a.duplicate_of]));
+  const aliasReasonOf = new Map(aliases.map((a) => [a.id, a.reason || '']));
   const scope = memory.memoryScope(run.identity);
   const ctxSource = (readJsonIfExists(path.join(rdir, 'context.json')) || {}).source || null;
   const entries = memory.loadMemory().entries;
@@ -548,24 +551,4 @@ function sourceSnippet(id, file, { repo, sourceRefId, contextId, revision = 'rev
   return { path: file, revision, sha: rev, from, to, highlight: [Number(start), Number(end)], lines: lines.slice(from - 1, to) };
 }
 
-function listKnowledge() {
-  const kdir = path.join(RUNS, 'knowledge');
-  if (!fs.existsSync(kdir)) return [];
-  const out = [];
-  for (const name of fs.readdirSync(kdir).filter((f) => f.endsWith('.json')).sort().slice(0, 50)) {
-    const doc = readJsonIfExists(path.join(kdir, name), null);
-    if (!doc || !doc.repo) continue;
-    out.push({
-      repo: doc.repo,
-      updated_at: doc.updated_at || null,
-      runs_distilled: Number(doc.runs_distilled) || 0,
-      defect_hotspots: doc.defect_hotspots || {},
-      domain_rules: Array.isArray(doc.domain_rules) ? doc.domain_rules : [],
-      call_chains: Array.isArray(doc.call_chains) ? doc.call_chains : [],
-      result_codes: Array.isArray(doc.result_codes) ? doc.result_codes : [],
-    });
-  }
-  return out.sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || a.repo.localeCompare(b.repo));
-}
-
-module.exports = { listRuns, listKnowledge, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };
+module.exports = { listRuns, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };

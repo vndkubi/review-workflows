@@ -128,10 +128,90 @@ function binding(packet, context, spec) {
   return sha256Value([context.context_digest,spec.unit.id,spec.packetRole,packet]);
 }
 
+// Recompute the allowlist from the frozen unit. Never derive a writable path
+// from an error string (unknown IDs may contain arbitrary model text).
+function evidenceTarget(packet, errors, context, spec) {
+  const {unit} = spec;
+  if (!unit.evidence_contract?.refs?.length || !Array.isArray(packet.findings)) return null;
+  const graph = require('./evidence-graph');
+  const evidence = [], expected = [], paths = [];
+  for (const [i,f] of packet.findings.entries()) {
+    const links = f.evidence_links;
+    if (!links) continue;
+    const issues = graph.validate(f,unit);
+    if (!issues.length) continue;
+    if (!issues.some(e=>/^(UNKNOWN_EVIDENCE_ID|UNSUPPORTED_GRAPH_CLAIM) /.test(e)) ||
+        issues.some(e=>!e.startsWith('UNKNOWN_EVIDENCE_ID ') && !e.startsWith('UNSUPPORTED_GRAPH_CLAIM ') &&
+          e !== 'Unexpected graph references' && !e.startsWith('Missing cross-service quote '))) return null;
+    const candidates = graph.candidates(f,unit);
+    const known = new Set(unit.evidence_contract.refs.map(n=>n.id));
+    const preserve = key=>links[key].filter(id=>known.has(id));
+    const supports = preserve('supports'), counter_evidence = preserve('counter_evidence');
+    if (!candidates.length || [...supports,...counter_evidence].some(id=>!candidates.some(c=>c.reference===id))) return null;
+    expected.push(...issues.map(e=>'$.findings['+i+'].evidence_links: '+e));
+    const path = '/findings/'+i+'/evidence_links';
+    paths.push(path);
+    evidence.push({path,finding_id:f.id,errors:[...new Set(issues.map(e=>e.split(' ')[0]))],
+      preserve:{supports,counter_evidence},candidates});
+  }
+  if (!paths.length || paths.length>40 || expected.length!==errors.length || expected.some((e,i)=>errors[i]!==e)) return null;
+  return {packet,hash:binding(packet,context,spec),paths,missing:[],evidence};
+}
+
+// Compare a validated repair with the last rejected draft. Location matches
+// are candidates, not proof. Never retain unknown ID strings in telemetry.
+function integrity(before, after, unit) {
+  const c=unit?.evidence_contract;
+  if (!c || c.mode==='off' || !Array.isArray(before) || !Array.isArray(after)) return [];
+  const refs=new Set((c.refs||[]).map(n=>n.id));
+  const previous=new Map(before.filter(f=>f?.id).map(f=>[f.id,f]));
+  return after.flatMap(f=>{
+    const old=previous.get(f.id)?.evidence_links, links=f.evidence_links;
+    if (!old || !links) return [];
+    const ids=l=>new Set([...list(l.supports),...list(l.counter_evidence)]);
+    const from=ids(old),to=ids(links);
+    const kept=[...from].filter(k=>refs.has(k)&&to.has(k)).length;
+    const valid=[...from].filter(k=>refs.has(k)).length;
+    const removed=[...from].filter(k=>!refs.has(k)&&!to.has(k)).length;
+    const lost=valid-kept;
+    const row={id:f.id,before:valid,after:to.size,kept,known_removed:lost,invalid_removed:removed,
+      added:[...to].filter(k=>!from.has(k)).length,from:old.graph_status,to:links.graph_status,
+      candidates:require('./evidence-graph').candidates(f,unit).length,
+      supports:links.supports.length,limitations:links.limitations.length};
+    row.status=lost?'KNOWN_REFERENCE_LOST':row.added?'LINKS_IMPROVED':removed?'INVALID_REFERENCES_REMOVED':'LINKS_PRESERVED';
+    if (lost) row.warning='KNOWN_REFERENCE_LOST';
+    else if (!row.supports && links.graph_status!=='NOT_APPLICABLE') row.warning='NO_GRAPH_SUPPORT';
+    return [row];
+  });
+}
+
+function evidenceDelta(t, next) {
+  const totals = {kept:0,added:0,removed:0,status_changes:0};
+  const copy = structuredClone(next);
+  for (const entry of t.evidence) {
+    const i = Number(entry.path.split('/')[2]);
+    const before = t.packet.findings[i].evidence_links, after = copy.findings[i].evidence_links;
+    for (const key of ['supports','counter_evidence']) {
+      if (!Array.isArray(after?.[key]) || entry.preserve[key].some(id=>!after[key].includes(id)))
+        throw Error('cannot drop a known graph reference');
+      const old = new Set(before[key]), current = new Set(after[key]);
+      for (const id of old) totals[current.has(id)?'kept':'removed']++;
+      for (const id of current) if (!old.has(id)) totals.added++;
+    }
+    if (before.graph_status!==after.graph_status) totals.status_changes++;
+    copy.findings[i].evidence_links = before;
+  }
+  if (!require('node:util').isDeepStrictEqual(copy,t.packet)) throw Error('changed protected packet fields');
+  return totals;
+}
+
 // Derive paths only from runtime schema diagnostics. Never take an index
 // from an arbitrary error message or allow replacement of an existing row.
 function target(packet, errors, context, spec) {
   if (!object(packet) || !errors.length) return null;
+  if (context.execution?.evidence_repair==='targeted' && errors.every(e=>/^\$\.findings\[\d+\]\.evidence_links: /.test(e))) {
+    return evidenceTarget(packet,errors,context,spec);
+  }
   // Compute the allowed IDs from the unit, never from model-provided text.
   const seen = new Set(list(packet.coverage).map(row => row?.id));
   const missing = coverageIds(spec.unit).filter(id => !seen.has(id));
@@ -157,6 +237,11 @@ function target(packet, errors, context, spec) {
 function instructions(t) {
   const result = {};
   const lines = ['TARGETED COMPLETION. Return only the object below. Do not repeat the packet.'];
+  if (t.evidence) lines.push(
+    'Replace ONLY the indicated evidence_links objects. Keep each known ID in its original list. Never put prose in supports or counter_evidence.',
+    'Candidate indices are location matches only. Decide relevance and roles from the quoted code. Link each retained ID to a matching sources index and each endpoint when listed.',
+    'Use only listed IDs. If none substantively support the claim disclose the limitation. Do not invent or downgrade evidence to pass validation.',
+    'Frozen location diagnostics: '+JSON.stringify(t.evidence));
   if (t.rejected) lines.push('Previous repair rejected (untrusted diagnostic data): '+JSON.stringify(t.rejected));
   if (t.paths.length) {
     result.changes = t.paths.map(path => ({path,value:null}));
@@ -199,11 +284,12 @@ function merge(t, patch, context, spec) {
       if (unsafe.has(part) || !parent || !Object.hasOwn(parent,part)) throw Error('invalid parent');
       parent = parent[part];
     }
-    if (!object(parent) || unsafe.has(key) || Object.hasOwn(parent,key)) throw Error('cannot replace an existing field');
+    if (!object(parent) || unsafe.has(key) || (Object.hasOwn(parent,key) && !t.evidence)) throw Error('cannot replace an existing field');
     parent[key] = change.value;
   }
   if (pending.size) throw Error('incomplete changes');
+  if (t.evidence) evidenceDelta(t,next);
   return next;
 }
 
-module.exports = {safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge};
+module.exports = {safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,integrity};

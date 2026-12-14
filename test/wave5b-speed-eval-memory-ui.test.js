@@ -11,7 +11,7 @@ const { freezeContext } = require('../src/lib/freeze');
 const { runBatch } = require('../src/lib/driver');
 const { computeOutcome } = require('../src/lib/outcome');
 const { resolveCaseRepo, scoreCase } = require('../src/lib/eval');
-const { renderKbOrientation } = require('../src/lib/kb');
+const { renderRejected } = require('../src/lib/memory');
 const { writeJsonAtomic } = require('../src/lib/util');
 const git = require('../src/lib/git');
 
@@ -284,8 +284,8 @@ test('W5B.2: resolveCaseRepo maps JSON & semicolon repo maps, and scoreCase coun
   assert.equal(scored.needs_verification, 1);
 });
 
-test('W5B.3: renderKbOrientation injects bounded previously rejected FP patterns for matching files', () => {
-  const text = renderKbOrientation({
+test('W5B.3: renderRejected injects bounded previously rejected FP patterns for matching files', () => {
+  const text = renderRejected({
     repo: 'acme/shop',
     changedFiles: ['src/ShopOrder.java'],
     rejected: [
@@ -299,6 +299,6 @@ test('W5B.3: renderKbOrientation injects bounded previously rejected FP patterns
   assert.match(text, /\[wontfix_style\] `src\/Other\.java`: Use 404 instead of 400/);
   assert.equal(text.includes('Should not appear'), false, 'duplicate rejection kind is excluded');
 
-  const empty = renderKbOrientation({ repo: 'acme/shop', changedFiles: ['src/ShopOrder.java'], rejected: [] });
+  const empty = renderRejected({ repo: 'acme/shop', changedFiles: ['src/ShopOrder.java'], rejected: [] });
   assert.equal(empty, '');
 });

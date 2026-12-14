@@ -186,3 +186,43 @@ test('arw setup: --check reports and changes nothing; --preset applies one', asy
     assert.match(fs.readFileSync(path.join(dir, '.env'), 'utf8'), /ARW_PRESET=thorough/);
   });
 });
+
+// A BYOK codex setup has no login: `codex login status` says "Not logged in"
+// (seen with codex 0.166 and only a provider in config.toml), so setup must
+// not call it missing, and must say when workers would not load the provider.
+test('codex sign-in: a subscription login, or a BYOK provider the workers load', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { codexAuthState } = require('../src/lib/setup');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'arw-codex-home-'));
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'arw-codex-empty-'));
+  try {
+    fs.writeFileSync(path.join(home, 'config.toml'), 'model_provider = "corp"\n\n[model_providers.corp]\nname = "Corp"\nbase_url = "https://llm.example.com/v1"\nenv_key = "CORP_API_KEY"\nwire_api = "responses"\n');
+
+    const login = codexAuthState({ loginOk: true, loginOut: 'Logged in using ChatGPT', home, env: {} });
+    assert.deepEqual([login.ok, login.detail], [true, 'Logged in using ChatGPT']);
+
+    const notLoaded = codexAuthState({ loginOk: false, home, env: { CORP_API_KEY: 'sk-secret-1' } });
+    assert.equal(notLoaded.ok, false);
+    assert.match(notLoaded.detail, /workers do not load it/);
+    assert.match(notLoaded.fix, /CODEX_USE_USER_CONFIG=1/);
+
+    const noKey = codexAuthState({ loginOk: false, home, env: { CODEX_USE_USER_CONFIG: '1' } });
+    assert.equal(noKey.ok, false);
+    assert.match(noKey.detail, /CORP_API_KEY/);
+    assert.match(noKey.fix, /CORP_API_KEY/);
+
+    const byok = codexAuthState({ loginOk: false, home, env: { CODEX_USE_USER_CONFIG: '1', CORP_API_KEY: 'sk-secret-1' } });
+    assert.equal(byok.ok, true);
+    assert.match(byok.detail, /BYOK/);
+    assert.doesNotMatch(JSON.stringify(byok), /sk-secret-1/, 'a key value is never shown');
+
+    const none = codexAuthState({ loginOk: false, home: empty, env: {} });
+    assert.equal(none.ok, false);
+    assert.match(none.fix, /codex login/);
+    assert.match(none.fix, /BYOK/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+});

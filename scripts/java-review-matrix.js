@@ -41,7 +41,7 @@ function cells(phase) {
       ...base,ARW_JAVA_ANALYSIS_LEVEL:'diff',ARW_JAVA_SEMANTIC_CONTEXT:'on',
       ARW_HYPOTHESIS_REVIEW:'BD'.includes(name)?'on':'off',
       ARW_HYPOTHESIS_RULES:phase==='fast-hypothesis'?'H01':process.env.ARW_HYPOTHESIS_RULES||'H01',
-      ARW_FEEDBACK_HINTS:'CD'.includes(name)?'on':'off',ARW_KNOWLEDGE_BANK:'off',
+      ARW_FEEDBACK_HINTS:'CD'.includes(name)?'on':'off',
       ARW_PLAIN_REVIEW:'off',ARW_SMALL_PR:'off',ARW_INDEX_CACHE:'off',
     }}));
   }

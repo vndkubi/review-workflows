@@ -3,6 +3,8 @@
 // the setup scripts: what this machine has, the project files, and presets
 // that set the few settings that matter for a way of working.
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const cp = require('node:child_process');
 const settings = require('./settings');
 const { fixHint } = require('./setup-hints');
@@ -38,7 +40,40 @@ const TOOLS = [
   ['gh auth', 'GitHub signed in', false, null],
   ['jdk', 'JDK 11+ (Java call resolution)', false, 'JDK for Java impact (javac)'],
 ];
-const SIGN_IN = { 'codex login': 'run: codex login', 'gh auth': 'run: gh auth login (only needed for GitHub PR reviews and publishing)' };
+const SIGN_IN = { 'codex login': 'run: codex login (subscription), or set up BYOK (AI-SETUP.md step 3b)', 'gh auth': 'run: gh auth login (only needed for GitHub PR reviews and publishing)' };
+
+// The user's codex home, as codex.js reads it for the workers' private copy.
+function userCodexHome(env = process.env) {
+  return env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(os.homedir(), '.codex');
+}
+
+// Signed in, or a BYOK provider (codex config with model_provider / env_key):
+// such a setup has no login, and `codex login status` fails on it. Workers
+// see the provider only with CODEX_USE_USER_CONFIG=1 (codex.js
+// prepareCodexHome). Key names are shown, never their values.
+function codexAuthState({ loginOk = false, loginOut = '', home = userCodexHome(), env = process.env } = {}) {
+  if (loginOk) return { ok: true, detail: loginOut || 'signed in', fix: null };
+  const keys = [...require('./worker-env').providerKeys(home)];
+  let provider = null;
+  try {
+    for (const name of fs.readdirSync(home).filter((n) => n.endsWith('.toml'))) {
+      const m = /^\s*model_provider\s*=\s*["']([^"']+)["']/m.exec(fs.readFileSync(path.join(home, name), 'utf8'));
+      if (m) { provider = m[1]; break; }
+    }
+  } catch {
+    // No codex home yet: nothing configured.
+  }
+  if (!provider && !keys.length) return { ok: false, detail: 'not signed in', fix: SIGN_IN['codex login'] };
+  const config = path.join(home, 'config.toml');
+  if (env.CODEX_USE_USER_CONFIG !== '1') {
+    return { ok: false, detail: `BYOK provider in ${config}, but workers do not load it`, fix: 'set CODEX_USE_USER_CONFIG=1 in .env (see AI-SETUP.md step 3b)' };
+  }
+  const unset = keys.filter((k) => !env[k]);
+  if (unset.length) {
+    return { ok: false, detail: `BYOK: ${unset.join(', ')} not set`, fix: `set ${unset.join(', ')} in your user environment yourself (setx), then open a new terminal` };
+  }
+  return { ok: true, detail: `BYOK (${[provider, ...keys].filter(Boolean).join(', ')}), no login needed`, fix: null };
+}
 
 function run(cmd, args) {
   const r = cp.spawnSync(cmd, args, { encoding: 'utf8', timeout: 20000, windowsHide: true });
@@ -81,7 +116,7 @@ async function defaultProbeAsync(id) {
     }
     case 'codex login': {
       const r = await codex(['login', 'status']);
-      return { ok: r.ok, detail: r.ok ? r.out : 'not signed in' };
+      return codexAuthState({ loginOk: r.ok, loginOut: r.out });
     }
     case 'gh': {
       const r = await runAsync('gh', ['--version']);
@@ -118,7 +153,7 @@ function defaultProbe(id) {
     }
     case 'codex login': {
       const r = codex(['login', 'status']);
-      return { ok: r.ok, detail: r.ok ? r.out : 'not signed in' };
+      return codexAuthState({ loginOk: r.ok, loginOut: r.out });
     }
     case 'gh': {
       const r = run('gh', ['--version']);
@@ -206,4 +241,4 @@ function reviewDefaults(args, env = process.env) {
   };
 }
 
-module.exports = { PRESETS, TOOLS, checkEnvironment, checkEnvironmentAsync, defaultProbe, defaultProbeAsync, projectState, init, applyPreset, reviewDefaults };
+module.exports = { PRESETS, TOOLS, codexAuthState, checkEnvironment, checkEnvironmentAsync, defaultProbe, defaultProbeAsync, projectState, init, applyPreset, reviewDefaults };

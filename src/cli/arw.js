@@ -48,11 +48,6 @@ What people did with the findings:
   arw memory [--repo owner/name] [--forget RJ-...]
 
 Measuring the reviewer:
-  arw kb list | init | sources | add-source | update-source | remove-source | status <system>
-  arw kb scan | pause | resume | retry | coverage | graph | flows <system>
-  arw kb sync <system> [--check] | history <system> | diff <system> --from <hash> --to <hash>
-  arw kb analyze <system> --flow <id> --calls N --input N --output N
-  arw kb audit <system> | feedback <system> --snapshot <hash> --flow <id> --by <user> --subject <key> --basis <source> --decision <action> --text <value>
   arw eval cases | run | list | show | rescore | compare | audit | diagnose | label | add   (arw eval for details)
   arw retro [--since 30] [--save]              where calls go, what the validator rejects, suggestions
   arw checklist propose | accept <id> [--text "..."] [--category BZ]
@@ -779,16 +774,6 @@ async function cmdUi(argv) {
 async function main(argv) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
-    case 'kb': {
-      const [action, id, ...options] = rest;
-      const args = parseArgs(options, ['json', 'check', 'failed']);
-      const result = action === 'analyze'
-        ? await require('../lib/skb/reason').reason(id,args,github.reposConfig().repos,executor)
-        : await require('../lib/skb/sync').command(action, id, args);
-      if (result?.status==='BLOCKED') process.exitCode=2;
-      console.log(JSON.stringify(result, null, args.json ? 0 : 2));
-      return;
-    }
     case 'behavior': {
       const [action,...options]=rest,args=parseArgs(options,['json']);
       if(!['show','trace','observables','gaps','import','verify'].includes(action)||!/^([\w.-]+\/[\w.-]+)$/.test(args.repo)||!(/^[1-9]\d*$/.test(args.pr)))throw Error('Expected behavior command --repo owner/name --pr N');

@@ -82,6 +82,9 @@ A guard exclusion applies only to the modeled boundary.
 | ARW_EVIDENCE_LINKS | required | Use optional during transition or off to omit the new prompt contract. |
 | ARW_EVIDENCE_CONTEXT_CHARS | 6000 | Maximum characters for extra unit references. |
 | ARW_BEHAVIORAL_IMPACT | shadow | off skips analysis, shadow writes a separate diagnostic, review makes candidates available for unit selection. |
+| ARW_BEHAVIOR_READERS | off | Q1, up to five readers per changed Java field. R1 exact storage with control dependency, R2 exact storage, R3 indirect or field only, R4 lexical candidate only. |
+| ARW_BEHAVIOR_COMPARE | off | Q2, sample guard inputs and compare indexed states. Requires readers. |
+| ARW_BEHAVIOR_NEGATIVE_PATHS | off | Q5, check leading return or throw guards and repeated call targets. Requires compare. |
 | ARW_BEHAVIOR_TRANSACTION | on | Collect transaction annotations, rollback hints and listener phases. |
 | ARW_BEHAVIOR_ASYNC | on | Collect Reactor, Future and callback hints. |
 | ARW_BEHAVIOR_CROSS_SERVICE | on | Compare supported HTTP and messaging declarations in pinned related repositories. |
@@ -91,6 +94,33 @@ Shadow output lives in the revision's `behavior.json`. It does not add worker
 jobs or supply the new behavior results to the worker. Changing settings can
 require a fresh context. Keep the reviewed checkout and related commits
 available for source inspection.
+
+### Optional Java diagnostics
+
+Choose `off`, `shadow` or `review` for each stage. Start with the following
+settings to inspect results in **Diagnostics → Behavior** on the next review.
+
+```dotenv
+ARW_BEHAVIORAL_IMPACT=shadow
+ARW_BEHAVIOR_READERS=shadow
+ARW_BEHAVIOR_COMPARE=shadow
+ARW_BEHAVIOR_NEGATIVE_PATHS=shadow
+```
+
+The stages run in order. A disabled prerequisite blocks downstream stages.
+A shadow prerequisite limits its dependents to shadow. To expose references
+to workers, set every stage through the one you need to `review`, including
+`ARW_BEHAVIORAL_IMPACT`. The existing evidence links policy and behavior
+character budget still apply. Reviewers must verify code quotes separately.
+
+Reader ranking prefers distinct files among uncertain matches. A lexical
+match can refer to another object or even a comment. Compare rows refer to
+the named guard, action prefix or indexed state. For example, weakening an
+early return can make its guard false while allowing the next call. A string
+literal token represents an interned literal only. A repeated call target can
+have different arguments or receivers. Counterevidence applies only to the
+sample or path shown. No diagnostic changes approval, severity or execution
+status. Check the gaps and totals before interpreting an empty list.
 
 ### Limits to check before acting
 

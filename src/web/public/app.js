@@ -292,7 +292,7 @@ async function render() {
   try {
     if(view==='tickets') renderTickets();
     else if(view==='workspace')await renderWorkspace(arg);
-    else if(view==='kb')await renderKnowledge(arg||'');
+    else if(view==='kb') put($main,h('p',{},'Knowledge Bank has been retired. ',h('a',{href:'#/'},'Back to reviews')));
     else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
     else if (view === 'pr') await renderPr(decodeURIComponent(arg));
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
@@ -431,7 +431,7 @@ const PR_VIEWS = [
   { id: 'Findings', subs: null },
   { id:'Code & Impact',subs:['Flows','Impact'] },
   { id: 'Spec & Coverage', subs: ['Spec', 'Verification', 'Items', 'Viewpoints'] },
-  { id: 'Diagnostics', subs: ['Progress', 'Timeline', 'Overview', 'Plan', 'Calls', 'Cost', 'Logs'] },
+  { id: 'Diagnostics', subs: ['Progress', 'Timeline', 'Overview', 'Behavior', 'Plan', 'Calls', 'Cost', 'Logs'] },
 ];
 
 const LEGACY_TAB_MAP = {
@@ -447,6 +447,7 @@ const LEGACY_TAB_MAP = {
   'Flow Graph': ['Spec & Coverage', 'Flows'],
   Impact: ['Spec & Coverage', 'Impact'],
   Diagnostics: ['Diagnostics', 'Progress'],
+  Behavior: ['Diagnostics', 'Behavior'],
   Progress: ['Diagnostics', 'Progress'],
   Calls: ['Diagnostics', 'Calls'],
   Timeline: ['Diagnostics', 'Timeline'],
@@ -544,7 +545,7 @@ async function renderPr(id) {
       h('span', { class: 'mono' }, `head ${String(idn.head_sha || '').slice(0, 12)}`),
       h('span', { class: 'mono' }, `base ${String(idn.base_sha || '').slice(0, 12)}`),
       idn.ticket ? h('a', { href: `#/ticket/${idn.ticket}` }, idn.ticket) : h('span', {}, 'no ticket')),
-    job ? livePanel(job, () => prProgressView(id)) : progress ? h('details', { class: 'fold my10', open: !v },
+    job ? livePanel(job, () => prProgressView(id)) : progress ? cliReviewPanel(id, progress) || h('details', { class: 'fold my10', open: !v },
       h('summary', {}, 'Execution timeline · ' + progress.steps.length + ' steps'), stepsView(progress.steps)) : null,
     !job && awaiting
       ? h('div', { class: 'notice' }, 'This PR has no ticket. Its intent (business or technical) was derived from what the author wrote, and the review waits until you confirm it: open Coverage → Spec below, answer its open questions by approving or rejecting with a note, then review the PR with the confirmed spec.')
@@ -587,11 +588,13 @@ async function renderPr(id) {
     }
     return;
   }
+  if (current === 'Behavior') return add(body, behaviorPanel(d));
   if (current === 'Timeline') return add(body, timelineView(d));
   if (current === 'Plan') return add(body, h('pre', { class: 'code' }, d.plan || 'No plan yet.'));
   // The impact and flow graphs exist from planning on, before any verdict.
   if (current === 'Impact') return add(body, impactView(d));
   if (current === 'Flows') {
+    if(d.behavior?.diagnostics)add(body,behaviorDiagnostics(d.behavior));
     return add(body, flowsView(d, (findingId) => {
       state.focusFindingId = findingId;
       selectView('Findings');
@@ -600,6 +603,17 @@ async function renderPr(id) {
   // Findings of accepted packets show while the run goes on.
   if (!v && current === 'Findings') return add(body, preliminaryView(d, id, Boolean(job)));
   if (!v) return add(body, h('p', { class: 'muted' }, 'Results appear here once the run is validated.'));
+  if (current === 'Brief & Decide' || current === 'Findings') {
+    for (const e of v.evidence_integrity || []) if (e.warning) {
+      add(body, h('div', { class: 'panel' }, h('span', { class: 'badge warn' }, e.warning),
+        h('button', { onclick: () => { state.focusFindingId = e.id; selectView('Findings'); } }, e.id),
+        ` ${e.invalid_removed} invalid IDs removed · ${e.supports} supports · ${e.candidates} candidate locations. Code quotes and graph support are separate.`));
+    }
+    add(body, reviewQuality(d, id => {
+      state.focusFindingId = id;
+      selectView('Findings');
+    }));
+  }
   if (current === 'Brief & Decide') {
     add(body, briefView(d.brief, d, (findingId) => {
       state.focusFindingId = findingId;
@@ -995,11 +1009,46 @@ const BUCKET_META = [
   ['suggestion', 'Suggestions'],
 ];
 
+function reviewQuality(d, focus) {
+  const diag = d.validation?.rebuttal_calibration;
+  if (diag?.mode !== 'on' || !(diag.alerts?.length || diag.proposals?.length)) return null;
+  const byId = new Map(d.findings.map(x => [x.id,x]));
+  const link = id => h('button', { class:'linkbtn', type:'button', onclick:()=>focus(id) }, id);
+  const conflicts = diag.alerts.filter(a => a.type === 'CONFLICTING_REBUTTALS').length;
+  return h('section', {class:'notice review-quality'},
+    h('strong', {}, 'Review quality · Human verification recommended'),
+    h('p', {class:'small'}, [
+      'Blockers '+(d.brief?.verdict?.blocking?.length ?? 'unknown'),
+      'Needs verification '+d.findings.filter(x=>x.bucket==='needs_verification' && x.state!=='withdrawn').length,
+      'Withdrawn '+d.findings.filter(x=>x.state==='withdrawn').length,
+      'Conflicts '+conflicts, 'Withdrawal warnings '+(diag.alerts.length-conflicts),
+    ].join(' · ')),
+    diag.proposals.map(p => h('p', {}, link(p.id), ' · '+p.original_state+' → Needs verification (non-blocking). Repository contract not established.')),
+    diag.alerts.map(a => h('div', {class:'mt8'},
+      h('strong', {}, a.cluster_id+' · '+(a.type==='CONFLICTING_REBUTTALS'?'Conflicting rebuttals':'Multiple withdrawn regression candidates')),
+      h('p', {}, a.type==='CONFLICTING_REBUTTALS'?'Reviewers disagree on '+a.differences.map(k=>({in_repo_contract:'the repository contract',pr_introduced:'whether the PR introduced the change',reachable:'reachability',concrete_harm:'concrete harm'})[k]||k).join(', ')+'.':'Reviewers agree the PR changed reachable behavior. Check whether that change was intended.'),
+      a.ids.map(id=>{
+        const m=byId.get(id);
+        if(!m)return null;
+        return h('details', {class:'fold small'},
+          h('summary', {}, m.unit_id+' / '+m.role+' · '+(m.rebuttal_calibration?.original_state||m.state)+' · '+m.title),
+          gateComparison(m), h('p',{},m.rebuttal?.reason||'Reason unavailable'), link(id));
+      }))));
+}
+
+function gateComparison(m) {
+  const g=m.rebuttal_gates;
+  return g ? h('div',{class:'row small'}, ['reachable','pr_introduced','in_repo_contract','concrete_harm'].map(k=>
+    h('span',{class:'chip'},k+' = '+g[k]))) : null;
+}
+
 function inFindingGroup(x, group = 'open') {
   const duplicate = Boolean(x.duplicate_of || x.canonical === false);
   if (group === 'all') return true;
   if (group === 'withdrawn') return x.state === 'withdrawn';
   if (group === 'duplicates') return duplicate;
+  if (group === 'warnings') return Boolean(x.rebuttal_alert || x.rebuttal_calibration);
+  if (x.review_visible) return x.state !== 'withdrawn';
   return x.state !== 'withdrawn' && !duplicate;
 }
 
@@ -1011,7 +1060,7 @@ function workspaceStart(rows) {
 function findingScope(rows, group, change) {
   return h('label', {class:'row small'}, 'Status',
     h('select', {onchange:e => change(e.target.value)},
-      ['open','all','withdrawn','duplicates'].map(key => h('option', {
+      ['open','all','withdrawn','duplicates',...(rows.some(x=>x.rebuttal_alert || x.rebuttal_calibration)?['warnings']:[])].map(key => h('option', {
         value:key, selected:group === key,
       }, key[0].toUpperCase()+key.slice(1)+' ('+rows.filter(x => inFindingGroup(x,key)).length+')'))));
 }
@@ -1208,6 +1257,8 @@ function findingCard(d, meta, dupes) {
   const requirement = f.authority.kind === 'requirement' && d.items?.find(item => item.id === f.authority.id);
   const flows = (d.overview?.flows || []).filter(flow => flow.finding_ids?.includes(meta.id));
   const body = h('div', { class: 'body trail' },
+    meta.rebuttal_calibration ? h('p',{class:'notice'},'Original state '+meta.rebuttal_calibration.original_state+' → Needs verification. No confirmed repository contract.') : null,
+    meta.rebuttal_alert || meta.rebuttal_calibration ? gateComparison(meta) : null,
     d.validation?h('a',{class:'btn primary',href:workspaceLink(d,meta.id)},'Investigate finding'):null,
     h('h3', {}, 'Expected behavior'),
     h('p', {}, f.tobe),
@@ -2328,9 +2379,54 @@ function stepsView(steps) {
     s.detail ? h('span', { class: 'step-detail' }, s.detail) : null)));
 }
 
-async function prProgressView(id) {
+// A CLI run has no job stream. Follow its persisted progress and log read-only.
+function cliReviewPanel(id, initial) {
+  const running = p => p.phases?.batch?.status === 'RUNNING' && !p.steps.some(s => s.state === 'failed');
+  if (!running(initial)) return null;
+  const progress = h('div', {}, stepsView(initial.steps));
+  const log = h('pre', { class: 'log live-log' });
+  const status = h('span', { class: 'small muted' }, 'Refreshing…');
+  const panel = h('div', { class: 'panel live' },
+    h('div', { class: 'row' }, h('strong', {}, 'Review progress'), status), progress, log);
+  const url = '/api/prs/' + encodeURIComponent(id);
+  let busy = false;
+  async function refresh(first) {
+    if (busy || !panel.isConnected) return;
+    busy = true;
+    try {
+      const p = first || await api('GET', url + '/progress');
+      if (!panel.isConnected) return;
+      if (!running(p)) {
+        clearInterval(timer);
+        return render();
+      }
+      // Without a queue job the server measures elapsed only up to the last log entry.
+      const elapsed = Date.now() - Date.parse(p.phases.batch.at);
+      const snapshot = elapsed >= 0 ? { ...p, elapsed_ms: elapsed } : p;
+      const [view, tail] = await Promise.all([prProgressView(id, snapshot), api('GET', url + '/log')]);
+      if (!panel.isConnected) return;
+      put(progress, view);
+      if (log.textContent !== tail.text) {
+        const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 10;
+        log.textContent = tail.text;
+        if (atEnd) log.scrollTop = log.scrollHeight;
+      }
+      status.textContent = 'Updated ' + new Date().toLocaleTimeString();
+    } catch {
+      status.textContent = 'Refresh failed. Retrying…';
+    } finally {
+      busy = false;
+    }
+  }
+  const timer = setInterval(refresh, 2000);
+  state.timers.push(timer);
+  queueMicrotask(() => refresh(initial));
+  return panel;
+}
+
+async function prProgressView(id, snapshot) {
   const [p, live] = await Promise.all([
-    api('GET', `/api/prs/${encodeURIComponent(id)}/progress`),
+    snapshot || api('GET', `/api/prs/${encodeURIComponent(id)}/progress`),
     api('GET', `/api/prs/${encodeURIComponent(id)}/live-findings`).catch(() => null),
   ]);
   const total = p.total_units != null ? p.total_units : p.units.length;
@@ -2413,28 +2509,51 @@ function fileToggle(url, label) {
   return [btn, holder];
 }
 
-function callsTable(rows, fileUrl) {
+function callBreakdown(s) {
+  const time = n => n == null ? '–' : fmtMs(n);
+  const groups = (title, data) => table([title, 'Calls', 'Input', 'Share', 'Cached', 'Uncached', 'Output', 'Reasoning', 'Model time'],
+    Object.entries(data).map(([key, b]) => [key, b.calls, fmtNum(b.input),
+      s.total.input && b.input != null ? Math.round(1000*b.input/s.total.input)/10 + '%' : '–',
+      fmtNum(b.cached), fmtNum(b.uncached), fmtNum(b.output), fmtNum(b.reasoning), time(b.elapsed_ms)]));
+  return h('section', {class:'vp-wrap', id:'call-breakdown'},
+    h('h3', {}, 'Token attribution'),
+    h('p', {}, `${s.total.calls} calls · ${fmtNum(s.total.input)} input · ${fmtNum(s.total.output)} output · ${fmtNum(s.retry_input)} retry input · ${s.rejected} rejected · ${s.recovered} recovered · ${s.warnings.length} evidence warnings`),
+    h('p', {class:'muted small'}, `Summed model time ${time(s.total.elapsed_ms)} · Latest job wall time ${time(s.wall_ms)}. Each table groups the same calls. A dash means unknown.`),
+    groups('Stage', s.stages), groups('Attempt', s.attempts),
+    table(['Job','Attempt','Prompt B','Output B','Tools','JSON recovery','Evidence warnings'], s.calls.map(c => [
+      c.label, c.attempt, fmtNum(c.prompt_bytes), fmtNum(c.output_bytes), fmtNum(c.tools),
+      c.recovery ? c.recovery.mode + (c.recovery.validation_passed ? ' validated' : ' rejected') : '–',
+      c.evidence.filter(e => e.warning).map(e => e.id+' '+e.warning).join(', ')])),
+    h('h3', {}, 'Observed tool results'),
+    h('p', {class:'muted small'}, `${s.incomplete_logs} incomplete logs · ${s.cross_reads} identical reads across technical and free review. Bytes measure serialized results. Token splits for tools, system instructions and history are unknown. Quote overlap only indicates location.`),
+    table(['Tool','Calls','Known bytes','Unknown sizes','Repeats','Other overlaps','Quote overlaps'], s.tools.map(t =>
+      [t.name,t.calls,fmtNum(t.bytes),t.unknown_bytes,t.repeated,t.overlap,s.quotes_available ? t.quoted_reads : '–'])));
+}
+
+function callsTable(rows, fileUrl, stats = null) {
   if (!rows.length) return h('p', { class: 'muted' }, 'No model calls recorded.');
   const tin = rows.reduce((n, r) => n + r.tokens_in, 0);
   const tout = rows.reduce((n, r) => n + r.tokens_out, 0);
   const cached = rows.reduce((n, r) => n + r.tokens_cached, 0);
   return [
-    h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (cached ${tin ? Math.round((100 * cached) / tin) : 0}%) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
-    table(['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r) => [
+    stats ? callBreakdown(stats) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (cached ${tin ? Math.round((100 * cached) / tin) : 0}%) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
+    table(['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r, i) => [
       h('span', { class: 'small muted' }, fmtTime(r.at)),
       h('span', { class: 'mono' }, r.label),
       `${r.attempt} ${r.mode}`,
       r.model || 'default',
       fmtMs(r.elapsed_ms),
-      `${fmtNum(r.tokens_in)} / ${fmtNum(r.tokens_cached)} / ${fmtNum(r.tokens_out)}`,
-      r.error_class ? h('span', { class: 'badge bad', title: r.error_message || '' }, r.error_class) : r.validation_errors ? h('span', { class: 'badge warn' }, `${r.validation_errors} validation errors`) : h('span', { class: 'badge ok' }, 'ok'),
+      stats ? [stats.calls[i]?.input, stats.calls[i]?.cached, stats.calls[i]?.output].map(fmtNum).join(' / ') : `${fmtNum(r.tokens_in)} / ${fmtNum(r.tokens_cached)} / ${fmtNum(r.tokens_out)}`,
+      r.error_class ? h('span', { class: 'badge bad', title: r.error_message || '' }, r.error_class) : r.validation_errors ? h('span', { class: 'badge warn' }, `${r.validation_errors} validation errors`) : stats?.calls[i]?.error ? h('span', {class:'badge warn'}, stats.calls[i].error) : h('span', { class: 'badge ok' }, 'ok'),
       h('div', {}, r.files.filter((f) => !/output-schema\.json$/.test(f)).map((f) => fileToggle(`${fileUrl}?path=${encodeURIComponent(f)}`, f.split('/').pop()))),
     ])),
   ];
 }
 
 async function callsView(id) {
-  return callsTable(await api('GET', `/api/prs/${encodeURIComponent(id)}/calls`), `/api/prs/${encodeURIComponent(id)}/file`);
+  const base = `/api/prs/${encodeURIComponent(id)}`;
+  const data = await api('GET', base + '/calls?breakdown=1');
+  return callsTable(data.rows || data, base + '/file', data.stats);
 }
 
 // ---------- ticket extras ----------
@@ -2820,22 +2939,7 @@ function diskPanel() {
     h('p', { class: 'small muted' }, 'Removing a review worktree makes that run read-only: reports stay, re-validation and the source view need it.'));
 }
 
-function knowledgeView(list) {
-  if (!list || !list.length) return [h('p', { class: 'muted small' }, 'No distilled repo knowledge yet. Knowledge accumulates under runs/knowledge/ after validated PR reviews.')];
-  return list.map((k) => {
-    const hotspots = Object.entries(k.defect_hotspots || {})
-      .sort((a, b) => (b[1].count || 0) - (a[1].count || 0))
-      .slice(0, 10);
-    return h('details', { class: 'panel', open: list.length === 1 },
-      h('summary', {}, h('strong', {}, k.repo), ' ', h('span', { class: 'badge' }, `${k.runs_distilled || 0} run(s)`), ' ', h('span', { class: 'small muted' }, `${(k.domain_rules || []).length} rule(s) · ${(k.result_codes || []).length} code(s)`)),
-      hotspots.length ? [h('h3', { class: 'mt12' }, 'Defect hotspots'), table(['File', 'Standing defects', 'Runs', 'Severities'], hotspots.map(([p, hData]) => [h('span', { class: 'mono small' }, p), hData.count || 0, hData.runs || 0, (hData.severities || []).join(', ')]))] : null,
-      (k.domain_rules || []).length ? [h('h3', { class: 'mt12' }, 'Distilled domain rules'), h('ul', { class: 'small' }, k.domain_rules.slice(0, 12).map((r) => h('li', {}, h('span', { class: `badge ${r.severity}` }, r.severity), ' ', r.path ? h('code', {}, r.path) : null, ` ${r.title}`)))] : null,
-      (k.call_chains || []).length ? [h('h3', { class: 'mt12' }, 'Frequent call chains'), h('ul', { class: 'small mono' }, k.call_chains.slice(0, 10).map((c) => h('li', {}, `${c.from_symbol} -> ${c.to_symbol} (${c.seen || 1}x)`)))] : null,
-      (k.result_codes || []).length ? h('p', { class: 'small mt8' }, h('span', { class: 'label' }, 'Result codes '), k.result_codes.map((rc) => h('span', { class: 'chip mono' }, rc))) : null);
-  });
-}
-
-// ---------- insights: retrospective, checklist proposals, acceptance, knowledge bank ----------
+// ---------- insights: retrospective, checklist proposals, acceptance ----------
 async function renderInsights() {
   const since = sessionStorage.getItem('retro-since') || '30';
   const pick = h('select', { 'aria-label': 'period' }, [['7', 'last 7 days'], ['30', 'last 30 days'], ['90', 'last 90 days'], ['all', 'all runs']].map(([v, l]) => h('option', { value: v, selected: v === since }, l)));
@@ -2849,7 +2953,6 @@ async function renderInsights() {
   const proposalsBox = h('div', {}, wait('checklist proposals'));
   const retroBottom = h('div', {});
   const acceptanceBox = h('div', {}, wait('acceptance'));
-  const knowledgeBox = h('div', {}, wait('knowledge bank'));
   put($main,
     h('h1', {}, 'Insights'),
     h('p', { class: 'muted' }, 'Based on local runs and recorded decisions. Missing labels are unknown. Small samples may not represent future reviews.'),
@@ -2858,7 +2961,6 @@ async function renderInsights() {
     h('details', { class: 'panel fold', open: true }, h('summary', {}, 'Feedback & acceptance'), acceptanceBox),
     h('details', { class: 'panel fold' }, h('summary', {}, 'Jobs, validation and reviewers'), retroBottom),
     h('details', { class: 'panel fold' }, h('summary', {}, 'Checklist proposals'), proposalsBox),
-    h('details', { class: 'panel fold' }, h('summary', {}, 'Knowledge bank'), knowledgeBox),
   );
   api('GET', `/api/retro${since === 'all' ? '' : `?since=${since}`}`).then((r) => {
     const t = r.totals;
@@ -2880,9 +2982,6 @@ async function renderInsights() {
   api('GET', '/api/acceptance').then(
     (acc) => put(acceptanceBox, acceptanceView(acc)),
     (err) => put(acceptanceBox, fail('Acceptance', err)));
-  api('GET', '/api/knowledge').then(
-    (kn) => put(knowledgeBox, ...section(`Distilled Repo Knowledge Bank (${kn.length})`, knowledgeView(kn))),
-    (err) => put(knowledgeBox, fail('Knowledge bank', err)));
 }
 
 function checklistProposals(mined) {
@@ -3141,109 +3240,6 @@ async function memoryPanel() {
         e.reason, h('span', { class: 'small muted' }, `${e.source} ${fmtTime(e.at)}`),
         h('button', { type: 'button', class: 'btn', onclick: forget(e.id) }, 'Forget')]))
       : h('p', { class: 'muted small' }, 'Nothing rejected yet.'));
-}
-
-async function renderKnowledge(arg) {
-  const [id,tab='coverage',flow]=arg.split('/');
-  const box=h('section',{class:'skb'}),systems=await api('GET','/api/kb/systems');
-  if(state.route!==location.hash) return;
-  const button=(label,fn,cls='btn')=>h('button',{class:cls,type:'button',onclick:fn},label);
-  const field=(label,value='',type='text')=>h('input',{'aria-label':label,placeholder:label,value,type});
-  const select=(label,options)=>h('select',{'aria-label':label},options.map(o=>h('option',{value:o},o)));
-  const panel=(...children)=>h('div',{class:'panel'},...children);
-  const row=(...children)=>h('div',{class:'row'},...children);
-  const small=text=>h('span',{class:'small muted'},text);
-  const link=(text,href,active)=>h('a',{class:active?'btn primary':'btn',href},text);
-  const base='/api/kb/'+id,home='#/kb/'+id;
-  const write=async (url,body,go)=>{
-    try { await api('POST',url,body); if(go && go!==location.hash) location.hash=go; else render(); }
-    catch(e) { toast(e.message); }
-  };
-  const job=(action,body={})=>startJob(api('POST',base+'/'+action,body),'Knowledge '+action);
-  const code=obj=>h('pre',{class:'log'},JSON.stringify(obj,null,2));
-  put($main,box);
-  add(box,row(h('h1',{},'Knowledge Bank'),h('span',{class:'spacer'}),link('Jobs','#/jobs'),link('All systems','#/kb')));
-  add(box,h('p',{class:'muted'},'Add sources → Sync → Scan → Inspect flows → Analyze → Record decisions. Candidate flows still need review.'));
-  if(!id) {
-    const name=field('System ID');
-    return add(box,h('p',{},'Group repositories, track revisions and inspect the source behind each business flow.'),
-      panel(h('h2',{},'Systems'),row(systems.map(s=>link(s,'#/kb/'+s))),
-        h('p',{},small('Use lowercase letters, digits, underscores and hyphens.')),
-        row(name,button('Create system',()=>write('/api/kb/systems',{id:name.value},'#/kb/'+name.value),'btn primary'))));
-  }
-  if(!systems.includes(id)) return add(box,h('p',{},'Unknown system'));
-  const s=await api('GET',base+'/status');
-  add(box,row(h('h2',{},id),small(s.active?'Snapshot '+s.active.slice(0,12):'No snapshot'),
-    small(s.checked_at?'Checked '+new Date(s.checked_at).toLocaleString():''),
-    h('span',{class:'spacer'}),button('Refresh',render),button('Sync sources',()=>job('sync'),'btn primary')));
-  const tabs={coverage:'Overview',sources:'Sources',features:'Business flows',contracts:'API & consumers',architecture:'Relations',rules:'Decisions',gaps:'Gaps',contradictions:'Conflicts',history:'Snapshots'};
-  add(box,row(Object.entries(tabs).map(([k,v])=>link(v,home+'/'+k,k===tab))));
-  if(tab==='sources' || !s.sources.length) {
-    const repo=select('Repository',state.config.repos),role=select('Role',['backend','web','android','ios','sdk','library','gateway','database','spec','flutter','other']);
-    const name=field('Source ID'),root=field('Root','.'),ref=field('Tracking ref'),refs=field('Release tags');
-    add(box,panel(h('h2',{},'Add source'),row(link('Onboard folder','#/onboard'),repo,role,name,root,ref,refs,
-      button('Add source',()=>write(base+'/sources',{repo:repo.value,role:role.value,id:name.value,root:root.value,ref:ref.value,refs:refs.value},home+'/sources'))),
-      h('p',{},small('Use origin/master for remote tracking. Separate release tags with commas.'))));
-    for(const src of s.sources) {
-      const track=field('Tracking ref '+src.id,src.tracking_ref),tags=field('Release tags '+src.id,src.supported_refs.join(','));
-      add(box,panel(row(h('strong',{},src.id),src.repo,small(src.role+' · '+src.root)),row(track,tags,
-        button('Save',()=>write(base+'/sources',{action:'update-source',id:src.id,ref:track.value,refs:tags.value})),
-        button('Remove',()=>{if(confirm('Remove '+src.id+' from this system? The checkout will stay on disk.'))write(base+'/sources',{action:'remove-source',id:src.id});}))));
-    }
-    return;
-  }
-  if(tab==='history') return add(box,s.history?.slice().reverse().map(r=>panel(row(r.at,r.status,r.freshness),h('code',{},r.id))));
-  if(tab==='coverage') {
-    const inv=await api('GET',base+'/inventory');
-    add(box,panel(row(h('strong',{},'Local scan'),small(inv?inv.status+' · '+inv.total+' files · '+inv.pending+' pending':'Not started')),
-      row(button('Quick scan',()=>job('scan')),button('Pause scan',()=>write(base+'/pause',{})),button('Resume scan',()=>job('resume')),button('Retry failed',()=>job('retry'))),
-      small('Quick scan updates inventory only. Resume continues a paused scan. Retry checks failed files. Sync sources to refresh the published snapshot.')));
-  }
-  if(!s.active) return add(box,panel('Sync sources to publish the first snapshot. No AI calls are made.'));
-  const ai=(selected)=>{
-    const calls=field('Calls','1','number'),input=field('Input tokens','20000','number'),output=field('Output tokens','3000','number');
-    const run=mode=>{
-      const scope=selected ? 'flow '+selected : mode==='deep' ? 'deep scan' : 'flows with effects';
-      if(!confirm('Use gpt-6-luna for '+scope+' on snapshot '+s.active.slice(0,12)+'? Cumulative budget: '+calls.value+' calls, '+input.value+' input and '+output.value+' output tokens.')) return;
-      job('analyze',{snapshot:s.active,flow:selected,mode,calls:Number(calls.value),input:Number(input.value),output:Number(output.value)});
-    };
-    return h('details',{class:'panel'},h('summary',{},'Manual AI analysis · gpt-6-luna'),
-      h('p',{},'Cumulative budget for this snapshot. A call may exceed the token estimate.'),
-      row(...[['Calls',calls],['Input tokens',input],['Output tokens',output]].map(([label,input])=>h('label',{},label,' ',input))),
-      row(selected?button('Analyze this flow',()=>run(null)): [button('Analyze flows with effects',()=>run('standard')),button('Deep scan',()=>run('deep'))]));
-  };
-  if(tab==='coverage') {
-    const a=await api('GET',base+'/coverage');
-    add(box,panel(row(h('strong',{},a.status),a.flows+' flows · '+a.gaps+' gaps · '+a.contradictions+' conflicts',small('Static sync never starts AI.')),
-      h('div',{class:'skb-metrics'},Object.entries(a.coverage).map(([label,v])=>h('div',{},small(label),h('strong',{},v.total?v.n+' / '+v.total:'N/A')))),
-      a.revisions.map(r=>row(h('strong',{},r.source),r.ref,h('code',{},r.sha||r.error||'Unavailable'))),
-      h('details',{},h('summary',{},'File inventory'),code(a.files))),
-      ai());
-    return;
-  }
-  if(!Object.hasOwn(tabs,tab) && tab!=='flows') return;
-  const list=h('div');
-  add(box,list);
-  async function page(offset) {
-    const view=tab==='flows'?'flows/'+flow:tab;
-    const r=await api('GET',base+'/'+view+'?offset='+offset+'&limit=30&snapshot='+s.active);
-    put(list,row(offset?button('Previous',()=>page(Math.max(offset-30,0))):null,small(r.total+' records'),offset+30<r.total?button('Next',()=>page(offset+30)):null));
-    if(tab==='flows') {
-      const subject=field('Subject'),value=field('Value'),basis=select('Basis',['OBSERVED','SPECIFIED','CLIENT_EXPECTED','TEST_EXPECTED','INFERRED']);
-      const decision=select('Decision',['confirm','correct','reject','retire']);
-      add(list,panel(h('h2',{},r.name),small('Candidate flow · '+s.active.slice(0,12)),
-        r.reasoning?code(r.reasoning):h('p',{},'AI analysis pending'),ai(flow)),
-        panel(h('h3',{},'Record a decision'),row(subject,basis,value,decision,
-          button('Save decision',()=>write(base+'/feedback',{snapshot:s.active,flow,subject:subject.value,text:value.value,basis:basis.value,decision:decision.value},home+'/rules')))),
-        h('h3',{},'Source evidence'),r.nodes.map(n=>panel(row(h('strong',{},n.kind),n.name,small(n.source+' @ '+n.sha.slice(0,12))),
-          h('code',{},n.path+':'+n.line),h('pre',{},n.excerpt||'Source unavailable'))));
-    } else for(const v of r.items) {
-      if(tab==='features') add(list,panel(row(h('a',{href:home+'/flows/'+v.id},v.name),v.source,small(v.ref+' · '+v.effects+' effects'))));
-      else if(tab==='contracts') add(list,panel(row(h('strong',{},v.name),v.kind,v.source,small(v.ref)),h('code',{},v.path+':'+v.line)));
-      else add(list,panel(code(v)));
-    }
-  }
-  await page(0);
 }
 
 async function renderSettings(workspace) {
@@ -3569,6 +3565,28 @@ async function renderSetup() {
 function workspaceLink(d,id,extra={}){
   return '#/workspace/'+encodeURIComponent(d.id)+'?'+new URLSearchParams({context:d.validation.context_id,finding:id,...extra});
 }
+function behaviorDiagnostics(b,f,repo){
+  const d=b?.diagnostics;
+  if(!d)return null;
+  const overlap=r=>f?.evidence?.some(e=>e.kind==='code'&&(!e.repo||e.repo===repo)&&e.path===r.path&&
+    (e.revision||'reviewed')===(r.revision||'reviewed')&&e.start_line<=r.line&&r.line<=e.end_line);
+  const ids=new Set((b.changes||[]).filter(c=>overlap(c)||
+    ['base','head'].some(key=>c[key]&&overlap({path:c[key].file,line:c[key].line,revision:key==='base'?'base':'reviewed'}))).map(c=>c.id));
+  for(const r of d.readers)if(overlap(r))ids.add(r.change_id);
+  const row=r=>{
+    const value=x=>x===undefined?'?':JSON.stringify(x);
+    const title=[r.rank,r.binding,r.direction,r.status,r.reason,
+      'before' in r||'after' in r?value(r.before)+' → '+value(r.after):null,
+      r.path?r.path+':'+r.line:null].filter(Boolean).join(' · ');
+    return h('details',{},h('summary',{},title),h('pre',{},JSON.stringify(r,null,2)));
+  };
+  return h('details',{},h('summary',{},'Static diagnostics (not executed)'),
+    ['readers','comparisons','negative_paths','gaps'].map(k=>{
+      const rows=d[k].filter(r=>!f||ids.has(r.change_id)||overlap(r));
+      return h('details',{},h('summary',{},k,' ',d.modes[k]||'', ' (',rows.length,' shown of ',d.totals[k],')'),
+        rows.map(row));
+    }));
+}
 function behaviorPanel(d,f){
   const b=d.behavior,c=b?.coverage;
   if(!c)return h('p',{class:'muted'},'Observable analysis unavailable for this revision.');
@@ -3623,7 +3641,7 @@ function behaviorPanel(d,f){
   search.oninput=hide.onchange=()=>draw();
   reverse.onchange=()=>{if(active)open(active);};
   draw();
-  return h('section',{style:'overflow-wrap:anywhere'},h('h3',{},'Observable behavior'),
+  return h('section',{},h('h3',{},'Observable behavior'),behaviorDiagnostics(b,f,d.identity?.repo),
     h('p',{},c.state_changes,' changes · ',c.with_readers,' with readers · ',c.test_only,' test-only · ',b.totals[3],' gaps'),
     h('p',{class:'small muted'},'Indexed Java only. Static paths do not establish execution. Imported outcomes apply only to the signed scenario.'),
     b.imports.filter(x=>x.status==='UNVERIFIED_IMPORT').map(x=>h('p',{class:'notice'},x.status,' · ',x.reason)),

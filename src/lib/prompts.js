@@ -118,7 +118,7 @@ function globalRules() {
   return `${base}\n\n${languageRule()}`;
 }
 
-const packetRules = (skb = false) => `FINDINGS
+const packetRules = () => `FINDINGS
 - Report only actionable defects: wrong behaviour, data loss or corruption, security, concurrency, error handling, compatibility, missing tests for changed behaviour. No style preferences.
 - severity per the rubric: P1 (data loss, wrong money, security, outage; reachable), P2 (wrong observable business behaviour on a reachable path), P3 (edge case, degraded behaviour, missing test), P4 (minor).
 - confidence: "LIKELY" when code evidence shows the failure path; "HYPOTHESIS" when it depends on unknowns. A HYPOTHESIS cannot be P1 or P2.
@@ -134,7 +134,7 @@ const packetRules = (skb = false) => `FINDINGS
 - The evidence pack's "Machine evidence" section (CI results, linter hits, test impact) gives leads, not findings: check each relevant lead in the code yourself and cite the code. A failing CI check or a linter hit on an added line in your unit deserves a look; a changed source whose tests were not changed supports a "missing tests for changed behaviour" finding only when the changed behaviour is real.
 
 COVERAGE
-- ${skb ? 'Exactly one coverage row per ID in COVERAGE IDS, including "skb:..." IDs, files and viewpoints. Each reviewed SKB row needs code evidence from an affected primary file. If unresolved use unverified with a note. Never omit an ID.' : 'Exactly one coverage row per ID in COVERAGE IDS, and no other rows.'} Review item ids (I<n>) are not coverage rows; they are answered in item_verdicts.
+- Exactly one coverage row per ID in COVERAGE IDS, and no other rows. Review item ids (I<n>) are not coverage rows; they are answered in item_verdicts.
 - A "reviewed" row needs evidence; a reviewed "file:<path>" row needs at least one code evidence with that path.
 - DIFF ANCHORS: in coverage rows, item_verdicts and viewpoint_verdicts, cite a changed hunk instead of quoting: {"kind":"code","anchor":"H3","path":"-","start_line":0,"end_line":0,"quote":"-"} is the hunk's first changed line; "anchor":"H3:47" is line 47 inside it. The runtime fills path, lines and quote from the frozen diff. Prefer an anchor whenever the code you mean is inside a changed hunk; quote verbatim only for code outside the diff. Findings (evidence, authority, verification) always quote verbatim, never an anchor.
 - An "unverified" row says in its note why it could not be checked.
@@ -651,6 +651,15 @@ function coverageInstructions(unit) {
     'Every finding needs impact describing the concrete consequence.'].join('\n');
 }
 
+function graphPrompt(unit) {
+  const graph = require('./evidence-graph');
+  const options = require('./output-policy').promptScope.getStore()?.evidenceFormat;
+  if (!options) return graph.prompt(unit);
+  const text = graph.prompt(unit, options);
+  options.graph = require('./evidence-format').measure(graph.prompt(unit), text);
+  return text;
+}
+
 function packetPrompt(runDir, context, job) {
   const agentId = job.role === 'business' ? 'business-reviewer' : 'technical-reviewer';
   const { unit } = job;
@@ -845,7 +854,7 @@ Walk concrete input values across these 5 flow archetypes (Default verdict for e
 Causal citation rule: for any flow-level defect caused by a mismatch between changed code and an unchanged entrypoint/sink, include code evidence from BOTH ends (a changed line/hunk AND the entrypoint or sink).`);
   }
   if (unit.java_review) lines.push(require('./java-business').prompt(unit));
-  lines.push(require('./evidence-graph').prompt(unit));
+  lines.push(graphPrompt(unit));
   const hypothesisPrompt = require('./hypotheses').prompt(unit,job.role);
   if (hypothesisPrompt) lines.push(hypothesisPrompt);
   const rawUnitFiles = unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5));
@@ -853,12 +862,6 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   const anchorText = anchors.length ? renderAnchors(anchors, orderedFiles) : '';
   if (anchorText) lines.push(`DIFF ANCHORS (hunks of this unit's files at the reviewed head):\n${anchorText}`);
   lines.push(coverageInstructions(unit));
-  if(unit.skb?.checks.length) {
-    const data=JSON.parse(readInput(runDir,context,'system-knowledge'));
-    lines.push('SKB OBLIGATIONS: trace each change to its consumer, check guards, branches, tests and counterexamples. Cite affected code, never knowledge. If unresolved use unverified. For related code use repo and source_ref_id (full frozen SHA).');
-    lines.push(wrapUntrusted('affected flows',JSON.stringify(unit.skb.checks.map(({id,name,paths,change})=>({id,name,paths,change})))));
-    lines.push(wrapUntrusted('system orientation',require('./skb/review').prompt(data,unit)));
-  }
   lines.push(`FINDING IDS: ${unit.id}-${job.role}-F1, ${unit.id}-${job.role}-F2, ...`);
   lines.push('schema_version, context_digest, unit_id, role and dependency_refs are filled in by the runtime; any value is accepted there.');
   if (process.env.ARW_PROMPT_DIET !== 'off' && !unit.plain) {
@@ -870,11 +873,11 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   }
   const dossier = buildUnitDossier(runDir, context, unit, job.role, anchors, { reverseOrder: Boolean(job.reverseOrder) });
   if (dossier) lines.push(dossier);
-  const kbText = readInput(runDir, context, 'knowledge-bank');
-  if (kbText && !unit.plain) {
-    lines.push(wrapUntrusted('product knowledge bank (orientation only, NOT citable as evidence or authority)', kbText));
+  const feedbackText = readInput(runDir, context, 'rejection-hints');
+  if (feedbackText && !unit.plain) {
+    lines.push(wrapUntrusted('previous review feedback (orientation only, NOT citable as evidence or authority)', feedbackText));
   }
-  return [globalRules(), runBlock(runDir, context), packetRules(unit.skb?.checks.length), roleBlock(runDir, context, agentId, 'packet', { inlineSchema: job.inlineSchema !== false }), packetJobText(lines), repairBlock(job.repair)]
+  return [globalRules(), runBlock(runDir, context), packetRules(), roleBlock(runDir, context, agentId, 'packet', { inlineSchema: job.inlineSchema !== false }), packetJobText(lines), repairBlock(job.repair)]
     .filter(Boolean)
     .join('\n\n');
 }
@@ -894,7 +897,7 @@ function rehuntPrompt(runDir, context, job) {
     return `- [${f.severity}] ${loc} — ${f.title}`;
   });
   const lines = [
-    require('./evidence-graph').prompt(rehuntUnit),
+    graphPrompt(rehuntUnit),
     `JOB: focused hotspot mask-and-rehunt packet for unit ${rehuntUnit.id}, role technical.`,
     `UNIT: ${JSON.stringify({ id: rehuntUnit.id, kind: rehuntUnit.kind, desc: rehuntUnit.desc, covers: rehuntUnit.covers, depends_on: [], checks: [] })}`,
     'INDEPENDENT SECOND PASS: dependency_refs must be [].',
@@ -974,7 +977,6 @@ function rebuttalPrompt(runDir, context, job) {
   };
   const lines = [
     `JOB: red-team rebuttal of finding ${f.id}.`,
-    ...(context.inputs?.some(i=>i.id==='system-knowledge') ? ['Verify the actual pinned consumer and guard. A knowledge hint alone proves nothing.'] : []),
     `FINDING (blind mode — claim only): ${JSON.stringify(claim, null, 2)}`,
   ];
   if (job.noSpecMode) {
@@ -1048,7 +1050,6 @@ function synthesisPrompt(runDir, context, job) {
   });
   const lines = [
     'JOB: coordinator synthesis.',
-    ...(context.inputs?.some(i=>i.id==='system-knowledge') ? ['Preserve unverified business flows and version gaps. Do not infer client compatibility.'] : []),
     'The packets are below (code quotes in them are already verified against the head): cite those quotes; open a file only for a quote you need that is not there.',
     ...packetLines,
     `duplicate_clusters (votes = independent packets reporting it): ${JSON.stringify(job.clusters)}`,

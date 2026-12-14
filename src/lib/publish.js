@@ -106,7 +106,7 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
     if (job.status !== 'EXECUTED_PASS') continue;
     for (const f of readJson(path.join(dir, packetRel(job.unit_id, job.role))).findings) byId.set(f.id, f);
   }
-  const all = validation.findings.filter((m) => !aliased.has(m.id) && m.canonical !== false);
+  const all = validation.findings.filter((m) => !aliased.has(m.id) && (m.canonical !== false || m.review_visible));
   const bucketOfMeta = (m) => m.bucket || (m.suggestion ? 'suggestion' : 'defect');
   const withdrawn = all.filter((m) => m.state === 'withdrawn');
   const open = all.filter((m) => m.state !== 'withdrawn');
@@ -189,6 +189,7 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   if (validation.warnings && validation.warnings.length) {
     header.push('', `**Instruction-like text aimed at automated reviewers** was found in this PR (${validation.warnings.length}); it was treated as data:`, ...validation.warnings.map((w) => `- \`${w.where}\` ${w.text}`));
   }
+  header.push(...require('./rebuttal-calibration').qualitySummary(validation));
   const notInlineParts = [
     `${summaryOnly.length} in the body because no changed line`,
     ...(needsVerification.length ? [`${needsVerification.length} single-pass / unverified in Needs verification`] : []),

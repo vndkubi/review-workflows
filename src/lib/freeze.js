@@ -93,6 +93,12 @@ function executionManifest() {
     schema_enabled: !copilot && require('./output-policy').nativeEnabled(),
     schema_off_for: require('./output-policy').exclusions(),
     packet_completion: require('./output-policy').completionMode(),
+    evidence_repair: process.env.ARW_EVIDENCE_REPAIR === 'targeted' ? 'targeted' : 'off',
+    evidence_refs: process.env.ARW_EVIDENCE_REFS === 'index' ? 'index' : 'id',
+    context_compaction: process.env.ARW_CONTEXT_COMPACTION === 'compact' ? 'compact' : 'off',
+    mcp_compaction: require('./mcp-compaction').mode(),
+    json_recovery: require('./json-recovery').mode(),
+    rebuttal_calibration: require('./rebuttal-calibration').calibrationMode(),
     user_config: process.env.CODEX_USE_USER_CONFIG === '1' ? process.env.CODEX_PROFILE || 'default' : null,
   };
 }

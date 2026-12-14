@@ -10,6 +10,7 @@ If you already have a coding assistant, open this checkout and ask it to
    the ZIP from GitHub if Git is missing. Open the extracted directory.
 2. Run `powershell -ExecutionPolicy Bypass -File scripts\setup.ps1` on Windows
    or `scripts/setup.sh` on macOS or Linux. Review each installation prompt.
+   Use `-Byok` or `--byok` for a provider key.
 3. Complete sign-in yourself. Choose a subscription or follow Step 3b to use
    your own provider. Keep credentials out of the assistant conversation.
 4. Start your assistant in this directory. With Codex, run
@@ -75,7 +76,13 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -WithJava
 scripts/setup.sh --with-java
 ```
 
-Leave out `-WithJava` / `--with-java` when the user does not review Java.
+Leave out `-WithJava` / `--with-java` when the user does not review Java. Add `-Byok` / `--byok` when the
+user uses codex with their own provider key (Step 3b): the script then does not offer `codex login`.
+
+Without admin rights the script installs per user (winget with `--scope user`, or, when winget is missing
+or fails, a portable Node checked against nodejs.org's SHASUMS256.txt in `%LOCALAPPDATA%\Programs\nodejs`)
+and prints `admin: no (per-user installs)` at the start. For git and the GitHub CLI without winget it
+prints where to get the portable versions.
 
 When the script reaches sign-in, stop and ask the user which way they use codex (Step 3a or 3b), and
 let them run the sign-in themselves; then continue.
@@ -188,9 +195,10 @@ including a live review or Java resolution when applicable.
 | Symptom | Cause and fix |
 |---|---|
 | `doctor`: model not available | the codex login or provider does not offer `CODEX_MODEL`; pick a model it offers |
-| BYOK: every call fails with 401 / not logged in | Set `CODEX_USE_USER_CONFIG=1` in `.env`. Check the variable named by `env_key` is set, in a new terminal; then `arw doctor --provider` |
+| BYOK: `setup --check` says "workers do not load it" | set `CODEX_USE_USER_CONFIG=1` in `.env` |
+| BYOK: every call fails with 401 / not logged in | check the variable named by `env_key` is set, in a new terminal; then `arw doctor --provider` |
 | `no local checkout for owner/name` | add the repository to `config/repos.json` |
 | a provider rejects structured output | set `CODEX_OUTPUT_SCHEMA=0` |
-| winget is missing, or an install asks for admin rights | Install the missing tool manually and rerun the script. |
+| winget is missing, or an install asks for admin rights | run the script again without admin: it installs per user, or a portable Node; for git and gh it prints the portable download |
 
 [Documentation index](README.md#documentation)

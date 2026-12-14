@@ -46,7 +46,7 @@ function inspect(runDir,action='show',args={}){
   const paths=pick(b.causal_paths),ids=new Set(paths.map(p=>p.observable_id));
   const observables=(b.observables||[]).filter(o=>!selected||ids.has(o.id));
   if(action==='observables')return {...info,observables};
-  return {...info,coverage:b.coverage,assessments:pick(assessments),imports:results,
+  return {...info,diagnostics:require('./diagnostics').select(b.diagnostics,selected,Infinity),coverage:b.coverage,assessments:pick(assessments),imports:results,
     changes:b.changes.filter(c=>!selected||c.id===selected),observables,gaps,
     ...(action==='trace'?{paths,states:pick(b.effective_states),counter_evidence:pick(b.counter_evidence),readers:pick(b.readers)}:{})};
 }
@@ -75,6 +75,11 @@ function lines(b,imports=[]){
     '- '+(Object.entries(c.statuses).map(([k,v])=>k+' '+v).join(' · ')||'No state assessments.'),
     '- Coverage limits — '+([...new Set(b.gaps.map(g=>g.reason))].slice(0,20).join(', ')||'none reported'),
     '- Static differences do not establish defects. Imports apply only to the signed scenario at report generation.',
+    ...(b.diagnostics?['- Static diagnostics (not executed) '+JSON.stringify(b.diagnostics.modes),
+      ...['readers','comparisons','negative_paths','gaps'].flatMap(k=>{
+        const list=b.diagnostics[k]||[];
+        return ['- '+k+' ('+list.length+', first 10)',...list.slice(0,10).map(r=>'    '+JSON.stringify(r))];
+      })]:[]),
     ...imports.slice(0,100).map(r=>'- '+r.status+' · '+(r.reason||r.assessment_id+' · '+r.observable_id+' · '+r.scenario_id+' · '+r.attribution)),
     ...(imports.length>100?['- Additional observations available via the behavior CLI.']:[]),
     ...b.assessments.slice(0,100).map(a=>'- '+a.change_id+' · '+a.scope+' · '+a.status+' · '+a.reason+

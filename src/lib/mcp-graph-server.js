@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const compaction = require('./mcp-compaction');
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -154,7 +155,8 @@ function clampBytes(text, limit = 16000) {
   return `${s.slice(0, limit)}\n... (truncated at ${limit} chars)`;
 }
 
-function createHandler(manifest) {
+function createHandler(manifest, totals = {}) {
+  const mode = manifest?.mcp_compaction || 'off';
   const checkout = manifest && manifest.checkout ? String(manifest.checkout) : '';
   const headSha = manifest && manifest.head_sha ? String(manifest.head_sha) : 'HEAD';
   const baseSha = manifest && manifest.base_sha ? String(manifest.base_sha) : headSha;
@@ -436,6 +438,13 @@ function createHandler(manifest) {
     if (method === 'tools/call') {
       const name = params && params.name;
       const out = callTool(name, (params && params.arguments) || {});
+      if (mode !== 'off' && (name === 'arw_read_lines' || name === 'arw_scoped_grep')) {
+        const start = process.hrtime.bigint();
+        const original = out.error || out.text;
+        const result = compaction.transform(name, original, mode, Boolean(out.error));
+        compaction.record(totals, name, original, result, process.hrtime.bigint() - start);
+        if (!out.error) out.text = result.text;
+      }
       if (out.error) {
         return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: out.error }], isError: true } };
       }
@@ -450,7 +459,13 @@ function createHandler(manifest) {
 
 function startStdioServer(manifestPath) {
   const manifest = readJsonSafe(manifestPath) || {};
-  const handle = createHandler(manifest);
+  const totals = {};
+  const handle = createHandler(manifest, totals);
+  process.once('exit', () => {
+    if (Object.keys(totals).length) {
+      try { fs.writeSync(2, '[MCP_COMPACTION] '+JSON.stringify(totals)+'\n'); } catch { /* closed pipe */ }
+    }
+  });
   const send = (obj) => {
     if (obj) process.stdout.write(`${JSON.stringify(obj)}\n`);
   };

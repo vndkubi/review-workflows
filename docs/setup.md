@@ -10,14 +10,15 @@ Run the script for your operating system. It asks before installing missing tool
 Use `-CheckOnly` or `--check-only` for an inventory without installation.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 [-WithJava]
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 [-WithJava] [-Byok]
 ```
 ```bash
-scripts/setup.sh [--with-java]
+scripts/setup.sh [--with-java] [--byok]
 ```
 
 Square brackets mark optional switches. Omit the brackets when running a command.
-Use the Java switch for compiler analysis. For provider keys, follow Step 3b in the [assistant runbook](../AI-SETUP.md).
+On Windows, the script can use a per-user installation or a portable Node distribution.
+Use the Java switch for compiler analysis. The BYOK switch skips the Codex login offer.
 
 ## Set a review budget
 

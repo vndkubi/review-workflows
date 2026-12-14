@@ -277,9 +277,15 @@ function reviewFindings(runDir) {
   const aliased = new Set(effectiveAliases(synthesis, validation.findings).map((a) => a.id));
   const shown = [];
   const withdrawn = [];
+  const pendingContract = [];
   for (const meta of validation.findings) {
     const f = byId.get(meta.id);
-    if (!f || aliased.has(meta.id) || meta.canonical === false) continue;
+    if (!f || aliased.has(meta.id) || (meta.canonical === false && !meta.review_visible)) continue;
+    // Contract uncertainty remains visible without becoming a label hit.
+    if (meta.rebuttal_calibration && meta.bucket === 'needs_verification') {
+      pendingContract.push(meta.id);
+      continue;
+    }
     (meta.state === 'withdrawn' ? withdrawn : shown).push({
       ...f,
       label: meta.label,
@@ -301,7 +307,7 @@ function reviewFindings(runDir) {
     else revision.comparable_sha256 = require('./eval-patch').comparableDiff(patch);
   }
   const hidden = [...aliased].map(id => byId.get(id)).filter(Boolean);
-  return { validation, shown, withdrawn, revision, hidden, dir };
+  return { validation, shown, withdrawn, revision, hidden, dir, pendingContract };
 }
 
 // Never adopt a rejected candidate. Keep only pointers to packet attempts
@@ -504,7 +510,7 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
   const cleanFalseAlarms = clean
     ? shown.filter((f) => (!f.bucket || f.bucket === 'defect') && !f.pre_existing && f.category !== 'test_gap' && f.category !== 'process').length
     : 0;
-  const needsVerification = shown.filter((f) => f.bucket === 'needs_verification').length;
+  const needsVerification = (res.pendingContract?.length || 0) + shown.filter((f) => f.bucket === 'needs_verification').length;
   const found = expected.filter((e) => e.found).length;
   const u = validation.usage || {};
   const plan = u.plan || {};
@@ -945,7 +951,7 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
     assurance_mode: process.env.ARW_ASSURANCE || 'shadow',
     assurance_controls: sha256(JSON.stringify(['ARW_ASSURANCE_ESCALATE','ARW_WORKERS','ARW_MAX_CALLS',
       'ARW_MAX_INPUT_TOKENS','ARW_UNIT_CHECKS','ARW_HOTSPOT_VOTE','ARW_HOTSPOT_REHUNT',
-      'ARW_BEHAVIORAL_IMPACT','ARW_EVIDENCE_LINKS','ARW_PROMPT_DIET'].map(k=>[k,process.env[k] ?? null]))),
+      'ARW_BEHAVIORAL_IMPACT','ARW_BEHAVIOR_READERS','ARW_BEHAVIOR_COMPARE','ARW_BEHAVIOR_NEGATIVE_PATHS','ARW_EVIDENCE_LINKS','ARW_PROMPT_DIET'].map(k=>[k,process.env[k] ?? null]))),
     config_sha256: configDigest(configFlags, javaFeatures, cases),
     ...(extraFlags && Object.keys(extraFlags).length ? { config_flags: extraFlags } : {}),
     prices: pricesNote(measure.loadPrices()),

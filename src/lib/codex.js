@@ -191,6 +191,7 @@ function summarizeEvents(jsonl) {
   const usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 };
   const errors = [];
   let turns = 0;
+  const missing = new Set();
   let commands = 0;
   let mcpCalls = 0;
   let threadId = null;
@@ -204,6 +205,8 @@ function summarizeEvents(jsonl) {
     }
     if (!threadId && typeof ev.thread_id === 'string' && ev.thread_id) threadId = ev.thread_id;
     else if (!threadId && ev.thread && typeof ev.thread.id === 'string' && ev.thread.id) threadId = ev.thread.id;
+    if (ev.type === 'turn.completed') for (const k of Object.keys(usage))
+      if (!Number.isSafeInteger(ev.usage?.[k]) || ev.usage[k] < 0) missing.add(k);
     if (ev.type === 'turn.completed' && ev.usage) {
       turns += 1;
       for (const k of Object.keys(usage)) usage[k] += Number(ev.usage[k]) || 0;
@@ -216,7 +219,7 @@ function summarizeEvents(jsonl) {
       else if (ev.item.type === 'mcp_tool_call') mcpCalls += 1;
     }
   }
-  return { usage, errors, turns, commands, mcp_calls: mcpCalls, thread_id: threadId };
+  return { ...(missing.size ? { missing_usage: [...missing] } : {}), usage, errors, turns, commands, mcp_calls: mcpCalls, thread_id: threadId };
 }
 
 function killTree(child) {
@@ -415,6 +418,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
           elapsed_ms: Date.now() - started,
           usage: summary.usage,
           turns: summary.turns,
+          missing_usage: summary.missing_usage,
           commands: summary.commands,
           mcp_calls: summary.mcp_calls || 0,
           thread_id: summary.thread_id || liveThreadId || null,
@@ -442,10 +446,11 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
 async function preflight({ cwd, attemptDir, model }) {
   ensureDir(attemptDir);
   const token = `arw-canary-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const prompt = 'Use a shell command to read the file canary.txt in the working directory. Reply with exactly its first line and nothing else.';
   const canaryDir = ensureDir(path.join(attemptDir, 'canary'));
   fs.writeFileSync(path.join(canaryDir, 'canary.txt'), `${token}\n`);
   const res = await runCodex({
-    prompt: 'Use a shell command to read the file canary.txt in the working directory. Reply with exactly its first line and nothing else.',
+    prompt,
     cwd: canaryDir,
     attemptDir,
     model,
@@ -457,7 +462,7 @@ async function preflight({ cwd, attemptDir, model }) {
   if (!res.output.includes(token)) {
     return { ok: false, error_class: 'tools', error_message: `the worker could not read a file with a shell command (replied: ${res.output.trim().slice(0, 160)}); check the codex sandbox (CODEX_WINDOWS_SANDBOX) or approval settings` };
   }
-  return { ok: true, usage: res.usage, elapsed_ms: res.elapsed_ms, commands: res.commands };
+  return { ok: true, turns: res.turns, missing_usage: res.missing_usage, prompt_bytes: Buffer.byteLength(prompt), usage: res.usage, elapsed_ms: res.elapsed_ms, commands: res.commands };
 }
 
 const DEFAULT_MODEL = 'gpt-6-luna';

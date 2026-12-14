@@ -7,23 +7,25 @@
 #   optional  JDK 17 (--with-java): precise Java impact analysis (javac)
 # Then runs `arw setup` (project files, --preset fast|thorough) and `arw doctor`.
 # It asks before every install (unless --yes) and is safe to run again.
+# --byok: codex uses your own provider key (AI-SETUP.md step 3b): no codex login.
 #
-#   scripts/setup.sh [--check-only] [--yes] [--with-java] [--skip-login] [--skip-doctor]
+#   scripts/setup.sh [--check-only] [--yes] [--with-java] [--skip-login] [--skip-doctor] [--byok]
 #                    [--preset fast|thorough]
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CHECK_ONLY=0 YES=0 WITH_JAVA=0 SKIP_LOGIN=0 SKIP_DOCTOR=0 PRESET=""
+CHECK_ONLY=0 YES=0 WITH_JAVA=0 SKIP_LOGIN=0 SKIP_DOCTOR=0 BYOK=0 PRESET=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --check-only) CHECK_ONLY=1 ;;
     --yes) YES=1 ;;
     --with-java) WITH_JAVA=1 ;;
     --skip-login) SKIP_LOGIN=1 ;;
+    --byok) BYOK=1 ;;
     --skip-doctor) SKIP_DOCTOR=1 ;;
     --preset) shift; PRESET="${1:-}" ;;
     --preset=*) PRESET="${1#--preset=}" ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -106,8 +108,14 @@ if [ "$SKIP_LOGIN" = 0 ]; then
   fi
   if has codex; then
     if codex login status >/dev/null 2>&1; then ok "codex login" "signed in"
-    elif ask "Sign in to codex now (codex login)?"; then codex login
-    else miss "codex login" "run: codex login"; fi
+    elif [ "$BYOK" = 1 ]; then
+      echo "  BYOK: no codex login. What it needs (AI-SETUP.md step 3b):"
+      echo "    1. your provider in ~/.codex/config.toml (model_provider, [model_providers.<id>] with env_key)"
+      echo "    2. the env_key variable exported by you in your shell profile, then a new terminal"
+      echo "    3. CODEX_USE_USER_CONFIG=1 and CODEX_MODEL=<provider model> in .env"
+      echo "    4. node src/cli/arw.js doctor --provider (a few tiny calls)"
+    elif ask "Sign in with a ChatGPT/codex subscription now (codex login)? n = BYOK, see AI-SETUP.md step 3b"; then codex login
+    else miss "codex login" "run: codex login (subscription), or set up BYOK (AI-SETUP.md step 3b, then --byok)"; fi
   fi
 fi
 

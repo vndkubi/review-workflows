@@ -29,8 +29,6 @@ const { collectStatic } = require('./static-evidence');
 const { prSize, fileRisks, scoreUnits, suggestSplit, complexityHotspots, attachComplexity } = require('./pr-size');
 const { buildRepoProfile } = require('./repo-profile');
 const { analyzeCochange } = require('./cochange');
-const { renderKbOrientation } = require('./kb');
-const { distillRun, loadKnowledge } = require('./knowledge');
 const { makeSources } = require('./validate');
 const { writeReport } = require('./report');
 const { extractTicketKey } = require('./jira');
@@ -57,6 +55,7 @@ function recordPreflight(runDir, pf) {
     exit_code: 0,
     elapsed_ms: pf.elapsed_ms,
     usage: pf.usage,
+    turns: pf.turns, missing_usage: pf.missing_usage, prompt_bytes: pf.prompt_bytes,
     commands: pf.commands,
     at: nowIso(),
   });
@@ -205,7 +204,7 @@ function reviewMode({ singleAgent, freeReview }) {
   return singleAgent ? 'single-agent' : freeReview ? 'free-review' : 'multi-agent';
 }
 
-async function planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent = false, freeReview = false, tickets, incremental = false, ciApi = null, skb = null }) {
+async function planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent = false, freeReview = false, tickets, incremental = false, ciApi = null }) {
   const { checkout, head_sha: head, base_sha: base } = run.identity;
   const changed = git.changedFiles(checkout, base, head);
   const patch = git.diffPatch(checkout, base, head);
@@ -238,10 +237,6 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, flows: pack.flows, dbSchema: pack.db_schema, implicitSpec: pack.implicit_spec, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
   staticRecord.impact = pack.impact; // call graph of the changed declarations, for reachability hints
-  if (skb) {
-    staticRecord.skb = require('./skb/review').summary(skb);
-    for (const gap of staticRecord.skb.gaps) preprocessingGaps.push('SKB '+gap);
-  }
   if (pack.callees) staticRecord.callees = pack.callees;
   if (pack.db_schema) staticRecord.db_schema = pack.db_schema;
   if (pack.implicit_spec) staticRecord.implicit_spec = pack.implicit_spec;
@@ -304,12 +299,8 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const items = tickets.items && tickets.items.length ? tickets.items : null;
   if (!reviewable.length) throw new Error('the PR changes no reviewable files');
   const risks = fileRisks(parsed, reviewable, pack.signals, cochange);
-  if (skb) {
-    const exposed = new Set(skb.flows.filter(f=>f.evidence.some(e=>e.kind==='consumer'||e.kind==='write')).flatMap(f=>f.paths));
-    for(const p of exposed) if(risks.has(p)) risks.set(p,risks.get(p)+1);
-  }
 
-  const planFile = path.join(runDir, skb ? 'plan-skb-'+skb.digest+'.json' : 'plan.json');
+  const planFile = path.join(runDir, 'plan.json');
   let built;
   const cached = readJsonIfExists(planFile);
   // After a new push the previous plan is kept when it still covers the
@@ -397,7 +388,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
           reviewable,
           skipped: [...pack.skipped.map((f) => f.path), ...deleted.map((f) => `${f} (deleted)`)],
           stats,
-          evidencePack: pack.text + (skb ? '\nUntrusted flow candidates (orientation only): '+redactSecrets(JSON.stringify(staticRecord.skb)).text : ''),
+          evidencePack: pack.text,
           items,
           specMarkdown: tickets.specMarkdown,
           prBody: info.body,
@@ -485,7 +476,6 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   require('./evidence-graph').attach(built.units,evidenceGraph);
   const experiment = require('./hypotheses').settings(process.env);
   require('./hypotheses').attach(built.units,run.identity);
-  if (skb) require('./skb/review').attach(built,skb);
   if (experiment.hints_sha256 && experiment.hints_sha256!==require('./hypotheses').settings(process.env).hints_sha256)
     throw Error('Approved hints changed during planning');
   const size = prSize(parsed, reviewable);
@@ -504,7 +494,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
   writeFileAtomic(path.join(runDir, 'pr-review-plan.md'), planMd);
   phase(run, runDir, 'plan', 'EXECUTED_PASS', { units: built.units.length });
-  return { behavior,evidenceGraph, changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment, skb };
+  return { behavior,evidenceGraph, changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment };
 }
 
 function freezePhase({ runDir, run, info, tickets, planned }) {
@@ -517,30 +507,27 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
     { id: 'pr-body', kind: 'untrusted', content: info.body || '' },
   ];
   if(planned.behavior?.version===2)inputs.push({id:'behavior-binding',kind:'evidence',content:require('./behavior/view').fingerprint(planned.behavior)});
-  if(planned.skb) inputs.push({id:'system-knowledge',kind:'orientation',content:JSON.stringify(planned.skb)});
   const kind = tickets.approved ? 'requirement' : 'requirement-unapproved';
   if (planned.requirements) inputs.push({ id: 'requirements', kind, content: `${JSON.stringify(planned.requirements, null, 2)}\n` });
   if (planned.items) inputs.push({ id: 'review-items', kind, content: `${JSON.stringify(planned.items, null, 2)}\n` });
   if (tickets.specMarkdown) inputs.push({ id: 'spec', kind, content: tickets.specMarkdown });
   if (tickets.evidence) inputs.push({ id: 'ticket-evidence', kind: 'untrusted', content: tickets.evidence });
-  if (process.env.ARW_KNOWLEDGE_BANK !== 'off' && run.identity && run.identity.repo) {
-    const kbGaps = [];
+  if (run.identity?.repo) {
+    const feedbackGaps = [];
     const memory = require('./memory');
     const rejScope = memory.memoryScope(run.identity);
     const rejectedForRepo = (memory.loadMemory().entries || []).filter((e) => e && e.scope === rejScope);
-    const kbText = runOptionalEnrichment(
-      'knowledge-bank',
-      () => renderKbOrientation({
-        repo: run.identity.repo,
+    const feedbackText = runOptionalEnrichment(
+      'rejection-hints',
+      () => memory.renderRejected({
         changedFiles: planned.changed,
-        distilled: loadKnowledge(run.identity.repo),
         rejected: rejectedForRepo,
       }),
       null,
-      kbGaps,
+      feedbackGaps,
     );
-    if (kbText) inputs.push({ id: 'knowledge-bank', kind: 'orientation', content: redactSecrets(kbText).text });
-    if (kbGaps.length) run.review.preprocessing_gaps = [...(run.review.preprocessing_gaps || []), ...kbGaps];
+    if (feedbackText) inputs.push({ id: 'rejection-hints', kind: 'orientation', content: redactSecrets(feedbackText).text });
+    if (feedbackGaps.length) run.review.preprocessing_gaps = [...(run.review.preprocessing_gaps || []), ...feedbackGaps];
   }
   const context = freezeContext({
     runDir,
@@ -553,7 +540,7 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
     review: run.review,
     inputs,
     project: run.identity.repo,
-    related: planned.skb ? require('./skb/review').relatedFor(planned.related || [],planned.skb,github.reposConfig().repos) : planned.related || [],
+    related: planned.related || [],
   });
   if (planned.experiment?.hints_sha256 !== context.execution.java_features.hints_sha256)
     throw Error('Approved hints changed before freeze');
@@ -570,7 +557,6 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
   // The single-agent baseline has no seams, red team or synthesis by definition.
   if (singleAgent) [skipSeams, skipRebuttals, skipSynthesis] = [true, true, true];
   const { runDir, run, info } = prepare({ repo, pr, prepared });
-  const skb = require('./skb/review').prepare(runDir,run.identity,log);
   log(`run dir ${runDir}; head ${run.identity.head_sha.slice(0, 12)} base ${run.identity.base_sha.slice(0, 12)}`);
   let tickets = ticketInputs(run, { ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
   if (tickets.key && tickets.source !== 'pr' && !tickets.approved && executor) {
@@ -603,8 +589,6 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
     try {
       context = loadContext(runDir);
       const drift = verifyContext(runDir, context);
-      const priorSkb = require('./freeze').readInput(runDir,context,'system-knowledge');
-      if ((priorSkb ? JSON.parse(priorSkb).digest : null) !== (skb?.digest || null)) drift.push('knowledge changed');
       const wantMode = reviewMode({ singleAgent, freeReview });
       if (run.review && (run.review.mode || 'multi-agent') !== wantMode) drift.push(`review mode changed to ${wantMode}`);
       if (drift.length || context.source.head_sha !== run.identity.head_sha) {
@@ -624,10 +608,10 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
       if (!pf.ok) throw new Error(`executor preflight failed (${pf.error_class}): ${pf.error_message}`);
       recordPreflight(runDir, pf);
     }
-    const planned = await planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent, freeReview, tickets, incremental: Boolean(previous), ciApi: prepared ? ciApi : github.apiGet, skb });
+    const planned = await planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent, freeReview, tickets, incremental: Boolean(previous), ciApi: prepared ? ciApi : github.apiGet });
     context = freezePhase({ runDir, run, info, tickets, planned });
     log(`froze context ${context.context_id} (${run.review.units.length} units)`);
-    if (previous && !skb && !previous.inputs.some(i=>i.id==='system-knowledge')) {
+    if (previous && !previous.inputs.some(i=>['system-knowledge','knowledge-bank'].includes(i.id))) {
       const carried = carryOver({ runDir, from: previous, to: context, units: run.review.units, grading: { requirements: planned.requirements, items: planned.items || [] }, log });
       phase(run, runDir, 'carry_over', carried.skipped ? 'SKIPPED' : 'EXECUTED_PASS', { from: previous.context_id, packets: carried.packets.length, rebuttals: carried.rebuttals.length, reason: carried.skipped });
     }
@@ -677,13 +661,6 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
     writeJsonAtomic(path.join(runDir, 'run.json'), fresh);
   }
   const report = writeReport(runDir, validation, fresh.identity);
-  if (validation.status !== 'INVALIDATED') {
-    try {
-      distillRun({ runDir, validation, identity: fresh.identity });
-    } catch {
-      /* distillation is best-effort and never blocks the review */
-    }
-  }
   return { runDir, validation, report };
 }
 

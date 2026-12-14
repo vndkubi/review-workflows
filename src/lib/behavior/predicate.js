@@ -24,14 +24,17 @@ function extract(n,get,root,depth=0){
  const index=n.key?root.params.findIndex(i=>get(i)?.key===n.key):-1;
  return index<0?null:{parameter:index};
 }
-function evaluate(p,args){
+function evaluate(p,args,shortCircuit=false){
  if(!p)return undefined;
  if(Object.hasOwn(p,'literal'))return p.literal;
  if(Number.isInteger(p.parameter))return args[p.parameter];
  if(p.op==='NOT'){
-   const a=evaluate(p.arg,args);return typeof a==='boolean'?!a:undefined;
+   const a=evaluate(p.arg,args,shortCircuit);return typeof a==='boolean'?!a:undefined;
  }
- const a=evaluate(p.left,args),b=evaluate(p.right,args);
+ const a=evaluate(p.left,args,shortCircuit);
+ if(shortCircuit&&p.op==='CONDITIONAL_AND'&&a===false)return false;
+ if(shortCircuit&&p.op==='CONDITIONAL_OR'&&a===true)return true;
+ const b=evaluate(p.right,args,shortCircuit);
  if(a===undefined||b===undefined)return undefined;
  if(p.op==='CONDITIONAL_AND'||p.op==='CONDITIONAL_OR')
    return typeof a==='boolean'&&typeof b==='boolean'?(p.op==='CONDITIONAL_AND'?a&&b:a||b):undefined;

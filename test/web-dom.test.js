@@ -85,7 +85,7 @@ function makeContext() {
     fetch: () => Promise.reject(new Error('no dashboard server in this test')),
   });
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'public', 'app.js'), 'utf8');
-  vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView; this.__briefView = briefView; this.__resolvePrView = resolvePrView; this.__flowsView = flowsView; this.__advisorView = advisorView; this.__findingsView = findingsView; this.__buildFixPrompt = buildFixPrompt; this.__knowledgeView = knowledgeView; this.__handoffView = handoffView;`, context, { filename: 'app.js' });
+  vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView; this.__briefView = briefView; this.__resolvePrView = resolvePrView; this.__flowsView = flowsView; this.__advisorView = advisorView; this.__findingsView = findingsView; this.__buildFixPrompt = buildFixPrompt; this.__handoffView = handoffView;`, context, { filename: 'app.js' });
   return context;
 }
 
@@ -119,6 +119,38 @@ test('settings cover the registry, separate file values from overrides and searc
   }
   assert.equal(settingChangeText({ type: 'secret' }, 'never-render-me'), 'Replace secret');
   assert.equal(settingChangeText({ type: 'secret' }, null), 'Clear secret');
+});
+
+test('Calls groups input once for each axis and renders missing usage and untrusted labels safely',()=>{
+  const {callBreakdown}=vm.runInContext('({callBreakdown})',makeContext());
+  const {summarize}=require('../src/lib/token-attribution');
+  const stats=summarize([{label:'<script>bad</script>',mode:'repair'}]);
+  const section=callBreakdown({...stats,tools:[],incomplete_logs:1,cross_reads:0});
+  assert.match(section.textContent,/Full repair/);
+  assert.match(section.textContent,/– input/);
+  assert.match(section.textContent,/<script>bad<\/script>/);
+  assert.match(section.textContent,/1 incomplete logs/);
+});
+
+test('review quality is opt-in, links to both verdicts and renders untrusted text literally',()=>{
+  const {reviewQuality,inFindingGroup}=vm.runInContext('({reviewQuality,inFindingGroup})',makeContext());
+  const rows=['A','B'].map((id,i)=>({id,title:'<img src=x>',state:i?'stands':'disputed',unit_id:id,role:'technical',
+    canonical:!i,review_visible:true,rebuttal_alert:'CONFLICTING_REBUTTALS',
+    rebuttal:{reason:'<script>unsafe</script>'},rebuttal_gates:{in_repo_contract:i?'yes':'no'}}));
+  const d={validation:{},findings:rows};
+  assert.equal(reviewQuality(d,()=>{}),null);
+  const diag=d.validation.rebuttal_calibration={mode:'shadow',proposals:[],alerts:[{cluster_id:'C1',type:'CONFLICTING_REBUTTALS',differences:['in_repo_contract'],ids:['A','B']}]};
+  assert.equal(reviewQuality(d,()=>{}),null);
+  diag.mode='on';
+  const section=reviewQuality(d,()=>{});
+  assert.match(section.textContent,/Conflicting rebuttals/);
+  assert.match(section.textContent,/<script>unsafe/);
+  assert.equal(elements(section).filter(x=>x.tagName==='button').length,2);
+  assert.ok(!elements(section).some(x=>['script','img'].includes(x.tagName)));
+  assert.ok(inFindingGroup(rows[1],'open'));
+  assert.ok(inFindingGroup(rows[1],'duplicates'));
+  assert.ok(inFindingGroup({...rows[1],state:'withdrawn'},'warnings'));
+  assert.ok(!inFindingGroup({...rows[1],state:'withdrawn'},'open'));
 });
 
 function elements(root) {
@@ -456,26 +488,13 @@ test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Rejec
   assert.match(advRoot.textContent, /minimal_patch/);
   assert.ok(advRoot.textContent.includes(evil));
 
-  // 4. handoffView & knowledgeView
+  // 4. handoffView
   const hoRoot = new Element('div');
   hoRoot.append(...app.__handoffView({ key: 'T-1', handoff: '# Handoff\n' + evil }));
   assert.equal(elements(hoRoot).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
   assert.match(hoRoot.textContent, /Copy handoff/);
   assert.ok(hoRoot.textContent.includes(evil));
 
-  const knRoot = new Element('div');
-  knRoot.append(...app.__knowledgeView([{
-    repo: 'acme/app',
-    runs_distilled: 3,
-    defect_hotspots: { 'src/Ctrl.java': { count: 2, runs: 2, severities: ['P1'] } },
-    domain_rules: [{ severity: 'P1', path: 'src/Ctrl.java', title: 'Auth required ' + evil }],
-    call_chains: [],
-    result_codes: ['ERR_AUTH'],
-  }]));
-  assert.equal(elements(knRoot).filter((el) => ['img', 'script', 'iframe'].includes(el.tagName)).length, 0);
-  assert.match(knRoot.textContent, /acme\/app/);
-  assert.match(knRoot.textContent, /ERR_AUTH/);
-  assert.ok(knRoot.textContent.includes(evil));
 });
 
 test('workspace opens the most urgent open finding, preserving the full history', () => {
