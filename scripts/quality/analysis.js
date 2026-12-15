@@ -1,0 +1,137 @@
+'use strict';
+const {huntUnits}=require('../../src/lib/plan');
+const {span}=require('../lean/profile');
+
+function count(groups) {
+  const total=groups.size,hits=[...groups.values()].filter(g=>g.size).length;
+  return {total,hits,recall:total?hits/total:null};
+}
+function add(map,k,ids) {
+  if(!map.has(k)) map.set(k,new Set());
+  for(const id of ids) map.get(k).add(id);
+}
+
+// Only a common finding suggests a merge. Never merge confirmed groups,
+// even transitively. Candidate groups are a sensitivity analysis only.
+function roots(labels,confirmed,proposals=[]) {
+  const original=new Map(),known=new Map(),hypothesis=new Map();
+  const parent=new Map(labels.map(l=>[l.id,l.id]));
+  const root=id=>parent.get(id)===id?id:root(parent.get(id));
+  const knownId=id=>Object.hasOwn(confirmed,id)?confirmed[id]:null;
+  const links=[];
+  for(const l of labels) {
+    const ids=l.found?l.by:[];
+    add(original,l.id,ids);
+    if(knownId(l.id)) add(known,knownId(l.id),ids);
+    for(const other of labels) if(l.id<other.id && ids.some(id=>other.found && other.by.includes(id)))
+      links.push([l.id,other.id]);
+  }
+  for(const [a,b] of [...links,...proposals]) if(parent.has(a)&&parent.has(b)&&!knownId(a)&&!knownId(b))
+    parent.set(root(b),root(a));
+  for(const [id,ids] of original) add(hypothesis,knownId(id)?'known/'+knownId(id):'candidate/'+root(id),ids);
+  return {labels:count(original),confirmed:count(known),candidate:count(hypothesis),links};
+}
+
+function precision(states) {
+  const tp=states.filter(x=>x==='CONFIRMED_TP').length,fp=states.filter(x=>x==='CONFIRMED_FP').length;
+  const n=states.length,unknown=n-tp-fp;
+  return {tp,fp,unknown,value:tp+fp?tp/(tp+fp):null,share:n?(tp+fp)/n:null,
+    range:n?[tp/n,(tp+unknown)/n]:null};
+}
+const valid=n=>Number.isSafeInteger(n)&&n>=0;
+function metrics(rows) {
+  const sum=f=>rows.every(r=>valid(f(r)))?rows.reduce((a,r)=>a+f(r),0):null;
+  const input=sum(r=>r.usage?.input_tokens),cached=sum(r=>r.usage?.cached_input_tokens);
+  const timed=rows.every(x=>valid(x.elapsed_ms)&&Number.isFinite(Date.parse(x.at)));
+  return {calls:rows.length,repairs:rows.filter(r=>r.mode==='repair').length,input_tokens:input,
+    cached_input_tokens:cached,uncached_input_tokens:input!==null&&cached!==null&&input>=cached?input-cached:null,
+    output_tokens:sum(r=>r.usage?.output_tokens),elapsed_ms:sum(r=>r.elapsed_ms),
+    active_ms:timed?span(rows.map(r=>({start:Date.parse(r.at)-r.elapsed_ms,end:Date.parse(r.at)}))).ms:null};
+}
+function matchKey(row) {
+  const parts=['corpus','case_id','base','head','diff','labels_hash','tool','executor','model','effort','workload','repeat'].map(k=>row[k]);
+  return row.status==='ELIGIBLE'&&row.accounting!=='MISMATCH'&&parts.every(Boolean)?JSON.stringify(parts):null;
+}
+
+function replan(files,env) {
+  const variants=['on','off'].map(mode=>huntUnits(files,{...env,ARW_PLAIN_REVIEW:mode}).filter(u=>!u.plain));
+  const [before,after]=variants;
+  const covered=new Set(after.flatMap(u=>u.covers));
+  return {extra_v0:after.length-before.length,before:before.length,after:after.length,
+    uncovered:files.filter(f=>!covered.has('file:'+f)).length};
+}
+
+function stageSummary(jobs,findings,labels,confirmed) {
+  const stages={},groups=new Map();
+  for(const e of labels) if(Object.hasOwn(confirmed,e.id)) add(groups,confirmed[e.id],e.by);
+  const source=new Map(findings.map(f=>[f.id,f.stage]));
+  for(const stage of new Set([...jobs.map(j=>j.stage),...source.values()])) {
+    const fs=findings.filter(f=>f.stage===stage&&f.visible);
+    const sole=set=>set.size>0&&[...set].every(id=>source.get(id)===stage);
+    const exclusive=labels.filter(l=>l.found&&sole(new Set(l.by))).map(l=>l.id);
+    const unique=[...groups].filter(([,ids])=>sole(ids)).map(([id])=>id);
+    const work=jobs.filter(j=>j.stage===stage);
+    const cost=metrics(work);
+    const modelNames=[...new Set(work.map(j=>j.model).filter(Boolean))];
+    stages[stage]={...cost,models:modelNames,findings:fs.length,precision:precision(fs.map(f=>f.decision)),exclusive,unique,
+      exclusive_roots_per_million:groups.size&&cost.input_tokens?unique.length*1e6/cost.input_tokens:null};
+  }
+  return stages;
+}
+
+// Model calls cannot be recovered from a counterfactual schedule. Separate
+// direct observed costs from unknown downstream changes and extra V0 work.
+function simulate(r) {
+  const plain=r.stages.plain,red=r.stages['red team'];
+  const loss=plain?.exclusive||[];
+  const unknown=!r.replan||r.replan.extra_v0!==0||r.replan.assumed;
+  const canSkip=!!plain&&!r.risk.length&&!unknown&&!r.replan.uncovered;
+  const proposal=r.risk.length?'KEEP_OR_REQUEST_P0':canSkip?'WOULD_SKIP_P0':'NO_CHANGE';
+  const shared=r.reuse.prompt_bytes&&!r.reuse.missing_prompts?
+    r.reuse.shared_bytes/r.reuse.prompt_bytes:null;
+  return {case_id:r.case_id,run:r.run,corpus:r.corpus,repeat:r.repeat,partition:r.partition,
+    qualified:r.accounting==='MATCHED'&&r.roots.confirmed.total===r.roots.labels.total&&r.findings.every(f=>f.evidence==='VERIFIED'&&f.decision!=='UNLABELLED')&&r.coverage?.unassigned===0,
+    S0:{input:r.cost.input_tokens,calls:r.cost.calls,matched:r.roots.labels.hits},
+    S1:{plain_input:plain?.input_tokens??null,lost_labels:loss,lost_roots:plain?.unique||[],
+      replan:r.replan,net_input_saved:null,unsafe:!!plain&&(!!loss.length||!!r.replan?.uncovered)},
+    S2:{proposal,risk:r.risk,present:!!plain,net_input_saved:null,extra_v0:r.replan?.extra_v0??null,
+      lost_labels:canSkip?loss:[],direct_input_at_stake:canSkip?plain.input_tokens:null},
+    S3:{red_input:red?.input_tokens??null,...r.reuse,shared_prompt_fraction:shared,net_input_saved:null},
+    S4:{...r.coverage,flow_alignment:r.alignment,business_only:r.labels.filter(l=>l.found&&l.by.every(id=>
+      r.findings.find(f=>f.id===id)?.stage.startsWith('business/'))).map(l=>l.id)},
+    S5:r.retrieval||{status:'UNKNOWN'},S6:{net_input_saved:null,requires:['S2','S3']}};
+}
+
+function gate(rows,threshold) {
+  if(rows.some(r=>r.lost)) return 'REJECTED';
+  if(!rows.length||rows.some(r=>!r.qualified||!valid(r.input)||!valid(r.saved)||r.saved>r.input)) return 'INCONCLUSIVE';
+  const input=rows.reduce((n,r)=>n+r.input,0);
+  if(!input) return 'INCONCLUSIVE';
+  return rows.reduce((n,r)=>n+r.saved,0)/input>=threshold?'SHADOW_ELIGIBLE':'REJECTED';
+}
+function decisions(sims) {
+  const withPlain=sims.filter(x=>x.S2.present);
+  const losses=withPlain.filter(x=>x.S1.unsafe);
+  const proposed=withPlain.filter(x=>x.S2.proposal==='WOULD_SKIP_P0');
+  const red=sims.filter(x=>x.S3.red_input>0);
+  const result=(id,status,reason)=>({id,status,reason});
+  const blocked=(id,reason)=>result(id,'INCONCLUSIVE',reason);
+  const control=withPlain.filter(x=>x.partition==='holdout');
+  const adaptive=gate(control.map(x=>({input:x.S0.input,saved:x.S2.net_input_saved,
+    qualified:x.qualified,lost:x.S2.lost_labels.length>0})),0.2);
+  const rebuttal=gate(red.filter(x=>x.partition==='holdout').map(x=>({
+    input:x.S3.red_input,saved:x.S3.net_input_saved,qualified:x.qualified,lost:x.S3.lost_verdicts>0})),0.25);
+  const combined=adaptive==='SHADOW_ELIGIBLE'&&rebuttal==='SHADOW_ELIGIBLE'?
+    gate(control.map(x=>({input:x.S0.input,saved:x.S6.net_input_saved,qualified:x.qualified})),0.25):'INCONCLUSIVE';
+  return [
+    result('S0','CONTROL','Lịch chạy đã ghi nhận'),
+    losses.length?result('S1','REJECTED','Có lượt mất nhãn hoặc thiếu phạm vi V0'):
+      blocked('S1','Chưa đủ căn cứ bỏ P0 toàn cục'),
+    result('S2',proposed.some(x=>x.S2.lost_labels.length)?'REJECTED':adaptive,
+      'Cần kiểm chứng độc lập và giảm tối thiểu 20% input sau khi tính V0 phát sinh'),
+    result('S3',rebuttal,'Byte lặp không chứng minh giảm 25% input phản biện hoặc giữ đủ verdict'),
+    blocked('S4','Phân công flow chưa chứng minh khả năng tìm thêm lỗi'),
+    blocked('S5','Dòng đọc trùng chưa đủ chứng minh có thể loại bỏ mà giữ nguyên bằng chứng'),
+    result('S6',combined,'Cần cả S2 và S3 đạt riêng, sau đó giảm ít nhất 25% input tổng')];
+}
+module.exports={roots,precision,metrics,stageSummary,replan,matchKey,simulate,decisions,gate};

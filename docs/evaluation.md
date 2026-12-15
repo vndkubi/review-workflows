@@ -4,6 +4,10 @@ Use the same pinned cases for both configurations. Keep the model, effort and
 worker count fixed when testing a runtime change. Include clean controls to
 measure false alarms. A live evaluation consumes model calls.
 
+For a read-only [offline review quality audit](review-quality.md), run
+`node scripts/review-quality.js all --json` against archived scorecards.
+The audit reports evidence gaps and candidate root causes separately.
+
 ## Build the offline Java security controls
 
 From the ARW root, use a shell with `ARW_EVAL_DIR` unset for the default
