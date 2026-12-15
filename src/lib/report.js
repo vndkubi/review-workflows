@@ -290,6 +290,9 @@ function renderReport(runDir, validation, identity) {
     out.push('', `## Large PR: ${size.files} files, ${size.lines} changed lines`, '', `Above the review limits (${size.limits.files} files / ${size.limits.lines} lines): the review is spread thin and a person cannot check it well. Units ran riskiest first. Consider splitting along the planned units (riskiest first; units that share files stay together):`, '');
     for (const p of validation.split || []) out.push(`- **${p.units.join(' + ')}** (${p.files.length} file(s), ${p.lines} lines, risk ${p.risk}) — ${p.desc}`);
   }
+  if (validation.context_coverage?.length) out.push('', '## Split review coverage', '',
+    ...validation.context_coverage.map(r=>'- '+r.id+': '+r.validated+'/'+r.required+' obligations validated, '+r.missing+' missing. '+
+      r.children.map(c=>c.id+' ('+(c.validated?'validated':'incomplete')+')').join(', ')));
   if (validation.gaps.length) out.push('', '## Not verified', '', ...validation.gaps.map((g) => `- ${g}`));
   const withdrawn = metas.filter((m) => m.state === 'withdrawn' && !aliased.has(m.id));
   if (withdrawn.length) {

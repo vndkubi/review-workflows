@@ -92,7 +92,12 @@ Images, hidden instructions and resumed session history require extra headroom.
 Billed cumulative input is not a measure of peak context. Provider context
 rejections stop identical retries even in observe mode. Inspect Calls and
 `context-events.jsonl` for estimates. Run `node scripts/bench-context.js` offline
-on saved prompts. Changing guard settings requires refreshing frozen reviews.
+on saved prompts. The benchmark groups PRs with approved inputs separately
+from diff-only reviews, labels approximate section sizes by paragraph heading,
+and reports context accounting p95/p99. Its 12,000-fact stress case measures
+only the semantic portion of each leaf. It excludes repeated instructions,
+schema, model output and seam costs. Changing guard settings requires
+refreshing frozen reviews.
 
 In enforce mode, `ARW_SEMANTIC_DELIVERY=compact` uses a reversible table when
 it saves input. The default `inline` also tries compact delivery on overflow.
@@ -101,6 +106,18 @@ Use `hybrid` with Codex graph MCP for optional supporting details via
 falls back to compact or inline. `ARW_CONTEXT_MAX_RECOVERY` (1, range 0-2)
 bounds smaller fresh retries after a provider rejects a review prompt.
 Each actual call counts against run limits.
+
+**Automatic splitting** is opt-in. Use `ARW_CONTEXT_GUARD=enforce` and
+`ARW_CONTEXT_SPLIT=auto` to partition independent review units. The defaults
+are `ARW_CONTEXT_SPLIT_MAX_DEPTH=3` and `ARW_CONTEXT_SPLIT_MAX_CHILDREN=8`.
+A frozen split plan records initial cuts. Further rejected units use
+`context-recovery.json` in the revision. Resume re-derives assignments from
+frozen inputs. Each pair of leaves needs a technical seam, so eight leaves
+can add 28 seam jobs. Set a run call budget before enabling this on large PRs.
+Streaming rebuttals and cross-revision carry-over are disabled for split runs.
+A partially accepted multi-role unit, a single indivisible hunk or an oversized
+seam stays incomplete. Check `coverage-ledger.json` and Diagnostics / Calls.
+Validated obligations mean accepted packet assignments, not proof of execution.
 
 `ARW_CONTEXT_COMPACTION=compact` (default `off`) factors out shared graph
 fields and sends only affected findings for isolated evidence repairs when

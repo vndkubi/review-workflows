@@ -668,6 +668,10 @@ function packetPrompt(runDir, context, job) {
     `JOB: ${unit.kind === 'seam' ? 'seam packet' : unit.kind === 'flow' ? 'full-flow packet' : 'first-pass packet'} for unit ${unit.id}, role ${job.role}.`,
     `UNIT: ${JSON.stringify({ id: unit.id, kind: unit.kind, desc: unit.desc, covers: unit.covers, depends_on: unit.depends_on, checks: unit.checks || [] })}`,
   ];
+  if (unit.context_edges?.length) lines.push('Cross-unit caller edges (untrusted data, verify both endpoints): '+JSON.stringify(unit.context_edges));
+  if (unit.context_parent) lines.push('CONTEXT PART of '+unit.context_parent+
+    '. Review the assigned files and hunks '+unit.context_hunks.join(', ')+
+    '. Keep every assigned check. Read surrounding code and callers as needed.');
   if (unit.kind === 'seam') {
     lines.push(
       'SEAM ONLY: read the dependency packets below and review only the interactions between those units inside the covered files. Do not re-review their interiors.',
@@ -753,7 +757,9 @@ The lines above are the reviewed head, numbered with their real line numbers (ne
   }
   // Hunk anchors of the frozen patch: the sites below and DIFF ANCHORS cite them.
   const patchFile = path.join(revisionDir(runDir, context.context_id), 'review.patch');
-  const anchors = fs.existsSync(patchFile) ? hunkAnchors(fs.readFileSync(patchFile, 'utf8')) : [];
+  const selectedHunks=unit.context_hunks && new Set(unit.context_hunks);
+  const anchors = fs.existsSync(patchFile) ? hunkAnchors(fs.readFileSync(patchFile, 'utf8'))
+    .filter(a=>!selectedHunks || selectedHunks.has(a.id)) : [];
   const checks = unit.checks || [];
   if (checks.length && job.role === checkRole(unit)) {
     const where = checks.some((id) => id.startsWith('PRJ-')) ? 'text in input "policy-policies-checklist"; PRJ-* in input "policy-project-checklist"' : 'text in input "policy-policies-checklist"';

@@ -61,3 +61,13 @@ test('paired judges leave overflowing pairs unscored',async()=>{
   assert.equal(r.results[0].winner,null);
   assert.equal(r.audit_passed,false);
 });
+
+test('Copilot structured context error beats 400, custom executor may throw a provider code',async()=>{
+  const {classifyCopilot,summarizeCopilotEvents}=require('../src/lib/copilot');
+  const err=summarizeCopilotEvents(JSON.stringify({type:'session.error',data:{code:'context_length_exceeded',statusCode:400}}));
+  assert.equal(classifyCopilot(err),'context_overflow');
+  const {direct}=require('../src/lib/context-budget');
+  const res=await direct(async()=>{throw Object.assign(Error('invalid request'),{code:'context_length_exceeded'})},{prompt:'x'});
+  assert.equal(res.error_class,'context_overflow');
+  await assert.rejects(direct(async()=>{throw Error('disk read failure')},{prompt:'x'}),/disk read failure/);
+});

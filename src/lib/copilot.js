@@ -152,7 +152,7 @@ function summarizeCopilotEvents(jsonl) {
     if (ev.type === 'assistant.message' && String(d.content || '').trim()) output = d.content;
     else if (ev.type === 'assistant.turn_end') turns += 1;
     else if (ev.type === 'session.error') {
-      errors.push(d.message || 'session error');
+      errors.push([d.code || d.error?.code, d.message || d.error?.message].filter(Boolean).join(' ') || 'session error');
       if (d.statusCode) statusCodes.push(d.statusCode);
     } else if (ev.type === 'tool.execution_start') started.set(d.toolCallId, d.arguments && d.arguments.command);
     else if (ev.type === 'tool.execution_complete') {
@@ -170,6 +170,7 @@ function summarizeCopilotEvents(jsonl) {
 
 function classifyCopilot({ errors = [], statusCodes = [] }) {
   const code = statusCodes[statusCodes.length - 1];
+  if (code === 400 && classifyError(errors.join('\n')) === 'context_overflow') return 'context_overflow';
   if (code === 400 || code === 404 || code === 422) return 'config';
   if (code === 401 || code === 403) return 'auth';
   if (code === 402) return 'billing';

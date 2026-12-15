@@ -46,10 +46,20 @@ function normalize(res) {
   return res;
 }
 
+async function execute(executor,args) {
+  try {
+    return normalize(await executor(args));
+  } catch (err) {
+    const res=normalize({ok:false,error_code:err?.code || err?.error?.code,error_message:err?.message,usage:null});
+    if (res.error_class!=='context_overflow') throw err;
+    return res;
+  }
+}
+
 async function direct(executor, args, dir, label=args.label) {
   const info = measure(args.prompt);
   event(dir,label,info);
   if (info.blocked) return {ok:false,preflight:true,error_class:'context_overflow'};
-  return {...normalize(await executor(args)),context_budget:info};
+  return {...await execute(executor,args),context_budget:info};
 }
-module.exports = {settings,measure,event,normalize,direct};
+module.exports = {settings,measure,event,execute,direct};

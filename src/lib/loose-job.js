@@ -51,7 +51,7 @@ async function runLooseJob({ executor, label, workDir, cwd, model, effort, build
       return { ok: false, blocked:true, errors: [`budget exceeded: ${usedInput()} input tokens${estimate ? ` + ~${estimate} for this call` : ''} (limit ${budget.input}) before ${label}`] };
     }
     log(`start ${label} attempt=${attempt + 1} mode=${mode}`);
-    const res = contextBudget.normalize(await executor({ prompt, cwd, attemptDir, model, effort, sandbox: 'read-only', outputSchema: native ? outputSchema : undefined, images }));
+    const res = await contextBudget.execute(executor,{ prompt, cwd, attemptDir, model, effort, sandbox: 'read-only', outputSchema: native ? outputSchema : undefined, images });
     if (res.error_class === 'degenerate') {
       useSchema = false;
       log(`${label}: degenerate structured output; retrying without --output-schema`);

@@ -1,5 +1,7 @@
 'use strict';
 const contextBudget = require('./context-budget');
+const splitter = require('./context-split');
+const coverage = require('./coverage-ledger');
 // Trusted review runtime: wave scheduler, repair loop, receipts, validation.
 // Waves: W1 first-pass packets (parallel) -> W2 seam packets (after their
 // dependencies) -> W3 blind red-team rebuttals, one per duplicate cluster ->
@@ -414,11 +416,16 @@ async function runModelJob(env, spec) {
           info.semantic_tokens=prepared?.semantic_tokens ?? Math.ceil(Buffer.byteLength(JSON.stringify(spec.unit.java_review.semantic))/3);
           info.original_tokens=prepared?.original_tokens ?? info.estimated_input_tokens;
         }
+        if (info.effective_limit!=null && info.estimated_input_tokens>info.effective_limit*.8 &&
+            !info.blocked && mode==='full' && env.canSplit?.(spec.unit)) {
+          contextBudget.event(dir,spec.label,{...info,decision:'SPLIT_REQUIRED'},log);
+          return {status:STATUS.INCONCLUSIVE,context_overflow:true,errors:['context split target exceeded']};
+        }
         strategy.context_budget = info;
         contextBudget.event(dir,spec.label,info,log);
         if (rejectedPrompts.size && rejectedPrompts.has(sha256(callPrompt)))
-          return {status:STATUS.INCONCLUSIVE,errors:['context_overflow: repeated rejected payload']};
-        if (info.blocked) return {status:STATUS.INCONCLUSIVE, errors:['context_overflow: estimated input '+info.estimated_input_tokens+' exceeds '+info.effective_limit]};
+          return {status:STATUS.INCONCLUSIVE,context_overflow:true,errors:['context_overflow: repeated rejected payload']};
+        if (info.blocked) return {status:STATUS.INCONCLUSIVE,context_overflow:true,errors:['context_overflow: estimated input '+info.estimated_input_tokens+' exceeds '+info.effective_limit]};
         const estimate = Math.ceil(callPrompt.length / 3); // tokens, on the high side
         // Every call, rate-limit/network/resume retries included, takes a budget slot first.
         const over = budgetExceeded(env, estimate);
@@ -435,7 +442,7 @@ async function runModelJob(env, spec) {
         const resumeId = callMode === 'resume' ? activeThreadId : null;
         log(`start ${spec.label} attempt=${attempt + 1} mode=${callMode}${resumeId ? ` thread=${resumeId.slice(0, 12)}` : ''}`);
         try {
-          res = await executor({
+          res = await contextBudget.execute(executor,{
             prompt: callPrompt,
             cwd: context.source.checkout,
             attemptDir,
@@ -452,7 +459,6 @@ async function runModelJob(env, spec) {
           release();
           throw err;
         }
-        res = contextBudget.normalize(res);
         if (res && res.thread_id) {
           activeThreadId = res.thread_id;
           usedThreads.add(res.thread_id);
@@ -580,7 +586,7 @@ async function runModelJob(env, spec) {
       (receipts[spec.outRel] = receipts[spec.outRel] || []).push(receipt);
       flushReceipts();
       release(); // the receipt now counts this call; same synchronous step, no gap
-      if (res.error_class === 'context_overflow') return {status:STATUS.INCONCLUSIVE, errors:['context_overflow: provider rejected input']};
+      if (res.error_class === 'context_overflow') return {status:STATUS.INCONCLUSIVE,context_overflow:true,errors:['context_overflow: provider rejected input']};
       // integrity: a worker wrote to the checkout or ran a write/exec flag; a
       // retry would read what it left behind.
       if (['auth', 'billing', 'quota', 'rate_limit', 'config', 'integrity'].includes(res.error_class)) {
@@ -823,6 +829,7 @@ function gradingInputs(runDir, context) {
 function collectState(runDir, context, review, grading) {
   const sources = makeSources(runDir, context);
   const dir = revisionDir(runDir, context.context_id);
+  review=splitter.load(dir,context,review);
   const jobsState = readJsonIfExists(path.join(dir, 'jobs.json'), {});
   const packets = [];
   const jobs = [];
@@ -1006,11 +1013,13 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
   try {
     const context = loadContext(runDir);
     const run = readJson(path.join(runDir, 'run.json'));
-    const review = run.review;
+    let review = run.review;
     const grading = gradingInputs(runDir, context);
     const dir = revisionDir(runDir, context.context_id);
     const drift = verifyContext(runDir, context);
     if (drift.length) throw new ContextDrift(`context no longer holds: ${drift.join('; ')} — run the freeze phase with --refresh`);
+    review=splitter.load(dir,context,review);
+    coverage.check(review);
     const receiptsFile = path.join(dir, 'receipts.json');
     const receipts = readJsonIfExists(receiptsFile, {});
     const jobsFile = path.join(dir, 'jobs.json');
@@ -1048,13 +1057,29 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       breaker: new ProviderBreaker(),
     };
     const setJob = (key, result) => {
-      jobsState[key] = { status: result.status, errors: (result.errors || []).slice(0, 20), at: nowIso(),
+      jobsState[key] = { status: result.status, ...(result.context_overflow ? {context_overflow:true} : {}), errors: (result.errors || []).slice(0, 20), at: nowIso(),
         ...(result.assurance_reason ? {assurance_reason:result.assurance_reason} : {}) };
       writeJsonAtomic(jobsFile, jobsState);
     };
     log(`batch start context=${context.context_id} workers=${workers}`);
 
     let state = collectState(runDir, context, review, grading);
+    if (review.context_data) env.canSplit=u=>u?.context_parent && u.kind!=='seam' && u.roles.length===1 &&
+      u.context_depth<context.execution.context_budget.context_split_max_depth &&
+      review.units.filter(c=>c.context_parent===u.context_parent && c.kind!=='seam').length <
+        context.execution.context_budget.context_split_max_children && !!splitter.divide(u,review.context_data);
+    const validKeys=()=>new Set(state.packets.map(p=>p.unit_id+'/'+p.role));
+    const advance=()=>{
+      const next=splitter.advance(dir,context,run.review,review,jobsState,validKeys());
+      if (!next) return false;
+      coverage.check(next);
+      review=next;
+      state=collectState(runDir,context,review,grading);
+      log('Context split: '+review.context_cuts.join(', '));
+      return true;
+    };
+    // A crash between receipt persistence and child scheduling resumes the same tree.
+    while (advance()) {}
     const passed = new Set(state.jobs.filter((j) => j.status === STATUS.PASS).map((j) => `${j.unit_id}/${j.role}`));
     const packetJob = (unit, role, depRefs = [], depPaths = [], extra = {}) => ({
       unit,
@@ -1080,7 +1105,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     const staticLinters = staticDoc.linters || null;
     const staticImpactEdges = (staticDoc.impact && Array.isArray(staticDoc.impact.edges) ? staticDoc.impact.edges : []);
     const sevLimit = process.env.ARW_REBUTTAL_SEVERITY === 'P2' ? 'P2' : 'P3';
-    const streamW3 = !skipRebuttals && process.env.ARW_STREAM_W3 !== 'off';
+    const streamW3 = !review.context_data && !skipRebuttals && process.env.ARW_STREAM_W3 !== 'off';
     const useSmartW3 = smartW3Enabled();
     const isRedundantMultiTool = (cluster, findFn) => {
       if (!useSmartW3 || !cluster || (cluster.votes || 1) < 2) return false;
@@ -1135,7 +1160,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     const parallelFlow = parallelFlowEnabled();
     const order = { viewpoint: 0, business: 1, technical: 1, flow: 1, orphan: 2 };
     const w1 = jobsFor(review)
-      .filter(({ unit, role }) => unit.kind !== 'seam' && (parallelFlow || unit.kind !== 'flow') && !passed.has(`${unit.id}/${role}`))
+      .filter(({ unit, role }) => unit.kind !== 'seam' && (parallelFlow || unit.kind !== 'flow') && !jobsState[unit.id+'/'+role]?.context_overflow && !passed.has(`${unit.id}/${role}`))
       // Riskiest first inside each kind: a budget stop leaves the least risky undone.
       .sort((a, b) => order[a.unit.kind] - order[b.unit.kind] || (b.unit.risk || 0) - (a.unit.risk || 0));
     if (String(process.env.ARW_HOTSPOT_VOTE || 'on').trim().toLowerCase() === 'on' && (review.mode || 'multi-agent') === 'multi-agent') {
@@ -1278,6 +1303,20 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       await runDynamicPool([...w1.map((j) => ({ kind: 'w1', ...j })), ...initialStreamW3], workers, runUnifiedTask);
     }
 
+    // Wait for all roles before replacing a failed node, then run newly
+    // assigned leaves through the ordinary validated and budgeted packet job.
+    if (review.context_data) state=collectState(runDir,context,review,grading);
+    while (advance()) {
+      const validNow=validKeys();
+      const fresh=jobsFor(review).filter(({unit,role})=>unit.context_parent && unit.kind!=='seam' &&
+        !validNow.has(unit.id+'/'+role) && !jobsState[unit.id+'/'+role]);
+      await runPool(fresh,workers,async ({unit,role})=>{
+        const spec=packetJob(unit,role);
+        setJob(spec.key,await runModelJob(env,spec));
+      });
+      state=collectState(runDir,context,review,grading);
+    }
+
     // W2: seams (and sequential full-flow units when ARW_PARALLEL_FLOW=off) once every dependency packet is valid.
     state = collectState(runDir, context, review, grading);
     const valid = new Map(state.packets.map((p) => [`${p.unit_id}/${p.role}`, p]));
@@ -1286,7 +1325,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     for (const unit of dependentUnits) {
       for (const role of unit.roles) {
         const key = `${unit.id}/${role}`;
-        if (valid.has(key)) continue;
+        if (valid.has(key) || jobsState[key]?.context_overflow) continue;
         if (unit.kind === 'seam' && skipSeams) {
           setJob(key, { status: STATUS.SKIPPED, errors: ['skipped by --skip-seams (recorded opt-out)'] });
           continue;
@@ -1463,12 +1502,25 @@ function finish(runDir, optOuts = {}) {
   const grading = gradingInputs(runDir, context);
   const dir = revisionDir(runDir, context.context_id);
   const drift = verifyContext(runDir, context);
-  const state = collectState(runDir, context, run.review, grading);
+  const review=splitter.load(dir,context,run.review);
+  coverage.check(review);
+  const state = collectState(runDir, context, review, grading);
+  const ledger=coverage.ledger(review,state.packets);
+  if (review.context_data) writeJsonAtomic(path.join(dir,'coverage-ledger.json'),{
+    version:1,context_digest:context.context_digest,roots:ledger
+  });
+  if (review.context_data) writeJsonAtomic(path.join(dir,'context-summary.json'),{
+    version:1,context_id:context.context_id,
+    roots:ledger.map(({obligations,children,...root})=>({...root,children:children.map(({jobs,...child})=>child)}))
+  });
   const patchText = readOrNull(path.join(dir, 'review.patch'));
   const staticLinters = (readJsonIfExists(evidenceFile(runDir,context,'static'), {}) || {}).linters || null;
   const sources = makeSources(runDir, context);
-  const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: run.review.units, patch: patchText, sources, staticLinters });
+  const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources, staticLinters });
+  for (const row of ledger) if (row.missing)
+    outcome.gaps.push(row.id+': '+row.missing+' of '+row.required+' split obligations missing');
   outcome.complete = outcome.gaps.length === 0;
+  if (!outcome.complete && outcome.recommendation==='no_blocking_findings') outcome.recommendation='needs_investigation';
   const synth = synthesisCheck(runDir, context, state, outcome);
   const injection = readJsonIfExists(path.join(runDir, 'injection.json'), { hits: [] }).hits;
   const reviewReceipts = readJsonIfExists(path.join(dir, 'receipts.json'), {});
@@ -1518,6 +1570,7 @@ function finish(runDir, optOuts = {}) {
     impacts: outcome.impacts,
     leads: outcome.leads,
     warnings: injection.map((h) => ({ kind: `prompt-injection:${h.kind}`, where: `${h.where}:${h.line}`, text: h.text })),
+    ...(ledger.length ? {context_coverage:ledger.map(({obligations,...row})=>row)} : {}),
     jobs: state.jobs,
     clusters: state.clusters,
     findings: outcome.findings,
@@ -1545,7 +1598,7 @@ function finish(runDir, optOuts = {}) {
       const input = id => context.inputs.some(i=>i.id===id) ? readJson(evidenceFile(runDir,context,id)) : null;
       validation.assurance = require('./assurance').project({
         rules: require('./project-policy').frozenRules(runDir, context),
-        context, graph:frozenGraph, units:readJson(path.join(dir,'units.json')).units,
+        context, graph:frozenGraph, units:review.context_data ? review.units : readJson(path.join(dir,'units.json')).units,
         requirements:input('requirements')?.items || [], items:input('review-items') || [],
         validation, findings:state.findingById
       });
@@ -1561,7 +1614,8 @@ function finish(runDir, optOuts = {}) {
     byUnit.get(j.unit_id).push(j.status);
   }
   for (const unit of run.review.units) {
-    const statuses = byUnit.get(unit.id) || [];
+    const root=ledger.find(r=>r.id===unit.id);
+    const statuses = root ? root.children.flatMap(c=>byUnit.get(c.id)||[STATUS.NOT_RUN]) : byUnit.get(unit.id) || [];
     unit.status = statuses.every((s) => s === STATUS.PASS) ? STATUS.PASS : statuses.find((s) => s !== STATUS.PASS) || STATUS.NOT_RUN;
   }
   run.review.context_id = context.context_id;

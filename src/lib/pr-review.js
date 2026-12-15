@@ -507,6 +507,11 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
     { id: 'pr-body', kind: 'untrusted', content: info.body || '' },
   ];
   const budget = require('./context-budget').settings();
+  const splitter=require('./context-split');
+  if (splitter.active(budget)) {
+    const plan=splitter.prefreeze(run.review,planned.patch,planned.staticRecord?.impact?.edges || [],budget);
+    inputs.push({id:'context-plan',kind:'plan',content:JSON.stringify(plan)});
+  }
   if (budget.context_guard==='enforce' && budget.semantic_delivery==='hybrid') {
     const facts = new Map();
     for (const unit of run.review.units) for (const fact of unit.java_review?.semantic || []) {
@@ -622,7 +627,7 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
     const planned = await planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent, freeReview, tickets, incremental: Boolean(previous), ciApi: prepared ? ciApi : github.apiGet });
     context = freezePhase({ runDir, run, info, tickets, planned });
     log(`froze context ${context.context_id} (${run.review.units.length} units)`);
-    if (previous && !previous.inputs.some(i=>['system-knowledge','knowledge-bank'].includes(i.id))) {
+    if (previous && !context.inputs.some(i=>i.id==='context-plan') && !previous.inputs.some(i=>['system-knowledge','knowledge-bank'].includes(i.id))) {
       const carried = carryOver({ runDir, from: previous, to: context, units: run.review.units, grading: { requirements: planned.requirements, items: planned.items || [] }, log });
       phase(run, runDir, 'carry_over', carried.skipped ? 'SKIPPED' : 'EXECUTED_PASS', { from: previous.context_id, packets: carried.packets.length, rebuttals: carried.rebuttals.length, reason: carried.skipped });
     }
