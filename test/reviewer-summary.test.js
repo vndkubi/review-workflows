@@ -1,0 +1,154 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { renderReport } = require('../src/lib/report');
+const { fixture } = require('./fixtures/reviewer-summary');
+const { writeJsonAtomic, sha256 } = require('../src/lib/util');
+
+function run(t, options) {
+  const x = fixture(options);
+  t.after(x.cleanup);
+  x.render = () => renderReport(x.runDir, x.validation, x.identity);
+  x.summary = () => {
+    const md = x.render();
+    assert.match(md, /## Reviewer summary\n/);
+    return md.split('## Reviewer summary\n')[1].split('## Review brief')[0];
+  };
+  return x;
+}
+
+test('report keeps decisions and reads a bound snapshot once for both sections', t => {
+  const x = run(t);
+  const original = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', function(file, ...args) {
+    if (String(file).endsWith('behavior.json')) reads++;
+    return original(file, ...args);
+  });
+  const before = JSON.stringify(x.validation);
+  const md = x.render();
+  assert.equal(reads, 1);
+  assert.equal(JSON.stringify(x.validation), before);
+  assert.ok(md.indexOf('## Reviewer summary') > md.indexOf('human gate REVIEW'));
+  const top = md.split('## Review brief')[0];
+  assert.match(top, /T1-technical-F1.*Refund.java:22/);
+  assert.match(top, /C41.*Shop.java:41/);
+  assert.match(top, /compatible 40/);
+  assert.match(top, /base 1 event.*NO_INTERVENING_MUTATION.*→ head 2 event/);
+  assert.match(top, /MAY_CHANGE.*POTENTIAL_IMPACT/);
+  assert.match(top, /execution UNKNOWN/i);
+  assert.match(md, /## Observable behavior/);
+  assert.match(md, /## Findings/);
+  const links = [...top.matchAll(/\]\(#(arw-[\w-]+)\)/g)];
+  assert.ok(links.length >= 2);
+  for (const [, anchor] of links) assert.equal(md.split('id="' + anchor + '"').length, 2);
+});
+
+test('no hidden, advisory or withdrawn finding returns as a blocker', t => {
+  const x = run(t);
+  const v = x.validation;
+  const first = v.findings[0];
+  const add = (id, patch) => ({ ...first, id, ...patch });
+  v.findings = [
+    add('open', { cluster_id: 'one' }), add('alias', { cluster_id: 'one' }),
+    add('removed', { state: 'withdrawn' }), add('doubt', { state: 'disputed' }),
+    add('maybe', { bucket: 'needs_verification' }), add('decision', { bucket: 'question' }),
+    add('advice', { suggestion: true }), add('existing', { bucket: 'pre_existing' }),
+    add('third', {}), add('fourth', {}), add('low', { severity: 'P3' }),
+  ];
+  writeJsonAtomic(path.join(x.dir, 'packets/technical/T1.json'), { findings: v.findings });
+  writeJsonAtomic(path.join(x.dir, 'synthesis.json'), { aliases: [{ id: 'alias', duplicate_of: 'open' }], overview: [], unverified: [] });
+  v.synthesis = {valid: true};
+  const top = x.summary();
+  assert.match(top, /Open blockers \(4\).*doubt.*disputed.*fourth.*open.*third/);
+  assert.doesNotMatch(top, /`(?:alias|removed|advice|existing|low)`/);
+  assert.match(top, /maybe.*needs_verification/);
+  assert.match(top, /decision.*question/);
+  assert.equal(top.match(/\]\(#arw-priority-/g).length, 3);
+  assert.match(top, /3 more in the detailed report/);
+  assert.match(x.render(), /`third` · confidence/);
+});
+
+test('no caller is not proof of no impact, and high-risk text remains literal', t => {
+  const x = run(t, { size: 0 });
+  x.identity.title = 'Bad `\n## New heading [click](link) <img src=x>';
+  const top = x.summary();
+  assert.match(top, /Reachability unknown/);
+  assert.doesNotMatch(top, /\n## New heading/);
+  assert.match(top, /`Bad \? ## New heading .*<img src=x>`/);
+});
+
+test('paired states join by ID only and preserve partial data', t => {
+  const { behaviorSummary } = require('../src/lib/reviewer-summary');
+  const { b } = run(t);
+  const state = b.effective_states[0];
+  b.changes.unshift({ id: 'X2' });
+  b.effective_states.push({ change_id: 'X2', head: state.head, status: 'UNKNOWN' });
+  const text = () => behaviorSummary(b).join('\n');
+  assert.match(text(), /X2.*base unknown → head 2/);
+  assert.match(text(), /X1.*base 1.*head 2/);
+  b.assessments.push(b.assessments[0]);
+  assert.doesNotMatch(text(), /X1/);
+  b.effective_states.push(b.effective_states[1]);
+  assert.match(text(), /2 unmatched or ambiguous/);
+  assert.doesNotMatch(text(), /base 1|head 2/);
+  b.changes.push(b.changes[0]);
+  b.effective_states.pop();
+  assert.doesNotMatch(text(), /X2/);
+  assert.match(behaviorSummary({ gaps: [{ reason: 'ANALYZER_UNAVAILABLE' }] }).join(' '), /unavailable/);
+});
+
+test('execution imports only describe their own scenarios', t => {
+  const { behaviorSummary } = require('../src/lib/reviewer-summary');
+  const { b } = run(t);
+  const signed = { status:'OBSERVED_EQUAL', scenario_id:'refund', observable_id:'O1' };
+  const rejected = { status:'UNVERIFIED_IMPORT', scenario_id:'untrusted' };
+  assert.match(behaviorSummary(b, [rejected]).join(' '), /Execution UNKNOWN/);
+  const top = behaviorSummary(b, [signed, rejected]).join(' ');
+  assert.match(top, /refund.*O1.*OBSERVED_EQUAL/);
+  assert.doesNotMatch(top, /untrusted/);
+});
+
+test('a broken caller precedes a lower severity defect and links to its own row', t => {
+  const x = run(t, {size: 1});
+  x.validation.findings[0].severity = 'P3';
+  x.validation.impacts[0].verdict = 'broken';
+  assert.match(x.summary(), /Broken caller.*arw-priority-1.*C1/);
+  assert.match(x.render(), /<a id="arw-priority-1"><\/a>C1/);
+});
+
+for (const [intent, expected] of [['requirement', 'APPROVED'], ['requirement-unapproved', 'UNCONFIRMED'], [undefined, 'INTENT UNKNOWN']]) {
+  test('intent from frozen evidence ' + expected, t => {
+    const x = run(t, { intent, behavior: false });
+    x.identity.ticket = 'T-42';
+    const top = x.summary();
+    assert.ok(top.includes(expected));
+    assert.match(top, /unavailable/i);
+  });
+}
+
+test('failed review and open security obligations stay visible beside the recommendation', t => {
+  const x = run(t);
+  Object.assign(x.validation, { status: 'EXECUTED_FAIL', complete: false, recommendation: 'no_blocking_findings',
+    checks: ['fail', 'cannot_determine', 'not_answered'].map((verdict,i) => ({ unit_id:'T1', viewpoint:'CK-SC-'+(i+1), verdict })) });
+  const top = x.summary();
+  assert.match(top, /INCOMPLETE/);
+  for (const c of x.validation.checks) assert.ok(top.includes(c.viewpoint) && top.includes(c.verdict));
+});
+
+test('invalid digest, stale head and drift do not supply a behavior comparison', t => {
+  const x = run(t);
+  const file = path.join(x.dir,'behavior.json');
+  x.b.effective_states[0].status = 'tampered';
+  writeJsonAtomic(file,{data:x.b,digest:sha256(JSON.stringify(x.b))});
+  assert.doesNotMatch(x.summary(), /tampered|MAY_CHANGE/);
+  assert.match(x.render(), /Check the snapshot digest/);
+  const y = run(t);
+  y.validation.drift = ['tool'];
+  assert.doesNotMatch(y.summary(), /MAY_CHANGE|C41/);
+  y.validation.drift = [];
+  y.identity.head_sha = 'wrong';
+  assert.doesNotMatch(y.summary(), /MAY_CHANGE|C41/);
+});

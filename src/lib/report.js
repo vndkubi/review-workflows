@@ -12,6 +12,7 @@ const { loadRefactor } = require('./refactor');
 const { loadAdvice } = require('./solution-advisor');
 const { renderProfileLine } = require('./repo-profile');
 const brief = require('./brief');
+const { buildSummary } = require('./reviewer-summary');
 
 const STATE_TEXT = {
   stands: 'red-team defense failed — finding stands',
@@ -179,6 +180,18 @@ function renderAdvisor(runDir, validation) {
   return out;
 }
 
+function readBehavior(runDir, contextId) {
+  if (!contextId || !fs.existsSync(path.join(revisionDir(runDir, contextId), 'behavior.json'))) return { lines: [] };
+  try {
+    const view = require('./behavior/view');
+    const snapshot = view.load(runDir, contextId);
+    const imports = require('./behavior/execution').records(snapshot.dir, snapshot.b, undefined, snapshot.checkout);
+    return { behavior: snapshot.b, imports, lines: view.lines(snapshot.b, imports) };
+  } catch {
+    return { lines: ['', 'Observable behavior unavailable. Check the snapshot digest.', ''] };
+  }
+}
+
 function renderReport(runDir, validation, identity) {
   const { findings, rebuttal, synthesis } = loadArtifacts(runDir, validation);
   const metas = [...validation.findings].sort(
@@ -191,7 +204,8 @@ function renderReport(runDir, validation, identity) {
   out.push(`${identity.title}`, '');
   out.push(`- head \`${identity.head_sha}\` · context \`${validation.context_id}\``);
   const profile = readJsonIfExists(path.join(runDir, 'profile.json'));
-  const staticSummary = require('./freeze').staticEvidence(runDir) || {};
+  const frozen = fs.existsSync(path.join(runDir, 'review', 'context.json')) ? loadContext(runDir) : null;
+  const staticSummary = require('./freeze').staticEvidence(runDir, frozen) || {};
   for(const [name,coverage] of [['Flow',staticSummary.flow_coverage],['Impact',staticSummary.impact?.coverage]]) {
     if(coverage?.gaps?.length) out.push('- '+name+' coverage **PARTIAL** · '+[...new Set(coverage.gaps.map(g=>g.reason))].join(', '));
   }
@@ -229,8 +243,11 @@ function renderReport(runDir, validation, identity) {
     out.push(`- full re-review: ${co.skipped}`);
   }
   out.push(`- review calls ${u.calls} (${u.repair_calls} repairs) · tokens in ${u.input_tokens} (cached ${u.cached_input_tokens}) / out ${u.output_tokens} · planning calls ${p.calls}, tokens in ${p.input_tokens} / out ${p.output_tokens}`);
-  // What a person reads first: the brief, assembled from the same artifacts.
-  out.push('', brief.renderBrief(brief.loadBrief(runDir, validation, identity)), '', '---', '', '# Details');
+  const details = brief.loadBrief(runDir, validation, identity);
+  const observed = readBehavior(runDir, validation.context_id);
+  const summary = buildSummary({ validation, identity, context: frozen, metas, findings, aliased,
+    behavior: observed.behavior, imports: observed.imports, indexGap: details.affected.index_gap });
+  out.push('', ...summary.lines, brief.renderBrief(details), '', '---', '', '# Details');
   const df = validation.delta_findings;
   if (df) {
     out.push('', `## Delta since previous push (\`${df.from_context_id}\`)`, '');
@@ -302,7 +319,11 @@ function renderReport(runDir, validation, identity) {
     out.push('', `## Impact: callers of changed code (${Object.entries(tally).map(([k, n]) => `${k} ${n}`).join(' · ')})`, '');
     out.push('Direct call sites of the changed declarations, from the frozen impact index; each was answered by reading the caller.', '');
     out.push('| Caller | Calls | Unit | Verdict | Note |', '|---|---|---|---|---|');
-    for (const c of validation.impacts) out.push(`| ${c.caller} \`${c.from.path}:${c.from.line}\` ${cell(c.from.symbol)} | ${cell(c.to.symbol)} [${c.confidence}] | ${c.unit_id} | ${c.verdict === 'broken' ? '**broken**' : c.verdict} | ${cell(c.note).slice(0, 300)} |`);
+    for (const c of validation.impacts) {
+      const anchor = summary.anchors.get(c);
+      const marker = anchor ? `<a id="${anchor}"></a>` : '';
+      out.push(`| ${marker}${c.caller} \`${c.from.path}:${c.from.line}\` ${cell(c.from.symbol)} | ${cell(c.to.symbol)} [${c.confidence}] | ${c.unit_id} | ${c.verdict === 'broken' ? '**broken**' : c.verdict} | ${cell(c.note).slice(0, 300)} |`);
+    }
   }
   if (validation.leads && validation.leads.length) {
     const tally = {};
@@ -368,6 +389,8 @@ function renderReport(runDir, validation, identity) {
       questions.push(`- \`${meta.id}\` [${meta.severity}] ${f.title} — ${f.fix && f.fix.reason ? f.fix.reason : f.asis}`);
       continue;
     }
+    const anchor = summary.anchors.get(meta);
+    if (anchor) out.push(`<a id="${anchor}"></a>`);
     out.push(renderFinding(f, meta, rebuttal(meta.rebuttal_from || meta.id)), '');
     if(f.evidence_links){
       const l=f.evidence_links;
@@ -405,14 +428,8 @@ function renderReport(runDir, validation, identity) {
       out.push(...suggestions.map((s) => s.line), '');
     }
   }
-  try{
-    const behavior=require('./behavior/view');
-    if(validation.context_id&&readJsonIfExists(path.join(revisionDir(runDir,validation.context_id),'behavior.json'))){
-      const snapshot=behavior.load(runDir,validation.context_id);
-      const imports=require('./behavior/execution').records(snapshot.dir,snapshot.b,undefined,snapshot.checkout);
-      out.push(...behavior.lines(snapshot.b,imports));
-    }
-  }catch{out.push('','Observable behavior unavailable. Check the snapshot digest.','');}
+  if (summary.linkBehavior) out.push('<a id="arw-observations"></a>');
+  out.push(...observed.lines);
   out.push(...renderRefactor(runDir, validation));
   if (validation.assurance && loadContext(runDir).execution.assurance==='review')
     out.push(...require('./assurance').summary(validation.assurance));
