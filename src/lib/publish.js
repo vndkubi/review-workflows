@@ -90,13 +90,24 @@ function refactorBody(s, contextId) {
 // Returns { comments, summaryOnly, body } without calling GitHub.
 function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   const context = loadContext(runDir);
-  const dir = revisionDir(runDir, context.context_id);
-  const validation = readJson(path.join(dir, 'validation.json'));
-  if (validation.context_digest !== context.context_digest) throw new Error('validation.json is for another context; re-run validate');
+  const validation = readJson(path.join(revisionDir(runDir, context.context_id), 'validation.json'));
   const run = readJson(path.join(runDir, 'run.json'));
+  return assembleReview(runDir, context, validation, run, minSeverity);
+}
+
+// Read-only dashboard calculation. Actual publication always reloads from disk.
+function dashboardPreview(runDir, validation, run) {
+  return assembleReview(runDir, loadContext(runDir), validation, run, 'P3');
+}
+
+function assembleReview(runDir, context, validation, run, minSeverity) {
+  const dir = revisionDir(runDir, context.context_id);
+  if (validation.context_id !== context.context_id || validation.context_digest !== context.context_digest)
+    throw new Error('validation.json is for another context; re-run validate');
   // The draft quotes packet text: refuse a packet or validation edited after
   // the runtime checked it (the header says the quotes were machine-verified).
-  verifyArtifacts(runDir, validation, run);
+  const verified = new Map();
+  verifyArtifacts(runDir, validation, run, verified);
   const parsed = parsePatch(fs.readFileSync(path.join(dir, 'review.patch'), 'utf8'));
   const files = new Map(parsed.map((f) => [f.path, commentableLines(f)]));
   const synthesis = validation.synthesis.valid ? readJson(path.join(dir, 'synthesis.json')) : null;
@@ -104,7 +115,11 @@ function buildReview(runDir, { minSeverity = 'P3' } = {}) {
   const byId = new Map();
   for (const job of validation.jobs) {
     if (job.status !== 'EXECUTED_PASS') continue;
-    for (const f of readJson(path.join(dir, packetRel(job.unit_id, job.role))).findings) byId.set(f.id, f);
+    const rel = packetRel(job.unit_id, job.role);
+    const bytes = verified.get(rel);
+    if (!bytes) throw new Error(`Missing verified packet ${rel}`);
+    for (const f of JSON.parse(bytes.toString('utf8')).findings) byId.set(f.id, f);
+    verified.delete(rel);
   }
   const all = validation.findings.filter((m) => !aliased.has(m.id) && (m.canonical !== false || m.review_visible));
   const bucketOfMeta = (m) => m.bucket || (m.suggestion ? 'suggestion' : 'defect');
@@ -342,4 +357,4 @@ function publish(runDir, { minSeverity, dryRun, createPendingReview }) {
   return { record, review };
 }
 
-module.exports = { buildReview, publish, marker, inOneHunk, commentBody };
+module.exports = { buildReview, dashboardPreview, publish, marker, inOneHunk, commentBody };

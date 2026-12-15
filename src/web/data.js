@@ -358,11 +358,11 @@ function prLiveFindings(id) {
   };
 }
 
-function computePublishSummary(dir, validation, findings) {
+function computePublishSummary(dir, validation, findings, run) {
   const maxPreRaw = Number(process.env.ARW_PREEXISTING_MAX ?? 3);
   const maxPre = Number.isFinite(maxPreRaw) && maxPreRaw >= 0 ? Math.trunc(maxPreRaw) : 3;
   try {
-    const rev = require('../lib/publish').buildReview(dir);
+    const rev = require('../lib/publish').dashboardPreview(dir, validation, run);
     const shownPre = (rev.preExisting || []).filter((m) => ['P1', 'P2'].includes(m.severity)).slice(0, maxPre).length;
     return {
       inline: rev.comments.length,
@@ -532,7 +532,7 @@ function prDetail(id, view = null) {
       publish_action: detail ? memory.publishAction(detail, rejected) : null,
     };
   });
-  out.publish_summary = computePublishSummary(dir, validation, out.findings);
+  out.publish_summary = computePublishSummary(dir, validation, out.findings, run);
   out.feedback = readJsonIfExists(path.join(dir, 'feedback.json'));
   // Refactor suggestions (ARW_REFACTOR) & Solution advisor (ARW_SOLUTION_ADVISOR):
   // validated and triaged again on read; null when not run for this context.

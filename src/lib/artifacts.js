@@ -6,7 +6,7 @@
 // the decision itself is unchanged.
 const fs = require('node:fs');
 const path = require('node:path');
-const { sha256File, sha256Value, readJsonIfExists } = require('./util');
+const { sha256, sha256File, sha256Value, readJsonIfExists } = require('./util');
 
 // Fields that change without changing the decision (a new timestamp, cost,
 // the gate that was just recorded) or that are derived from the files.
@@ -41,7 +41,7 @@ function packetHashes(runDir, contextId, jobs = []) {
 // Throws when validation.json, run.json's binding or an accepted packet no
 // longer match what validation.json recorded. Callers that read packets to
 // show or publish them use this first; `arw validate` rebinds after a change.
-function verifyArtifacts(runDir, validation, run = null) {
+function verifyArtifacts(runDir, validation, run = null, verifiedPackets = null) {
   const runDoc = run || readJsonIfExists(path.join(runDir, 'run.json'));
   if (!runDoc || !runDoc.validation_sha256) throw new Error('this validation is not bound to its artifacts: run `arw validate`');
   if (validationDigest(validation) !== runDoc.validation_sha256) throw new Error('validation.json changed after it was written: run `arw validate`');
@@ -54,8 +54,10 @@ function verifyArtifacts(runDir, validation, run = null) {
     if (!/^packets\/[^/]+\/[^/]+\.json$/.test(String(p.path || ''))) throw new Error('validation.json has an invalid packet path');
     listed.add(`${p.unit_id}/${p.role}`);
     const abs = path.join(dir, p.path);
-    const actual = fs.existsSync(abs) ? sha256File(abs) : null;
+    const bytes = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
+    const actual = bytes === null ? null : sha256(bytes);
     if (actual !== p.sha256) throw new Error(`packet ${p.path} changed after validation: run \`arw validate\``);
+    if (verifiedPackets && bytes) verifiedPackets.set(p.path, bytes);
   }
   for (const job of validation.jobs || []) {
     if (job.status === 'EXECUTED_PASS' && !listed.has(`${job.unit_id}/${job.role}`)) throw new Error(`packet ${job.unit_id}/${job.role} is not bound to this validation: run \`arw validate\``);

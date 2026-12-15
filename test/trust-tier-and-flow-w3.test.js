@@ -300,7 +300,7 @@ test('2. Smart W3 prioritizes SINGLE_PASS first, skips redundant multi+tool clus
   }
 });
 
-test('3. A3 Trust-Tier Gating routes SINGLE_PASS unverified to review body, keeps SINGLE_PASS W3-verified inline, and surfaces tiers in report/brief', () => {
+test('3. A3 Trust-Tier Gating routes SINGLE_PASS unverified to review body, keeps SINGLE_PASS W3-verified inline, and surfaces tiers in report/brief', t => {
   const repo = makeRepo();
   const orderLines = fs.readFileSync(path.join(repo.dir, ORDER), 'utf8').split('\n');
   const feesLines = fs.readFileSync(path.join(repo.dir, FEES), 'utf8').split('\n');
@@ -368,7 +368,12 @@ test('3. A3 Trust-Tier Gating routes SINGLE_PASS unverified to review body, keep
   try {
     // Default (unset) and explicit 'on' both gate SINGLE_PASS unverified to review body.
     delete process.env.ARW_TRUST_TIER_INLINE;
+    const original = fs.readFileSync;
+    const reads = t.mock.method(fs,'readFileSync',function(...args){return original.apply(this,args);});
     const reviewDefault = buildReview(runDir, { minSeverity: 'P3' });
+    reads.mock.restore();
+    const packetFile = path.join(dir,'packets','technical','T1.json');
+    assert.equal(reads.mock.calls.filter(c=>c.arguments[0]===packetFile).length,1);
     assert.deepEqual(reviewDefault.comments.map((c) => c.finding_id), ['T1-technical-F1', 'T1-technical-F2']);
 
     process.env.ARW_TRUST_TIER_INLINE = 'on';
@@ -395,6 +400,8 @@ test('3. A3 Trust-Tier Gating routes SINGLE_PASS unverified to review body, keep
     const brief = loadBrief(runDir, validation, identity);
     assert.ok(brief.verdict.blocking.every((b) => typeof b.trust_tier === 'string' && typeof b.state === 'string'));
     assert.equal(brief.verdict.blocking.find((b) => b.source === 'T1-technical-F2').trust_tier, 'SINGLE_PASS');
+    fs.appendFileSync(packetFile, ' ');
+    assert.throws(()=>buildReview(runDir), /changed after validation/);
   } finally {
     if (prev === undefined) delete process.env.ARW_TRUST_TIER_INLINE; else process.env.ARW_TRUST_TIER_INLINE = prev;
   }
