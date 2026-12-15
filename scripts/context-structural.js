@@ -33,6 +33,14 @@ function runC() {
   const {partition}=require('../src/lib/context-shadow');
   const review=fixture();
   const unit=review.units[0];
+  const {measure}=require('../src/lib/context-budget');
+  const options={config:settings({ARW_CONTEXT_GUARD:'enforce',ARW_CONTEXT_MAX_INPUT_TOKENS:'1000000'}),hybrid:true};
+  const raw=require('../src/lib/java-business').prompt(unit);
+  const million=require('../src/lib/context-recovery').candidates(raw,unit,options).map(x=>{
+    const {prompt_bytes,estimated_input_tokens,blocked}=measure(x.prompt,options);
+    return {delivery:x.delivery,prompt_bytes,estimated_input_tokens,blocked};
+  });
+  assert.deepEqual(million.map(x=>[x.delivery,x.blocked]),[['inline',true],['compact',true],['hybrid',false]]);
   const groups=partition(unit,unit.covers.map(c=>({path:c.slice(5),start:1,end:3})));
   assert.equal(groups.critical.length,12000);
   const combined=[128000,256000,512000].map(cap=>({cap,...planning(review,cap,true,'delivery','experimental')}));
@@ -46,7 +54,7 @@ function runC() {
   const forecastTrial=forecast([{required:true,estimate:6000},{required:true,estimate:6000,seam:true}],
     [],{calls:1,input:10000,repairs:2});
   assert.equal(forecastTrial.status,'BUDGET_AT_RISK');
-  return {pairs,combined,semantic:{total:unit.java_review.semantic.length,critical:groups.critical.length,
+  return {million,pairs,combined,semantic:{total:unit.java_review.semantic.length,critical:groups.critical.length,
     removed:0},unknown,observed,forecastTrial};
 }
 module.exports={comparePairs,runC};

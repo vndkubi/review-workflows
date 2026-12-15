@@ -119,6 +119,10 @@ A partially accepted multi-role unit, a single indivisible hunk or an oversized
 seam stays incomplete. Check `coverage-ledger.json` and Diagnostics / Calls.
 Validated obligations mean accepted packet assignments, not proof of execution.
 
+See [offline context experiments](docs/context-lab.md) for the ten opt-in
+settings, paired fixture measurements and their limits. In shadow mode,
+Diagnostics / Calls distinguishes verified obligations from validated packets.
+
 `ARW_CONTEXT_COMPACTION=compact` (default `off`) factors out shared graph
 fields and sends only affected findings for isolated evidence repairs when
 smaller. The runtime checks the patch against the full protected draft.

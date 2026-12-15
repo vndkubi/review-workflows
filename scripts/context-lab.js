@@ -66,6 +66,8 @@ function main() {
   }
   if(phase==='C'||phase==='integrated') {
     output.structural=require('./context-structural').runC();
+    lines.push('','|Delivery|Java bytes|Estimated tokens|Over 1M|','|---|---|---|---|');
+    for(const v of output.structural.million) lines.push('|'+[v.delivery,v.prompt_bytes,v.estimated_input_tokens,v.blocked].join('|')+'|');
     lines.push('','|Leaves|Seam jobs before|Batched jobs|Same obligations|','|---|---|---|---|');
     for(const v of output.structural.pairs) lines.push('|'+[v.n,v.before,v.after,v.obligations].join('|')+'|');
   }
