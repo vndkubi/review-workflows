@@ -9,7 +9,10 @@ const {sha256,parseModelJson} = require('../src/lib/util');
 const format = require('../src/lib/evidence-format');
 const graph = require('../src/lib/evidence-graph');
 const completion = require('../src/lib/packet-completion');
-const out = '_study/phase4-d1-d2/';
+const name = process.argv[2] || 'phase4-d1-d2';
+assert.match(name,/^[A-Za-z0-9_-]+$/);
+const out = path.join('_study',name)+'/';
+const isolation = [];
 const read = file => fs.readFileSync(file,'utf8');
 const json = file => JSON.parse(read(file));
 const write = (name,data) => fs.writeFileSync(out+name+'.json',JSON.stringify(data,null,2)+'\n');
@@ -105,6 +108,20 @@ for (const profile of profiles) {
         const rejected = json(first+'/draft.json');
         target = completion.target(rejected,validate(rejected),context,spec);
         assert.ok(target?.evidence);
+        // Same initial prompt and rejected draft. A is a reconstructed full
+        // repair. B is observed. C and D vary formatting and scope separately.
+        const {repairBlock}=require('../src/lib/prompts');
+        const A=read(first+'/prompt.txt')+'\n\n'+repairBlock({
+          errors:validate(rejected).slice(0,40),previous:JSON.stringify(rejected,null,1)
+        });
+        const B=full;
+        const C=full.replace(oldGraph,()=>graph.prompt(unit,{compact:true}));
+        const scoped=format.prepare(C,target,unit,{index:false,compact:true});
+        const D=scoped.prompt;
+        assert.ok(scoped.stats.isolated_repair);
+        for(const item of target.evidence)for(const c of item.candidates)assert.ok(D.includes(c.reference));
+        isolation.push({attempt:path.basename(dir),A:Buffer.byteLength(A),B:Buffer.byteLength(B),
+          C:Buffer.byteLength(C),D:Buffer.byteLength(D),fallback:scoped.stats.fallback||null});
         const patch = parseModelJson(read(dir+'/raw-candidate.txt'));
         for (const indexed of [false,true]) {
           const answer = structuredClone(patch);
@@ -140,6 +157,8 @@ const matrix = variants.map(variant=>{
   assert.equal(rows.length,3);
   return {variant,...Object.fromEntries(rows.map(s=>[s.attempt,s.sent_bytes])),total,reduction:1-total/219089};
 });
+write('isolation',isolation);
+console.table(isolation);
 write('prompt-breakdown',sizes);
 write('packets',packets);
 write('validation',attempts);

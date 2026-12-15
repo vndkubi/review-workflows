@@ -1244,4 +1244,4 @@ Do NOT modify files or run builds/tests. Give one clusters[] entry per listed cl
     .join('\n\n');
 }
 
-module.exports = { packetPrompt, rehuntPrompt, plainPrompt, rebuttalPrompt, synthesisPrompt, refactorPrompt, advisorPrompt, planPrompt, researchPrompt, requirementsPrompt, auditPrompt, analysisPrompt, specPrompt, wrapUntrusted, globalRules, numbered, codeAtHead, buildUnitDossier, dependencyCheck, compactEvidenceOverview, scopedUnitEvidence, minimalRebuttalRunBlock };
+module.exports = { repairBlock, packetPrompt, rehuntPrompt, plainPrompt, rebuttalPrompt, synthesisPrompt, refactorPrompt, advisorPrompt, planPrompt, researchPrompt, requirementsPrompt, auditPrompt, analysisPrompt, specPrompt, wrapUntrusted, globalRules, numbered, codeAtHead, buildUnitDossier, dependencyCheck, compactEvidenceOverview, scopedUnitEvidence, minimalRebuttalRunBlock };
