@@ -14,6 +14,11 @@ const READ_ONLY_ANNOTATIONS = {
   openWorldHint: false,
 };
 
+const semanticTool={
+  name:'arw_semantic_get',description:'Read frozen Java facts by id, file or symbol. Follow next_cursor. Omitted records are unknown.',
+  annotations:READ_ONLY_ANNOTATIONS,inputSchema:{type:'object',additionalProperties:false,
+    properties:{id:{type:'string'},file:{type:'string'},symbol:{type:'string'},cursor:{type:'string'}}}
+};
 const evidenceTools=['get','neighbors','path','gaps'].map(action=>({
   name:'arw_evidence_'+action,description:'Read frozen evidence by id. For paged results repeat with next_cursor as cursor.',
   annotations:READ_ONLY_ANNOTATIONS,inputSchema:{type:'object',properties:{id:{type:'string'},cursor:{type:'string'}}}
@@ -203,6 +208,20 @@ function createHandler(manifest, totals = {}) {
   };
 
   function callTool(name, args = {}) {
+    if (manifest.semantic_json && name===semanticTool.name) {
+      try {
+        const {id,file,symbol,cursor}=args;
+        const filters=[id,file,symbol].filter(x=>x!==undefined);
+        if (filters.length!==1 || typeof filters[0]!=='string' || !filters[0]) throw Error('Choose one id, file or symbol');
+        const raw=fs.readFileSync(manifest.semantic_json,'utf8');
+        if (require('./util').sha256(raw)!==manifest.semantic_digest) throw Error('Semantic digest mismatch');
+        const facts=JSON.parse(raw).filter(f=>id ? f.id===id : file ? f.file===file :
+          [f.symbol,f.method,f.target,f.operation,f.field].includes(symbol));
+        if (!facts.length) throw Error('Unknown semantic reference');
+        const key=JSON.stringify([name,manifest.semantic_digest,id,file,symbol]);
+        return {text:require('./graph/page').page({revision:manifest.head_sha,facts},key,cursor)};
+      } catch(e) { return {error:e.message}; }
+    }
     if(manifest.evidence_graph_json&&evidenceTools.some(t=>t.name===name)){
       try{
         const raw=require('node:fs').readFileSync(manifest.evidence_graph_json,'utf8');
@@ -433,7 +452,7 @@ function createHandler(manifest, totals = {}) {
     if (method === 'notifications/initialized') return null;
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
     if (method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: { tools: [...TOOLS,...(getFlows().graph_v4?graphTools:[]),...(manifest.evidence_graph_json?evidenceTools:[])] } };
+      return { jsonrpc: '2.0', id, result: { tools: [...TOOLS,...(manifest.semantic_json?[semanticTool]:[]),...(getFlows().graph_v4?graphTools:[]),...(manifest.evidence_graph_json?evidenceTools:[])] } };
     }
     if (method === 'tools/call') {
       const name = params && params.name;

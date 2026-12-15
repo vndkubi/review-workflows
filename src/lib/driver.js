@@ -328,6 +328,9 @@ async function runModelJob(env, spec) {
   const stopped = env.placeholderStops || (env.placeholderStops = new Map());
   let retainedIds = [];
   let previousFindings;
+  const config=context.execution?.context_budget || contextBudget.settings();
+  let recoveries=0;
+  const rejectedPrompts=new Set();
   const recoveryMode=context.execution?.json_recovery || 'off';
 
   try {
@@ -369,6 +372,16 @@ async function runModelJob(env, spec) {
         strategy.evidence_format = prepared.stats;
         callPrompt = prepared.prompt;
       }
+      const requestOptions={config, schema:nativeSchema && spec.outputSchema, images:spec.images,
+        hybrid:!!env.mcpServer && context.inputs?.some(i=>i.id==='semantic-facts')};
+      const original=callPrompt;
+      const recovery=require('./context-recovery');
+      let prepared=recovery.prepare(original,spec.unit,requestOptions,recoveries>0);
+      if (prepared) {
+        const before=contextBudget.measure(original,requestOptions);
+        if (before.blocked) contextBudget.event(dir,spec.label,{...before,decision:'COMPACT_REQUIRED'},log);
+        callPrompt=prepared.prompt;
+      }
       let callMode = mode;
       let activeThreadId = null;
       let resumeCount = 0;
@@ -395,9 +408,16 @@ async function runModelJob(env, spec) {
           return {status:STATUS.INCONCLUSIVE, errors:[detail]};
         }
         if (target && callMode === 'resume') callPrompt = 'Continue the targeted completion. Return ONLY the requested repair object for the allowed fields and coverage IDs.';
-        const info = contextBudget.measure(callPrompt, {schema:nativeSchema && spec.outputSchema, images:spec.images, resume:callMode==='resume'});
+        const info = contextBudget.measure(callPrompt, {...requestOptions,recovery:recoveries,resume:callMode==='resume'});
+        if (callMode!=='resume' && spec.unit?.java_review?.semantic) {
+          info.delivery=prepared?.delivery || 'inline';
+          info.semantic_tokens=prepared?.semantic_tokens ?? Math.ceil(Buffer.byteLength(JSON.stringify(spec.unit.java_review.semantic))/3);
+          info.original_tokens=prepared?.original_tokens ?? info.estimated_input_tokens;
+        }
         strategy.context_budget = info;
         contextBudget.event(dir,spec.label,info,log);
+        if (rejectedPrompts.size && rejectedPrompts.has(sha256(callPrompt)))
+          return {status:STATUS.INCONCLUSIVE,errors:['context_overflow: repeated rejected payload']};
         if (info.blocked) return {status:STATUS.INCONCLUSIVE, errors:['context_overflow: estimated input '+info.estimated_input_tokens+' exceeds '+info.effective_limit]};
         const estimate = Math.ceil(callPrompt.length / 3); // tokens, on the high side
         // Every call, rate-limit/network/resume retries included, takes a budget slot first.
@@ -478,6 +498,23 @@ async function runModelJob(env, spec) {
           release();
         };
 
+        if (res.error_class==='context_overflow' && config.context_guard==='enforce' &&
+            recoveries<config.context_max_recovery) {
+          const current=prepared?.prompt || original;
+          rejectedPrompts.add(sha256(current));
+          const smaller=recovery.candidates(original,spec.unit,requestOptions).slice(1).find(candidate=>
+            contextBudget.measure(candidate.prompt,requestOptions).estimated_input_tokens <
+            contextBudget.measure(current,requestOptions).estimated_input_tokens);
+          if (smaller) {
+            recordRetryReceipt('context_overflow');
+            recoveries++;
+            prepared={...smaller,original_tokens:contextBudget.measure(original,requestOptions).estimated_input_tokens};
+            activeThreadId=null;
+            callPrompt=smaller.prompt;
+            callMode='fresh';
+            continue;
+          }
+        }
         if (res.error_class === 'rate_limit' && rateRetries < max429) {
           const wait = backoffBase * (rateRetries + 1);
           rateRetries += 1;
@@ -986,6 +1023,10 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         checkout: context.source.checkout,
         head_sha: context.source.head_sha,
         base_sha: context.source.base_sha,
+        ...(context.inputs.some(i=>i.id==='semantic-facts') ? {
+          semantic_json:evidenceFile(runDir,context,'semantic-facts'),
+          semantic_digest:context.inputs.find(i=>i.id==='semantic-facts').sha256
+        } : {}),
         static_json: evidenceFile(runDir,context,'static'),
         evidence_graph_digest:context.inputs.find(i=>i.id==='evidence-graph')?.sha256,
         evidence_graph_json: context.inputs.some(i=>i.id==='evidence-graph')?evidenceFile(runDir,context,'evidence-graph'):null,

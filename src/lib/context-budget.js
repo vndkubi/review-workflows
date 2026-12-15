@@ -4,7 +4,10 @@ const path = require('node:path');
 
 function settings(env = process.env) {
   const out = {};
-  for (const [name, fallback, choices, min, max] of [["ARW_CONTEXT_GUARD","observe",["observe","enforce"],0,100000000],["ARW_CONTEXT_WINDOW_TOKENS",0,null,0,100000000],["ARW_CONTEXT_MAX_INPUT_TOKENS",0,null,0,100000000],["ARW_CONTEXT_OUTPUT_RESERVE",0,null,0,100000000],["ARW_CONTEXT_OVERHEAD_TOKENS",0,null,0,100000000],["ARW_CONTEXT_SAFETY_PERCENT",20,null,0,99],["ARW_CONTEXT_MAX_RECOVERY",1,null,0,2],["ARW_SEMANTIC_DELIVERY","inline",["inline","compact","hybrid"],0,100000000],["ARW_CONTEXT_SPLIT","off",["off","auto"],0,100000000],["ARW_CONTEXT_SPLIT_MAX_DEPTH",3,null,1,8],["ARW_CONTEXT_SPLIT_MAX_CHILDREN",8,null,2,64]]) {
+  for (const {key:name,default:def,options:choices,range} of require('./settings').ENV_SETTINGS) {
+    if (!/^(ARW_CONTEXT_(GUARD|WINDOW_TOKENS|MAX_INPUT_TOKENS|OUTPUT_RESERVE|OVERHEAD_TOKENS|SAFETY_PERCENT|MAX_RECOVERY|SPLIT(_MAX_DEPTH|_MAX_CHILDREN)?)|ARW_SEMANTIC_DELIVERY)$/.test(name)) continue;
+    const fallback=choices ? def : Number(def);
+    const [min,max]=range || [];
     const raw = env[name];
     out[name.slice(4).toLowerCase()] = choices ? (choices.includes(raw) ? raw : fallback)
       : (/^\d+$/.test(raw) ? Math.max(min, Math.min(max, Number(raw))) : fallback);

@@ -506,6 +506,17 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
     { id: 'plan', kind: 'plan', content: planned.planMd },
     { id: 'pr-body', kind: 'untrusted', content: info.body || '' },
   ];
+  const budget = require('./context-budget').settings();
+  if (budget.context_guard==='enforce' && budget.semantic_delivery==='hybrid') {
+    const facts = new Map();
+    for (const unit of run.review.units) for (const fact of unit.java_review?.semantic || []) {
+      if (!fact.id) continue;
+      if (facts.has(fact.id) && JSON.stringify(facts.get(fact.id))!==JSON.stringify(fact))
+        throw Error('Conflicting Java semantic reference '+fact.id);
+      facts.set(fact.id,fact);
+    }
+    if (facts.size) inputs.push({id:'semantic-facts',kind:'evidence',content:JSON.stringify([...facts.values()])});
+  }
   if(planned.behavior?.version===2)inputs.push({id:'behavior-binding',kind:'evidence',content:require('./behavior/view').fingerprint(planned.behavior)});
   const kind = tickets.approved ? 'requirement' : 'requirement-unapproved';
   if (planned.requirements) inputs.push({ id: 'requirements', kind, content: `${JSON.stringify(planned.requirements, null, 2)}\n` });

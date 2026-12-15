@@ -94,6 +94,14 @@ rejections stop identical retries even in observe mode. Inspect Calls and
 `context-events.jsonl` for estimates. Run `node scripts/bench-context.js` offline
 on saved prompts. Changing guard settings requires refreshing frozen reviews.
 
+In enforce mode, `ARW_SEMANTIC_DELIVERY=compact` uses a reversible table when
+it saves input. The default `inline` also tries compact delivery on overflow.
+Use `hybrid` with Codex graph MCP for optional supporting details via
+`arw_semantic_get`. Required facts stay inline. Without the tool the runtime
+falls back to compact or inline. `ARW_CONTEXT_MAX_RECOVERY` (1, range 0-2)
+bounds smaller fresh retries after a provider rejects a review prompt.
+Each actual call counts against run limits.
+
 `ARW_CONTEXT_COMPACTION=compact` (default `off`) factors out shared graph
 fields and sends only affected findings for isolated evidence repairs when
 smaller. The runtime checks the patch against the full protected draft.

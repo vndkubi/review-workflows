@@ -9,7 +9,7 @@ const dirs = p => fs.existsSync(p) ? fs.readdirSync(p,{withFileTypes:true}).filt
 const read = p => fs.existsSync(p) ? JSON.parse(fs.readFileSync(p,'utf8')) : null;
 const groups = new Map();
 function sample(group,prompt) {
-  if (!groups.has(group)) groups.set(group,{count:0,max_bytes:0,chars:0,input:0,metadata_max:0,times:[],semantic:0});
+  if (!groups.has(group)) groups.set(group,{count:0,max_bytes:0,chars:0,input:0,metadata_max:0,times:[],semantic:0,compact:0,hybrid:0});
   const g = groups.get(group);
   const start = performance.now();
   const info = measure(prompt,{config:settings({})});
@@ -20,7 +20,17 @@ function sample(group,prompt) {
   g.input+=info.estimated_input_tokens;
   g.metadata_max=Math.max(g.metadata_max,Buffer.byteLength(JSON.stringify(info)));
   const match = prompt.match(/^Static Java paths [^\n]*\n(\[.*\])$/m);
-  if (match) g.semantic+=measure(match[1]).estimated_input_tokens;
+  if (match) {
+    let facts;
+    try { facts=JSON.parse(match[1]); } catch { return; }
+    if (!Array.isArray(facts) || !facts.every(f=>f && typeof f==='object')) return;
+    const {compact,hybrid}=require('../src/lib/context-compaction');
+    const initial=measure(match[1]).estimated_input_tokens;
+    const small=Math.min(initial,measure(compact(facts)).estimated_input_tokens);
+    g.semantic+=initial;
+    g.compact+=small;
+    g.hybrid+=Math.min(small,measure(hybrid(facts)).estimated_input_tokens);
+  }
 }
 function attempts(group,dir) {
   for (const d of dirs(path.join(dir,'attempts'))) {
