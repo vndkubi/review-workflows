@@ -183,6 +183,24 @@ test('settings cover the registry, separate file values from overrides and searc
   assert.equal(settingChangeText({ type: 'secret' }, null), 'Clear secret');
 });
 
+test('Evidence repair separates legacy losses, corrections, and unavailable finding links',()=>{
+  const {evidenceRepairPanel}=vm.runInContext('({evidenceRepairPanel})',makeContext());
+  const {summary}=require('../src/lib/evidence-integrity');
+  const evidenceRepair=summary([
+    {id:'<removed>',warning:'FINDING_REMOVED',diagnostics:[{code:'FINDING_REMOVED',level:'warning',count:1}]},
+    {id:'F2',warning:'KNOWN_REFERENCE_LOST',known_removed:2,supports:1,candidates:2},
+    {id:'F3',invalid_removed:3,diagnostics:[{code:'INVALID_ID_REMOVED',level:'info',count:3}]}
+  ]);
+  const panel=evidenceRepairPanel({findings:[{id:'F2'}],evidenceRepair},()=>{});
+  assert.match(panel.textContent,/2 findings to inspect/);
+  assert.match(panel.textContent,/Prior linkage unknown/);
+  assert.match(panel.textContent,/Known IDs removed: 2/);
+  assert.match(panel.textContent,/<removed>/);
+  assert.match(panel.textContent,/Repair details/);
+  assert.equal(panel.textContent.match(/Inspect finding/g).length,1);
+  assert.equal(panel.textContent.match(/Repair history/g).length,3);
+});
+
 test('Calls groups input once for each axis and renders missing usage and untrusted labels safely',()=>{
   const {callBreakdown}=vm.runInContext('({callBreakdown})',makeContext());
   const {summarize}=require('../src/lib/token-attribution');

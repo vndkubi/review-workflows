@@ -541,6 +541,7 @@ function prDetail(id, view = null) {
     out.advisor = frozen ? loadAdvice(dir, frozen) : null;
   }
   const { findings, clusters, checks, impacts, ...rest } = validation;
+  out.evidenceRepair = require('../lib/evidence-integrity').summary(validation.evidence_integrity);
   out.validation = { ...rest, counts: countBySeverity(validation.findings, new Set(aliasOf.keys())) };
   out.overview = synthesis ? { flows: synthesis.overview, unverified: synthesis.unverified } : null;
   const frozenItems = readJsonIfExists(path.join(rdir, 'inputs', 'review-items.txt'), []);

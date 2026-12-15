@@ -252,12 +252,7 @@ function renderReport(runDir, validation, identity) {
   const spCount = metas.filter((m) => !aliased.has(m.id) && !m.suggestion && m.state !== 'withdrawn' && (m.trust_tier || trustTierOf(m)) === 'SINGLE_PASS').length;
   out.push(`- open findings — ${counts.join(' · ')}${corCount || spCount ? ` (CORROBORATED: ${corCount}, SINGLE_PASS: ${spCount})` : ''}${disputedCount ? ` · disputed: ${disputedCount}` : ''} · withdrawn: ${metas.filter((m) => m.state === 'withdrawn').length}`);
   out.push(...require('./rebuttal-calibration').qualitySummary(validation));
-  const warnings = (validation.evidence_integrity || []).filter(e => e.warning);
-  if (warnings.length) {
-    out.push('## Evidence repair warnings', '', 'Code quotes and graph support are separate. Candidate locations do not prove a claim.', '');
-    for (const e of warnings) out.push(`- ${e.id} · ${e.warning} · ${e.invalid_removed} invalid IDs removed · ${e.supports} supports · ${e.candidates} candidates`);
-    out.push('');
-  }
+  out.push(...require('./evidence-integrity').markdown(validation.evidence_integrity));
   const u = validation.usage;
   const p = u.plan || { calls: 0, input_tokens: 0, output_tokens: 0 };
   const co = validation.carried_over;

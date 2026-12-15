@@ -665,11 +665,7 @@ async function renderPr(id, signal) {
   if (!v && current === 'Findings') return add(body, preliminaryView(d, id, Boolean(job)));
   if (!v) return add(body, h('p', { class: 'muted' }, 'Results appear here once the run is validated.'));
   if (current === 'Brief & Decide' || current === 'Findings') {
-    for (const e of v.evidence_integrity || []) if (e.warning) {
-      add(body, h('div', { class: 'panel' }, h('span', { class: 'badge warn' }, e.warning),
-        h('button', { onclick: () => { state.focusFindingId = e.id; selectView('Findings'); } }, e.id),
-        ` ${e.invalid_removed} invalid IDs removed · ${e.supports} supports · ${e.candidates} candidate locations. Code quotes and graph support are separate.`));
-    }
+    if (d.evidenceRepair?.groups.length) add(body, evidenceRepairPanel(d, selectView));
     add(body, reviewQuality(d, id => {
       state.focusFindingId = id;
       selectView('Findings');
@@ -1071,6 +1067,35 @@ const BUCKET_META = [
   ['question', 'Questions'],
   ['suggestion', 'Suggestions'],
 ];
+
+function evidenceRepairPanel(d, selectView) {
+  const s = d.evidenceRepair;
+  const ids = new Set(d.findings.map(f => f.id));
+  function entry(e) {
+    const inspect = ids.has(e.id) && e.warning !== 'FINDING_REMOVED';
+    const compare = e.supports == null ? null : table(['Evidence', 'Before', 'After'], [
+      ['Known IDs', e.before ?? '–', e.after ?? '–'],
+      ['Supports', e.supports_before ?? '–', e.supports],
+      ['Counter evidence', e.counter_before ?? '–', e.counter ?? '–'],
+      ['Graph status', e.from ?? '–', e.to ?? '–']
+    ]);
+    return h('details', {class:'repair-entry'},
+      h('summary', {}, h('strong', {}, e.id),
+        e.supports != null && ' · '+e.supports+' supports · '+e.candidates+' candidate locations',
+        h('span', {class:'muted'}, compare ? ' · Compare' : ' · Details')),
+      h('ul', {}, e.notes.map(note => h('li', {}, note))), compare,
+      (e.changes || []).map(c => h('p', {class:'small'}, c.reference+' · '+c.from+' → '+(c.to || 'removed')+
+        (c.linked ? ' · matched cited sources' : ' · missing matching sources'))),
+      inspect && h('button', {class:'btn', onclick: () => { state.focusFindingId = e.id; selectView('Findings'); }}, 'Inspect finding'),
+      h('button', {class:'btn', onclick: () => selectView('Diagnostics','Calls')}, 'Repair history'));
+  }
+  return h('section', {class:'panel evidence-repair'},
+    h('h3', {}, 'Evidence repair'),
+    h('p', {}, s.affected+' findings to inspect · '+s.issues+' diagnostics requiring attention · '+s.removed+' invalid IDs removed'),
+    h('p', {class:'muted small'}, 'Candidate locations alone do not prove a claim. Check the cited code and graph separately.'),
+    s.groups.map(g => h(g.info ? 'details' : 'div', {},
+      h(g.info ? 'summary' : 'h4', {}, g.name+' ('+g.items.length+')'), g.items.map(entry))));
+}
 
 function reviewQuality(d, focus) {
   const diag = d.validation?.rebuttal_calibration;
@@ -2603,9 +2628,10 @@ function callBreakdown(s) {
     h('p', {class:'muted small'}, `Summed model time ${time(s.total.elapsed_ms)} · Latest job wall time ${time(s.wall_ms)}. Each table groups the same calls. A dash means unknown.`),
     groups('Stage', s.stages), groups('Attempt', s.attempts),
     table(['Job','Attempt','Prompt B','Output B','Tools','JSON recovery','Evidence warnings'], s.calls.map(c => [
-      c.label, c.attempt, fmtNum(c.prompt_bytes), fmtNum(c.output_bytes), fmtNum(c.tools),
+      c.label, (c.number ? '#'+c.number+' ' : '')+c.attempt, fmtNum(c.prompt_bytes), fmtNum(c.output_bytes), fmtNum(c.tools),
       c.recovery ? c.recovery.mode + (c.recovery.validation_passed ? ' validated' : ' rejected') : '–',
-      c.evidence.filter(e => e.warning).map(e => e.id+' '+e.warning).join(', ')])),
+      c.evidence.filter(e => e.warning).map(e => e.id+' '+(e.diagnostics
+        ? e.diagnostics.filter(d => d.level !== 'info').map(d => d.code).join(' + ') : e.warning)).join(', ')])),
     h('h3', {}, 'Observed tool results'),
     h('p', {class:'muted small'}, `${s.incomplete_logs} incomplete logs · ${s.cross_reads} identical reads across technical and free review. Bytes measure serialized results. Token splits for tools, system instructions and history are unknown. Quote overlap only indicates location.`),
     table(['Tool','Calls','Known bytes','Unknown sizes','Repeats','Other overlaps','Quote overlaps'], s.tools.map(t =>
