@@ -1,4 +1,5 @@
 'use strict';
+const contextBudget = require('./context-budget');
 // The traditional baseline the harness is measured against: one prompt per
 // change, answered in one call. No validator, repair loop, red team
 // or synthesis; at most one retry when the answer is not JSON. What
@@ -42,9 +43,11 @@ async function runRawReview({ repo, base, head, outDir, executor, model = null, 
   try {
     for (let attempt = 1; attempt <= 2 && !findings; attempt += 1) {
       const attemptDir = ensureDir(path.join(outDir, 'attempts', `raw-${attempt}`));
-      const res = await executor({ prompt, cwd: wt, attemptDir, model, effort, sandbox: 'read-only' });
-      const receipt = { label: 'raw-prompt', attempt, model: res.model || model, exit_code: res.exit_code, elapsed_ms: res.elapsed_ms, usage: res.usage, turns: res.turns, commands: res.commands, error_class: res.error_class || null, at: nowIso() };
+      const res = await contextBudget.direct(executor,{ prompt, cwd: wt, attemptDir, model, effort, sandbox: 'read-only' },outDir,'raw-prompt');
+      if (res.preflight) break;
+      const receipt = { context_budget:res.context_budget, label: 'raw-prompt', attempt, model: res.model || model, exit_code: res.exit_code, elapsed_ms: res.elapsed_ms, usage: res.usage, turns: res.turns, commands: res.commands, error_class: res.error_class || null, at: nowIso() };
       receipts.push(receipt);
+      if (res.error_class === 'context_overflow') break;
       if (res.output != null) fs.writeFileSync(path.join(attemptDir, 'raw-candidate.txt'), String(res.output));
       try {
         findings = findingsOf(parseModelJson(res.output));

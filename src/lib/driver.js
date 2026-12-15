@@ -1,4 +1,5 @@
 'use strict';
+const contextBudget = require('./context-budget');
 // Trusted review runtime: wave scheduler, repair loop, receipts, validation.
 // Waves: W1 first-pass packets (parallel) -> W2 seam packets (after their
 // dependencies) -> W3 blind red-team rebuttals, one per duplicate cluster ->
@@ -394,6 +395,10 @@ async function runModelJob(env, spec) {
           return {status:STATUS.INCONCLUSIVE, errors:[detail]};
         }
         if (target && callMode === 'resume') callPrompt = 'Continue the targeted completion. Return ONLY the requested repair object for the allowed fields and coverage IDs.';
+        const info = contextBudget.measure(callPrompt, {schema:nativeSchema && spec.outputSchema, images:spec.images, resume:callMode==='resume'});
+        strategy.context_budget = info;
+        contextBudget.event(dir,spec.label,info,log);
+        if (info.blocked) return {status:STATUS.INCONCLUSIVE, errors:['context_overflow: estimated input '+info.estimated_input_tokens+' exceeds '+info.effective_limit]};
         const estimate = Math.ceil(callPrompt.length / 3); // tokens, on the high side
         // Every call, rate-limit/network/resume retries included, takes a budget slot first.
         const over = budgetExceeded(env, estimate);
@@ -427,6 +432,7 @@ async function runModelJob(env, spec) {
           release();
           throw err;
         }
+        res = contextBudget.normalize(res);
         if (res && res.thread_id) {
           activeThreadId = res.thread_id;
           usedThreads.add(res.thread_id);
@@ -537,6 +543,7 @@ async function runModelJob(env, spec) {
       (receipts[spec.outRel] = receipts[spec.outRel] || []).push(receipt);
       flushReceipts();
       release(); // the receipt now counts this call; same synchronous step, no gap
+      if (res.error_class === 'context_overflow') return {status:STATUS.INCONCLUSIVE, errors:['context_overflow: provider rejected input']};
       // integrity: a worker wrote to the checkout or ran a write/exec flag; a
       // retry would read what it left behind.
       if (['auth', 'billing', 'quota', 'rate_limit', 'config', 'integrity'].includes(res.error_class)) {

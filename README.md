@@ -79,6 +79,21 @@ Inline Codex targeted completion supports two independent opt-ins.
 `@0`, `@1`, ... in supports and counter_evidence. The runtime resolves these
 against the frozen unit before validation. MCP and stored packets use the
 original IDs. Source indices still refer to quotes within a finding.
+**Per-request context guard.** `ARW_CONTEXT_GUARD=observe` (default) preserves
+prompts. Use `enforce` to prevent requests over the estimated input limit.
+Set `ARW_CONTEXT_WINDOW_TOKENS` to the verified window for the executor
+(use the smallest supported window when sharing settings between models).
+Subtract `ARW_CONTEXT_SAFETY_PERCENT` (20), `ARW_CONTEXT_OUTPUT_RESERVE` and
+`ARW_CONTEXT_OVERHEAD_TOKENS` (both zero by default). An independent
+`ARW_CONTEXT_MAX_INPUT_TOKENS` can tighten this limit. Zero leaves a limit unset.
+Unknown windows produce a warning and allow calls within any explicit cap.
+The estimate uses UTF-8 bytes divided by three, including native schema.
+Images, hidden instructions and resumed session history require extra headroom.
+Billed cumulative input is not a measure of peak context. Provider context
+rejections stop identical retries even in observe mode. Inspect Calls and
+`context-events.jsonl` for estimates. Run `node scripts/bench-context.js` offline
+on saved prompts. Changing guard settings requires refreshing frozen reviews.
+
 `ARW_CONTEXT_COMPACTION=compact` (default `off`) factors out shared graph
 fields and sends only affected findings for isolated evidence repairs when
 smaller. The runtime checks the patch against the full protected draft.

@@ -177,6 +177,8 @@ function classifyError(text) {
   const t = String(text || '');
   // The account's usage limit: a retry fails the same way until it resets.
   if (isUsageLimit(t)) return 'quota';
+  if (!/\b429\b|rate.?limit|max_output_tokens/i.test(t) &&
+      /\bcontext_(?:length_exceeded|window_exceeded|overflow)\b|maximum context length (?:is|of)|(?:input|prompt|request).{0,80}exceeds?.{0,40}context (?:window|length)|context window (?:exceeded|is full)|prompt is too long/i.test(t)) return 'context_overflow';
   // A rejected request (bad schema, bad parameter) fails identically on every
   // retry: report it as configuration, not as a flaky model.
   if (/invalid_request_error|invalid_json_schema/i.test(t) && !/rate.?limit|not supported when using/i.test(t)) return 'config';
@@ -211,9 +213,9 @@ function summarizeEvents(jsonl) {
       turns += 1;
       for (const k of Object.keys(usage)) usage[k] += Number(ev.usage[k]) || 0;
     } else if (ev.type === 'turn.failed') {
-      errors.push((ev.error && ev.error.message) || 'turn failed');
+      errors.push([ev.error?.code, ev.error?.message].filter(Boolean).join(' ') || 'turn failed');
     } else if (ev.type === 'error') {
-      errors.push(ev.message || 'error');
+      errors.push([ev.code || ev.error?.code, ev.message || ev.error?.message].filter(Boolean).join(' ') || 'error');
     } else if (ev.type === 'item.completed' && ev.item) {
       if (ev.item.type === 'command_execution') commands += 1;
       else if (ev.item.type === 'mcp_tool_call') mcpCalls += 1;

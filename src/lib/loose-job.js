@@ -1,4 +1,5 @@
 'use strict';
+const contextBudget = require('./context-budget');
 // Repair-loop runner for model jobs that happen before a context is frozen
 // (requirements, audit, ticket analysis, review planning). Same contract as
 // the driver: the model proposes, `validate` decides, errors go back verbatim.
@@ -42,12 +43,15 @@ async function runLooseJob({ executor, label, workDir, cwd, model, effort, build
     }
     if (budget?.input && Object.values(receipts).flat().some(r=>!Number.isSafeInteger(r.usage?.input_tokens) || r.usage.input_tokens<0))
       return { ok:false, blocked:true, errors:['budget: missing token usage before '+label] };
+    const info = contextBudget.measure(prompt,{schema:native && outputSchema,images});
+    contextBudget.event(workDir,label,info,log);
+    if (info.blocked) return {ok:false,blocked:true,errors:['context_overflow: estimated input '+info.estimated_input_tokens+' exceeds '+info.effective_limit]};
     const estimate = Math.ceil(prompt.length / 3); // tokens, on the high side
     if (budget && budget.input && usedInput() + estimate > budget.input) {
       return { ok: false, blocked:true, errors: [`budget exceeded: ${usedInput()} input tokens${estimate ? ` + ~${estimate} for this call` : ''} (limit ${budget.input}) before ${label}`] };
     }
     log(`start ${label} attempt=${attempt + 1} mode=${mode}`);
-    const res = await executor({ prompt, cwd, attemptDir, model, effort, sandbox: 'read-only', outputSchema: native ? outputSchema : undefined, images });
+    const res = contextBudget.normalize(await executor({ prompt, cwd, attemptDir, model, effort, sandbox: 'read-only', outputSchema: native ? outputSchema : undefined, images }));
     if (res.error_class === 'degenerate') {
       useSchema = false;
       log(`${label}: degenerate structured output; retrying without --output-schema`);
@@ -55,6 +59,7 @@ async function runLooseJob({ executor, label, workDir, cwd, model, effort, build
     const receipt = {
       attempt: attempt + 1,
       mode,
+      context_budget:info,
       schema_mode: !outputSchema ? 'none' : native ? 'native' : 'inline',
       model: res.model,
       exit_code: res.exit_code,
@@ -75,7 +80,7 @@ async function runLooseJob({ executor, label, workDir, cwd, model, effort, build
     };
     // integrity: a worker wrote to the checkout or ran a write/exec flag; a
     // retry would read what it left behind.
-    if (['auth', 'billing', 'quota', 'rate_limit', 'config', 'integrity'].includes(res.error_class)) {
+    if (['context_overflow', 'auth', 'billing', 'quota', 'rate_limit', 'config', 'integrity'].includes(res.error_class)) {
       return { ok: false, blocked: true, errors: [`${res.error_class}: ${res.error_message}`] };
     }
     if (!res.ok || res.output == null) {

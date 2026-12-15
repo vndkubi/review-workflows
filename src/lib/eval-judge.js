@@ -1,4 +1,5 @@
 'use strict';
+const contextBudget = require('./context-budget');
 // Opt-in cross-family binary LLM judge for unlabelled eval findings and
 // pairwise A/B audits (never mutates ground-truth case labels).
 // Mitigates judge biases mechanically:
@@ -71,7 +72,7 @@ async function judgeRun(runId, { executor, judgeModel, allowSameFamily = false, 
   const families = assertCrossFamily(card.model, judgeModel, { allowSameFamily });
   const outDir = path.join(evals.evalDir(), 'runs', runId);
   const templateHash = sha256(singlePrompt({ severity: '', title: '', asis: '', tobe: '', impact: '', path: '', lines: [] }, { id: '', base: '', head: '' }));
-  const judged = [];
+  const judged = [], unscored = [];
   for (const s of card.cases) {
     const runDir = s.run_dir ? path.join(outDir, s.run_dir) : null;
     const rev = runDir ? evals.reviewFindings(runDir) : null;
@@ -82,7 +83,11 @@ async function judgeRun(runId, { executor, judgeModel, allowSameFamily = false, 
       // Deterministic pre-gate: skip findings without concrete code coordinates.
       if (!f.path || !Array.isArray(f.lines)) continue;
       const prompt = singlePrompt({ ...full, path: f.path, lines: f.lines }, { id: s.id, base: '', head: '' });
-      const res = await executor({ prompt, model: judgeModel, label: `judge-${s.id}-${f.id}` });
+      const res = await contextBudget.direct(executor,{ prompt, model: judgeModel, label: `judge-${s.id}-${f.id}` });
+      if (res.error_class === 'context_overflow') {
+        unscored.push({case_id:s.id,finding_id:f.id,reason:res.error_class});
+        continue;
+      }
       const parsed = parseModelJson(res.output || res.text || '');
       const real = Boolean(parsed.real_defect);
       const trigger = Boolean(parsed.valid_trigger);
@@ -117,7 +122,7 @@ async function judgeRun(runId, { executor, judgeModel, allowSameFamily = false, 
     ...families,
     grounded: { tp: t.tp || 0, fp: t.fp || 0, unlabelled: t.unlabelled || 0, precision: t.precision, recall: t.recall },
     augmented: { judged: judged.length, added_tp: augTp, added_fp: augFp, precision: augmentedPrecision },
-    items: judged,
+    items: judged, unscored,
   };
   writeJsonAtomic(path.join(outDir, 'judge.json'), report);
   return report;
@@ -130,8 +135,15 @@ async function judgePairwise(pairs, { executor, judgeModel, reviewerModel = null
   const results = [];
   let flips = 0;
   for (const p of pairs) {
-    const r1 = parseModelJson((await executor({ prompt: pairwisePrompt(p.a, p.b, p), model: judgeModel, label: `pair-${p.id}-ab` })).output || '');
-    const r2 = parseModelJson((await executor({ prompt: pairwisePrompt(p.b, p.a, p), model: judgeModel, label: `pair-${p.id}-ba` })).output || '');
+    const call = (a,b,order) => contextBudget.direct(executor,{prompt:pairwisePrompt(a,b,p),model:judgeModel,label:'pair-'+p.id+'-'+order});
+    const first = await call(p.a,p.b,'ab');
+    const second = first.error_class === 'context_overflow' ? first : await call(p.b,p.a,'ba');
+    if (second.error_class === 'context_overflow') {
+      results.push({id:p.id,winner:null,unscored:'context_overflow'});
+      continue;
+    }
+    const r1 = parseModelJson(first.output || '');
+    const r2 = parseModelJson(second.output || '');
     const w1 = r1.winner; // A | B | tie
     const w2Mapped = r2.winner === 'A' ? 'B' : r2.winner === 'B' ? 'A' : 'tie';
     const flipped = w1 !== w2Mapped;
@@ -146,7 +158,7 @@ async function judgePairwise(pairs, { executor, judgeModel, reviewerModel = null
     pairs: pairs.length,
     flips,
     flip_rate: flipRate,
-    audit_passed: flipRate <= 0.05,
+    audit_passed: flipRate <= 0.05 && !results.some(r=>r.unscored),
     wins: {
       A: results.filter((r) => r.winner === 'A').length,
       B: results.filter((r) => r.winner === 'B').length,
