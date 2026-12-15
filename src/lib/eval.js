@@ -1000,6 +1000,13 @@ function quoteTotals(scores, kind) {
   return { quotes, fabricated, unchecked, rate: ratio(fabricated, quotes - unchecked) };
 }
 
+// Clean negative-control completion gate: incomplete clean runs never enter
+// the FAR denominator (avoiding fake 0% FAR), while keeping legacy synthetic
+// fixtures that omit `complete` when status === 'EXECUTED_PASS'.
+function isCleanCompleted(s) {
+  return Boolean(s && s.status === 'EXECUTED_PASS' && s.complete !== false);
+}
+
 function aggregate(scores) {
   const sum = (k) => scores.reduce((n, s) => n + (s[k] || 0), 0);
   const cost = (k) => scores.reduce((n, s) => n + ((s.cost && s.cost[k]) || 0), 0);
@@ -1016,14 +1023,19 @@ function aggregate(scores) {
   const tp = sumScored('tp');
   const fp = sumScored('fp');
   const notExpected = sumScored('not_expected');
-  const cleanScored = scored.filter((s) => s.clean);
-  const cleanAlarmCases = cleanScored.filter((s) => s.clean_alarm).length;
-  const cleanFalseAlarms = cleanScored.reduce((n, s) => n + (s.clean_false_alarms || 0), 0);
+  const cleanAttempted = scored.filter((s) => s.clean);
+  const cleanCompleted = cleanAttempted.filter(isCleanCompleted);
+  const cleanIncomplete = cleanAttempted.filter((s) => !isCleanCompleted(s));
+  const cleanAlarmCases = cleanCompleted.filter((s) => s.clean_alarm).length;
+  const cleanFalseAlarms = cleanCompleted.reduce((n, s) => n + (s.clean_false_alarms || 0), 0);
+  const cleanIncompleteAlarms = cleanIncomplete.reduce((n, s) => n + (s.clean_false_alarms || 0), 0);
   const recallVal = ratio(found, scoredExpected);
   const precisionVal = notExpected ? ratio(tp, tp + fp) : null;
   // Historical scores without overlap counts keep their original totals.
-  const effectiveFp = fp + cleanFalseAlarms - cleanScored.reduce((n, s) => n + (s.labelled_clean_alarms || 0), 0);
-  const hasPrecisionSignal = notExpected > 0 || cleanScored.length > 0;
+  // Labelled FP from incomplete controls stays in `fp`, while clean-inferred
+  // alarms only come from completed clean controls.
+  const effectiveFp = fp + cleanFalseAlarms - cleanCompleted.reduce((n, s) => n + (s.labelled_clean_alarms || 0), 0);
+  const hasPrecisionSignal = notExpected > 0 || cleanCompleted.length > 0;
   const effectivePrecision = hasPrecisionSignal ? ratio(tp, tp + effectiveFp) : null;
   const fdrVal = hasPrecisionSignal ? ratio(effectiveFp, tp + effectiveFp) : null;
   const precisionForF = effectivePrecision != null ? effectivePrecision : precisionVal;
@@ -1036,15 +1048,18 @@ function aggregate(scores) {
     const sTp = subScored.reduce((n, s) => n + (s.tp || 0), 0);
     const sFp = subScored.reduce((n, s) => n + (s.fp || 0), 0);
     const sNotExp = subScored.reduce((n, s) => n + (s.not_expected || 0), 0);
-    const sClean = subScored.filter((s) => s.clean);
+    const sCleanAttempted = subScored.filter((s) => s.clean);
+    const sCleanCompleted = sCleanAttempted.filter(isCleanCompleted);
     byArch[arch] = {
       cases: sub.length,
       recall: ratio(sFound, sExp),
       recall_ci: stats.wilsonCI(sFound, sExp),
       precision: sNotExp ? ratio(sTp, sTp + sFp) : null,
       precision_ci: sNotExp ? stats.wilsonCI(sTp, sTp + sFp) : null,
-      clean_cases: sClean.length,
-      clean_false_alarm_rate: ratio(sClean.filter((s) => s.clean_alarm).length, sClean.length),
+      clean_cases: sCleanCompleted.length,
+      clean_attempted_cases: sCleanAttempted.length,
+      clean_incomplete_cases: sCleanAttempted.length - sCleanCompleted.length,
+      clean_false_alarm_rate: ratio(sCleanCompleted.filter((s) => s.clean_alarm).length, sCleanCompleted.length),
     };
   }
   // USD only when every case is priced: a missing price is never 0.
@@ -1069,8 +1084,8 @@ function aggregate(scores) {
     unlabelled: sumScored('unlabelled'),
     not_expected: notExpected,
     // No not_expected labels means labelled precision has no real denominator.
-    // When clean negative-control PRs are present, effective_precision and fdr
-    // include clean_false_alarms as known false positives.
+    // When completed clean negative-control PRs are present, effective_precision
+    // and fdr include clean_false_alarms as known false positives.
     precision: precisionVal,
     precision_ci: notExpected ? stats.wilsonCI(tp, tp + fp) : null,
     precision_denominator: tp + fp,
@@ -1081,10 +1096,13 @@ function aggregate(scores) {
     f05: stats.fBeta(precisionForF, recallVal, 0.5),
     f2: stats.fBeta(precisionForF, recallVal, 2),
     quality: require('./java-pilot').quality(scored),
-    clean_cases: cleanScored.length,
+    clean_cases: cleanCompleted.length,
+    clean_attempted_cases: cleanAttempted.length,
+    clean_incomplete_cases: cleanIncomplete.length,
     clean_alarm_cases: cleanAlarmCases,
     clean_false_alarms: cleanFalseAlarms,
-    clean_false_alarm_rate: ratio(cleanAlarmCases, cleanScored.length),
+    clean_incomplete_alarms: cleanIncompleteAlarms,
+    clean_false_alarm_rate: ratio(cleanAlarmCases, cleanCompleted.length),
     needs_verification: sumScored('needs_verification'),
     ...(Object.keys(byArch).length ? { by_archetype: byArch } : {}),
     ...precisionBounds(tp, fp, sumScored('unlabelled')),
@@ -1182,7 +1200,11 @@ function renderScorecard(card) {
     `- reads: ${t.reads && t.reads.calls ? `${t.reads.commands} shell commands in ${t.reads.calls} counted call(s), ${t.reads.per_call} per call` : 'not counted (receipts without command counts)'}`,
     `- cost ${t.usd == null ? `USD unknown${t.unpriced && t.unpriced.length ? ` (no price for ${t.unpriced.join(', ')})` : ''}` : `$${t.usd} · $${t.usd_per_tp == null ? '–' : t.usd_per_tp} per true positive`}${card.prices && card.prices.date ? ` · prices of ${card.prices.date}` : ''}`,
     ...(t.f05 != null || t.f2 != null || t.recall_ci || t.fdr != null ? [`- F0.5 ${pct(t.f05)} · F2 ${pct(t.f2)}${t.fdr != null ? ` · FDR ${pct(t.fdr)}` : ''}${t.effective_precision != null && t.precision == null ? ` · effective precision ${pct(t.effective_precision)} (${t.tp} TP, ${t.effective_fp} FP incl. clean alarms)` : ''}${t.recall_ci ? ` · recall 95% Wilson CI [${pct(t.recall_ci.lo)}, ${pct(t.recall_ci.hi)}]` : ''}${t.precision_ci ? ` · precision 95% Wilson CI [${pct(t.precision_ci.lo)}, ${pct(t.precision_ci.hi)}]` : ''}`] : []),
-    ...(t.clean_cases ? [`- clean negative-control PRs: ${t.clean_alarm_cases}/${t.clean_cases} triggered false alarms (${pct(t.clean_false_alarm_rate)} false-alarm rate, ${t.clean_false_alarms} finding(s))`] : []),
+    ...(t.clean_cases
+      ? [`- clean negative-control PRs: ${t.clean_alarm_cases}/${t.clean_cases} triggered false alarms (${pct(t.clean_false_alarm_rate)} false-alarm rate, ${t.clean_false_alarms} finding(s))${t.clean_incomplete_cases ? `; ${t.clean_incomplete_cases} incomplete clean control(s) excluded from FAR (${t.clean_incomplete_alarms || 0} observed alarm(s))` : ''}`]
+      : t.clean_incomplete_cases
+        ? [`- clean negative-control PRs: FAR: N/A (0/${t.clean_attempted_cases || t.clean_incomplete_cases} completed clean controls; ${t.clean_incomplete_cases} incomplete, ${t.clean_incomplete_alarms || 0} observed alarm(s))`]
+        : []),
     ...(t.needs_verification ? [`- non-blocking needs_verification findings: ${t.needs_verification}`] : []),
     `- fabricated quotes: final ${t.evidence ? `${t.evidence.final.fabricated}/${t.evidence.final.quotes} (${t.evidence.final.unchecked || 0} unchecked)` : '–'} · in all model attempts ${t.evidence ? `${t.evidence.attempts.fabricated}/${t.evidence.attempts.quotes} (${t.evidence.attempts.unchecked || 0} unchecked)` : '–'}`,
     `- time per case p50/p95 (s): wall ${secs(t.wall_ms)} · model ${secs(t.model_ms)} · execution ${secs(t.exec_ms)} · rate-limit waiting ${secs(t.wait_ms)}`,

@@ -483,6 +483,33 @@ async function runModelJob(env, spec) {
     return { status: STATUS.PASS, value };
   };
 
+  const attemptsRoot = ensureDir(path.join(dir, 'attempts'));
+  const safeLabel = spec.label.replace(/[^A-Za-z0-9_-]/g, '_');
+  const existingReceipts = Array.isArray(receipts[spec.outRel]) ? receipts[spec.outRel] : [];
+  const executionGeneration = existingReceipts.length
+    ? existingReceipts.reduce((max, r) => Math.max(max, Number.isInteger(r?.execution_generation) ? r.execution_generation : 1), 0) + 1
+    : 1;
+  const allocateAttemptDir = (attemptNum, subCallNum) => {
+    const genSuffix = executionGeneration > 1 ? `-g${executionGeneration}` : '';
+    const retrySuffix = subCallNum > 1 ? `-r${subCallNum - 1}` : '';
+    const baseName = `${safeLabel}-${attemptNum}${genSuffix}${retrySuffix}`;
+    for (let collision = 0; ; collision += 1) {
+      const name = collision === 0 ? baseName : `${baseName}-c${collision}`;
+      const full = path.join(attemptsRoot, name);
+      try {
+        fs.mkdirSync(full);
+        return full;
+      } catch (err) {
+        if (err && err.code === 'EEXIST') continue;
+        throw err;
+      }
+    }
+  };
+  const makeReceiptId = (attemptDirPath) => {
+    const seq = (receipts[spec.outRel]?.length || 0) + 1;
+    return `${path.basename(attemptDirPath)}#${seq}`;
+  };
+
   try {
     for (let attempt = 0; attempt < modes.length; attempt += 1) {
       // Compute effective logical mode BEFORE checking the protected-draft guard
@@ -526,14 +553,13 @@ async function runModelJob(env, spec) {
       let rateRetries = 0;
       let subCall = 0;
       let res;
-      let attemptDir = ensureDir(path.join(dir, 'attempts', `${spec.label.replace(/[^A-Za-z0-9_-]/g, '_')}-${attempt + 1}`));
+      let attemptDir = null;
+      let candidateSha = null;
       let release = () => {};
 
       for (;;) {
         subCall += 1;
-        attemptDir = ensureDir(
-          path.join(dir, 'attempts', `${spec.label.replace(/[^A-Za-z0-9_-]/g, '_')}-${attempt + 1}${subCall > 1 ? `-r${subCall - 1}` : ''}`),
-        );
+        candidateSha = null;
         const slot = await breaker.waitForSlot({ label: spec.label, log, sleep });
         if (!slot.ok) {
           log(`blocked ${spec.label}: ${slot.reason}`);
@@ -574,6 +600,12 @@ async function runModelJob(env, spec) {
           release();
           throw new ContextDrift(`before ${spec.label}: ${before.join('; ')}`);
         }
+        try {
+          attemptDir = allocateAttemptDir(attempt + 1, subCall);
+        } catch (err) {
+          release();
+          throw err;
+        }
         const resumeId = callMode === 'resume' ? activeThreadId : null;
         log(`start ${spec.label} attempt=${attempt + 1} mode=${callMode}${resumeId ? ` thread=${resumeId.slice(0, 12)}` : ''}`);
         try {
@@ -609,12 +641,24 @@ async function runModelJob(env, spec) {
           writeJsonAtomic(path.join(dir, 'invalidated.json'), { at: nowIso(), job: spec.label, errors: after });
           throw new ContextDrift(`after ${spec.label}: ${after.join('; ')}`);
         }
+        if (res.output != null) {
+          const rawOutput = typeof res.output === 'string' ? res.output : String(res.output);
+          candidateSha = sha256(rawOutput);
+          try {
+            fs.writeFileSync(path.join(attemptDir, 'raw-candidate.txt'), rawOutput, { flag: 'wx' });
+          } catch (err) {
+            release();
+            throw err;
+          }
+        }
         if (['network', 'stall', 'rate_limit'].includes(res.error_class)) breaker.recordFailure(res.error_class);
         else if (res.ok && res.output != null) breaker.recordSuccess();
         else breaker.recordFailure(null);
 
         const recordRetryReceipt = (retryMode, waitMs = null, retryTransport = null) => {
           (receipts[spec.outRel] = receipts[spec.outRel] || []).push({
+            receipt_id: makeReceiptId(attemptDir),
+            execution_generation: executionGeneration,
             label: spec.label,
             attempt: attempt + 1,
             mode: retryMode,
@@ -622,7 +666,8 @@ async function runModelJob(env, spec) {
             transport_mode: retryTransport || transportMode,
             transport_retry: subCall > 1,
             prompt_bytes: res.prompt_bytes,
-            output_bytes: res.output == null ? null : Buffer.byteLength(res.output),
+            output_bytes: res.output == null ? null : Buffer.byteLength(typeof res.output === 'string' ? res.output : String(res.output)),
+            candidate_sha256: candidateSha,
             ...strategy,
             model: res.model,
             exit_code: res.exit_code,
@@ -707,12 +752,15 @@ async function runModelJob(env, spec) {
         break;
       }
       const receipt = {
+        receipt_id: makeReceiptId(attemptDir),
+        execution_generation: executionGeneration,
         label: spec.label,
         attempt: attempt + 1,
         mode: callMode,
         logical_mode: mode,
         transport_mode: transportMode,
-        output_bytes: res.output == null ? null : Buffer.byteLength(res.output),
+        output_bytes: res.output == null ? null : Buffer.byteLength(typeof res.output === 'string' ? res.output : String(res.output)),
+        candidate_sha256: candidateSha,
         transport_retry: subCall > 1,
         ...strategy,
         model: res.model,
@@ -749,7 +797,6 @@ async function runModelJob(env, spec) {
         else repair = null;
         continue;
       }
-      fs.writeFileSync(path.join(attemptDir, 'raw-candidate.txt'), res.output);
       let candidate;
       if (mode === 'repair') receipt.repair_output_bytes = Buffer.byteLength(res.output);
       // A prose job (the plain review): kept as text, checked by its validator.

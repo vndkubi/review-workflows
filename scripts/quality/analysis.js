@@ -171,11 +171,23 @@ function avoidanceTelemetry({ packets = [], units = new Map(), visible = new Set
       if (isEmpty) b.empty++;
     }
     const d = withLinks.length;
+    // Denominator strictly independent of whether the model populated evidence_links:
+    // every finding in contract with >=1 location-compatible graph candidate is eligible.
+    const eligible = inContract.filter((x) => x.candidateCount > 0);
+    const linkedEligible = eligible.filter((x) => {
+      const l = x.links;
+      if (!l) return false;
+      const ids = [...(Array.isArray(l.supports) ? l.supports : []), ...(Array.isArray(l.counter_evidence) ? l.counter_evidence : [])];
+      return ids.some((id) => x.compatibleIds.has(id));
+    });
     return {
       findings_total: entries.length,
       findings_in_contract: inContract.length,
       findings_with_links: d,
       links_coverage: ratioOrNull(d, inContract.length),
+      eligible_findings: eligible.length,
+      linked_eligible_findings: linkedEligible.length,
+      linked_when_eligible_rate: ratioOrNull(linkedEligible.length, eligible.length),
       empty_graph_links: empty,
       empty_graph_rate: ratioOrNull(empty, d),
       counter_evidence_findings: counterAny,
@@ -307,11 +319,17 @@ function aggregateAvoidance(rows) {
     const withLinks = sum((s) => s.findings_with_links);
     const empty = sum((s) => s.empty_graph_links);
     const counter = sum((s) => s.counter_evidence_findings);
+    const hasEligibility = ss.length > 0 && ss.every((s) => Number.isSafeInteger(s.eligible_findings) && Number.isSafeInteger(s.linked_eligible_findings));
+    const eligibleTotal = hasEligibility ? sum((s) => s.eligible_findings) : null;
+    const linkedEligibleTotal = hasEligibility ? sum((s) => s.linked_eligible_findings) : null;
     return {
       findings_total: total,
       findings_in_contract: inContract,
       findings_with_links: withLinks,
       links_coverage: ratioOrNull(withLinks, inContract),
+      eligible_findings: eligibleTotal,
+      linked_eligible_findings: linkedEligibleTotal,
+      linked_when_eligible_rate: hasEligibility ? ratioOrNull(linkedEligibleTotal, eligibleTotal) : null,
       empty_graph_links: empty,
       empty_graph_rate: ratioOrNull(empty, withLinks),
       counter_evidence_findings: counter,
