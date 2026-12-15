@@ -297,26 +297,26 @@ function renderBrief(b) {
 
 // Reads what the brief needs from a validated run: the frozen inputs of the
 // context (review items, spec), the plan, the valid packets and synthesis.
-function loadBrief(runDir, validation, identity) {
+function loadBrief(runDir, validation, identity, loaded = null) {
   const dir = revisionDir(runDir, validation.context_id);
   const input = (id) => {
     const file = path.join(dir, 'inputs', `${id}.txt`);
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   };
-  let items = [];
-  try {
-    items = JSON.parse(input('review-items') || '[]');
-  } catch {
-    items = [];
+  let items = loaded?.items || [];
+  if (!loaded) {
+    try { items = JSON.parse(input('review-items') || '[]'); }
+    catch { items = []; }
   }
   const planFile = readJsonIfExists(path.join(runDir, 'plan.json'));
-  const findings = new Map();
-  for (const job of validation.jobs || []) {
+  const findings = loaded?.findings || new Map();
+  if (!loaded) for (const job of validation.jobs || []) {
     if (job.status !== 'EXECUTED_PASS') continue;
     const packet = readJsonIfExists(path.join(dir, packetRel(job.unit_id, job.role)));
     if (packet) for (const f of packet.findings) findings.set(f.id, f);
   }
-  const synthesis = validation.synthesis && validation.synthesis.valid ? readJsonIfExists(path.join(dir, 'synthesis.json')) : null;
+  const synthesis = validation.synthesis?.valid
+    ? (loaded ? loaded.synthesis : readJsonIfExists(path.join(dir, 'synthesis.json'))) : null;
   const impact = ((readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).impact) || {};
   const related = (impact.related || []).map((r) => (typeof r === 'string' ? r : r.name && `${r.name}${r.sha ? ` @ ${r.sha.slice(0, 12)}` : ''}`)).filter(Boolean);
   return buildBrief({ identity, validation, plan: planFile ? planFile.plan : null, items, specMd: input('spec'), findings, synthesis, related, impactIndex: impact.index || null });

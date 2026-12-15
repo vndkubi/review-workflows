@@ -548,7 +548,8 @@ function prDetail(id, view = null) {
   out.items = (validation.items || []).map((r) => ({ ...r, text: (itemText.get(r.id) || {}).text || '', expected: (itemText.get(r.id) || {}).expected || '', label: (itemText.get(r.id) || {}).label || '' }));
   // The brief the report opens with, as data for the Brief tab.
   try {
-    out.brief = require('../lib/brief').loadBrief(dir, validation, run.identity);
+    out.brief = require('../lib/brief').loadBrief(dir, validation, run.identity,
+      { items: frozenItems, findings: full, synthesis });
   } catch (err) {
     out.brief = { error: err.message };
   }

@@ -436,6 +436,25 @@ test('/api/disk scans once for concurrent requests, keeps the answer for a while
   }
 });
 
+test('the brief reuses the accepted packet, synthesis and items of this request', t => {
+  const pr = mkPr('perf/brief', 90);
+  const dir = path.dirname(pr.validation);
+  const validation = JSON.parse(fs.readFileSync(pr.validation, 'utf8'));
+  validation.jobs = [{ unit_id:'T1', role:'technical', status:'EXECUTED_PASS' }];
+  validation.synthesis = { valid:true };
+  writeJson(pr.validation,validation);
+  const inputs = ['packets/technical/T1.json','synthesis.json','inputs/review-items.txt'].map(f=>path.join(dir,f));
+  writeJson(inputs[0],{ findings:[] });
+  writeJson(inputs[1],{ aliases:[], overview:[], unverified:[] });
+  writeJson(inputs[2],[]);
+  const original = fs.readFileSync;
+  const reads = t.mock.method(fs,'readFileSync',function(...args){return original.apply(this,args);});
+  const detail = data.prDetail('perf__brief__90','summary');
+  reads.mock.restore();
+  assert.deepEqual(detail.brief,require('../src/lib/brief').loadBrief(pr.dir,validation,detail.identity));
+  for (const input of inputs) assert.equal(reads.mock.calls.filter(c=>c.arguments[0]===input).length,1,input);
+});
+
 // Seen on apache/camel#31818: the detail page shipped 8 MB even for the brief.
 test('PR tabs exclude raw evidence and graph indexes while retaining coverage and drill-downs', async (t) => {
   const dir = prDir('perf/heavy', 88);
