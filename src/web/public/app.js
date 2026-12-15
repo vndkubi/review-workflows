@@ -40,13 +40,15 @@ function add(el, ...kids) {
   return el;
 }
 
-async function api(method, url, body) {
+async function api(method, url, body, signal) {
   const res = await fetch(url, {
     method,
+    signal: method === 'GET' ? signal : undefined,
     headers: { 'Content-Type': 'application/json', 'X-ARW-Token': TOKEN },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (method === 'GET') signal?.throwIfAborted();
   if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
   if (method !== 'GET' && /^\/api\/(prs|tickets)\//.test(url)) refreshSidebar(true);
   return json;
@@ -297,6 +299,9 @@ async function startJob(promise, label) {
 
 // ---------- router ----------
 async function render() {
+  state.navigationRead?.abort();
+  state.navigationRead = new AbortController();
+  const { signal } = state.navigationRead;
   state.refreshInbox = null;
   clearInterval(state.viewTimer);
   closeStreams();
@@ -318,15 +323,15 @@ async function render() {
       const sidebar = refreshSidebar();
       if (['', 'tickets', 'explore'].includes(view)) {
         await sidebar;
-        if ((location.hash || '#/') !== hash) return;
+        if (signal.aborted || (location.hash || '#/') !== hash) return;
         if (!state.hasRuns) throw new Error('Review list unavailable.');
       }
     }
     if(view==='tickets') renderTickets();
-    else if(view==='workspace')await renderWorkspace(arg);
+    else if(view==='workspace')await renderWorkspace(arg, signal);
     else if(view==='kb') put($main,h('p',{},'Knowledge Bank has been retired. ',h('a',{href:'#/'},'Back to reviews')));
     else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
-    else if (view === 'pr') await renderPr(decodeURIComponent(arg));
+    else if (view === 'pr') await renderPr(decodeURIComponent(arg), signal);
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
     else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}?view=findings`));
     else if (view === 'new-review') renderNewReview();
@@ -340,11 +345,11 @@ async function render() {
     else if (view === 'onboard') await renderOnboard(arg ? decodeURIComponent(arg) : null);
     else renderHome();
   } catch (err) {
-    if ((location.hash || '#/') !== hash) return;
+    if (signal.aborted || (location.hash || '#/') !== hash) return;
     put($main, h('div', { class: 'notice bad',role:'alert' }, err.message,
       h('button',{class:'btn',onclick:()=>render()},'Try again')));
   }
-  if ((location.hash || '#/') !== hash) return;
+  if (signal.aborted || (location.hash || '#/') !== hash) return;
   const focus = state.tabFocus;
   state.tabFocus = null;
   const tab = focus?.hash === hash && document.getElementById(focus.id);
@@ -518,7 +523,7 @@ function tabList(prefix, label, names, selected, choose) {
     buttons.map((button,i) => groups[names[i]] ? [h('span',{class:'small muted','aria-hidden':'true'},groups[names[i]]),button] : button));
 }
 
-async function renderPr(id) {
+async function renderPr(id, signal) {
   let d;
   let progress;
   const picked = resolvePrView(sessionStorage.getItem(`pr-tab:${id}`));
@@ -527,15 +532,18 @@ async function renderPr(id) {
   const view = ['Flows', 'Impact', 'Overview', 'Plan', 'Cost', 'Viewpoints', 'Behavior'].includes(tab?.[1])
     ? tab[1].toLowerCase() : !tab || tab[0] === 'Brief & Decide' ? 'summary' : 'findings';
   try {
-    [d, progress] = await Promise.all([api('GET', `/api/prs/${encodeURIComponent(id)}?view=${view}`), api('GET', `/api/prs/${encodeURIComponent(id)}/progress`).catch(() => null)]);
+    const base = '/api/prs/' + encodeURIComponent(id);
+    [d, progress] = await Promise.all([api('GET', base + '?view=' + view, undefined, signal),
+      api('GET', base + '/progress', undefined, signal).catch(() => null)]);
   } catch (err) {
+    if (signal.aborted) return;
     // A review that has just been queued has no run yet: show its live panel
     // (steps appear as soon as the run exists) instead of an error.
     const pending = activeJobFor('pr', id);
     if (pending) return put($main, h('h1', {}, pending.title), livePanel(pending, () => prProgressView(id)));
     throw err;
   }
-  if (location.hash !== '#/pr/' + encodeURIComponent(id) && location.hash !== '#/pr/' + id) return;
+  if (signal.aborted || (location.hash !== '#/pr/' + encodeURIComponent(id) && location.hash !== '#/pr/' + id)) return;
   const v = d.validation;
   const idn = d.identity;
   const job = activeJobFor('pr', id);
@@ -3684,10 +3692,10 @@ function behaviorPanel(d,f){
     h('div',{class:'row'},search,h('label',{},reverse,' Reverse steps'),h('label',{},hide,' Hide candidates')),list,detail);
 }
 
-async function renderWorkspace(arg){
+async function renderWorkspace(arg, signal){
   const route=location.hash,[raw,q]=arg.split('?'),id=decodeURIComponent(raw),params=new URLSearchParams(q);
-  const url='/api/prs/'+encodeURIComponent(id),d=await api('GET',url+'?view=workspace');
-  if(location.hash!==route)return;
+  const url='/api/prs/'+encodeURIComponent(id),d=await api('GET',url+'?view=workspace',undefined,signal);
+  if(signal.aborted||location.hash!==route)return;
   const back=h('a',{href:'#/pr/'+raw},'← Review');
   const context=params.get('context'),meta=d.findings?.find(x=>x.id===params.get('finding'));
   if(!context||context!==d.validation?.context_id||!meta?.detail)return put($main,back,h('p',{class:'notice'},'Finding unavailable in this revision.'));

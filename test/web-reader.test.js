@@ -29,3 +29,34 @@ test('concurrent sidebar reads share a scan, a later read gets a fresh scan',asy
   answer('second');
   assert.equal(await next,'second');
 });
+
+// Camel: four clicks used to send all four reads to the worker immediately.
+test('queued reads share work, skip abandoned tabs and keep other consumers', async t => {
+  const {reader,sent,answer}=harness(t);
+  const first=reader.read('a','summary');
+  const c=new AbortController();
+  const old=reader.read('a','flows',c.signal);
+  const one=reader.read('a','impact',c.signal);
+  const two=reader.read('a','impact');
+  c.abort();
+  await Promise.all([assert.rejects(old,{name:'AbortError'}),assert.rejects(one,{name:'AbortError'})]);
+  assert.deepEqual(sent,[{id:'a',view:'summary'}]);
+  answer('first');
+  assert.equal(await first,'first');
+  assert.deepEqual(sent[1],{id:'a',view:'impact'});
+  answer('second');
+  assert.equal(await two,'second');
+  assert.equal(sent.length,2);
+});
+
+test('reader caps distinct reads and recovers from worker failure', async t=>{
+  const {reader,workers,answer}=harness(t);
+  const reads=Array.from({length:16},(_,i)=>reader.read(String(i),'summary'));
+  assert.throws(()=>reader.read('new','summary'),{status:503});
+  const failed=Promise.all(reads.map(p=>assert.rejects(p,/crash/)));
+  workers[0].emit('error',Error('crash'));
+  await failed;
+  const retry=reader.read('new','summary');
+  answer('ok');
+  assert.equal(await retry,'ok');
+});

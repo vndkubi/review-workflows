@@ -370,13 +370,17 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       }
       return queue.enqueue({ kind: 'review', title: `local ${path.basename(dir)} (${mode})`, args, target: { type: 'pr', id } });
     }],
-    ['GET', /^\/api\/prs\/([^/]+)$/, async (m, q) => {
+    ['GET', /^\/api\/prs\/([^/]+)$/, async (m, q, body, res) => {
       const view = q.get('view');
       if (!view) return data.prDetail(m[1]);
       if (!['summary', 'findings', 'flows', 'impact', 'overview', 'plan', 'cost', 'workspace', 'viewpoints', 'behavior'].includes(view)) {
         throw data.httpError(400, 'Unknown PR detail view');
       }
-      return { [detailBytes]: await details.read(m[1], view) };
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      res.once('close', cancel);
+      try { return { [detailBytes]: await details.read(m[1], view, controller.signal) }; }
+      finally { res.off('close', cancel); }
     }],
     ['GET', /^\/api\/prs\/([^/]+)\/(?:evidence|findings\/([^/]+)\/(evidence|trace))$/, (m,q) => {
       const {dir}=data.prDirFromId(m[1]);
@@ -629,12 +633,13 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         const m = url.pathname.match(re);
         if (!m || method !== req.method) continue;
         const body = method === 'GET' ? {} : await readBody(req);
-        const result = await handler(m, url.searchParams, body);
+        const result = await handler(m, url.searchParams, body, res);
         if (method !== 'GET') sidebar.invalidate();
         return send(res, 200, result);
       }
       return send(res, 404, { error: 'not found' });
     } catch (err) {
+      if (res.destroyed) return;
       const status = httpStatusOf(err);
       return send(res, status, { error: status === 500 ? `internal error: ${err.message}` : err.message });
     }

@@ -89,6 +89,32 @@ function makeContext() {
   return context;
 }
 
+test('a stale PR response cannot overwrite a newer tab on the same route', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  const main = app.document.getElementById('main');
+  main.contains = () => true;
+  app.location = { hash: '#/pr/a__b__1' };
+  app.AbortController = AbortController;
+  app.sessionStorage = { getItem: () => null };
+  const requests = [];
+  app.fetch = (url, opts) => url.endsWith('/progress')
+    ? Promise.resolve({ok:true,json:async()=>null})
+    : new Promise(resolve => requests.push({resolve, signal:opts.signal}));
+  vm.runInContext('state.route=location.hash; state.hasRuns=true', app);
+  const render = vm.runInContext('render', app);
+  const old = render(), latest = render();
+  assert.equal(requests.length,2);
+  assert.ok(requests[0].signal.aborted);
+  const error = message => ({ok:false,json:async()=>({error:message})});
+  requests[1].resolve(error('current'));
+  await latest;
+  requests[0].resolve(error('obsolete'));
+  await old;
+  assert.match(main.textContent,/current/);
+  assert.doesNotMatch(main.textContent,/obsolete/);
+});
+
 test('saving preferences skips untouched fields even when the browser normalized their value', () => {
   const field = vm.runInContext('settingField', makeContext());
   const { input, read } = field({ key: 'ARW_MAX_CALLS', title: 'Calls', type: 'number', source: '.env', value: 'invalid', help: '' });
