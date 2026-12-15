@@ -49,6 +49,43 @@ The default benchmark location is separate from the regular eval directory.
 For later inspection, set `ARW_EVAL_DIR` to the built directory in a temporary
 shell and use `node src/cli/arw.js eval cases`.
 
+## Measure the Java controls with Luna
+
+Build the offline controls first. Run these commands manually from the ARW root.
+Only the second command starts model jobs and consumes quota.
+
+```bash
+node scripts/security-pilot.js prepare
+node scripts/security-pilot.js run --live
+node scripts/security-pilot.js report --pilot <id>
+```
+
+Preparation checks the M3 manifest, case definitions and pinned Git objects.
+The pilot uses Codex with `gpt-6-luna`, maximum effort, one worker and the
+small PR path. It runs pairs 1, 3, 5, 2, 4 and 6, alternating which side runs
+first. It never submits a GitHub review. The default evaluation directory is
+`evals/security-study`. Set `ARW_EVAL_DIR` only for an independent build of the
+same corpus. Keep the tool and fixture revisions fixed throughout the pilot.
+
+Each case allows up to 12 model calls including the preflight. Each pair has
+thresholds of 600,000 input tokens including cached input and 30,000 output
+tokens. The second case gets the remaining input allowance. The controller
+checks receipts between cases. An active case can exceed the token threshold.
+The pilot stops on budget exhaustion, quota, invalid evidence, incomplete
+usage or a failed review. A miss or false alarm is retained and the pilot
+continues. A new live command starts a new pilot and spends new quota.
+
+Each case has its own eval scorecard. Local checkpoints and reports live under
+`_study/arw-m4/<id>/`. The report command replays the checkpoint offline.
+Only validated cases contribute to scoring. An incomplete pair has no pair
+accuracy result. A stop can leave partial cost data. The preflight receipt
+records no model name, so its tokens count but the total price may be unknown.
+
+Inspect the case-level diagnosis and raw evidence before attributing a miss.
+Label matching uses evidence locations and keywords. Report unlabelled findings
+separately. Wilson intervals describe this small synthetic sample only.
+A single pass cannot establish repeatability or security in production.
+
 ## Prepare cases and compare runs
 
 A case (`evals/cases/<id>.json`, git-ignored because it points at your clones) is a commit range plus labels:
