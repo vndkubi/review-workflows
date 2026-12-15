@@ -193,6 +193,7 @@ function summarizeEvents(jsonl) {
   const usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 };
   const errors = [];
   let turns = 0;
+  let maxTurn=null;
   const missing = new Set();
   let commands = 0;
   let mcpCalls = 0;
@@ -210,6 +211,7 @@ function summarizeEvents(jsonl) {
     if (ev.type === 'turn.completed') for (const k of Object.keys(usage))
       if (!Number.isSafeInteger(ev.usage?.[k]) || ev.usage[k] < 0) missing.add(k);
     if (ev.type === 'turn.completed' && ev.usage) {
+      if (Number.isSafeInteger(ev.usage.input_tokens)) maxTurn=Math.max(maxTurn||0,ev.usage.input_tokens);
       turns += 1;
       for (const k of Object.keys(usage)) usage[k] += Number(ev.usage[k]) || 0;
     } else if (ev.type === 'turn.failed') {
@@ -221,7 +223,7 @@ function summarizeEvents(jsonl) {
       else if (ev.item.type === 'mcp_tool_call') mcpCalls += 1;
     }
   }
-  return { ...(missing.size ? { missing_usage: [...missing] } : {}), usage, errors, turns, commands, mcp_calls: mcpCalls, thread_id: threadId };
+  return { ...(process.env.ARW_CONTEXT_TELEMETRY==='observe'?{max_turn_input:maxTurn}:{}), ...(missing.size ? { missing_usage: [...missing] } : {}), usage, errors, turns, commands, mcp_calls: mcpCalls, thread_id: threadId };
 }
 
 function killTree(child) {
@@ -418,6 +420,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
           output,
           exit_code: exitCode,
           elapsed_ms: Date.now() - started,
+          ...(summary.max_turn_input!=null?{max_turn_input:summary.max_turn_input}:{}),
           usage: summary.usage,
           turns: summary.turns,
           missing_usage: summary.missing_usage,

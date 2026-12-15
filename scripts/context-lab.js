@@ -47,8 +47,13 @@ function main() {
     fixture:sha256Value({root,data}),baseline:runCoverage('off'),candidate:runCoverage('enforce'),
     accounting:pair(()=>measure(input,{config}),()=>measure(input,{config}),100),
     model_quality:'NOT_RUN',peak_rss_kib:process.resourceUsage().maxRSS};
+  const expected=[true,false,false,false];
+  const actual=output.candidate.map(x=>x.complete);
+  output.coverage_gate=actual.every((x,i)=>x===expected[i])?'PASS':'QUALITY_BLOCKED';
+  if (phase!=='baseline' && output.coverage_gate!=='PASS') process.exitCode=1;
   const lines=['# ARW offline / '+phase,'','Commit '+commit,'','|Scenario|Before complete|After complete|','|---|---|---|',
-    ...output.baseline.map((v,i)=>'|'+v.scenario+'|'+v.complete+'|'+output.candidate[i].complete+'|')];
+    ...output.baseline.map((v,i)=>'|'+v.scenario+'|'+v.complete+'|'+output.candidate[i].complete+'|'),
+    '', 'Coverage gate '+output.coverage_gate, '', 'Model quality NOT_RUN'];
   fs.writeFileSync(path.join(dir,phase+'.json'),JSON.stringify(output,null,2));
   fs.writeFileSync(path.join(dir,phase+'.md'),lines.join('\n')+'\n');
   console.log(JSON.stringify(output));

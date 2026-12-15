@@ -459,6 +459,7 @@ async function runModelJob(env, spec) {
           release();
           throw err;
         }
+        if (config.context_telemetry==='observe') Object.assign(info,require('./context-experiments').telemetry(res));
         if (res && res.thread_id) {
           activeThreadId = res.thread_id;
           usedThreads.add(res.thread_id);
@@ -1397,7 +1398,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // unresolved verdict hands the cluster to its next challengeable member.
     state = collectState(runDir, context, review, grading);
     if (!skipRebuttals) {
-      const preCheck = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters });
+      const preCheck = coverage.apply(computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters }),coverage.ledger(review,state.packets,context.execution?.context_budget?.coverage_evidence));
       const metaById = new Map(preCheck.findings.map((m) => [m.id, m]));
       const challengeable = (id) => {
         const f = state.findingById.get(id);
@@ -1436,7 +1437,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // W4: synthesis over the final packet set (skipped by default when
     // ARW_SKIP_SYNTHESIS=on; runtime deterministic outcome/report already suffices).
     state = collectState(runDir, context, review, grading);
-    let outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters });
+    let outcome = coverage.apply(computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters }),coverage.ledger(review,state.packets,context.execution?.context_budget?.coverage_evidence));
     const effectiveSkipSynthesis = Boolean(skipSynthesis || skipSynthesisEnabled());
     const synth = synthesisCheck(runDir, context, state, outcome);
     if (!effectiveSkipSynthesis && state.packets.length && !synth.valid) {
@@ -1505,7 +1506,7 @@ function finish(runDir, optOuts = {}) {
   const review=splitter.load(dir,context,run.review);
   coverage.check(review);
   const state = collectState(runDir, context, review, grading);
-  const ledger=coverage.ledger(review,state.packets);
+  const ledger=coverage.ledger(review,state.packets,context.execution?.context_budget?.coverage_evidence);
   if (review.context_data) writeJsonAtomic(path.join(dir,'coverage-ledger.json'),{
     version:1,context_digest:context.context_digest,roots:ledger
   });
@@ -1517,10 +1518,7 @@ function finish(runDir, optOuts = {}) {
   const staticLinters = (readJsonIfExists(evidenceFile(runDir,context,'static'), {}) || {}).linters || null;
   const sources = makeSources(runDir, context);
   const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources, staticLinters });
-  for (const row of ledger) if (row.missing)
-    outcome.gaps.push(row.id+': '+row.missing+' of '+row.required+' split obligations missing');
-  outcome.complete = outcome.gaps.length === 0;
-  if (!outcome.complete && outcome.recommendation==='no_blocking_findings') outcome.recommendation='needs_investigation';
+  coverage.apply(outcome,ledger);
   const synth = synthesisCheck(runDir, context, state, outcome);
   const injection = readJsonIfExists(path.join(runDir, 'injection.json'), { hits: [] }).hits;
   const reviewReceipts = readJsonIfExists(path.join(dir, 'receipts.json'), {});

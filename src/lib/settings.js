@@ -110,6 +110,8 @@ const ENV_SETTINGS = [
   ['ARW_PACKET_COMPLETION', 'review', 'enum', 'targeted', 'Request missing fields and coverage rows for Codex without native schema. Legacy requests the whole packet.', ['legacy', 'targeted']],
   ['ARW_EVIDENCE_REPAIR', 'review', 'enum', 'off', 'Repair only invalid graph links in targeted Codex packets using frozen quote locations.', ['off', 'targeted']],
   ['ARW_EVIDENCE_REFS','review','enum','id','Use unit-local @ indices for inline targeted graph links.',['id','index']],
+  ["ARW_COVERAGE_EVIDENCE","review","enum","off","Experimental coverage evidence.",["off","shadow","enforce"]],
+  ["ARW_CONTEXT_TELEMETRY","review","enum","off","Experimental context telemetry.",["off","observe"]],
   ["ARW_CONTEXT_GUARD","review","enum","observe","Per-request admission",["observe","enforce"]],
   ["ARW_CONTEXT_WINDOW_TOKENS","review","number","0","Verified model context window, 0 unknown",null,[0,100000000]],
   ["ARW_CONTEXT_MAX_INPUT_TOKENS","review","number","0","Maximum estimated input per request, 0 unset",null,[0,100000000]],

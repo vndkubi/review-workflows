@@ -56,6 +56,7 @@ async function runLooseJob({ executor, label, workDir, cwd, model, effort, build
       useSchema = false;
       log(`${label}: degenerate structured output; retrying without --output-schema`);
     }
+    if (contextBudget.settings().context_telemetry==='observe') Object.assign(info,require('./context-experiments').telemetry(res));
     const receipt = {
       attempt: attempt + 1,
       mode,

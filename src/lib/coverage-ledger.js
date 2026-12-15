@@ -15,7 +15,42 @@ function obligations(u,role,data) {
   return rows.map(id=>role+'/'+id);
 }
 
-function ledger(review,packets) {
+// Only accepted packets enter this function. An accepted negative answer is
+// useful evidence about the gap but cannot discharge another job's obligation.
+function verifier(root,data,packets,units) {
+  const anchors=new Map(scopedAnchors(root,data).map(a=>[a.id,a]));
+  const locations=new Map();
+  for(const f of root.java_review?.semantic||[]) locations.set('semantic:'+sha256Value(f),[f]);
+  for(const e of root.java_review?.links||[]) locations.set('link:'+sha256Value(e),[e.from,e.to]);
+  const jobs=new Map(units.flatMap(u=>u.roles.map(r=>[u.id+'/'+r,u])));
+  const byJob=new Map(packets.map(p=>[p.unit_id+'/'+p.role,p.packet]));
+  return (key,id)=>{
+    const packet=byJob.get(key),unit=jobs.get(key);
+    if (!packet || !unit) return false;
+    const rows=packet.coverage||[];
+    const reviewed=x=>rows.some(r=>r.id===x && r.disposition==='reviewed' && r.evidence?.length);
+    if (id.startsWith('interaction:')) return unit.covers.every(reviewed);
+    const obligation=id.slice(id.indexOf('/')+1);
+    if (/^(file|viewpoint):/.test(obligation)) return reviewed(obligation);
+    const cites=(file,start,end=start,rev='reviewed')=>!!file && Number.isInteger(start) &&
+      rows.some(r=>r.disposition==='reviewed' && r.evidence.some(e=>e.kind==='code' && !e.repo &&
+        e.path===file && (e.revision||'reviewed')===rev && e.start_line<=end && e.end_line>=start));
+    if (obligation.startsWith('hunk:')) {
+      const a=anchors.get(obligation.slice(5));
+      return !!a && cites(a.path,a.start,a.end,a.revision);
+    }
+    if (locations.has(obligation)) return locations.get(obligation).every(loc=>cites(loc?.file,loc?.line));
+    const [kind,value]=obligation.split(':');
+    const [list,field]=({check:['viewpoint_verdicts','viewpoint'],caller:['impact_verdicts','caller'],
+      lead:['lead_verdicts','lead']})[kind]||['item_verdicts','item'];
+    const v=packet[list]?.find(x=>x[field]===(value||kind));
+    if (!v?.verdict || ['cannot_determine','not_answered'].includes(v.verdict)) return false;
+    if (v.verdict==='not_applicable') return !!v.note?.trim();
+    return !!v.evidence?.length || (['fail','confirmed_defect','broken'].includes(v.verdict) && !!packet.findings?.length);
+  };
+}
+
+function ledger(review,packets,mode='off') {
   const valid=new Set(packets.map(p=>p.unit_id+'/'+p.role));
   return (review.context_roots||[]).map(root=>{
     const units=review.units.filter(u=>u.context_parent===root.id);
@@ -38,8 +73,18 @@ function ledger(review,packets) {
     }
     const obligationsList=[...rows].map(([id,owners])=>({id,assigned:[...owners],
       validated:owners.size>0 && [...owners].every(k=>valid.has(k))}));
+    const extra={};
+    if (['shadow','enforce'].includes(mode)) {
+      const verify=verifier(root,review.context_data,packets,units);
+      for (const row of obligationsList) row.verified=row.validated && row.assigned.every(k=>verify(k,row.id));
+      extra.mode=mode;
+      extra.verified=obligationsList.filter(o=>o.verified).length;
+      extra.unresolved=rows.size-extra.verified;
+      for (const c of children) c.verified=c.validated && obligationsList.every(o=>
+        !o.assigned.some(k=>c.jobs.includes(k)) || o.verified);
+    }
     const missing=obligationsList.filter(o=>!o.validated).length;
-    return {id:root.id,required:rows.size,validated:rows.size-missing,missing,children,obligations:obligationsList};
+    return {id:root.id,required:rows.size,validated:rows.size-missing,missing:mode==='enforce'?extra.unresolved:missing,...extra,children,obligations:obligationsList};
   });
 }
 function check(review) {
@@ -49,4 +94,11 @@ function check(review) {
       throw Error('Incomplete split assignment for '+row.id);
   }
 }
-module.exports={ledger,check};
+function apply(outcome,rows) {
+  for (const row of rows) if (row.missing)
+    outcome.gaps.push(row.id+': '+row.missing+' of '+row.required+' split obligations missing');
+  outcome.complete=outcome.gaps.length===0;
+  if (!outcome.complete && outcome.recommendation==='no_blocking_findings') outcome.recommendation='needs_investigation';
+  return outcome;
+}
+module.exports={ledger,check,apply};

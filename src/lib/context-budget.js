@@ -5,7 +5,7 @@ const path = require('node:path');
 function settings(env = process.env) {
   const out = {};
   for (const {key:name,default:def,options:choices,range} of require('./settings').ENV_SETTINGS) {
-    if (!/^(ARW_CONTEXT_(GUARD|WINDOW_TOKENS|MAX_INPUT_TOKENS|OUTPUT_RESERVE|OVERHEAD_TOKENS|SAFETY_PERCENT|MAX_RECOVERY|SPLIT(_MAX_DEPTH|_MAX_CHILDREN)?)|ARW_SEMANTIC_DELIVERY)$/.test(name)) continue;
+    if (!/^(ARW_CONTEXT_(GUARD|WINDOW_TOKENS|MAX_INPUT_TOKENS|OUTPUT_RESERVE|OVERHEAD_TOKENS|SAFETY_PERCENT|MAX_RECOVERY|SPLIT(_MAX_DEPTH|_MAX_CHILDREN)?)|ARW_SEMANTIC_DELIVERY|ARW_(COVERAGE_EVIDENCE|CONTEXT_TELEMETRY|SPLIT_PLANNER|SEMANTIC_INDEX|TOKEN_ESTIMATOR|BUDGET_FORECAST|SEAM_BATCHING|SEMANTIC_SELECTION|PROMPT_PREFIX|SPLIT_REUSE))$/.test(name)) continue;
     const fallback=choices ? def : Number(def);
     const [min,max]=range || [];
     const raw = env[name];

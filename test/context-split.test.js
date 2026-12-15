@@ -7,6 +7,8 @@ process.env.ARW_RUNS_DIR=tmpDir('arw-split-');
 process.env.ARW_WT_DIR=tmpDir('arw-split-wt-');
 process.env.ARW_CONTEXT_GUARD='enforce';
 process.env.ARW_CONTEXT_SPLIT='auto';
+process.env.ARW_COVERAGE_EVIDENCE='shadow';
+process.env.ARW_CONTEXT_TELEMETRY='observe';
 const config=require('../src/lib/context-budget').settings();
 const root={id:'T1',kind:'technical',roles:['technical'],required:true,depends_on:[],
   checks:['CK-AB-1'],impacts:[{id:'caller',to:{path:'a'}}],covers:['file:a','file:b','file:c','file:d'],
@@ -55,6 +57,7 @@ test('provider rejection replaces parent, revalidates seams and resumes without 
   const opts={repo:'acme/split',pr:1,executor,prepared:{info:{title:'split',body:'',headRefName:'feature',baseRefName:'main',url:null},
     checkout:repo.dir,base:repo.base,head:repo.head},skipSynthesis:true,skipRebuttals:true};
   const {validation:v}=await reviewPr(opts);
+  assert.ok(v.context_coverage[0].unresolved>0);
   assert.equal(v.context_coverage?.[0]?.missing,0,JSON.stringify(v.jobs));
   assert.ok(parentBytes.length===1 || (parentBytes.length===2 && parentBytes[1]<parentBytes[0]));
   assert.ok(calls.some(id=>id.startsWith('T1_x')));
