@@ -38,12 +38,9 @@ function dashboardSnapshot(runDir,validation){
   if(!record)return null;
   const b=record.data;
   if(!b||b.context_id!==validation.context_id||b.context_digest!==validation.context_digest)throw Error('Stale analysis');
-  if(b.version!==2){
-    if(record.digest!==sha256(JSON.stringify(b)))throw Error('Invalid behavior digest');
-    return {b,view:null};
-  }
+  // Only the frozen context can establish whether the legacy format is allowed.
   const saved=verifyRecord(freeze.loadContext(runDir),dir,record);
-  return {b,view:inspectSaved(saved,'show',{})};
+  return {b,view:b.version===2 ? inspectSaved(saved,'show',{}) : null};
 }
 
 function inspectSaved(saved,action,args){

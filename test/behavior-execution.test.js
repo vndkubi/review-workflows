@@ -118,6 +118,7 @@ test('a frozen review binds the snapshot and admits verified references on expli
    assert.equal(dashboard().gaps[0].reason,'INVALID_BEHAVIOR_SNAPSHOT');
    store({...b,version:1});
    assert.throws(()=>inspect(dir),/Unbound/);
+   assert.equal(dashboard().gaps[0].reason,'INVALID_BEHAVIOR_SNAPSHOT');
  }finally{
    if(prior===undefined)delete process.env.ARW_BEHAVIOR_TRUST_STORE;
    else process.env.ARW_BEHAVIOR_TRUST_STORE=prior;
