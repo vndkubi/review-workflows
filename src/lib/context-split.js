@@ -107,6 +107,7 @@ function expand(review,data,config,cuts) {
   const units=[...leaves.values()].map(u=>({...u,depends_on:(u.depends_on||[]).flatMap(id=>
     children.has(id)?children.get(id).map(c=>c.id):[id])}));
   for (const [root,group] of children) {
+    const pairs=[];
     // One bounded interaction job per sibling pair. Covers both directions,
     // including shared state and dependencies that static analysis missed.
     for(let i=0;i<group.length;i++) for(let j=i+1;j<group.length;j++) {
@@ -116,10 +117,15 @@ function expand(review,data,config,cuts) {
       const covers=[...new Set([...a.covers,...b.covers].filter(c=>c.startsWith('file:')))];
       const left=new Set(files(a)),right=new Set(files(b));
       const edges=data.edges.filter(([x,y])=>(left.has(x)&&right.has(y))||(left.has(y)&&right.has(x)));
-      units.push({id,kind:'seam',context_parent:root,required:true,roles:['technical'],status:'NOT_RUN',
+      pairs.push({id,kind:'seam',context_parent:root,required:true,roles:['technical'],status:'NOT_RUN',
         covers,depends_on:[a.id,b.id],context_edges:edges,context_hunks:[...a.context_hunks,...b.context_hunks],
         desc:'Check both directions between '+a.id+' and '+b.id+
           ': callers, validation, authorization, side effects, shared state, error propagation, transactions and rollback. Check shared requirements '+a.covers.filter(c=>/^I[0-9]+$/.test(c)).join(',')});
+    }
+    for (const seam of require('./context-seams').group(root,pairs,group,data,config)) {
+      if (seam.context_pairs && used.has(seam.id)) throw Error('Batch id collision');
+      used.add(seam.id);
+      units.push(seam);
     }
   }
   return {...review,[derived]:true,units,context_cuts:cuts,context_roots:[...children.keys()].map(id=>roots.get(id))};

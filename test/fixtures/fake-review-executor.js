@@ -32,7 +32,16 @@ function packet(prompt, cwd) {
   const role = prompt.match(/^JOB: .* role (business|technical)\.$/m)[1];
   const files = unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5));
   const code = (file, hit) => ({ kind: 'code', path: file, start_line: hit.line, end_line: hit.line, quote: hit.text.trim() });
+  const pairs=JSON.parse(prompt.match(/^INTERACTION ASSIGNMENTS .*?: (.*)$/m)?.[1]||'[]');
   const coverage = coverageIdsOf(prompt).map((id) => {
+    const pair=pairs.find(p=>p.id===id);
+    if (pair) {
+      const evidence=pair.sides.map(s=>{
+        const h=s.hunks[0],file=h?.path||s.files[0];
+        return code(file,lineOf(cwd,file,l=>l.trim()).find(l=>!h || l.line>=h.start && l.line<=h.end));
+      });
+      return {id,disposition:'reviewed',evidence,note:'compared both sides'};
+    }
     if (!id.startsWith('file:')) return { id, disposition: 'unverified', evidence: [], note: 'nothing specific to cite' };
     const first = lineOf(cwd, id.slice(5), (l) => l.trim())[0];
     return { id, disposition: 'reviewed', evidence: [code(id.slice(5), first)], note: 'read the file' };

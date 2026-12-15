@@ -64,6 +64,11 @@ function main() {
       lines.push('|'+[v.n,count,a.p50_ms,b.p50_ms,a.p95_ms,b.p95_ms].join('|')+'|');
     output.peak_rss_kib=process.resourceUsage().maxRSS;
   }
+  if(phase==='C'||phase==='integrated') {
+    output.structural=require('./context-structural').runC();
+    lines.push('','|Leaves|Seam jobs before|Batched jobs|Same obligations|','|---|---|---|---|');
+    for(const v of output.structural.pairs) lines.push('|'+[v.n,v.before,v.after,v.obligations].join('|')+'|');
+  }
   fs.writeFileSync(path.join(dir,phase+'.json'),JSON.stringify(output,null,2));
   fs.writeFileSync(path.join(dir,phase+'.md'),lines.join('\n')+'\n');
   console.log(JSON.stringify(output));

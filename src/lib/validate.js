@@ -19,6 +19,7 @@ const SUGGESTION = new Set(['test_gap', 'process']);
 // the whole change and answers one row; its files stay in covers so a new
 // push that touches them re-runs it.
 function coverageIds(unit) {
+  if (unit.context_pairs) return [...unit.covers,...unit.context_pairs.map(p=>p.id)];
   if (unit.hunt) return unit.covers.filter((c) => c.startsWith('viewpoint:'));
   return unit.covers.filter((c) => c.startsWith('file:') || c.startsWith('viewpoint:'));
 }
@@ -817,6 +818,9 @@ function validatePacket(packet, env) {
     if (!coverIds.includes(row.id)) errors.push(`${at}.id: "${row.id}" is not a coverage id of this unit (${coverIds.join(', ')})`);
     if (row.disposition === 'reviewed') {
       if (!row.evidence.length) errors.push(`${at}: disposition "reviewed" needs evidence; use "unverified" with a note if you could not check it`);
+      const pair=unit.context_pairs?.find(p=>p.id===row.id);
+      if (pair && !pair.sides.every(s=>require('./context-seams').supports(s,row.evidence)))
+        errors.push(at+': interaction needs code evidence in both assigned sides and hunks');
       if (row.id.startsWith('file:') && !row.evidence.some((ev) => ev.kind === 'code' && ev.path === row.id.slice(5))) {
         errors.push(`${at}: a reviewed "${row.id}" row needs at least one code evidence with path "${row.id.slice(5)}"`);
       }

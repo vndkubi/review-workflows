@@ -351,6 +351,11 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
     return { id: item.id, kind: item.kind, risk: item.risk, result, verdicts: vs };
   });
 
+  for (const u of units||[]) if (u.context_pairs) {
+    const packet=packets.find(p=>p.unit_id===u.id && p.role==='technical')?.packet;
+    for (const pair of u.context_pairs) if (!packet?.coverage.some(c=>c.id===pair.id && c.disposition==='reviewed'))
+      gaps.push(u.id+'/'+pair.id+' interaction unverified');
+  }
   const leadRows = leadMatrix(units, packets);
   for (const u of units || []) {
     if (u.leads_dropped) gaps.push(`${u.id}: ${u.leads_dropped} static lead(s) beyond ARW_MAX_LEADS_PER_UNIT were not assigned for triage`);

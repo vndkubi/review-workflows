@@ -95,7 +95,7 @@ function prepare({ repo, pr, prepared }) {
   info.body = redactSecrets(info.body || '').text;
   writeFileAtomic(path.join(runDir, 'pr-body.txt'), info.body);
   phase(run, runDir, 'prepare', 'EXECUTED_PASS');
-  return { runDir, run, info };
+  return { runDir, run, info, priorBinding:previous?.validation_sha256 };
 }
 
 // Phase 0.5: review items from the ticket's approved spec when it exists;
@@ -558,6 +558,15 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
     project: run.identity.repo,
     related: planned.related || [],
   });
+  if (budget.semantic_selection==='shadow') {
+    const anchors=require('./anchors').hunkAnchors(planned.patch);
+    const rows=run.review.units.filter(u=>u.java_review?.semantic?.length).map(u=>{
+      const groups=require('./context-shadow').partition(u,anchors);
+      return {unit:u.id,digest:require('./util').sha256Value(groups),
+        ...Object.fromEntries(Object.entries(groups).map(([k,v])=>[k,v.length]))};
+    });
+    writeJsonAtomic(path.join(require('./freeze').revisionDir(runDir,context.context_id),'semantic-selection.json'),{context_id:context.context_id,rows});
+  }
   if (planned.experiment?.hints_sha256 !== context.execution.java_features.hints_sha256)
     throw Error('Approved hints changed before freeze');
   if(planned.behavior){
@@ -572,7 +581,7 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
 async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, log = () => {}, prepared, ciApi = null }) {
   // The single-agent baseline has no seams, red team or synthesis by definition.
   if (singleAgent) [skipSeams, skipRebuttals, skipSynthesis] = [true, true, true];
-  const { runDir, run, info } = prepare({ repo, pr, prepared });
+  const { runDir, run, info, priorBinding } = prepare({ repo, pr, prepared });
   log(`run dir ${runDir}; head ${run.identity.head_sha.slice(0, 12)} base ${run.identity.base_sha.slice(0, 12)}`);
   let tickets = ticketInputs(run, { ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
   if (tickets.key && tickets.source !== 'pr' && !tickets.approved && executor) {
@@ -627,6 +636,15 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
     const planned = await planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent, freeReview, tickets, incremental: Boolean(previous), ciApi: prepared ? ciApi : github.apiGet });
     context = freezePhase({ runDir, run, info, tickets, planned });
     log(`froze context ${context.context_id} (${run.review.units.length} units)`);
+    if (context.execution.context_budget?.split_reuse==='shadow' && context.inputs.some(i=>i.id==='context-plan')) {
+      const dir=require('./freeze').revisionDir(runDir,context.context_id);
+      let result;
+      try {
+        result=require('./carry-over').shadowReuse({runDir,from:previous,to:context,binding:priorBinding,
+          grading:{requirements:planned.requirements,items:planned.items||[]}});
+      } catch { result={eligible:[],reason:'unverified_history'}; }
+      writeJsonAtomic(path.join(dir,'split-reuse.json'),{...result,adopted:0});
+    }
     if (previous && !context.inputs.some(i=>i.id==='context-plan') && !previous.inputs.some(i=>['system-knowledge','knowledge-bank'].includes(i.id))) {
       const carried = carryOver({ runDir, from: previous, to: context, units: run.review.units, grading: { requirements: planned.requirements, items: planned.items || [] }, log });
       phase(run, runDir, 'carry_over', carried.skipped ? 'SKIPPED' : 'EXECUTED_PASS', { from: previous.context_id, packets: carried.packets.length, rebuttals: carried.rebuttals.length, reason: carried.skipped });

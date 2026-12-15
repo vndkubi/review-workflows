@@ -315,4 +315,64 @@ function computeFindingDelta({ runDir, fromContextId, toValidation }) {
   return { from_context_id: fromContextId, resolved, persisting, newly_introduced };
 }
 
-module.exports = { carryOver, changedBetween, unitKey, impactSig, remapImpactVerdicts, buildOneHopNeighbors, computeFindingDelta, VOLATILE };
+// Observation only. Keep previous refs for checking historical dependencies.
+// Never write candidate packets, modify receipts or bypass a scheduled job.
+function reuseContract(c) {
+  const derived=new Set(['plan','static','context-plan','flow-graph','evidence-pack','evidence-graph']);
+  return sha256Value([c.project||null,c.tool_sha256,c.execution,c.source.related||[],
+    c.inputs.filter(i=>!derived.has(i.id)).map(i=>[i.id,i.kind,i.sha256])]);
+}
+
+function sameAssignment(old,unit,changed,a,b) {
+  if (!old || !unitFiles(unit).length) return false;
+  const key=({status,...rest})=>sha256Value(rest);
+  if(key(old)!==key(unit) || unitHasChangedGraphNeighbor(unit,changed,a)) return false;
+  return unitFiles(unit).every(f=>!changed.head.has(f) && !changed.base.has(f) &&
+    canonicalJson([...(a.get(f)||[])].sort())===canonicalJson([...(b.get(f)||[])].sort()));
+}
+
+function shadowReuse({runDir,from,to,grading,binding}) {
+  const reject=reason=>({eligible:[],reason});
+  if(!from || from.context_id===to.context_id || !binding) return reject('missing_history');
+  if(reuseContract(from)!==reuseContract(to) || [from,to].some(c=>
+      c.inputs.some(i=>['system-knowledge','knowledge-bank'].includes(i.id)) ||
+      !c.inputs.some(i=>i.id==='context-plan'))) return reject('contract_changed');
+  function snapshot(c) {
+    const dir=revisionDir(runDir,c.context_id);
+    const review=readJson(path.join(dir,'units.json'));
+    if(planDigest(review)!==c.plan_sha256) throw Error('stale plan');
+    const doc=require('./freeze').staticEvidence(runDir,c);
+    if(!Array.isArray(doc?.impact?.edges)) throw Error('missing graph');
+    return {units:require('./context-split').load(dir,c,review).units,neighbors:buildOneHopNeighbors(doc)};
+  }
+  const v=readJson(path.join(revisionDir(runDir,from.context_id),'validation.json'));
+  if(v.context_id!==from.context_id || !v.complete) return reject('incomplete');
+  const bytes=new Map();
+  require('./artifacts').verifyArtifacts(runDir,v,{validation_sha256:binding},bytes);
+  const a=snapshot(from),b=snapshot(to);
+  const changed={};
+  for(const rev of ['head','base']) {
+    const key=rev+'_sha';
+    changed[rev]=changedBetween(to.source.checkout,from.source[key],to.source[key]);
+    if(!changed[rev]) return reject('missing_commit');
+  }
+  const sources=makeSources(runDir,to),eligible=[];
+  const passed=new Set(v.jobs.filter(j=>j.status==='EXECUTED_PASS').map(j=>j.unit_id+'/'+j.role));
+  for(const unit of b.units.filter(u=>u.context_parent)) {
+    if(!sameAssignment(a.units.find(o=>o.id===unit.id),unit,changed,a.neighbors,b.neighbors)) continue;
+    const refs=unit.depends_on.flatMap(id=>b.units.find(u=>u.id===id).roles.map(role=>
+      eligible.includes(id+'/'+role) && v.artifacts.packets.find(p=>p.unit_id===id && p.role===role)));
+    if(refs.some(p=>!p)) continue;
+    for(const role of unit.roles) {
+      if(!passed.has(unit.id+'/'+role)) continue;
+      const packet=JSON.parse(bytes.get('packets/'+role+'/'+unit.id+'.json'));
+      if(packet.context_digest!==from.context_digest || !citedFilesUnchanged(packet,changed)) continue;
+      packet.context_digest=to.context_digest;
+      if(!validatePacket(packet,{sources,unit,role,...grading,expectedDependencyRefs:refs}).length)
+        eligible.push(unit.id+'/'+role);
+    }
+  }
+  return {eligible,reason:null};
+}
+
+module.exports = { shadowReuse, reuseContract, sameAssignment, carryOver, changedBetween, unitKey, impactSig, remapImpactVerdicts, buildOneHopNeighbors, computeFindingDelta, VOLATILE };

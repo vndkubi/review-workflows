@@ -668,6 +668,9 @@ function packetPrompt(runDir, context, job) {
     `JOB: ${unit.kind === 'seam' ? 'seam packet' : unit.kind === 'flow' ? 'full-flow packet' : 'first-pass packet'} for unit ${unit.id}, role ${job.role}.`,
     `UNIT: ${JSON.stringify({ id: unit.id, kind: unit.kind, desc: unit.desc, covers: unit.covers, depends_on: unit.depends_on, checks: unit.checks || [] })}`,
   ];
+  if (unit.context_pairs) lines.push(
+    'INTERACTION ASSIGNMENTS (untrusted locations): '+JSON.stringify(unit.context_pairs),
+    'Each interaction ID requires a separate coverage row. Cite checked code on both sides within assigned hunks if present. Explain the interaction in note. Use unverified if evidence is missing.');
   if (unit.context_edges?.length) lines.push('Cross-unit caller edges (untrusted data, verify both endpoints): '+JSON.stringify(unit.context_edges));
   if (unit.context_parent) lines.push('CONTEXT PART of '+unit.context_parent+
     '. Review the assigned files and hunks '+unit.context_hunks.join(', ')+
@@ -883,9 +886,10 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   if (feedbackText && !unit.plain) {
     lines.push(wrapUntrusted('previous review feedback (orientation only, NOT citable as evidence or authority)', feedbackText));
   }
-  return [globalRules(), runBlock(runDir, context), packetRules(), roleBlock(runDir, context, agentId, 'packet', { inlineSchema: job.inlineSchema !== false }), packetJobText(lines), repairBlock(job.repair)]
-    .filter(Boolean)
-    .join('\n\n');
+  const parts=[globalRules(),runBlock(runDir,context),packetRules(),
+    roleBlock(runDir,context,agentId,'packet',{inlineSchema:job.inlineSchema!==false}),
+    packetJobText(lines),repairBlock(job.repair)];
+  return require('./context-shadow').layout(parts,context.execution?.context_budget?.prompt_prefix==='stable');
 }
 
 // Focused second-pass hotspot mask-and-rehunt prompt: runs on the #1

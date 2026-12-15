@@ -8,7 +8,7 @@ const {tmpDir,makeRepo}=require('../test/helpers');
 const {sha256Value}=require('../src/lib/util');
 const {performance}=require('node:perf_hooks');
 
-async function run(mode,repo) {
+async function run(mode,repo,split=false) {
   const dir=tmpDir('arw-trial-');
   Object.assign(process.env,{ARW_RUNS_DIR:dir,ARW_ENV_FILE:path.join(dir,'empty.env'),
     ARW_WT_DIR:path.join(dir,'wt'),ARW_REPOS_FILE:path.join(dir,'repos.json'),ARW_SMALL_PR:'off',
@@ -26,14 +26,28 @@ async function run(mode,repo) {
   const fake=require('../test/fixtures/fake-review-executor');
   const {reviewPr}=require('../src/lib/pr-review');
   const start=performance.now(),before=process.cpuUsage();
-  let calls=0,bytes=0;
-  const executor=async args=>{calls++;bytes+=Buffer.byteLength(args.prompt);return fake(args);};
+  let calls=0,bytes=0,prefix=[];
+  const executor=async args=>{
+    calls++;
+    bytes+=Buffer.byteLength(args.prompt);
+    if(/^UNIT: {"id":"T1",/m.test(args.prompt)) {
+      if(split) return {ok:false,error_class:'context_overflow',usage:{input_tokens:123}};
+      const buf=Buffer.from(args.prompt);
+      // Compare only full 256-byte blocks between repeated fixture runs.
+      for(let k=0;k+256<=buf.length;k+=256) prefix.push(sha256Value(buf.subarray(k,k+256).toString('base64')));
+    }
+    return fake(args);
+  };
   const {validation:v}=await reviewPr({repo:'fixture/context',pr:1,executor,prIntent:false,
     prepared:{info:{title:'Small trial',body:'',headRefName:'test',baseRefName:'main',url:null},
       base:repo.base,head:repo.head,checkout:repo.dir},skipRebuttals:true,skipSynthesis:true});
   const cpu=process.cpuUsage(before);
+  if(split) {
+    console.log(dir);
+    if(!v.complete || !v.context_coverage?.length || v.context_coverage.some(r=>r.missing)) process.exitCode=1;
+  }
   console.log(JSON.stringify({mode,ms:Math.round(performance.now()-start),cpu_ms:(cpu.user+cpu.system)/1000,
-    rss_kib:process.resourceUsage().maxRSS,calls,bytes,complete:v.complete,
+    prefix,rss_kib:process.resourceUsage().maxRSS,calls,bytes,complete:v.complete,
     signature:sha256Value([v.status,v.gaps,v.jobs.map(j=>[j.unit_id,j.role,j.status]),v.findings.map(f=>f.id)])}));
 }
 
@@ -44,11 +58,20 @@ function compare(mode) {
     rows.push(JSON.parse(text.trim().split('\n').at(-1)));
   }
   const median=(variant,k)=>rows.filter(r=>r.mode===variant).map(r=>r[k]).sort((a,b)=>a-b)[1];
-  const result={node:process.version,base:repo.base,head:repo.head,rows,
+  const shared=variant=>{
+    const group=rows.filter(r=>r.mode===variant);
+    let i=0;
+    while(group[0].prefix[i] && group.every(r=>r.prefix[i]===group[0].prefix[i])) i++;
+    return i*256;
+  };
+  const prefix_bytes=[shared('legacy'),shared(mode)];
+  for(const r of rows) delete r.prefix;
+  const result={prefix_bytes,node:process.version,base:repo.base,head:repo.head,rows,
     quality:rows.every(r=>r.complete && r.signature===rows[0].signature)?'PASS':'QUALITY_BLOCKED',
     wall_ratio:median(mode,'ms')/median('legacy','ms'),rss_ratio:median(mode,'rss_kib')/median('legacy','rss_kib')};
   console.log(JSON.stringify(result));
   if(result.quality!=='PASS')process.exitCode=1;
 }
-if(process.argv[2]==='worker') run(process.argv[3],JSON.parse(process.argv[4])).catch(e=>{console.error(e);process.exitCode=1;});
+if(process.argv[2]==='split') run('all',makeRepo(),true);
+else if(process.argv[2]==='worker') run(process.argv[3],JSON.parse(process.argv[4])).catch(e=>{console.error(e);process.exitCode=1;});
 else compare(process.argv[2]==='all'?'all':'B');

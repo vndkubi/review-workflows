@@ -1506,6 +1506,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       });
       setJob('synthesis', res);
     }
+    reportBudget();
     log('batch done');
     return finish(runDir, { skipSeams, skipRebuttals, skipSynthesis: effectiveSkipSynthesis });
   } finally {

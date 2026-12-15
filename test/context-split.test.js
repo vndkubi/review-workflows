@@ -41,7 +41,12 @@ test('single file splits at hunk boundaries and never drops unknown locations',(
   const pair=divide(a,{...data,anchors:[10,80].map(n=>({path:'a',id:'H'+n,start:n,end:n+1,revision:'reviewed'}))});
   assert.deepEqual(pair.map(u=>u.java_review.semantic.length),[2,1]);
 });
-test('provider rejection replaces parent, revalidates seams and resumes without duplicate billing',async()=>{
+for (const mode of ['off','experimental']) test(mode+' provider rejection replaces parent, revalidates seams and resumes without duplicate billing',async()=>{
+  process.env.ARW_SEAM_BATCHING=mode;
+  process.env.ARW_SPLIT_REUSE='shadow';
+  process.env.ARW_SEMANTIC_SELECTION='shadow';
+  process.env.ARW_PROMPT_PREFIX='stable';
+  const prefix=mode==='off'?'T1_x':'T1_b';
   const repo=makeRepo();
   const {reviewPr}=require('../src/lib/pr-review');
   const fake=require('./fixtures/fake-review-executor');
@@ -56,23 +61,63 @@ test('provider rejection replaces parent, revalidates seams and resumes without 
     }
     return fake(args);
   };
-  const opts={repo:'acme/split',pr:1,executor,prepared:{info:{title:'split',body:'',headRefName:'feature',baseRefName:'main',url:null},
+  const opts={repo:'acme/split',pr:mode==='off'?1:2,executor,prepared:{info:{title:'split',body:'',headRefName:'feature',baseRefName:'main',url:null},
     checkout:repo.dir,base:repo.base,head:repo.head},skipSynthesis:true,skipRebuttals:true};
   const {validation:v}=await reviewPr(opts);
   assert.ok(v.context_coverage[0].unresolved>0);
   assert.equal(v.context_coverage?.[0]?.missing,0,JSON.stringify(v.jobs));
   assert.ok(parentBytes.length===1 || (parentBytes.length===2 && parentBytes[1]<parentBytes[0]));
-  assert.ok(calls.some(id=>id.startsWith('T1_x')));
+  assert.ok(calls.some(id=>id.startsWith(prefix)));
   assert.ok(!v.jobs.some(j=>j.unit_id==='T1'));
-  const dir=require('../src/lib/runs').prDir(opts.repo,1);
+  const dir=require('../src/lib/runs').prDir(opts.repo,opts.pr);
   const {runBatch,finish}=require('../src/lib/driver');
   const count=calls.length;
+  const initialFile=path.join(dir,'review/revisions',v.context_id,'context-forecast.json');
+  assert.equal(JSON.parse(fs.readFileSync(initialFile)).minimum_packet_calls,0,'forecast before resume');
   await runBatch({runDir:dir,executor,skipSynthesis:true,skipRebuttals:true});
   assert.equal(calls.length,count);
   const rev=path.join(dir,'review/revisions',v.context_id);
   const forecast=JSON.parse(fs.readFileSync(path.join(rev,'context-forecast.json')));
   assert.equal(forecast.minimum_packet_calls,0);
-  const seam=v.artifacts.packets.find(p=>p.unit_id.startsWith('T1_x'));
+  const seam=v.artifacts.packets.find(p=>p.unit_id.startsWith(prefix));
+  if(mode==='experimental') {
+    const packet=JSON.parse(fs.readFileSync(path.join(rev,seam.path)));
+    const row=packet.coverage.find(r=>r.id.startsWith('interaction:'));
+    assert.equal(row.evidence.length,2);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(rev,'split-reuse.json'))).adopted,0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(rev,'semantic-selection.json'))).context_id,v.context_id);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(rev,'coverage-ledger.json'))).roots[0].obligations.find(o=>o.id===row.id).verified,true);
+    // Isolated replay with a different context digest but identical inputs.
+    // The destination deliberately has no accepted packets.
+    const runDir=path.join(tmpDir('arw-shadow-'),'copy');
+    fs.cpSync(dir,runDir,{recursive:true});
+    const from=require('../src/lib/freeze').loadContext(runDir);
+    const binding=JSON.parse(fs.readFileSync(path.join(runDir,'run.json'))).validation_sha256;
+    const to={...from,context_id:'1234567890abcdef',context_digest:'1234567890abcdef'.repeat(4)};
+    const revision=c=>path.join(runDir,'review/revisions',c.context_id);
+    fs.cpSync(revision(from),revision(to),{recursive:true,filter:f=>path.basename(f)!=='packets'});
+    const file=path.join(revision(to),'context-recovery.json');
+    const manifest=JSON.parse(fs.readFileSync(file));
+    fs.writeFileSync(file,JSON.stringify({...manifest,context_digest:to.context_digest}));
+    const request={runDir,from,to,grading:{items:[],requirements:[]},binding};
+    const {shadowReuse}=require('../src/lib/carry-over');
+    assert.equal(shadowReuse(request).eligible.length,3);
+    assert.ok(!fs.existsSync(path.join(revision(to),'packets')));
+    assert.equal(shadowReuse({...request,to:{...to,tool_sha256:'changed'}}).reason,'contract_changed');
+    fs.appendFileSync(path.join(revision(from),seam.path),' ');
+    assert.throws(()=>shadowReuse(request),/changed after validation/);
+    const original=row.evidence;
+    row.disposition='unverified';
+    row.evidence=[];
+    fs.writeFileSync(path.join(rev,seam.path),JSON.stringify(packet));
+    const gap=finish(dir);
+    assert.equal(gap.complete,false);
+    assert.ok(gap.gaps.some(g=>g.includes('interaction unverified')));
+    row.disposition='reviewed';
+    row.evidence=original.slice(1);
+    fs.writeFileSync(path.join(rev,seam.path),JSON.stringify(packet));
+    assert.equal(finish(dir).complete,false);
+  }
   fs.unlinkSync(path.join(rev,seam.path));
   const partial=finish(dir);
   assert.equal(partial.complete,false);

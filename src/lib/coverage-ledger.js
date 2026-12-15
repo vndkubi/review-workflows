@@ -29,7 +29,10 @@ function verifier(root,data,packets,units) {
     if (!packet || !unit) return false;
     const rows=packet.coverage||[];
     const reviewed=x=>rows.some(r=>r.id===x && r.disposition==='reviewed' && r.evidence?.length);
-    if (id.startsWith('interaction:')) return unit.covers.every(reviewed);
+    if (id.startsWith('interaction:')) {
+      const pair=unit.context_pairs?.find(x=>id===x.id || id.startsWith(x.id+'/'));
+      return unit.covers.every(reviewed) && (!unit.context_pairs || !!pair && reviewed(pair.id));
+    }
     const obligation=id.slice(id.indexOf('/')+1);
     if (/^(file|viewpoint):/.test(obligation)) return reviewed(obligation);
     const cites=(file,start,end=start,rev='reviewed')=>!!file && Number.isInteger(start) &&
@@ -62,9 +65,11 @@ function ledger(review,packets,mode='off') {
       const jobs=u.roles.map(r=>u.id+'/'+r);
       children.push({id:u.id,seam,jobs,validated:jobs.every(k=>valid.has(k))});
       if (seam) {
-        const edge='interaction:'+u.depends_on.join('+');
-        rows.set(edge,new Set(jobs));
-        for (const pair of u.context_edges) rows.set(edge+'/'+sha256Value(pair),new Set(jobs));
+        const pairs=u.context_pairs||[{id:'interaction:'+u.depends_on.join('+'),edges:u.context_edges}];
+        for (const pair of pairs) {
+          rows.set(pair.id,new Set(jobs));
+          for (const edge of pair.edges) rows.set(pair.id+'/'+sha256Value(edge),new Set(jobs));
+        }
         continue;
       }
       for(const r of u.roles) {
@@ -90,7 +95,8 @@ function ledger(review,packets,mode='off') {
 function check(review) {
   for(const row of ledger(review,[])) {
     const leaves=row.children.filter(c=>!c.seam).length;
-    if (leaves<2 || row.children.length-leaves!==leaves*(leaves-1)/2 || row.obligations.some(o=>!o.assigned.length))
+    require('./context-seams').assertPairs(review.units.filter(u=>u.context_parent===row.id));
+    if (leaves<2 || row.obligations.some(o=>!o.assigned.length))
       throw Error('Incomplete split assignment for '+row.id);
   }
 }
