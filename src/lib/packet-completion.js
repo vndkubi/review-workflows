@@ -158,31 +158,8 @@ function evidenceTarget(packet, errors, context, spec) {
   return {packet,hash:binding(packet,context,spec),paths,missing:[],evidence};
 }
 
-// Compare a validated repair with the last rejected draft. Location matches
-// are candidates, not proof. Never retain unknown ID strings in telemetry.
 function integrity(before, after, unit) {
-  const c=unit?.evidence_contract;
-  if (!c || c.mode==='off' || !Array.isArray(before) || !Array.isArray(after)) return [];
-  const refs=new Set((c.refs||[]).map(n=>n.id));
-  const previous=new Map(before.filter(f=>f?.id).map(f=>[f.id,f]));
-  return after.flatMap(f=>{
-    const old=previous.get(f.id)?.evidence_links, links=f.evidence_links;
-    if (!old || !links) return [];
-    const ids=l=>new Set([...list(l.supports),...list(l.counter_evidence)]);
-    const from=ids(old),to=ids(links);
-    const kept=[...from].filter(k=>refs.has(k)&&to.has(k)).length;
-    const valid=[...from].filter(k=>refs.has(k)).length;
-    const removed=[...from].filter(k=>!refs.has(k)&&!to.has(k)).length;
-    const lost=valid-kept;
-    const row={id:f.id,before:valid,after:to.size,kept,known_removed:lost,invalid_removed:removed,
-      added:[...to].filter(k=>!from.has(k)).length,from:old.graph_status,to:links.graph_status,
-      candidates:require('./evidence-graph').candidates(f,unit).length,
-      supports:links.supports.length,limitations:links.limitations.length};
-    row.status=lost?'KNOWN_REFERENCE_LOST':row.added?'LINKS_IMPROVED':removed?'INVALID_REFERENCES_REMOVED':'LINKS_PRESERVED';
-    if (lost) row.warning='KNOWN_REFERENCE_LOST';
-    else if (!row.supports && links.graph_status!=='NOT_APPLICABLE') row.warning='NO_GRAPH_SUPPORT';
-    return [row];
-  });
+  return require('./evidence-integrity').compare(before,after,unit);
 }
 
 function evidenceDelta(t, next) {

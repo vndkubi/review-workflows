@@ -4,6 +4,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {sha256,readJsonIfExists}=require('./util');
+const {diagnostics}=require('./evidence-integrity');
 const valid=n=>Number.isSafeInteger(n)&&n>=0;
 const num=n=>valid(n)?n:null;
 function stage(r) {
@@ -54,7 +55,8 @@ function summarize(receipts){
   return {total,stages,attempts,calls,retry_input:retry.input,
     rejected:calls.filter(x=>x.rejected).length,
     recovered:calls.filter(x=>x.recovery?.mode==='on'&&x.recovery.validation_passed).length,
-    warnings:calls.flatMap(x=>x.evidence.filter(e=>e.warning))};
+    warnings:calls.flatMap(x=>x.evidence.flatMap(e=>diagnostics(e)
+      .filter(d=>d.level!=='info').map(d=>({id:e.id,warning:d.code}))))};
 }
 function stable(v){
   if(Array.isArray(v))return v.map(stable);

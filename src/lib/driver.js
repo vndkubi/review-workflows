@@ -760,7 +760,10 @@ async function runModelJob(env, spec) {
       }
       receipt.validation_errors = errors.length;
       if (receipt.json_recovery) receipt.json_recovery.validation_passed = !errors.length;
-      if (errors.length && spec.packetRole && Array.isArray(candidate?.findings)) previousFindings = candidate.findings;
+      if (errors.length && spec.packetRole && Array.isArray(candidate?.findings)) {
+        if (previousFindings) receipt.evidence_integrity = completion.integrity(previousFindings, candidate.findings, spec.unit);
+        previousFindings = candidate.findings;
+      }
       if (errors.length) receipt.errors = errors.slice(0, 5).map((e) => e.slice(0, 300));
       flushReceipts();
       if (errors.length) {
@@ -813,7 +816,7 @@ async function runModelJob(env, spec) {
         receipt.evidence_integrity = completion.integrity(target?.evidence ? target.packet.findings : previousFindings,
           candidate.findings,spec.unit);
         for (const row of receipt.evidence_integrity) if (row.warning)
-          log('[EVIDENCE_INTEGRITY] '+row.id+' '+row.warning+' candidates='+row.candidates);
+          log('[EVIDENCE_INTEGRITY] '+row.id+' '+row.diagnostics.map(d=>d.code).join(',')+' candidates='+(row.candidates??'unknown'));
       }
       const out = path.join(dir, spec.outRel);
       writeJsonAtomic(out, candidate);

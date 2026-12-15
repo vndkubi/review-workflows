@@ -36,7 +36,7 @@ test('draft and patch references resolve in frozen order without changing quotes
   const patch={changes:[{...change,value:{...fixed,supports:['@0']}}]};
   decode(patch,unit,{},target());
   assert.deepEqual(completion.merge(target(),patch,context,spec).findings[0].evidence_links,fixed);
-  for(const id of ['@-1','@00','@1','@0 ','EG-foreign','invented']){
+  for(const id of ['@-1','@00','@1','@999999','@1.5','@01','@0 ','EG-foreign','invented']){
     const p=structuredClone(raw);
     p.findings[0].evidence_links.supports=[id];
     const stats={};
@@ -181,6 +181,7 @@ test('driver retries on the protected draft and never switches to fresh after in
       assert.equal(result.status,'EXECUTED_PASS');
       assert.deepEqual(result.value.findings[0].evidence_links,fixed);
       const stats=env.receipts['t.json'][1].evidence_format;
+      assert.equal(env.receipts['t.json'][1].evidence_integrity[0].integrity_version,2);
       assert.equal(stats.mapped,1);
       assert.equal(stats.isolated_repair,true);
       assert.ok(stats.sent_bytes<stats.original_bytes);

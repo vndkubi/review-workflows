@@ -136,6 +136,12 @@ function candidates(f,unit){
     return [row];
   });
 }
+// Both validation and repair diagnostics must use the selected sources.
+function linkage(c,n,sources) {
+  const missing=n.from?.repo&&n.to?.repo ? [n.from,n.to].filter(endpoint=>
+    !sources.some(s=>matchesEndpoint(c,endpoint,s))).length : 0;
+  return {missing,matched:sources.some(s=>matchesLocation(n,s))};
+}
 function validate(f,unit){
   const c=unit.evidence_contract,l=f.evidence_links;
   if(!l)return c?.mode==='required'?['MISSING_SOURCE_LINK']:[];
@@ -146,10 +152,9 @@ function validate(f,unit){
   for(const key of [...l.supports,...l.counter_evidence]){
     const n=refs.get(key);
     if(!n){errors.push('UNKNOWN_EVIDENCE_ID '+key);continue;}
-    if(n.from?.repo&&n.to?.repo){
-      for(const endpoint of [n.from,n.to])if(!sources.some(s=>matchesEndpoint(c,endpoint,s)))errors.push('Missing cross-service quote '+key);
-    }
-    if(!sources.some(s=>matchesLocation(n,s)))
+    const {missing,matched}=linkage(c,n,sources);
+    for(let i=0;i<missing;i++)errors.push('Missing cross-service quote '+key);
+    if(!matched)
       errors.push('UNSUPPORTED_GRAPH_CLAIM '+key);
   }
   for(const status of ['OBSERVED_DIFFERENCE','OBSERVED_EQUAL']){
@@ -223,4 +228,4 @@ function inspect(dir,action,key,expected){
   return {context_id:ctx.context_id,revision:frozen.revision,finding:f,...detail,
     ...(action==='trace'?{paths:detail.nodes.filter(n=>n.kind==='CALL_PATH').map(n=>select(graph,'neighbors',n.id))}:{})};
 }
-module.exports={build,attach,prompt,validate,review,select,inspect,candidates};
+module.exports={linkage,build,attach,prompt,validate,review,select,inspect,candidates};

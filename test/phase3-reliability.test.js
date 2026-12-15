@@ -50,7 +50,7 @@ test('only ON consumes the recovered object, always validate and retain raw',asy
 test('graph warnings distinguish no candidate from unused matches without dropping findings',()=>{
   const {integrity}=require('../src/lib/packet-completion');
   const unit={evidence_contract:{mode:'required',refs:[{id:'EG-1',path:'a',line:2}]}};
-  const f={id:'F1',evidence:[{kind:'code',path:'a',start_line:1,end_line:2}],evidence_links:{supports:['description'],counter_evidence:[],graph_status:'PARTIAL',limitations:['no execution']}};
+  const f={id:'F1',evidence:[{kind:'code',path:'a',start_line:1,end_line:2}],evidence_links:{sources:[{evidence_index:0}],supports:['description'],counter_evidence:[],graph_status:'PARTIAL',limitations:['no execution']}};
   const next=structuredClone(f);
   next.evidence_links.supports=[];
   const compare=()=>integrity([f],[next],unit)[0];
