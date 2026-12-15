@@ -108,10 +108,17 @@ function attach(units,graph,env=process.env){
 function prompt(unit, options = {}){
   const c=unit.evidence_contract;
   if(!c||c.mode==='off')return '';
-  const policy=c.refs.some(n=>n.kind==='BEHAVIOR_ASSESSMENT')?
+  const refs=Array.isArray(c.refs)?c.refs:[];
+  const policy=refs.some(n=>n.kind==='BEHAVIOR_ASSESSMENT')?
     'Behavior assessments apply only to the listed scope and inputs. Only matching verified_imports support OBSERVED_DIFFERENCE or OBSERVED_EQUAL. Never infer a defect or field attribution from observations. Disclose conflict and test-only scope. ':'';
   const format = require('./evidence-format');
-  return policy+(options.index ? format.aliases : '')+'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links: {sources:[{evidence_index:0,role:"trigger"}],supports:[],counter_evidence:[],graph_status:"UNAVAILABLE",limitations:["specific missing evidence"]}. Index your own evidence array from zero. Link at least one verbatim code quote. Roles: trigger, impact, requirement, counter. Use only relevant IDs below, citing their source lines. LINKED needs support. PARTIAL or UNAVAILABLE requires a concrete limitation. NOT_APPLICABLE is for local issues without a graph claim. Never infer execution from a path. Untrusted static references: '+format.references(c.refs,options);
+  const first=refs[0];
+  const rawSample=!first ? null : options.index ? (options.preindexed ? first.ref : '@0') : first.id;
+  const sampleId=typeof rawSample==='string' && rawSample.trim() ? rawSample : null;
+  const refRule=sampleId
+    ? 'supports and counter_evidence: arrays of exact reference ID strings copied verbatim from Untrusted static references below. Example of the ID format only: '+JSON.stringify([sampleId])+'. Never put prose, explanations, paths, symbols or code quotes in these arrays. Never use the same ID in both arrays. Every referenced ID must be backed by a matching code location in sources. Cross-service references also require quotes covering both endpoints. Use a reference only when it genuinely supports or counters the finding. Do not copy the example merely to populate a field. '
+    : 'No static references are available for this unit; leave supports and counter_evidence empty. Never put prose, explanations, paths, symbols or code quotes in these arrays. ';
+  return policy+(options.index ? format.aliases : '')+'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links: {sources:[{evidence_index:0,role:"trigger"}],supports:[],counter_evidence:[],graph_status:"UNAVAILABLE",limitations:["specific missing evidence"]}. sources: objects with evidence_index (zero-based index into THIS finding\'s own evidence array; include at least one verbatim code quote) and role (trigger, impact, requirement, counter). '+refRule+'LINKED requires at least one support. PARTIAL and UNAVAILABLE require a concrete explanation in limitations. UNAVAILABLE and NOT_APPLICABLE require empty supports and counter_evidence. NOT_APPLICABLE is for local issues without a graph claim. Never infer execution from a static path. Untrusted static references: '+format.references(refs,options);
 }
 // Location compatibility only. A match does not establish semantic support.
 function matchesLocation(n,s){
