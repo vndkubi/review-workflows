@@ -1496,6 +1496,7 @@ function finish(runDir, optOuts = {}) {
     if (['shadow','review'].includes(context.execution.assurance)) {
       const input = id => context.inputs.some(i=>i.id===id) ? readJson(evidenceFile(runDir,context,id)) : null;
       validation.assurance = require('./assurance').project({
+        rules: require('./project-policy').frozenRules(runDir, context),
         context, graph:frozenGraph, units:readJson(path.join(dir,'units.json')).units,
         requirements:input('requirements')?.items || [], items:input('review-items') || [],
         validation, findings:state.findingById

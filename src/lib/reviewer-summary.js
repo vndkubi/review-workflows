@@ -76,11 +76,16 @@ function behaviorSummary(b, imports = []) {
   return out;
 }
 
-function buildSummary({ validation: v, identity, context, metas, findings, aliased, behavior, imports = [], indexGap }) {
+function matchesRevision(context, v, identity) {
+  return Boolean(context?.context_digest && context.context_digest === v.context_digest && context.context_id === v.context_id &&
+    context.source?.head_sha && context.source.head_sha === identity.head_sha && !v.drift?.length && v.status !== 'INVALIDATED');
+}
+
+function buildSummary({ validation: v, identity, context, metas, findings, aliased, behavior, imports = [], indexGap, security }) {
   const anchors = new Map();
   const lines = ['## Reviewer summary', ''];
-  if (!context?.context_digest || context.context_digest !== v.context_digest || context.context_id !== v.context_id ||
-      !context.source?.head_sha || context.source.head_sha !== identity.head_sha || v.drift?.length || v.status === 'INVALIDATED') {
+  if (security) lines.push(...require('./security-coverage').summary(security), '');
+  if (!matchesRevision(context, v, identity)) {
     lines.push('Revision unavailable or inconsistent. Check the frozen context before using this report.', '');
     return { lines, anchors };
   }
@@ -144,4 +149,4 @@ function buildSummary({ validation: v, identity, context, metas, findings, alias
   return { lines: [...lines, ''], anchors, linkBehavior: behavior?.version === 2 && !!behavior.coverage };
 }
 
-module.exports = { buildSummary, behaviorSummary };
+module.exports = { buildSummary, behaviorSummary, matchesRevision };

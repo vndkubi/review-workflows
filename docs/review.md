@@ -84,6 +84,38 @@ investigation, but it cannot establish what the product owner approved.
 4. Inspect the dry run for inline placement and overflow. Publishing sends a
    pending review to GitHub. Open it there to edit and submit it yourself.
 
+### Read security coverage
+
+In a manually selected review, follow **Assigned security checks** in the reviewer
+summary to see each unit, rule, verdict, next action and any visible findings that
+cite that rule in the same unit. This section appears in both `shadow` and
+`review` mode. Set `ARW_ASSURANCE=off` before freezing to omit it.
+
+ARW counts each assigned `CK-SC-*` rule once per unit. Project policy owners can
+classify a rule in `config/projects/<owner>/<name>/checklist.md` before freezing.
+
+```markdown
+- PRJ-ACCESS-1: Verify access to the requested account.
+  - source: ADR-024
+  - paths: src/**
+  - security: true
+```
+
+Use `true` to include the rule or `false` to exclude it. Omit the field to leave
+the rule unclassified. Duplicate fields and other values are invalid. The frozen
+policy determines classification. The field does not select extra checks.
+
+**COMPLETE** means the review completed and every assigned security check has
+a conclusive answer. A failure or exemption counts as an answer. Inspect failures
+and exemptions separately. **INCOMPLETE** indicates unfinished work or unresolved
+answers. **NOT_ASSESSED** means no classified security check was assigned.
+**UNAVAILABLE**, **STALE** and **INCONSISTENT** flag missing data, revision or
+integrity problems, and conflicting or unmatched answers respectively.
+
+Required coverage remains unknown. The independent assessment has its own status.
+These counts cannot establish that a test ran or that a change is secure.
+They do not approve a review or change the runtime recommendation.
+
 ## Dashboard and local access
 
 ```bash

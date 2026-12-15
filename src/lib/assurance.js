@@ -5,7 +5,8 @@ const { domainsOf } = require('./risk');
 const { packForPath } = require('./adapters');
 const { extract } = require('./invariant-observations');
 
-function project({context, units, graph, requirements=[], items=[], validation, findings}) {
+function project({context, units, graph, requirements=[], items=[], validation, findings, rules=[]}) {
+  const classify = require('./security-coverage').classifier(rules);
   if (graph.revision!==context.source.head_sha || graph.base!==context.source.base_sha)
     throw Error('Assurance graph revision mismatch');
   const authority = context.inputs.find(x=>x.id==='review-items')?.kind;
@@ -40,7 +41,7 @@ function project({context, units, graph, requirements=[], items=[], validation, 
     for (const id of u.checks || []) {
       const check = checks.get(u.id+'/'+id);
       const verdict = check?.verdict || 'not_answered';
-      obligations.push({unit:u.id,id,verdict,security:id.startsWith('CK-SC-'),
+      obligations.push({unit:u.id,id,verdict,security:classify(id)==='SECURITY',
         gap:['not_answered','cannot_determine'].includes(verdict)});
     }
   }
@@ -85,7 +86,6 @@ function summary(a) {
     '## Traceability ('+a.workload+')','',
     '- '+a.requirements.length+' requirements, '+missing+' without a review item. '+unmapped+'/'+a.changes.length+' changed paths without a candidate item.',
     '- '+a.obligations.length+' assigned checks, '+a.escalation.length+' unresolved. '+a.gaps.length+' static graph gaps.',
-    '- '+a.security.checks+' security checks assigned. Independent assessment: '+a.security.assessment+'.',
     '- '+a.changes.filter(c=>c.complexity).length+' structural hotspots. Unit membership and branch counts do not establish a defect.',
     ''
   ];

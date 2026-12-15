@@ -14,7 +14,7 @@
 // would be a blind spot nobody sees.
 const fs = require('node:fs');
 const path = require('node:path');
-const { ROOT, writeFileAtomic } = require('./util');
+const { ROOT, writeFileAtomic, sha256 } = require('./util');
 const git = require('./git');
 
 const ITEM = /^-\s*(PRJ-[A-Z]+-[0-9]+):\s*(\S.*)$/;
@@ -57,6 +57,11 @@ function parseChecklist(text) {
       const [, key, value] = sub;
       if (!current) return errors.push(`${at}: "${key}:" outside a viewpoint`);
       if (key === 'source') current.source = value.trim();
+      else if (key === 'security') {
+        if (Object.hasOwn(current, key) || !['true', 'false'].includes(value.trim())) {
+          errors.push(`${current.id}: security must appear once at most and be true or false`);
+        } else current.security = value.trim() === 'true';
+      }
       else if (key === 'paths') current.paths = value.split(',').map((g) => g.trim()).filter(Boolean);
       else if (key === 'lines') {
         const m = value.trim().match(/^\/(.+)\/([imsu]*)$/);
@@ -68,7 +73,7 @@ function parseChecklist(text) {
             errors.push(`${current.id}: bad lines regex: ${err.message}`);
           }
         }
-      } else errors.push(`${current.id}: unknown key "${key}" (source, paths, lines)`);
+      } else errors.push(`${current.id}: unknown key "${key}" (source, paths, lines, security)`);
       return undefined;
     }
     if (!/^-/.test(line)) {
@@ -220,4 +225,17 @@ function writeProject(repo, { checklist, profile, overwrite = false } = {}) {
   return dir;
 }
 
-module.exports = { projectsDir, projectDir, parseChecklist, loadProject, initProject, checkProject, globRegex, verifySources, writeProject };
+// Never infer historical classification from the current project's policy.
+function frozenRules(runDir, context) {
+  const id = 'policy-project-checklist';
+  const entry = context.inputs?.find(i => i.id === id);
+  if (!entry) return [];
+  if (entry.kind !== 'policy' || entry.snapshot !== 'inputs/' + id + '.txt') throw Error('Invalid project policy snapshot');
+  const text = require('./freeze').readInput(runDir, context, id);
+  if (sha256(text) !== entry.sha256) throw Error('Project policy snapshot changed');
+  const { items, errors } = parseChecklist(text);
+  if (errors.length) throw Error(errors.join('\n'));
+  return items;
+}
+
+module.exports = { projectsDir, projectDir, parseChecklist, frozenRules, loadProject, initProject, checkProject, globRegex, verifySources, writeProject };

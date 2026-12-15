@@ -12,7 +12,8 @@ const { loadRefactor } = require('./refactor');
 const { loadAdvice } = require('./solution-advisor');
 const { renderProfileLine } = require('./repo-profile');
 const brief = require('./brief');
-const { buildSummary } = require('./reviewer-summary');
+const { buildSummary, matchesRevision } = require('./reviewer-summary');
+const securityCoverage = require('./security-coverage');
 
 const STATE_TEXT = {
   stands: 'red-team defense failed — finding stands',
@@ -45,14 +46,18 @@ function diffBlock(asis, tobe) {
 function loadArtifacts(runDir, validation) {
   const dir = revisionDir(runDir, validation.context_id);
   const findings = new Map();
+  const findingUnits = new Map();
   for (const job of validation.jobs) {
     if (job.status !== 'EXECUTED_PASS') continue;
     const packet = readJson(path.join(dir, packetRel(job.unit_id, job.role)));
-    for (const f of packet.findings) findings.set(f.id, f);
+    for (const f of packet.findings) {
+      findings.set(f.id, f);
+      findingUnits.set(f.id, job.unit_id);
+    }
   }
   const rebuttal = (id) => readJsonIfExists(path.join(dir, 'rebuttals', `${id}.json`));
   const synthesis = validation.synthesis && validation.synthesis.valid ? readJson(path.join(dir, 'synthesis.json')) : null;
-  return { findings, rebuttal, synthesis };
+  return { findings, findingUnits, rebuttal, synthesis };
 }
 
 const BLOCKING_SEVERITIES = new Set(['P1', 'P2']);
@@ -192,8 +197,28 @@ function readBehavior(runDir, contextId) {
   }
 }
 
+function securityForReport(runDir, frozen, validation, identity) {
+  if (frozen?.execution?.assurance === 'off') return null;
+  const unavailable = status => securityCoverage.coverage({ unavailable: status });
+  if (!frozen) return unavailable('UNAVAILABLE');
+  if (!matchesRevision(frozen, validation, identity)) return unavailable('STALE');
+  let plan, rules;
+  try {
+    plan = readJsonIfExists(path.join(revisionDir(runDir, frozen.context_id), 'units.json'));
+    if (!Array.isArray(plan?.units) || !frozen.plan_sha256) return unavailable('UNAVAILABLE');
+    if (require('./freeze').planDigest(plan) !== frozen.plan_sha256) return unavailable('STALE');
+    rules = require('./project-policy').frozenRules(runDir, frozen);
+  } catch {
+    return unavailable('STALE');
+  }
+  return securityCoverage.coverage({
+    units: plan.units, rules, checks: validation.checks, assessment: validation.assurance?.security?.assessment,
+    complete: validation.status === 'EXECUTED_PASS' && validation.complete === true,
+  });
+}
+
 function renderReport(runDir, validation, identity) {
-  const { findings, rebuttal, synthesis } = loadArtifacts(runDir, validation);
+  const { findings, findingUnits, rebuttal, synthesis } = loadArtifacts(runDir, validation);
   const metas = [...validation.findings].sort(
     (a, b) => (a.state === 'withdrawn') - (b.state === 'withdrawn') || SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || b.votes - a.votes || a.id.localeCompare(b.id),
   );
@@ -245,7 +270,8 @@ function renderReport(runDir, validation, identity) {
   out.push(`- review calls ${u.calls} (${u.repair_calls} repairs) · tokens in ${u.input_tokens} (cached ${u.cached_input_tokens}) / out ${u.output_tokens} · planning calls ${p.calls}, tokens in ${p.input_tokens} / out ${p.output_tokens}`);
   const details = brief.loadBrief(runDir, validation, identity);
   const observed = readBehavior(runDir, validation.context_id);
-  const summary = buildSummary({ validation, identity, context: frozen, metas, findings, aliased,
+  const security = securityForReport(runDir, frozen, validation, identity);
+  const summary = buildSummary({ validation, identity, context: frozen, metas, findings, aliased, security,
     behavior: observed.behavior, imports: observed.imports, indexGap: details.affected.index_gap });
   out.push('', ...summary.lines, brief.renderBrief(details), '', '---', '', '# Details');
   const df = validation.delta_findings;
@@ -311,6 +337,17 @@ function renderReport(runDir, validation, identity) {
       });
       out.push(`| ${vp} | ${row.join(' | ')} |`);
     }
+  }
+  if (security) {
+    const evidence = new Map();
+    for (const m of metas) {
+      const authority = findings.get(m.id)?.authority;
+      if (aliased.has(m.id) || m.state === 'withdrawn' || authority?.kind !== 'curated_viewpoint') continue;
+      const key = findingUnits.get(m.id) + '/' + authority.id;
+      if (!evidence.has(key)) evidence.set(key, []);
+      evidence.get(key).push(m.id);
+    }
+    out.push(...securityCoverage.details(security, evidence));
   }
   if (validation.impacts && validation.impacts.length) {
     const tally = {};
@@ -431,7 +468,7 @@ function renderReport(runDir, validation, identity) {
   if (summary.linkBehavior) out.push('<a id="arw-observations"></a>');
   out.push(...observed.lines);
   out.push(...renderRefactor(runDir, validation));
-  if (validation.assurance && loadContext(runDir).execution.assurance==='review')
+  if (validation.assurance && frozen?.execution?.assurance === 'review' && security?.status !== 'STALE')
     out.push(...require('./assurance').summary(validation.assurance));
   out.push(...renderAdvisor(runDir, validation));
   out.push('## Units', '', '| Unit/role | Status | Errors |', '|---|---|---|');
