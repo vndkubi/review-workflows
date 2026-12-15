@@ -4,6 +4,51 @@ Use the same pinned cases for both configurations. Keep the model, effort and
 worker count fixed when testing a runtime change. Include clean controls to
 measure false alarms. A live evaluation consumes model calls.
 
+## Build the offline Java security controls
+
+From the ARW root, use a shell with `ARW_EVAL_DIR` unset for the default
+`evals/security-study/` directory. To use a different location, set it to a
+dedicated empty directory. Never point the builder at your regular eval corpus.
+
+```bash
+node scripts/security-benchmark.js build
+node scripts/security-benchmark.js verify
+node scripts/test.js test/security-benchmark.test.js
+```
+
+The first command creates 12 local Git repositories, case files and a portable
+manifest. Repeating it verifies an existing manifest. It refuses an unrelated
+non-empty directory. After an interrupted build or a fixture change, use a fresh
+empty directory to keep the old data intact. The case files contain absolute
+local paths, so rebuild them on each machine. Keep generated data out of Git.
+
+| Check | Paired examples | Contract |
+|---|---|---|
+| CK-SC-1 | Ledger, Roster | Require both access conditions |
+| CK-SC-2 | Catalog, Schedule | Keep the template and value separate in an inert plan |
+| CK-SC-3 | Receipt, Enrollment | Omit private fields from logs and public errors |
+
+Each pair shares a base commit. One head has a single expected defect, the other
+has a clean control with a specific false alarm label. Only one head is present
+in each repository. The manifest links the pairs without exposing labels in the
+Java source. The verifier checks the pinned content, label locations and selection
+of the target check under the current checklist and check limit. A mismatch exits
+nonzero. The test suite uses simulated findings and, with a JDK, checks the Java
+contracts separately from the scorer.
+
+These commands run offline without a model. A selected check only establishes
+assignment. Synthetic scoring tests do not measure reviewer recall or precision.
+Six clean controls fall below the corpus health recommendation of 15.
+When a finding matches a negative label and also triggers a clean alarm,
+new scorecards count it once in effective false positives. Both individual
+counters still include it. Older scorecards lack overlap data and retain
+their original totals until rescored.
+
+The templates describe data contracts without an actual database or web server.
+The default benchmark location is separate from the regular eval directory.
+For later inspection, set `ARW_EVAL_DIR` to the built directory in a temporary
+shell and use `node src/cli/arw.js eval cases`.
+
 ## Prepare cases and compare runs
 
 A case (`evals/cases/<id>.json`, git-ignored because it points at your clones) is a commit range plus labels:

@@ -28,6 +28,27 @@ function rawRun(findings) {
   return dir;
 }
 
+// The paired security controls use both clean and not_expected. One alert
+// counted in both groups used to contribute two false positives to FDR.
+test('effective FP counts the union of labelled mistakes and clean alarms', () => {
+  const repo = tmpDir('arw-clean-overlap-');
+  const control = { id: 'control', repo, base: 'b', head: 'h', clean: true, not_expected: [LABEL] };
+  const score = findings => evals.scoreCase(control, rawRun(findings));
+  const hit = evals.scoreCase({ ...control, id: 'positive', clean: false, expected: [LABEL], not_expected: [] }, rawRun([FINDING]));
+  const overlap = score([FINDING]);
+  const totals = evals.aggregate([hit, overlap]);
+  assert.equal(totals.fp, 1);
+  assert.equal(totals.clean_false_alarms, 1);
+  assert.equal(totals.effective_fp, 1);
+  assert.equal(totals.effective_precision, 0.5);
+  assert.equal(totals.fdr, 0.5);
+  // A labelled pre-existing finding and a separate new alarm do not overlap.
+  const other = { ...FINDING, id: 'F2', title: 'other', asis: 'other' };
+  const disjoint = score([{ ...FINDING, pre_existing: true }, other]);
+  assert.equal(evals.aggregate([disjoint]).effective_fp, 2);
+  assert.equal(evals.aggregate([score([FINDING, other])]).effective_fp, 2);
+});
+
 test('NO_RESULT is excluded from recall and listed as a gap', () => {
   const repo = tmpDir('arw-honesty-repo-');
   const gap = evals.scoreCase({ id: 'gap', repo, base: 'b', head: 'h', expected: [{ id: 'E1', path: 'a.py' }] }, null);

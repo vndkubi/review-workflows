@@ -507,9 +507,14 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
   });
   const tp = findings.filter((f) => f.verdict === 'tp').length;
   const fp = findings.filter((f) => f.verdict === 'fp').length;
-  const cleanFalseAlarms = clean
-    ? shown.filter((f) => (!f.bucket || f.bucket === 'defect') && !f.pre_existing && f.category !== 'test_gap' && f.category !== 'process').length
-    : 0;
+  let cleanFalseAlarms = 0, labelledCleanAlarms = 0;
+  // findings is the ordered projection of shown. A control can have both
+  // a negative label and a clean alarm for the very same finding.
+  if (clean) shown.forEach((f, i) => {
+    if ((f.bucket && f.bucket !== 'defect') || f.pre_existing || f.category === 'test_gap' || f.category === 'process') return;
+    cleanFalseAlarms++;
+    if (findings[i].verdict === 'fp') labelledCleanAlarms++;
+  });
   const needsVerification = (res.pendingContract?.length || 0) + shown.filter((f) => f.bucket === 'needs_verification').length;
   const found = expected.filter((e) => e.found).length;
   const u = validation.usage || {};
@@ -542,6 +547,7 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     fp,
     unlabelled: findings.length - tp - fp,
     clean_false_alarms: cleanFalseAlarms,
+    labelled_clean_alarms: labelledCleanAlarms,
     clean_alarm: clean && cleanFalseAlarms > 0,
     needs_verification: needsVerification,
     // Precision needs at least one known false positive label to have a
@@ -599,7 +605,8 @@ function aggregate(scores) {
   const cleanFalseAlarms = cleanScored.reduce((n, s) => n + (s.clean_false_alarms || 0), 0);
   const recallVal = ratio(found, scoredExpected);
   const precisionVal = notExpected ? ratio(tp, tp + fp) : null;
-  const effectiveFp = fp + cleanFalseAlarms;
+  // Historical scores without overlap counts keep their original totals.
+  const effectiveFp = fp + cleanFalseAlarms - cleanScored.reduce((n, s) => n + (s.labelled_clean_alarms || 0), 0);
   const hasPrecisionSignal = notExpected > 0 || cleanScored.length > 0;
   const effectivePrecision = hasPrecisionSignal ? ratio(tp, tp + effectiveFp) : null;
   const fdrVal = hasPrecisionSignal ? ratio(effectiveFp, tp + effectiveFp) : null;
