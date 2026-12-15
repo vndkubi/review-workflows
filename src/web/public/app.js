@@ -48,6 +48,7 @@ async function api(method, url, body) {
   });
   const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  if (method !== 'GET' && /^\/api\/(prs|tickets)\//.test(url)) refreshSidebar(true);
   return json;
 }
 
@@ -192,12 +193,35 @@ function renderTickets() {
       h('a',{href:'#/ticket/'+t.key},t.key),statusBadge(t.state),t.items+' items')) : h('p',{},'No tickets yet.'));
 }
 
-async function refreshSidebar() {
+function refreshSidebar(force = false) {
+  if (state.sidebarRead) {
+    if (force) state.sidebarDirty = true;
+    return state.sidebarRead;
+  }
+  state.sidebarRead = loadSidebar().finally(() => {
+    state.sidebarRead = null;
+    if (state.sidebarDirty) {
+      state.sidebarDirty = false;
+      return refreshSidebar();
+    }
+  });
+  return state.sidebarRead;
+}
+
+async function loadSidebar() {
+  const recent = document.getElementById('recent-prs');
   try {
     state.runs = await api('GET', '/api/runs');
+    state.hasRuns = true;
   } catch (err) {
+    if (!state.sidebarError) {
+      state.sidebarError = h('p', { class:'notice', role:'status' }, 'Review list unavailable. Retrying…');
+      recent.prepend(state.sidebarError);
+    }
     return;
   }
+  state.sidebarError?.remove();
+  state.sidebarError = null;
   state.refreshInbox?.();
   const route = location.hash;
   const signature = JSON.stringify([route, state.runs]);
@@ -232,7 +256,7 @@ async function refreshJobs() {
       const prev = before.get(j.id);
       if (prev && prev !== j.status && !['queued', 'running'].includes(j.status)) {
         toast(`${j.kind} ${j.title}: ${j.status}`);
-        refreshSidebar();
+        refreshSidebar(true);
         if (j.target && location.hash === targetHash(j.target)) render();
       }
     }
@@ -281,15 +305,23 @@ async function render() {
     state.reviewRoute = hash;
     Object.assign(state.filters, {group:'open',bucket:'all',sev:new Set(['P1','P2','P3','P4']),tier:new Set(Object.keys(TIER_META))});
   }
-  if (state.route !== hash) {
+  const changedRoute = state.route !== hash;
+  if (changedRoute) {
     state.updateNav?.();
     $main.scrollTop = 0;
     window.scrollTo(0,0);
   }
   state.route = hash;
   const [, view, arg] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [];
-  refreshSidebar();
   try {
+    if (changedRoute || !state.hasRuns) {
+      const sidebar = refreshSidebar();
+      if (['', 'tickets', 'explore'].includes(view)) {
+        await sidebar;
+        if ((location.hash || '#/') !== hash) return;
+        if (!state.hasRuns) throw new Error('Review list unavailable.');
+      }
+    }
     if(view==='tickets') renderTickets();
     else if(view==='workspace')await renderWorkspace(arg);
     else if(view==='kb') put($main,h('p',{},'Knowledge Bank has been retired. ',h('a',{href:'#/'},'Back to reviews')));
@@ -3936,7 +3968,6 @@ window.addEventListener('hashchange', () => {
   }
   navigation();
   await refreshJobs();
-  await refreshSidebar();
   render();
   setInterval(refreshJobs, 2000);
   setInterval(refreshSidebar, 10000);

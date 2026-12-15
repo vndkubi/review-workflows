@@ -213,6 +213,7 @@ function evalRunsSignature(dir) {
 
 function createServer({ port, token = crypto.randomBytes(24).toString('hex'), queue = new JobQueue(), githubApi = github.apiGet, executor = null, onboardFn = null } = {}) {
   const details = require('./detail-reader').detailReader();
+  const sidebar = require('./detail-reader').detailReader();
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const who = `${os.userInfo().username} (dashboard)`;
   // A PR the watcher found becomes an ordinary review job.
@@ -250,7 +251,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         preset: process.env.ARW_PRESET || null,
       };
     }],
-    ['GET', /^\/api\/runs$/, () => data.listRuns()],
+    ['GET', /^\/api\/runs$/, async () => ({ [detailBytes]: await sidebar.list() })],
     ['GET', /^\/api\/system$/, () => systemInfo()],
     ['GET', /^\/api\/settings$/, () => settings.readAll()],
     // Walking runs/ and wt/ takes seconds to minutes when they are large: it never
@@ -629,6 +630,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         if (!m || method !== req.method) continue;
         const body = method === 'GET' ? {} : await readBody(req);
         const result = await handler(m, url.searchParams, body);
+        if (method !== 'GET') sidebar.invalidate();
         return send(res, 200, result);
       }
       return send(res, 404, { error: 'not found' });
@@ -642,6 +644,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
   // closed by the server at the same moment ("fetch failed", seen in CI on
   // Windows / Node 20). close() still drops idle connections.
   server.once('close', details.close);
+  server.once('close', sidebar.close);
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
   server.queue = queue;

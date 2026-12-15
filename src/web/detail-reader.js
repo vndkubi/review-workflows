@@ -2,12 +2,13 @@
 // A single reader per dashboard keeps synchronous snapshot checks and JSON work
 // off the HTTP thread without loading several large graphs into memory at once.
 const { Worker, parentPort, workerData, SHARE_ENV } = require('node:worker_threads');
-const { prDetail, httpError } = require('./data');
+const { prDetail, listRuns, httpError } = require('./data');
 
 if (workerData?.arwDetailReader) {
   parentPort.on('message', ({ id, view }) => {
     try {
-      const bytes = new TextEncoder().encode(JSON.stringify(prDetail(id, view)));
+      const result = id === undefined ? listRuns() : prDetail(id, view);
+      const bytes = new TextEncoder().encode(JSON.stringify(result));
       parentPort.postMessage({ bytes }, [bytes.buffer]);
     } catch (err) {
       parentPort.postMessage({ error: err.message, status: err.status });
@@ -15,8 +16,9 @@ if (workerData?.arwDetailReader) {
   });
 }
 
-function detailReader() {
+function detailReader(createWorker = () => new Worker(__filename, { workerData: { arwDetailReader: true }, env: SHARE_ENV })) {
   let worker;
+  let scan;
   const pending = [];
   function stop(error) {
     const old = worker;
@@ -27,7 +29,7 @@ function detailReader() {
   function read(id, view) {
     if (pending.length >= 16) throw httpError(503, 'Detail reader busy. Retry shortly.');
     if (!worker) {
-      const reader = new Worker(__filename, { workerData: { arwDetailReader: true }, env: SHARE_ENV });
+      const reader = createWorker();
       worker = reader;
       reader.on('message', ({ bytes, status, error }) => {
         if (worker !== reader) return;
@@ -43,7 +45,14 @@ function detailReader() {
       pending.push({ resolve, reject });
     });
   }
-  return { read, close: () => stop(new Error('Dashboard closed')) };
+  function list() {
+    if (!scan) {
+      const current = read().finally(() => { if (scan === current) scan = null; });
+      scan = current;
+    }
+    return scan;
+  }
+  return { read, list, invalidate: () => { scan = null; }, close: () => stop(new Error('Dashboard closed')) };
 }
 
 module.exports = { detailReader };
