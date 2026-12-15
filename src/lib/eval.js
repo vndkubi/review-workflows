@@ -175,6 +175,133 @@ function validateCase(c, { gitCheck = null } = {}) {
   return errors;
 }
 
+// Single canonical labels hash shared by preflight, scoring, rescore, and quality audit.
+function labelsDigest(c) {
+  return sha256(JSON.stringify([scoredLabels(c?.expected), c?.not_expected, c?.clean]));
+}
+
+// Shared benchmark scoring eligibility predicate across aggregate, exclusion,
+// compare, and pairedStats. Drifted or unverified runs stay in cost totals
+// but never enter recall, precision, or paired comparison.
+function isScoreEligible(s) {
+  if (!s || s.status === 'NO_RESULT') return false;
+  const v = s.inputs?.verification_status;
+  if (v === 'DRIFT' || v === 'UNVERIFIED') return false;
+  if (s.inputs?.preflight_drift === true || s.inputs?.artifact_drift === true) return false;
+  return true;
+}
+
+// Deterministic eval preflight: resolve the effective merge-base and comparable
+// diff before any model call so divergent bases (e.g., martian-keycloak-36880),
+// unrelated histories (no merge-base), criss-cross merges, empty diffs and
+// broken push chains fail fast at zero token cost.
+function preflightCase(c) {
+  const errors = [];
+  const { comparableDiff } = require('./eval-patch');
+  const labels_sha256 = labelsDigest(c);
+  const baseOut = {
+    ok: false,
+    errors,
+    id: c?.id || null,
+    declared_base: null,
+    requested_base: c?.source?.requested_base || c?.base || null,
+    effective_base: null,
+    base: null,
+    head: c?.head || null,
+    diff_sha256: null,
+    comparable_sha256: null,
+    labels_sha256,
+    base_resolution: 'merge-base-v1',
+  };
+  if (!c || typeof c !== 'object') {
+    errors.push('invalid case object');
+    return baseOut;
+  }
+  const caseErrors = Array.isArray(c.errors) && c.errors.length ? c.errors : validateCase(c);
+  if (caseErrors.length) {
+    errors.push(...caseErrors);
+    return baseOut;
+  }
+  const resolveRef = (ref, label) => {
+    try {
+      return git.revParse(c.repo, ref);
+    } catch {
+      errors.push(`${label}: cannot resolve commit ${ref}`);
+      return null;
+    }
+  };
+  const declaredBase = resolveRef(c.base, 'base');
+  const head = resolveRef(c.head, 'head');
+  if (errors.length) return baseOut;
+  baseOut.declared_base = declaredBase;
+  baseOut.head = head;
+  const checkPair = (baseRef, headRef, label) => {
+    const mbs = git.mergeBases(c.repo, baseRef, headRef);
+    if (mbs.length === 0) {
+      errors.push(`${label}: merge-base not found between ${baseRef.slice(0, 12)} and ${headRef.slice(0, 12)}`);
+      return null;
+    }
+    if (mbs.length > 1) {
+      errors.push(`${label}: multiple merge-bases found (${mbs.length}) between ${baseRef.slice(0, 12)} and ${headRef.slice(0, 12)}`);
+      return null;
+    }
+    const effective = mbs[0];
+    if (effective === headRef) {
+      errors.push(`${label}: effective base equals head (no commits to review)`);
+      return null;
+    }
+    let patch;
+    try {
+      patch = git.diffPatch(c.repo, effective, headRef);
+    } catch (e) {
+      errors.push(`${label}: failed to compute diff (${e.message})`);
+      return null;
+    }
+    if (!patch || !patch.trim()) {
+      errors.push(`${label}: empty diff between effective base and head`);
+      return null;
+    }
+    return {
+      effective_base: effective,
+      head: headRef,
+      diff_sha256: sha256(patch),
+      comparable_sha256: comparableDiff(patch),
+    };
+  };
+  const mainPair = checkPair(declaredBase, head, 'preflight');
+  if (mainPair) {
+    baseOut.effective_base = mainPair.effective_base;
+    baseOut.base = mainPair.effective_base;
+    baseOut.requested_base = c.source?.requested_base && declaredBase === mainPair.effective_base ? c.source.requested_base : declaredBase;
+    baseOut.diff_sha256 = mainPair.diff_sha256;
+    baseOut.comparable_sha256 = mainPair.comparable_sha256;
+  }
+  if (Array.isArray(c.pushes) && c.pushes.length) {
+    const pushes = [];
+    for (const [i, ref] of c.pushes.entries()) {
+      const pHead = resolveRef(ref, `pushes[${i}]`);
+      if (!pHead) continue;
+      const pair = checkPair(declaredBase, pHead, `pushes[${i}]`);
+      if (pair) pushes.push(pair);
+    }
+    if (pushes.length && pushes.length === c.pushes.length && head && pushes[pushes.length - 1].head !== head) {
+      errors.push(`pushes[${pushes.length - 1}]: final push ${pushes[pushes.length - 1].head.slice(0, 12)} does not match head ${head.slice(0, 12)}`);
+    }
+    baseOut.pushes = pushes;
+  }
+  baseOut.ok = errors.length === 0;
+  return baseOut;
+}
+
+function effectiveBaseFor(c) {
+  if (!c?.repo || !c?.base || !c?.head) return c?.base || null;
+  try {
+    const mbs = git.mergeBases(c.repo, c.base, c.head);
+    if (mbs.length === 1) return mbs[0];
+  } catch { /* fallback */ }
+  return c.base;
+}
+
 function parseRepoMap(raw) {
   if (!raw || typeof raw !== 'string' || !raw.trim()) return [];
   const trimmed = raw.trim();
@@ -335,11 +462,11 @@ function rejectedPackets(dir) {
   return out;
 }
 
-function matches(f, label) {
+function matchesWithSlack(f, label, slack) {
   const scope = label.path ? [label.path] : label.paths || [];
   const ev = (f.evidence || []).filter((e) => e.kind === 'code' && (!scope.length || scope.includes(e.path)));
   if (!ev.length) return false;
-  if (label.lines && !ev.some((e) => e.start_line <= label.lines[1] + LINE_SLACK && label.lines[0] <= e.end_line + LINE_SLACK)) return false;
+  if (label.lines && !ev.some((e) => e.start_line <= label.lines[1] + slack && label.lines[0] <= e.end_line + slack)) return false;
   if (label.keywords && label.keywords.length) {
     const text = `${f.title} ${f.asis} ${f.tobe} ${f.impact || ''}`.toLowerCase();
     if (label.keywords.filter((k) => text.includes(k.toLowerCase())).length < (label.min_keywords || 1)) return false;
@@ -347,11 +474,126 @@ function matches(f, label) {
   return true;
 }
 
+function matches(f, label) {
+  return matchesWithSlack(f, label, LINE_SLACK);
+}
+
 // A person's link of a finding to a label (`arw eval label --to`) is an
 // anchor: a finding at that code meets the label on every later score.
+function hitsLabelWithSlack(f, label, slack) {
+  if ((label.anchors || []).some((a) => matchesWithSlack(f, { path: a.path, lines: a.lines }, slack))) return true;
+  return matchesWithSlack(f, label, slack);
+}
+
 function hitsLabel(f, label) {
-  if ((label.anchors || []).some((a) => matches(f, { path: a.path, lines: a.lines }))) return true;
-  return matches(f, label);
+  return hitsLabelWithSlack(f, label, LINE_SLACK);
+}
+
+const CONTEXT_DECL_RE = /^\s*(?:(?:public|private|protected|abstract|final|static|sealed|non-sealed|export|default)\s+)*(?:class|interface|enum|record)\b/;
+
+function isContextQuote(ev, label) {
+  if (!ev || ev.kind !== 'code') return false;
+  const quote = String(ev.quote || '');
+  if (CONTEXT_DECL_RE.test(quote)) return true;
+  const evSpan = Number.isInteger(ev.start_line) && Number.isInteger(ev.end_line) ? ev.end_line - ev.start_line + 1 : 0;
+  const labelSpan = Array.isArray(label?.lines) ? label.lines[1] - label.lines[0] + 1 : 0;
+  return evSpan >= 20 && labelSpan > 0 && labelSpan <= 3;
+}
+
+// Non-breaking offline L1 sensitivity audit for recall hits. Preserves
+// legacy_label_hits while separately flagging slack-only, single-quote-dependent,
+// context-quote-only, anchor-only, and multi-label finding overlap.
+function labelSensitivity(findings, labels) {
+  const list = Array.isArray(findings) ? findings : [];
+  const expected = (Array.isArray(labels) ? labels : []).filter((l) => l && l.excluded === undefined);
+  const prose = assignProse(list, expected);
+  const hitsByLabel = new Map();
+  const labelsByFinding = new Map();
+
+  for (const l of expected) {
+    const matched = l.approx
+      ? list.filter((f) => (prose[l.id] || []).includes(f.id))
+      : list.filter((f) => hitsLabel(f, l));
+    hitsByLabel.set(l.id, matched);
+    for (const f of matched) {
+      if (!labelsByFinding.has(f.id)) labelsByFinding.set(f.id, []);
+      labelsByFinding.get(f.id).push(l.id);
+    }
+  }
+
+  const pairs = [];
+  const labelRows = [];
+  for (const l of expected) {
+    const matched = hitsByLabel.get(l.id) || [];
+    const hasLineConstraint = Boolean(l.lines || (l.anchors || []).some((a) => a.lines));
+    const pairRows = matched.map((f) => {
+      const evs = Array.isArray(f.evidence) ? f.evidence : [];
+      const codeIndices = evs.flatMap((e, idx) => (e && e.kind === 'code' ? [idx] : []));
+      const zeroSlack = l.approx ? null : hasLineConstraint ? hitsLabelWithSlack(f, l, 0) : null;
+      const anchorOnly = !l.approx && Boolean((l.anchors || []).length) && !matchesWithSlack(f, l, LINE_SLACK) && hitsLabelWithSlack(f, l, LINE_SLACK);
+      const criticalQuotes = [];
+      if (!l.approx && codeIndices.length >= 2) {
+        for (const idx of codeIndices) {
+          const reduced = { ...f, evidence: evs.filter((_, j) => j !== idx) };
+          if (!hitsLabelWithSlack(reduced, l, LINE_SLACK)) criticalQuotes.push(idx);
+        }
+      }
+      const matchingCodeIndices = l.approx
+        ? []
+        : codeIndices.filter((idx) => hitsLabelWithSlack({ ...f, evidence: [evs[idx]] }, l, LINE_SLACK));
+      const contextQuoteOnly = !l.approx && matchingCodeIndices.length > 0 && matchingCodeIndices.every((idx) => isContextQuote(evs[idx], l));
+      const sharedLabels = labelsByFinding.get(f.id) || [l.id];
+      const pair = {
+        label_id: l.id,
+        finding_id: f.id,
+        legacy_hit: true,
+        zero_slack_hit: zeroSlack,
+        slack_only: zeroSlack === false,
+        anchor_only: anchorOnly,
+        single_quote_dependent: criticalQuotes.length > 0,
+        critical_quotes: criticalQuotes,
+        context_quote_only: contextQuoteOnly,
+        shared_finding_labels: sharedLabels,
+      };
+      pairs.push(pair);
+      return pair;
+    });
+
+    const legacyHit = pairRows.length > 0;
+    const zeroSlackHit = !legacyHit ? false : !hasLineConstraint || l.approx ? null : pairRows.some((p) => p.zero_slack_hit === true);
+    const contextQuoteOnly = legacyHit && !l.approx && pairRows.every((p) => p.context_quote_only);
+    const anchorOnly = legacyHit && pairRows.every((p) => p.anchor_only);
+    const allSingleQuoteDep = legacyHit && pairRows.every((p) => p.single_quote_dependent);
+    const allSharedFinding = legacyHit && pairRows.every((p) => p.shared_finding_labels.length > 1);
+    const reasons = [];
+    if (legacyHit && zeroSlackHit === false) reasons.push('slack_only');
+    if (contextQuoteOnly) reasons.push('context_quote_only');
+    if (allSingleQuoteDep) reasons.push('single_quote_dependent');
+    if (allSharedFinding) reasons.push('shared_finding');
+    const robustHit = legacyHit && zeroSlackHit !== false && !contextQuoteOnly;
+    const sensitive = legacyHit && reasons.length > 0;
+    labelRows.push({
+      id: l.id,
+      approx: Boolean(l.approx),
+      legacy_hit: legacyHit,
+      by: pairRows.map((p) => p.finding_id),
+      zero_slack_hit: zeroSlackHit,
+      context_quote_only: contextQuoteOnly,
+      anchor_only: anchorOnly,
+      robust_hit: robustHit,
+      sensitive,
+      reasons,
+    });
+  }
+
+  return {
+    total_labels: expected.length,
+    legacy_label_hits: labelRows.filter((r) => r.legacy_hit).length,
+    sensitive_hits: labelRows.filter((r) => r.sensitive).length,
+    robust_hits: labelRows.filter((r) => r.robust_hit).length,
+    labels: labelRows,
+    pairs,
+  };
 }
 
 // A finding at a missed label's code, which the label's lines or keywords
@@ -422,7 +664,11 @@ function precisionBounds(tp, fp, unlabelled) {
   return { precision_range: { lo: ratio(tp, n), hi: ratio(tp + unlabelled, n) }, labelled_share: ratio(tp + fp, n) };
 }
 
-function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
+function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
+  const isOpts = Boolean(pricesOrOpts && typeof pricesOrOpts === 'object' && ('preflight' in pricesOrOpts || 'preserveInputs' in pricesOrOpts || 'prices' in pricesOrOpts));
+  const prices = isOpts ? (pricesOrOpts.prices ?? measure.loadPrices()) : pricesOrOpts;
+  const preflight = isOpts ? (pricesOrOpts.preflight || null) : null;
+  const preserveInputs = isOpts ? (pricesOrOpts.preserveInputs || null) : null;
   const excluded = excludedLabels(caseIn.expected);
   const c = { ...caseIn, expected: scoredLabels(caseIn.expected) };
   const res = runDir && reviewFindings(runDir);
@@ -456,17 +702,186 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
     };
   }
   const { validation, shown, withdrawn } = res;
-  const inputs = { ...res.revision, labels_sha256: sha256(JSON.stringify([c.expected, c.not_expected, c.clean])) };
-  // Archived raw runs predate the patch hash. Only reconstruct it from pinned commits.
-  if (res.raw && !inputs.diff_sha256 && inputs.base && inputs.head && !c.errors?.length &&
-      /^[0-9a-f]{40}$/.test(inputs.base) && /^[0-9a-f]{40}$/.test(inputs.head) && c.repo) {
+  const labels_sha256 = labelsDigest(c);
+  const rawObs = res.revision || {};
+  // Raw observed fields strictly as recorded on disk (never overwritten by git reconstruction).
+  const observed = {
+    base: rawObs.base || null,
+    head: rawObs.head || null,
+    diff_sha256: rawObs.diff_sha256 || null,
+    comparable_sha256: rawObs.comparable_sha256 || null,
+  };
+  let reconstructed = Boolean(preserveInputs?.reconstructed);
+  let reconstructedDiff = null;
+  let reconstructedComparable = null;
+  let reconstructionConflict = false;
+  // Derive comparable hash from git only when observed.diff_sha256 matches git patch.
+  if (observed.diff_sha256 && !observed.comparable_sha256 && observed.base && observed.head && c.repo &&
+      /^[0-9a-f]{40}$/.test(observed.base) && /^[0-9a-f]{40}$/.test(observed.head)) {
     try {
-      const patch = git.diffPatch(c.repo, inputs.base, inputs.head);
-      inputs.diff_sha256 = sha256(patch);
-      inputs.comparable_sha256 = require('./eval-patch').comparableDiff(patch);
-      inputs.reconstructed = true;
+      const patch = git.diffPatch(c.repo, observed.base, observed.head);
+      if (sha256(patch) === observed.diff_sha256) reconstructedComparable = require('./eval-patch').comparableDiff(patch);
     } catch { /* unverified */ }
   }
+  // Archived legacy raw runs predate diff_sha256. Never reconstruct when preserveInputs
+  // already recorded a non-reconstructed execution diff_sha256 (missing hash on rescore = drift),
+  // and never overwrite a conflicting observed comparable_sha256.
+  const hadRecordedDiff = Boolean(preserveInputs?.diff_sha256 && !preserveInputs.reconstructed);
+  if (res.raw && !observed.diff_sha256 && !hadRecordedDiff && observed.base && observed.head && !c.errors?.length &&
+      /^[0-9a-f]{40}$/.test(observed.base) && /^[0-9a-f]{40}$/.test(observed.head) && c.repo) {
+    try {
+      const patch = git.diffPatch(c.repo, observed.base, observed.head);
+      const calcDiff = sha256(patch);
+      const calcComp = require('./eval-patch').comparableDiff(patch);
+      if (observed.comparable_sha256 && observed.comparable_sha256 !== calcComp) {
+        reconstructionConflict = true;
+      } else {
+        reconstructedDiff = calcDiff;
+        reconstructedComparable = calcComp;
+        reconstructed = true;
+      }
+    } catch { /* unverified */ }
+  }
+  const effectiveObsDiff = observed.diff_sha256 || reconstructedDiff;
+  const effectiveObsComp = observed.comparable_sha256 || reconstructedComparable;
+
+  // Keep execution provenance immutable on rescore; never backfill missing
+  // observed revisions/diffs from preflight.
+  const inputs = preserveInputs
+    ? {
+      requested_base: preserveInputs.requested_base || preflight?.requested_base || c.source?.requested_base || c.base,
+      effective_base: preserveInputs.effective_base ?? preserveInputs.base ?? null,
+      base: preserveInputs.base ?? null,
+      head: preserveInputs.head ?? null,
+      diff_sha256: preserveInputs.diff_sha256 ?? null,
+      comparable_sha256: preserveInputs.comparable_sha256 ?? null,
+      observed_base: observed.base,
+      observed_head: observed.head,
+      ...(observed.diff_sha256 ? { observed_diff_sha256: observed.diff_sha256 } : {}),
+      ...(observed.comparable_sha256 ? { observed_comparable_sha256: observed.comparable_sha256 } : {}),
+      ...(preserveInputs.base_resolution ? { base_resolution: preserveInputs.base_resolution } : {}),
+      ...(reconstructed ? { reconstructed: true } : {}),
+      execution_labels_sha256: preserveInputs.execution_labels_sha256 || preserveInputs.labels_sha256 || preflight?.labels_sha256 || null,
+      labels_sha256,
+      ...(preserveInputs.preflight_expected ? { preflight_expected: preserveInputs.preflight_expected } : {}),
+    }
+    : {
+      requested_base: preflight?.requested_base || c.source?.requested_base || c.base,
+      effective_base: observed.base,
+      base: observed.base,
+      head: observed.head,
+      observed_base: observed.base,
+      observed_head: observed.head,
+      ...(observed.diff_sha256 ? { observed_diff_sha256: observed.diff_sha256 } : {}),
+      ...(observed.comparable_sha256 ? { observed_comparable_sha256: observed.comparable_sha256 } : {}),
+      ...(effectiveObsDiff ? { diff_sha256: effectiveObsDiff } : {}),
+      ...(effectiveObsComp ? { comparable_sha256: effectiveObsComp } : {}),
+      ...(preflight?.ok ? { base_resolution: preflight.base_resolution || 'merge-base-v1' } : {}),
+      ...(reconstructed ? { reconstructed: true } : {}),
+      ...(preflight?.labels_sha256 ? { execution_labels_sha256: preflight.labels_sha256 } : {}),
+      labels_sha256,
+    };
+
+  // Backfill comparable_sha256 on immutable preserved inputs if diff_sha256 matches git.
+  if (inputs.diff_sha256 && !inputs.comparable_sha256 && inputs.base && inputs.head && c.repo &&
+      /^[0-9a-f]{40}$/.test(inputs.base) && /^[0-9a-f]{40}$/.test(inputs.head)) {
+    try {
+      const patch = git.diffPatch(c.repo, inputs.base, inputs.head);
+      if (sha256(patch) === inputs.diff_sha256) inputs.comparable_sha256 = require('./eval-patch').comparableDiff(patch);
+    } catch { /* unverified */ }
+  }
+
+  const driftReasons = new Set(Array.isArray(preserveInputs?.drift_reasons) ? preserveInputs.drift_reasons : []);
+  let artifactDrift = Boolean(preserveInputs?.artifact_drift);
+  let preflightDrift = Boolean(preserveInputs?.preflight_drift);
+  let unverified = preserveInputs?.verification_status === 'UNVERIFIED';
+
+  if (reconstructionConflict) {
+    artifactDrift = true;
+    preflightDrift = true;
+    driftReasons.add('diff_mismatch');
+  }
+
+  // Detect on-disk artifact mutation during rescore against immutable execution provenance.
+  // Check raw observed hashes directly — reconstructing a hash from Git never proves
+  // the on-disk artifact remained intact.
+  if (preserveInputs) {
+    const revChanged = Boolean(
+      (preserveInputs.base && observed.base !== preserveInputs.base) ||
+      (preserveInputs.head && observed.head !== preserveInputs.head),
+    );
+    const recordedDiff = preserveInputs.observed_diff_sha256 ?? (!preserveInputs.reconstructed ? preserveInputs.diff_sha256 : null);
+    const recordedComp = preserveInputs.observed_comparable_sha256 || null;
+    const artifactHashChanged = Boolean(
+      (recordedDiff && observed.diff_sha256 !== recordedDiff) ||
+      (recordedComp && observed.comparable_sha256 !== recordedComp),
+    );
+    const diffChanged = Boolean(
+      artifactHashChanged ||
+      (preserveInputs.comparable_sha256 && effectiveObsComp && effectiveObsComp !== preserveInputs.comparable_sha256) ||
+      (preserveInputs.diff_sha256 && effectiveObsDiff && effectiveObsDiff !== preserveInputs.diff_sha256),
+    );
+    if (revChanged) {
+      artifactDrift = true;
+      preflightDrift = true;
+      driftReasons.add('revision_mismatch');
+    }
+    if (diffChanged) {
+      artifactDrift = true;
+      preflightDrift = true;
+      driftReasons.add('diff_mismatch');
+    }
+  }
+
+  if (preflight?.ok) {
+    const missingObs = !observed.base || !observed.head || (!effectiveObsDiff && !effectiveObsComp);
+    if (missingObs) {
+      unverified = true;
+      driftReasons.add('missing_observed_provenance');
+    } else {
+      const revMismatch = observed.base !== preflight.effective_base || observed.head !== preflight.head;
+      const diffMismatch = Boolean(
+        reconstructionConflict ||
+        ((effectiveObsComp && preflight.comparable_sha256)
+          ? effectiveObsComp !== preflight.comparable_sha256
+          : (effectiveObsDiff && preflight.diff_sha256 ? effectiveObsDiff !== preflight.diff_sha256 : true)),
+      );
+      if (revMismatch) {
+        preflightDrift = true;
+        driftReasons.add('revision_mismatch');
+      }
+      if (diffMismatch) {
+        preflightDrift = true;
+        driftReasons.add('diff_mismatch');
+      }
+    }
+    if (preflightDrift) {
+      inputs.preflight_expected = inputs.preflight_expected || {
+        effective_base: preflight.effective_base,
+        head: preflight.head,
+        diff_sha256: preflight.diff_sha256,
+        comparable_sha256: preflight.comparable_sha256,
+      };
+    }
+  }
+
+  if (preflightDrift || artifactDrift) {
+    inputs.preflight_drift = true;
+    if (artifactDrift) inputs.artifact_drift = true;
+    inputs.verification_status = 'DRIFT';
+  } else if (unverified) {
+    inputs.preflight_drift = false;
+    inputs.verification_status = 'UNVERIFIED';
+  } else if (preflight?.ok) {
+    inputs.preflight_drift = false;
+    inputs.verification_status = 'VERIFIED';
+  } else if (preserveInputs?.verification_status) {
+    inputs.verification_status = preserveInputs.verification_status;
+    if (preserveInputs.preflight_drift !== undefined) inputs.preflight_drift = preserveInputs.preflight_drift;
+  }
+  if (driftReasons.size) inputs.drift_reasons = [...driftReasons];
+  const resolvedBase = inputs.base || observed.base || effectiveBaseFor(c) || c.base;
+  const resolvedHead = inputs.head || observed.head || c.head;
   const proseShown = assignProse(shown, c.expected || []);
   const proseWithdrawn = assignProse(withdrawn, c.expected || []);
   const hidden = res.hidden || [];
@@ -519,9 +934,9 @@ function scoreCase(caseIn, runDir, prices = measure.loadPrices()) {
   const found = expected.filter((e) => e.found).length;
   const u = validation.usage || {};
   const plan = u.plan || {};
-  // Quotes checked against the case's commits; calls priced by the model
+  // Quotes checked against the effective reviewed commits; calls priced by the model
   // that served each; time split into model, execution and waiting.
-  const src = { dir: c.repo, base: c.base, head: c.head };
+  const src = { dir: c.repo, base: resolvedBase, head: resolvedHead };
   const receipts = measure.receiptsOf(runDir);
   const priced = measure.costOf(receipts, prices);
   return {
@@ -588,18 +1003,19 @@ function quoteTotals(scores, kind) {
 function aggregate(scores) {
   const sum = (k) => scores.reduce((n, s) => n + (s[k] || 0), 0);
   const cost = (k) => scores.reduce((n, s) => n + ((s.cost && s.cost[k]) || 0), 0);
-  const scored = scores.filter((s) => s.status !== 'NO_RESULT');
+  const scored = scores.filter(isScoreEligible);
+  const sumScored = (k) => scored.reduce((n, s) => n + (s[k] || 0), 0);
   const expected = sum('expected');
-  // A NO_RESULT case is a gap: its labels stay in `expected` for the report
-  // but are excluded from the recall denominator.
+  // NO_RESULT, DRIFT, and UNVERIFIED cases stay in `expected` and actual spend,
+  // but leave recall, precision, and paired comparisons.
   const scoredExpected = scored.reduce((n, s) => n + (s.scored_expected == null ? (s.expected || 0) : s.scored_expected), 0);
   const found = scored.reduce((n, s) => n + (s.found || 0), 0);
   const nearFound = scored.reduce((n, s) => n + (s.near_found || 0), 0);
   const coreExpected = scored.reduce((n, s) => n + (s.core_expected || 0), 0);
   const coreFound = scored.reduce((n, s) => n + (s.core_found || 0), 0);
-  const tp = sum('tp');
-  const fp = sum('fp');
-  const notExpected = sum('not_expected');
+  const tp = sumScored('tp');
+  const fp = sumScored('fp');
+  const notExpected = sumScored('not_expected');
   const cleanScored = scored.filter((s) => s.clean);
   const cleanAlarmCases = cleanScored.filter((s) => s.clean_alarm).length;
   const cleanFalseAlarms = cleanScored.reduce((n, s) => n + (s.clean_false_alarms || 0), 0);
@@ -614,12 +1030,12 @@ function aggregate(scores) {
   const byArch = {};
   for (const arch of [...new Set(scores.map((s) => s.archetype).filter(Boolean))].sort()) {
     const sub = scores.filter((s) => s.archetype === arch);
-    const subScored = sub.filter((s) => s.status !== 'NO_RESULT');
+    const subScored = sub.filter(isScoreEligible);
     const sExp = subScored.reduce((n, s) => n + (s.scored_expected == null ? (s.expected || 0) : s.scored_expected), 0);
     const sFound = subScored.reduce((n, s) => n + (s.found || 0), 0);
-    const sTp = sub.reduce((n, s) => n + (s.tp || 0), 0);
-    const sFp = sub.reduce((n, s) => n + (s.fp || 0), 0);
-    const sNotExp = sub.reduce((n, s) => n + (s.not_expected || 0), 0);
+    const sTp = subScored.reduce((n, s) => n + (s.tp || 0), 0);
+    const sFp = subScored.reduce((n, s) => n + (s.fp || 0), 0);
+    const sNotExp = subScored.reduce((n, s) => n + (s.not_expected || 0), 0);
     const sClean = subScored.filter((s) => s.clean);
     byArch[arch] = {
       cases: sub.length,
@@ -647,10 +1063,10 @@ function aggregate(scores) {
     core_expected: coreExpected,
     core_found: coreFound,
     recall_core: ratio(coreFound, coreExpected),
-    severity_ok: sum('severity_ok'),
+    severity_ok: sumScored('severity_ok'),
     tp,
     fp,
-    unlabelled: sum('unlabelled'),
+    unlabelled: sumScored('unlabelled'),
     not_expected: notExpected,
     // No not_expected labels means labelled precision has no real denominator.
     // When clean negative-control PRs are present, effective_precision and fdr
@@ -669,10 +1085,11 @@ function aggregate(scores) {
     clean_alarm_cases: cleanAlarmCases,
     clean_false_alarms: cleanFalseAlarms,
     clean_false_alarm_rate: ratio(cleanAlarmCases, cleanScored.length),
-    needs_verification: sum('needs_verification'),
+    needs_verification: sumScored('needs_verification'),
     ...(Object.keys(byArch).length ? { by_archetype: byArch } : {}),
-    ...precisionBounds(tp, fp, sum('unlabelled')),
+    ...precisionBounds(tp, fp, sumScored('unlabelled')),
     gaps: scores.filter((s) => s.status === 'NO_RESULT').length,
+    unverified_or_drift: scores.filter((s) => s.status !== 'NO_RESULT' && !isScoreEligible(s)).length,
     calls: cost('calls'),
     input_tokens: cost('input_tokens'),
     cached_input_tokens: cost('cached_input_tokens'),
@@ -697,8 +1114,9 @@ function finalize(card) {
   card.gaps = card.cases
     .filter((s) => s.status === 'NO_RESULT')
     .map((s) => ({ id: s.id, repeat: s.repeat || 1, reason: s.gap || s.error || 'NO_RESULT' }));
+  const eligible = card.cases.filter(isScoreEligible);
   const byCase = new Map();
-  for (const s of card.cases) {
+  for (const s of eligible) {
     const a = byCase.get(s.id) || { id: s.id, n: 0, recall: [], precision: [], found: [] };
     a.n += 1;
     if (s.recall != null) a.recall.push(s.recall);
@@ -716,6 +1134,7 @@ function finalize(card) {
   const k = card.repeat;
   if (k > 1) {
     const groups = Array.from({ length: k }, (_, i) => card.cases.filter((x) => (x.repeat || 1) === i + 1)).filter((g) => g.length);
+    const eligibleGroups = Array.from({ length: k }, (_, i) => eligible.filter((x) => (x.repeat || 1) === i + 1)).filter((g) => g.length);
     const per = groups.map((g) => aggregate(g));
     const meanWall = (g) => (g.length ? g.reduce((n, x) => n + (x.wall_ms || 0), 0) / g.length : null);
     card.repeats = {
@@ -724,7 +1143,7 @@ function finalize(card) {
       usd: stats.meanSd(per.map((t) => t.usd)),
       wall_ms: stats.meanSd(groups.map(meanWall)),
     };
-    card.stability = stats.stability(groups);
+    card.stability = stats.stability(eligibleGroups);
   }
   return card;
 }
@@ -829,7 +1248,7 @@ function spawnStep(args, { env, timeoutMs, logFile }) {
   });
 }
 
-async function runOne(c, { outDir, arw = path.join(ROOT, 'src', 'cli', 'arw.js'), timeoutMs, log, configFlags = null, dirName = c.id }) {
+async function runOne(c, { outDir, arw = path.join(ROOT, 'src', 'cli', 'arw.js'), timeoutMs, log, configFlags = null, dirName = c.id, preflight = null }) {
   const caseDir = ensureDir(path.join(outDir, 'cases', dirName));
   const rawPrompt = Boolean(configFlags && configFlags.raw);
   const flags = { ...(c.flags || {}), ...(configFlags || {}) };
@@ -842,8 +1261,10 @@ async function runOne(c, { outDir, arw = path.join(ROOT, 'src', 'cli', 'arw.js')
     if (!env.ARW_EVAL_SOURCE_REPO || !env.ARW_EVAL_SOURCE_PR) throw Error('Missing feedback isolation identity');
   }
   if (c.repos_file) env.ARW_REPOS_FILE = path.isAbsolute(c.repos_file) ? c.repos_file : path.resolve(evalDir(), c.repos_file);
+  const pinnedBase = preflight?.effective_base || preflight?.declared_base || c.base;
+  const pinnedHead = preflight?.head || c.head;
   const logFile = fs.openSync(path.join(caseDir, 'review.log'), 'w');
-  log(`case ${c.id}: ${c.base.slice(0, 12)}..${c.head.slice(0, 12)} in ${c.repo}`);
+  log(`case ${c.id}: ${pinnedBase.slice(0, 12)}..${pinnedHead.slice(0, 12)} in ${c.repo}`);
   const started = Date.now();
   let code = 0;
   try {
@@ -859,11 +1280,15 @@ async function runOne(c, { outDir, arw = path.join(ROOT, 'src', 'cli', 'arw.js')
       if (tCode !== 0) code = tCode;
     }
     if (code === 0) {
-      const heads = !rawPrompt && Array.isArray(c.pushes) && c.pushes.length >= 2 ? c.pushes : [c.head];
-      for (const h of heads) {
+      const steps = !rawPrompt && Array.isArray(c.pushes) && c.pushes.length >= 2
+        ? (preflight?.pushes?.length === c.pushes.length
+          ? preflight.pushes.map((p) => ({ base: p.effective_base, head: p.head }))
+          : c.pushes.map((h) => ({ base: pinnedBase, head: h })))
+        : [{ base: pinnedBase, head: pinnedHead }];
+      for (const step of steps) {
         const args = rawPrompt
-          ? [arw, 'raw-review', '--repo', c.repo, '--base', git.mergeBase(c.repo, c.base, h), '--head', h, '--out', path.join(caseDir, 'raw')]
-          : [arw, 'review', '--local', c.repo, '--base', c.base, '--head', h, ...(ticketKey ? ['--ticket', ticketKey] : [])];
+          ? [arw, 'raw-review', '--repo', c.repo, '--base', preflight?.effective_base || git.mergeBase(c.repo, step.base, step.head), '--head', step.head, '--out', path.join(caseDir, 'raw')]
+          : [arw, 'review', '--local', c.repo, '--base', step.base, '--head', step.head, ...(ticketKey ? ['--ticket', ticketKey] : [])];
         if (!rawPrompt) for (const k of FLAGS) if (flags[k]) args.push(`--${k.replace(/[A-Z]/g, (x) => `-${x.toLowerCase()}`)}`);
         code = await spawnStep(args, { env, timeoutMs, logFile });
         if (code !== 0) break;
@@ -938,6 +1363,14 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
   if (!cases.length) throw new Error(`no eval cases in ${casesDir()}${only ? ` matching ${only.join(', ')}` : ''}`);
   const bad = cases.filter((c) => c.errors.length);
   if (bad.length) throw new Error(bad.map((c) => `${path.basename(c.file)}: ${c.errors.join('; ')}`).join('\n'));
+  const preflights = new Map();
+  const preflightErrors = [];
+  for (const c of cases) {
+    const pre = preflightCase(c);
+    preflights.set(c.id, pre);
+    if (!pre.ok) preflightErrors.push(`${c.id}: ${pre.errors.join('; ')}`);
+  }
+  if (preflightErrors.length) throw new Error(`eval preflight failed:\n${preflightErrors.join('\n')}`);
   let id = evalRunId(label);
   for (let n = 2; fs.existsSync(path.join(runsDir(), id)); n += 1) id = `${evalRunId(label)}-${n}`;
   const outDir = ensureDir(path.join(runsDir(), id));
@@ -965,6 +1398,7 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
     prices: pricesNote(measure.loadPrices()),
     repeat,
     planned_cases: cases.map((c) => c.id),
+    preflight: Object.fromEntries(cases.map((c) => [c.id, preflights.get(c.id)])),
     stopped: null,
     quota_waits: [],
     cases: [],
@@ -987,7 +1421,7 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
       }
       let res;
       for (let waits = 0; ; waits += 1) {
-        res = await runOne(c, { outDir, arw, timeoutMs, log, configFlags, dirName: repeat > 1 ? `${c.id}__r${r}` : c.id });
+        res = await runOne(c, { outDir, arw, timeoutMs, log, configFlags, dirName: repeat > 1 ? `${c.id}__r${r}` : c.id, preflight: preflights.get(c.id) });
         const limit = usageLimitOf(res, now());
         if (!limit) break;
         const wait = limit.reset ? limit.reset.getTime() - now().getTime() + QUOTA_MARGIN_MS : null;
@@ -1003,7 +1437,7 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
         log(`usage limit: waiting until ${until.toISOString()} then running ${c.id} again`);
         await sleep(wait);
       }
-      const score = { ...scoreCase(c, res.runDir), repeat: r, exit_code: res.exit_code, wall_ms: res.elapsed_ms, run_dir: res.runDir ? path.relative(outDir, res.runDir).split(path.sep).join('/') : null };
+      const score = { ...scoreCase(c, res.runDir, { preflight: preflights.get(c.id) }), repeat: r, exit_code: res.exit_code, wall_ms: res.elapsed_ms, run_dir: res.runDir ? path.relative(outDir, res.runDir).split(path.sep).join('/') : null };
       if (score.status === 'NO_RESULT' || res.exit_code !== 0) score.error = res.tail;
       card.cases.push(score);
       log(`case ${c.id}${repeat > 1 ? ` (repeat ${r})` : ''}: ${score.status} · recall ${pct(score.recall)} · precision ${pct(score.precision)} · ${score.unlabelled} unlabelled · ${score.cost ? score.cost.calls : 0} calls`);
@@ -1087,6 +1521,29 @@ async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs =
   if (missing.length) throw new Error(`missing eval case definition(s): ${missing.join(', ')}`);
   const bad = loaded.filter((c) => c.errors.length);
   if (bad.length) throw new Error(bad.map((c) => `${path.basename(c.file)}: ${c.errors.join('; ')}`).join('\n'));
+  const preflights = new Map();
+  const preflightErrors = [];
+  const pushSig = (pre) => JSON.stringify((pre?.pushes || []).map((p) => [p.effective_base, p.head, p.comparable_sha256]));
+  for (const c of loaded) {
+    const pre = preflightCase(c);
+    preflights.set(c.id, pre);
+    if (!pre.ok) {
+      preflightErrors.push(`${c.id}: ${pre.errors.join('; ')}`);
+      continue;
+    }
+    const prior = card.preflight?.[c.id];
+    if (prior) {
+      if (prior.effective_base !== pre.effective_base || prior.head !== pre.head ||
+          prior.comparable_sha256 !== pre.comparable_sha256 || prior.labels_sha256 !== pre.labels_sha256 ||
+          pushSig(prior) !== pushSig(pre)) {
+        preflightErrors.push(`${c.id}: preflight drift since run started (revision, diff, pushes, or labels changed)`);
+      }
+    } else {
+      card.preflight = card.preflight || {};
+      card.preflight[c.id] = { ...pre, reconstructed_on_resume: true };
+    }
+  }
+  if (preflightErrors.length) throw new Error(`eval resume preflight failed:\n${preflightErrors.join('\n')}`);
 
   const save = () => {
     finalize(card);
@@ -1108,7 +1565,7 @@ async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs =
     let res;
     let stoppedByQuota = false;
     for (let waits = 0; ; waits += 1) {
-      res = await runOne(c, { outDir, arw, timeoutMs, log, configFlags, dirName });
+      res = await runOne(c, { outDir, arw, timeoutMs, log, configFlags, dirName, preflight: preflights.get(c.id) });
       const limit = usageLimitOf(res, now());
       if (!limit) break;
       const wait = limit.reset ? limit.reset.getTime() - now().getTime() + QUOTA_MARGIN_MS : null;
@@ -1128,7 +1585,7 @@ async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs =
     }
     if (stoppedByQuota) break;
     const score = {
-      ...scoreCase(c, res.runDir),
+      ...scoreCase(c, res.runDir, { preflight: preflights.get(c.id) }),
       repeat: task.repeat,
       exit_code: res.exit_code,
       wall_ms: (task.prevWallMs || 0) + res.elapsed_ms,
@@ -1171,7 +1628,13 @@ function rescore(runId) {
   card.cases = card.cases.map((s) => {
     const c = cases.get(s.id);
     if (!c) return s;
-    return { ...s, ...scoreCase(c, s.run_dir ? path.join(outDir, s.run_dir) : null) };
+    return {
+      ...s,
+      ...scoreCase(c, s.run_dir ? path.join(outDir, s.run_dir) : null, {
+        preserveInputs: s.inputs || null,
+        preflight: card.preflight?.[s.id] || null,
+      }),
+    };
   });
   finalize(card);
   card.prices = pricesNote(measure.loadPrices());
@@ -1202,7 +1665,13 @@ function scoredNow(id) {
   const outDir = path.join(runsDir(), id);
   const only = [...new Set(card.cases.map((s) => s.id))];
   const cases = new Map(loadCases({ only }).map((c) => [c.id, c]));
-  const scored = card.cases.map((s) => (cases.get(s.id) ? { ...s, ...scoreCase(cases.get(s.id), s.run_dir ? path.join(outDir, s.run_dir) : null) } : s));
+  const scored = card.cases.map((s) => (cases.get(s.id) ? {
+    ...s,
+    ...scoreCase(cases.get(s.id), s.run_dir ? path.join(outDir, s.run_dir) : null, {
+      preserveInputs: s.inputs || null,
+      preflight: card.preflight?.[s.id] || null,
+    }),
+  } : s));
   return finalize({ ...card, cases: scored });
 }
 
@@ -1210,6 +1679,13 @@ function scoredNow(id) {
 function exclusion(x, y) {
   if (!x || !y) return 'unpaired repeat';
   if ([x, y].some(s => s.status !== 'EXECUTED_PASS' || s.complete === false || s.gap)) return 'incomplete';
+  if (!isScoreEligible(x) || !isScoreEligible(y)) {
+    const reasons = [...(x.inputs?.drift_reasons || []), ...(y.inputs?.drift_reasons || [])];
+    if (reasons.includes('revision_mismatch')) return 'revision mismatch';
+    if (reasons.includes('diff_mismatch')) return 'diff mismatch';
+    if ([x, y].some(s => s.inputs?.verification_status === 'UNVERIFIED')) return 'unverified provenance';
+    return 'preflight drift';
+  }
   const a = x.inputs, b = y.inputs;
   if (!a?.base || !a.head || !b?.base || !b.head) return 'unknown revision';
   if (a.base !== b.base || a.head !== b.head) return 'revision mismatch';
@@ -1258,6 +1734,7 @@ function compare(aId, bId, { allowToolDiff = false } = {}) {
 function perCase(card) {
   const out = new Map();
   for (const s of card.cases) {
+    if (!isScoreEligible(s)) continue;
     const o = out.get(s.id) || { n: 0, found: 0, expected: 0, not_expected: 0, tp: 0, fp: 0, usd: 0, priced: true, wall: 0, labels: new Map() };
     o.n += 1;
     o.found += s.found || 0;
@@ -1692,4 +2169,4 @@ function corpusHealth(cases, { minClean = 15 } = {}) {
   };
 }
 
-module.exports = { tokenStop, configDigest, corpusDigest, runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, nearMisses, assignProse, keywordsOf };
+module.exports = { tokenStop, configDigest, corpusDigest, labelsDigest, isScoreEligible, runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, preflightCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, labelSensitivity, nearMisses, assignProse, keywordsOf };

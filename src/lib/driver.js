@@ -313,10 +313,12 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
   const strategy = {
     schema_mode: !spec.outputSchema ? 'none' : nativeSchema ? 'native' : 'inline',
     completion_mode: target ? 'targeted' : targeted ? 'draft' : 'legacy',
+    ...(!target && repair?.previous && repair.previous.length > 60000 ? { repair_previous_truncated: true } : {}),
     ...(target?.evidence ? {evidence_repair: {
       findings_before: target.packet.findings.length,
-      targets: target.evidence.map(e=>({id:e.finding_id, errors:e.errors, candidates:e.candidates.length})),
+      targets: target.evidence.map(e=>({id:e.finding_id, errors:e.errors, candidates:e.candidates.length, ...(e.zero_candidate ? {zero_candidate:true} : {})})),
     }} : {}),
+    ...(target?.scoped ? {scoped_repair: { kind: target.scoped.kind, paths: target.paths }} : {}),
   };
   const coverageOnly = target?.missing.length ? target.missing : null;
   const index = context.execution?.evidence_refs === 'index';
@@ -375,26 +377,149 @@ async function runModelJob(env, spec) {
   let placeholderAttempt = -1;
   const profile = JSON.stringify([spec.model, spec.effort, 'inline']);
   const stopped = env.placeholderStops || (env.placeholderStops = new Map());
-  let retainedIds = [];
+  let protectedIds = [];
+  let bestDraft = null;
+  let protectedDraft = null;
+  let firstProtectedFindings = null;
   let previousFindings;
   const config=context.execution?.context_budget || contextBudget.settings();
   let recoveries=0;
   const rejectedPrompts=new Set();
   const recoveryMode=context.execution?.json_recovery || 'off';
+  const idPrefix = spec.packetRole && spec.unit?.id ? `${spec.unit.id}-${spec.packetRole}-F` : null;
+  const isProtectedTarget = (t) => Boolean(t && (t.evidence || t.scoped || t.missing?.length));
+  const isIdentifiableFinding = (f) => Boolean(
+    f && typeof f === 'object' &&
+    ((typeof f.title === 'string' && f.title.trim().length > 0) ||
+      (Array.isArray(f.evidence) && f.evidence.some((e) => e && typeof e.path === 'string' && e.path.trim().length > 0))),
+  );
+  const findingIdsOf = (pkt, { requireIdentifiable = false } = {}) => {
+    if (!idPrefix || !Array.isArray(pkt?.findings)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const f of pkt.findings) {
+      const id = f?.id;
+      if (typeof id === 'string' && id.startsWith(idPrefix) && /^[1-9][0-9]*$/.test(id.slice(idPrefix.length)) &&
+          (!requireIdentifiable || isIdentifiableFinding(f)) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  };
+  const repairFromDraft = (draft, extraError = null) => {
+    if (!draft) return null;
+    const prev = JSON.stringify(draft.packet, null, 1);
+    const errs = extraError ? [...extraError, ...draft.errors].slice(0, 40) : draft.errors.slice(0, 40);
+    const next = { errors: errs, previous: prev };
+    if (draft.target) {
+      if (extraError) draft.target.rejected = extraError;
+      next.target = draft.target;
+    }
+    return next;
+  };
+  const tryProtectedSalvage = () => {
+    if (!bestDraft || bestDraft.malformed || !spec.packetRole) return null;
+    const clone = structuredClone(bestDraft.packet);
+    const sChanges = [];
+    const s1 = salvageCandidate(clone);
+    if (s1.length) sChanges.push(...s1);
+    let errs = spec.validate(clone);
+    if (errs.length && spec.salvage) {
+      const s2 = spec.salvage(clone);
+      if (s2.length) {
+        sChanges.push(...s2);
+        errs = spec.validate(clone);
+      }
+    }
+    if (!sChanges.length || errs.length) return null;
+    const ids = findingIdsOf(clone);
+    if (!protectedIds.every((id) => ids.includes(id))) return null;
+    return { value: clone, changes: sChanges };
+  };
+  const acceptPacket = (value, { receipt = null, targetRef = null, salvagedFrom = null } = {}) => {
+    const out = path.join(dir, spec.outRel);
+    writeJsonAtomic(out, value);
+    const outSha = sha256(fs.readFileSync(out));
+    let ci = null;
+    let ei = null;
+    if (firstProtectedFindings && spec.packetRole && Array.isArray(value?.findings)) {
+      ci = completion.claimIntegrity(firstProtectedFindings, value.findings, { idPrefix });
+      if (ci.warnings.length && salvagedFrom) {
+        log('[CLAIM_INTEGRITY] ' + spec.label + ' scope=accepted_output warnings=' + ci.warnings.join(','));
+      }
+    }
+    const baseFindings = targetRef?.evidence ? targetRef.packet.findings : (salvagedFrom ? bestDraft?.packet?.findings : previousFindings);
+    if (baseFindings && spec.packetRole) {
+      ei = completion.integrity(baseFindings, value.findings, spec.unit);
+      for (const row of ei) if (row.warning) {
+        const codes = Array.isArray(row.diagnostics) ? row.diagnostics.map((d) => d.code).join(',') : row.warning;
+        log('[EVIDENCE_INTEGRITY] ' + row.id + ' ' + codes + ' candidates=' + (row.candidates ?? 'unknown'));
+      }
+    }
+    if (receipt) {
+      if (ei) receipt.evidence_integrity = ei;
+      receipt.output_sha256 = outSha;
+      flushReceipts();
+      log(`accepted ${spec.label}`);
+    } else if (salvagedFrom) {
+      const list = receipts[spec.outRel] || [];
+      const sourceRec = salvagedFrom.receipt
+        || list.filter((r) => r.attempt === salvagedFrom.attempt && r.output_bytes != null && !r.error_class).at(-1)
+        || list.filter((r) => r.attempt === salvagedFrom.attempt).at(-1);
+      if (sourceRec) {
+        sourceRec.salvage_outcome = {
+          salvaged_from_attempt: salvagedFrom.attempt,
+          draft_hash: salvagedFrom.draftHash,
+          output_sha256: outSha,
+          changes: salvagedFrom.changes.slice(0, 40),
+          ...(ci ? { claim_integrity: { ...ci, scope: 'accepted_output' } } : {}),
+          ...(ei ? { evidence_integrity: ei } : {}),
+        };
+        flushReceipts();
+      }
+      log(`accepted ${spec.label} (salvaged protected draft from attempt ${salvagedFrom.attempt})`);
+    }
+    return { status: STATUS.PASS, value };
+  };
 
   try {
     for (let attempt = 0; attempt < modes.length; attempt += 1) {
-      // Once a coverage repair has been attempted, a fresh full rewrite
-      // could discard already validated rows. Stop at the repair limit.
-      if (modes[attempt] === 'fresh' && (repair?.target?.evidence || (repair?.target?.missing.length && repair.target.rejected))) {
+      // Compute effective logical mode BEFORE checking the protected-draft guard
+      // so a repair attempt with a missing repair object cannot silently fall into fresh.
+      const mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
+      // Once a protected draft (with findings, evidence repair, scoped patch,
+      // or coverage repair) exists, a fresh full rewrite could discard valid
+      // claims or burn tokens fruitlessly. Try mechanical salvage on a clone of
+      // the clean bestDraft first; otherwise stop honestly as INCONCLUSIVE.
+      const hasProtectedDraft = Boolean(
+        protectedIds.length > 0 ||
+        (bestDraft && isProtectedTarget(bestDraft.target)) ||
+        (protectedDraft && isProtectedTarget(protectedDraft.target)),
+      );
+      if (mode === 'fresh' && (repair?.target?.evidence || repair?.target?.scoped || (repair?.target?.missing.length && repair.target.rejected) || hasProtectedDraft)) {
+        if (attempt >= 1 && bestDraft && !bestDraft.malformed && hasProtectedDraft) {
+          const salvaged = tryProtectedSalvage();
+          if (salvaged) {
+            return acceptPacket(salvaged.value, {
+              salvagedFrom: {
+                attempt: bestDraft.attempt,
+                draftHash: bestDraft.draftHash,
+                receipt: bestDraft.sourceReceipt || null,
+                changes: salvaged.changes,
+              },
+            });
+          }
+        }
+        log(`stopped ${spec.label}: protected draft prevents fresh full rewrite`);
         return { status: STATUS.INCONCLUSIVE, errors: lastErrors };
       }
-      const mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
       if (mode !== 'repair') repair = null;
       const request=renderRequest(env,spec,{useSchema,repair,followup,recoveries});
       const {nativeSchema,targeted,target,strategy,format,requestOptions,original,recovery}=request;
       let {prepared,callPrompt}=request;
       let callMode = mode;
+      let transportMode = 'initial';
       let activeThreadId = null;
       let resumeCount = 0;
       let netRetries = 0;
@@ -488,11 +613,14 @@ async function runModelJob(env, spec) {
         else if (res.ok && res.output != null) breaker.recordSuccess();
         else breaker.recordFailure(null);
 
-        const recordRetryReceipt = (retryMode, waitMs = null) => {
+        const recordRetryReceipt = (retryMode, waitMs = null, retryTransport = null) => {
           (receipts[spec.outRel] = receipts[spec.outRel] || []).push({
             label: spec.label,
             attempt: attempt + 1,
             mode: retryMode,
+            logical_mode: mode,
+            transport_mode: retryTransport || transportMode,
+            transport_retry: subCall > 1,
             prompt_bytes: res.prompt_bytes,
             output_bytes: res.output == null ? null : Buffer.byteLength(res.output),
             ...strategy,
@@ -523,25 +651,29 @@ async function runModelJob(env, spec) {
             contextBudget.measure(candidate.prompt,requestOptions).estimated_input_tokens <
             contextBudget.measure(current,requestOptions).estimated_input_tokens);
           if (smaller) {
-            recordRetryReceipt('context_overflow');
+            recordRetryReceipt('context_overflow', null, 'context_recovery');
             recoveries++;
             prepared={...smaller,original_tokens:contextBudget.measure(original,requestOptions).estimated_input_tokens};
             activeThreadId=null;
             callPrompt=smaller.prompt;
             callMode='fresh';
+            transportMode='context_recovery';
             continue;
           }
         }
         if (res.error_class === 'rate_limit' && rateRetries < max429) {
           const wait = backoffBase * (rateRetries + 1);
           rateRetries += 1;
-          recordRetryReceipt('rate_limited', wait);
+          recordRetryReceipt('rate_limited', wait, 'rate_limited');
           log(`rate limited on ${spec.label}; sleeping ${wait} ms`);
           await sleep(wait);
           if (sessionResumeOn && activeThreadId && resumeCount < maxResumes) {
             resumeCount += 1;
             callMode = 'resume';
+            transportMode = 'resume';
             callPrompt = TIMEOUT_RESUME_PROMPT;
+          } else {
+            transportMode = 'rate_limited';
           }
           continue;
         }
@@ -552,9 +684,10 @@ async function runModelJob(env, spec) {
 
         if (sessionResumeOn && (isSilentTurn || isTimeoutOrStall || (isNetwork && activeThreadId)) && resumeCount < maxResumes) {
           const wait = isNetwork || res.error_class === 'stall' ? jitteredBackoff(netBackoffBase, resumeCount) : 0;
-          recordRetryReceipt(callMode, wait || null);
+          recordRetryReceipt(callMode, wait || null, 'resume');
           resumeCount += 1;
           callMode = 'resume';
+          transportMode = 'resume';
           callPrompt = isSilentTurn ? SILENT_RESUME_PROMPT : TIMEOUT_RESUME_PROMPT;
           log(`resuming ${spec.label} thread=${activeThreadId.slice(0, 12)} (${isSilentTurn ? 'silent turn' : res.error_class}, resume ${resumeCount}/${maxResumes})${wait ? ` after ${wait} ms` : ''}`);
           if (wait) await sleep(wait);
@@ -564,7 +697,8 @@ async function runModelJob(env, spec) {
         if (isNetwork && netRetries < maxNetRetries) {
           const wait = jitteredBackoff(netBackoffBase, netRetries);
           netRetries += 1;
-          recordRetryReceipt('network_retry', wait);
+          recordRetryReceipt('network_retry', wait, 'network_retry');
+          transportMode = 'network_retry';
           log(`network error on ${spec.label} (${res.error_message || 'transport'}); retry ${netRetries}/${maxNetRetries} after ${wait} ms`);
           await sleep(wait);
           continue;
@@ -576,6 +710,8 @@ async function runModelJob(env, spec) {
         label: spec.label,
         attempt: attempt + 1,
         mode: callMode,
+        logical_mode: mode,
+        transport_mode: transportMode,
         output_bytes: res.output == null ? null : Buffer.byteLength(res.output),
         transport_retry: subCall > 1,
         ...strategy,
@@ -607,7 +743,10 @@ async function runModelJob(env, spec) {
       if (!res.ok || res.output == null) {
         lastErrors = [`process failed (${res.error_class || 'no output'}): ${res.error_message || ''}`];
         log(`process failure ${spec.label}: ${lastErrors[0]}`);
-        if (!target?.evidence) repair = null;
+        if (isProtectedTarget(target)) target.rejected = [lastErrors[0].slice(0, 300)];
+        else if (bestDraft && protectedIds.length > 0) repair = repairFromDraft(bestDraft, [lastErrors[0].slice(0, 300)]);
+        else if (protectedDraft && protectedIds.length > 0) repair = repairFromDraft(protectedDraft, [lastErrors[0].slice(0, 300)]);
+        else repair = null;
         continue;
       }
       fs.writeFileSync(path.join(attemptDir, 'raw-candidate.txt'), res.output);
@@ -654,8 +793,9 @@ async function runModelJob(env, spec) {
                 spec.canonicalize?.(probe);
                 canonicalizeCandidate(probe,env.sources,spec.unit || null);
                 info.validation_passed = !spec.validate(probe).length &&
-                  retainedIds.every(id=>probe.findings?.some(f=>f.id===id));
+                  protectedIds.every(id=>probe.findings?.some(f=>f.id===id));
                 if (target?.evidence) completion.evidenceDelta(target,probe);
+                else if (target?.scoped) completion.scopeDelta(target,probe);
               }
             } catch { info.validation_passed=false; }
             throw parseError;
@@ -676,7 +816,9 @@ async function runModelJob(env, spec) {
             receipt.repair_reason = 'invalid_patch';
             flushReceipts();
             log('rejected '+spec.label+': '+lastErrors[0]);
-            if (target.missing.length || target.evidence) target.rejected = lastErrors;
+            if (isProtectedTarget(target)) target.rejected = lastErrors;
+            else if (bestDraft) repair = repairFromDraft(bestDraft, lastErrors);
+            else if (protectedDraft) repair = repairFromDraft(protectedDraft, lastErrors);
             else repair = {errors:repair.errors, previous:JSON.stringify(target.packet)};
             continue;
           }
@@ -688,7 +830,9 @@ async function runModelJob(env, spec) {
         if (duplicate) receipt.validation_errors = 1;
         receipt.errors = [lastErrors[0].slice(0, 300)];
         flushReceipts();
-        if (target?.missing.length || target?.evidence) target.rejected = receipt.errors;
+        if (isProtectedTarget(target)) target.rejected = receipt.errors;
+        else if (bestDraft) repair = repairFromDraft(bestDraft, receipt.errors);
+        else if (protectedDraft) repair = repairFromDraft(protectedDraft, receipt.errors);
         else repair = target ? { errors: repair.errors, previous: JSON.stringify(target.packet) } : { errors: lastErrors, previous: res.output };
         log(duplicate ? `rejected ${spec.label}: duplicate evidence reference` : `invalid JSON ${spec.label}`);
         continue;
@@ -742,16 +886,30 @@ async function runModelJob(env, spec) {
         }
         log('[EVIDENCE_REPAIR] '+spec.label+' preserved_findings='+info.findings_after+'/'+info.findings_before+
           ' result='+(errors.length?'REJECTED':'ACCEPTED')+' references='+JSON.stringify(info.references));
+      } else if (target?.scoped) {
+        try {
+          completion.scopeDelta(target, candidate);
+        } catch (err) {
+          errors.push('invalid completion: ' + err.message);
+        }
       }
       if (changes.length) fs.writeFileSync(path.join(attemptDir, 'canonicalized.txt'), `${changes.join('\n')}\n`);
+      const ids = findingIdsOf(candidate);
+      if (spec.packetRole && protectedIds.length) {
+        receipt.preserved_findings = protectedIds.filter((id) => ids.includes(id)).length;
+        if (receipt.preserved_findings !== protectedIds.length) errors.push('completion lost an existing finding');
+      } else if (targeted) {
+        receipt.preserved_findings = 0;
+      }
+      if (firstProtectedFindings && spec.packetRole && Array.isArray(candidate?.findings)) {
+        const ci = completion.claimIntegrity(firstProtectedFindings, candidate.findings, { idPrefix });
+        receipt.claim_integrity = { ...ci, scope: errors.length ? 'rejected_candidate' : 'accepted_output' };
+        if (ci.warnings.length) {
+          log('[CLAIM_INTEGRITY] ' + spec.label + ' scope=' + receipt.claim_integrity.scope + ' warnings=' + ci.warnings.join(','));
+        }
+      }
       if (targeted) {
-        const prefix = spec.unit.id + '-' + spec.packetRole + '-F';
-        const ids = Array.isArray(candidate?.findings) ? candidate.findings.map(f => f?.id)
-          .filter(id => typeof id === 'string' && id.startsWith(prefix) && /^[1-9][0-9]*$/.test(id.slice(prefix.length))) : [];
-        receipt.preserved_findings = retainedIds.filter(id=>ids.includes(id)).length;
-        if (receipt.preserved_findings !== retainedIds.length) errors.push('completion lost an existing finding');
         if (errors.length) {
-          retainedIds = [...new Set([...retainedIds,...ids])];
           receipt.repair_reason = placeholder ? 'placeholder' : completion.reason(errors[0]);
           receipt.missing_fields = errors.filter(e=>e.includes('missing required field')).slice(0,40);
           writeJsonAtomic(path.join(attemptDir,'diagnostics.json'),errors);
@@ -768,7 +926,7 @@ async function runModelJob(env, spec) {
       flushReceipts();
       if (errors.length) {
         lastErrors = errors;
-        if (target?.evidence) {
+        if (target?.evidence || target?.scoped) {
           // Retry against the original protected draft, never a failed patch.
           target.rejected = receipt.errors;
           log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
@@ -793,10 +951,93 @@ async function runModelJob(env, spec) {
           }
           placeholderAttempt = attempt;
         }
-        repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
-        if (targeted && !placeholder) {
-          const next = completion.target(candidate,errors,context,spec);
-          if (next && (!next.paths.length || repair.previous.length <= 60000) && !(malformed && next.evidence)) repair.target = next;
+        // Initialize finding protection from any identifiable draft (including
+        // schema-malformed drafts) so a subsequent broken JSON or empty packet
+        // can never drop findings or trigger a fresh rewrite.
+        const pIds = findingIdsOf(candidate, { requireIdentifiable: true });
+        if (spec.packetRole && !placeholder && !protectedIds.length && pIds.length) {
+          protectedIds = [...pIds];
+          if (!firstProtectedFindings) {
+            firstProtectedFindings = structuredClone(candidate.findings.filter((f) => pIds.includes(f?.id)));
+          }
+          if (!protectedDraft) {
+            const pSnap = structuredClone(candidate);
+            let pTarget = null;
+            const pStr = JSON.stringify(pSnap, null, 1);
+            if (targeted) {
+              const candTarget = completion.target(pSnap, errors, context, spec);
+              if (candTarget && (!candTarget.paths.length || pStr.length <= 60000) && !(malformed && candTarget.evidence)) {
+                pTarget = candTarget;
+              }
+            }
+            protectedDraft = {
+              attempt: attempt + 1,
+              packet: pSnap,
+              draftHash: sha256(JSON.stringify(pSnap)),
+              errors: errors.slice(0, 40),
+              errorCount: errors.length,
+              ids: [...pIds],
+              malformed,
+              target: pTarget,
+            };
+          }
+        }
+        const preservesProtected = protectedIds.every((id) => ids.includes(id));
+        const canPromote = Boolean(
+          spec.packetRole &&
+          !placeholder &&
+          !malformed &&
+          preservesProtected &&
+          (!bestDraft || errors.length < bestDraft.errorCount),
+        );
+        if (canPromote) {
+          const snap = structuredClone(candidate);
+          let nextTarget = null;
+          const prevStr = JSON.stringify(snap, null, 1);
+          if (targeted) {
+            const candidateTarget = completion.target(snap, errors, context, spec);
+            if (candidateTarget && (!candidateTarget.paths.length || prevStr.length <= 60000) && !(malformed && candidateTarget.evidence)) {
+              nextTarget = candidateTarget;
+            }
+          }
+          bestDraft = {
+            attempt: attempt + 1,
+            packet: snap,
+            draftHash: sha256(JSON.stringify(snap)),
+            sourceReceipt: receipt,
+            errors: errors.slice(0, 40),
+            errorCount: errors.length,
+            ids,
+            malformed: false,
+            target: nextTarget,
+          };
+          // Promoting a strictly better draft expands protection to its newly
+          // introduced identifiable findings and syncs the claim_integrity baseline.
+          const promotedIds = findingIdsOf(snap, { requireIdentifiable: true });
+          const newlyProtected = promotedIds.filter((id) => !protectedIds.includes(id));
+          if (newlyProtected.length) {
+            protectedIds.push(...newlyProtected);
+            const newSnaps = structuredClone(snap.findings.filter((f) => newlyProtected.includes(f?.id)));
+            firstProtectedFindings = firstProtectedFindings ? [...firstProtectedFindings, ...newSnaps] : newSnaps;
+          }
+          repair = repairFromDraft(bestDraft);
+        } else if (bestDraft) {
+          // Candidate was malformed, worse, or lost protected IDs; stay on bestDraft.
+          repair = repairFromDraft(bestDraft, receipt.errors);
+        } else if (protectedDraft && !preservesProtected) {
+          // Candidate dropped a protected finding from a malformed initial draft; stay on protectedDraft.
+          repair = repairFromDraft(protectedDraft, receipt.errors);
+        } else {
+          repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
+          if (targeted && !placeholder) {
+            const next = completion.target(candidate,errors,context,spec);
+            if (next && (!next.paths.length || repair.previous.length <= 60000) && !(malformed && next.evidence)) {
+              repair.target = next;
+              if (protectedDraft && protectedDraft.attempt === attempt + 1 && !protectedDraft.target) {
+                protectedDraft.target = next;
+              }
+            }
+          }
         }
         log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
         continue;
@@ -812,18 +1053,7 @@ async function runModelJob(env, spec) {
         }
       }
       if (receipt.json_recovery) receipt.json_recovery.model_retry_avoided = attempt+1 < modes.length;
-      if (previousFindings && spec.packetRole) {
-        receipt.evidence_integrity = completion.integrity(target?.evidence ? target.packet.findings : previousFindings,
-          candidate.findings,spec.unit);
-        for (const row of receipt.evidence_integrity) if (row.warning)
-          log('[EVIDENCE_INTEGRITY] '+row.id+' '+row.diagnostics.map(d=>d.code).join(',')+' candidates='+(row.candidates??'unknown'));
-      }
-      const out = path.join(dir, spec.outRel);
-      writeJsonAtomic(out, candidate);
-      receipt.output_sha256 = sha256(fs.readFileSync(out));
-      flushReceipts();
-      log(`accepted ${spec.label}`);
-      return { status: STATUS.PASS, value: candidate };
+      return acceptPacket(candidate, { receipt, targetRef: target });
     }
     return { status: STATUS.FAIL, errors: lastErrors };
   } finally {
@@ -1617,8 +1847,11 @@ function finish(runDir, optOuts = {}) {
   const reviewReceipts = readJsonIfExists(path.join(dir, 'receipts.json'), {});
   const usage = sumUsage(reviewReceipts);
   const integrity = Object.values(reviewReceipts).flatMap(history => {
-    const accepted = history.findLast(r => r.output_sha256 && state.packets.some(p => p.ref.sha256 === r.output_sha256));
-    return accepted?.evidence_integrity || [];
+    const accepted = history.findLast(r =>
+      (r.output_sha256 && state.packets.some(p => p.ref.sha256 === r.output_sha256)) ||
+      (r.salvage_outcome?.output_sha256 && state.packets.some(p => p.ref.sha256 === r.salvage_outcome.output_sha256)),
+    );
+    return accepted?.salvage_outcome?.evidence_integrity || accepted?.evidence_integrity || [];
   });
   // Planning happens before the freeze; its cost is reported, not hidden.
   usage.plan = sumUsage(readJsonIfExists(path.join(runDir, 'plan-work', 'receipts.json'), {}));

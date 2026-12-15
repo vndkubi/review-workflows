@@ -1,5 +1,6 @@
 'use strict';
 const crypto=require('node:crypto');
+const {adjudicatedRootHits}=require('./analysis');
 
 // File assignment and a matching location are observations, never a causal verdict.
 function trace(label,units,findings,raw) {
@@ -45,8 +46,10 @@ function reports(rows,write,identity) {
   for(const [name,rs] of Object.entries(groups)){
     const labels=rs.flatMap(r=>r.labels),visible=rs.flatMap(r=>r.findings).filter(f=>f.visible);
     const tp=visible.filter(f=>f.decision==='CONFIRMED_TP').length,fp=visible.filter(f=>f.decision==='CONFIRMED_FP').length;
+    const sens=rs.reduce((n,r)=>n+(r.sensitivity?.sensitive_hits||0),0);
+    const adjRoots=adjudicatedRootHits(rs);
     lines.push('- '+name+' | label hits '+labels.filter(l=>l.found).length+'/'+labels.length+
-      ' | TP '+tp+' FP '+fp+' unknown '+(visible.length-tp-fp)+' | unmatched '+labels.filter(l=>!l.found).length);
+      ' (sensitive '+sens+', adjudicated roots '+adjRoots+') | TP '+tp+' FP '+fp+' unknown '+(visible.length-tp-fp)+' | unmatched '+labels.filter(l=>!l.found).length);
   }
   write('quality-baseline.md',lines.join('\n'));
   const complexity=eligible.map(r=>({...ref(r),config:r.config,quality:r.quality,files:r.coverage?.files??null,hunks:r.diff_hunks??null,

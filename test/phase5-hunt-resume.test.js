@@ -108,12 +108,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const outIdx = process.argv.indexOf('--out');
 const outDir = outIdx > 0 ? process.argv[outIdx + 1] : null;
+const baseIdx = process.argv.indexOf('--base');
+const headIdx = process.argv.indexOf('--head');
+const base = baseIdx > 0 ? process.argv[baseIdx + 1] : undefined;
+const head = headIdx > 0 ? process.argv[headIdx + 1] : undefined;
 const runsDir = process.env.ARW_RUNS_DIR;
 const sentinelExists = fs.existsSync(path.join(runsDir, 'sentinel.txt'));
 fs.appendFileSync(${JSON.stringify(invokedFile)}, JSON.stringify({ argv: process.argv.slice(2), runsDir, sentinelExists }) + '\\n');
 if (outDir) {
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, 'raw-review.json'), JSON.stringify({
+    base,
+    head,
     status: 'EXECUTED_PASS',
     receipts: [{ usage: { input_tokens: 100, output_tokens: 20 }, elapsed_ms: 50 }],
     findings: [{

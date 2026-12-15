@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
-const {roots,precision,matchKey,simulate,decisions}=require('./analysis');
+const {roots,precision,matchKey,simulate,decisions,adjudicatedRootHits,aggregateAvoidance}=require('./analysis');
 const {digest}=require('./audit');
 const key=r=>[r.corpus,r.case_id||r.id].join('/');
 const tally=(xs,fn)=>Object.fromEntries([...new Set(xs.map(fn))].map(k=>[k,xs.filter(x=>fn(x)===k).length]));
@@ -165,12 +165,18 @@ function build({entries,rows,manifest}) {
   for(const corpus of new Set(entries.map(x=>x.corpus))) {
     const cases=entries.filter(c=>c.corpus===corpus),all=rows.filter(r=>r.corpus===corpus);
     const ok=eligible.filter(r=>r.corpus===corpus),visible=ok.flatMap(r=>r.findings.filter(f=>f.visible));
+    const legacyHits=sum(ok,r=>r.sensitivity?.legacy_label_hits??r.labels?.filter(l=>l.found).length??0);
+    const sensitiveHits=sum(ok,r=>r.sensitivity?.sensitive_hits??0);
+    const adjudicatedRoots=adjudicatedRootHits(ok);
+    const avoidance=aggregateAvoidance(ok);
     corpora[corpus]={cases:cases.length,expected:sum(cases,e=>e.labels.length),
       excluded_labels:sum(cases,e=>e.labels.filter(l=>l.excluded!==undefined).length),
       mapped:sum(cases,e=>Object.keys(e.confirmed).length),missing_diff:cases.filter(c=>!c.diff).length,
       runs:manifest.cards.filter(x=>x.corpus===corpus).length,status:tally(all,r=>r.status),
       accounting:tally(all,r=>r.accounting||'UNAVAILABLE'),evidence:tally(visible,f=>f.evidence),
       precision:precision(visible.map(f=>f.decision)),visible:visible.length,
+      recall_audit:{legacy_label_hits:legacyHits,sensitive_hits:sensitiveHits,adjudicated_root_hits:adjudicatedRoots},
+      avoidance,
       review_queue:queue.filter(q=>q.r.corpus===corpus).length};
   }
   const spread=[...cohorts].map(([id,rs])=>({id,case:key(rs[0]),runs:rs.map(r=>[r.run,r.repeat]),
@@ -233,11 +239,23 @@ function writeReports(out,blind,cmd,{manifest,rows},result) {
   write('regressions.md',['# Rủi ro khi bỏ P0','','Các nhãn chỉ được P0 tìm thấy trong đầu ra đã lưu. Replay không dự đoán phản ứng của model khi thay đổi lịch chạy.','',
     ...sims.filter(x=>x.S1.unsafe).map(x=>'- '+x.run+' / '+x.case_id+' #'+x.repeat+' · '+(x.S1.lost_labels.join(', ')||'thiếu phạm vi V0')),
     '','## Lượt bị loại','',...rows.filter(r=>r.status!=='ELIGIBLE').map(r=>'- '+r.run+' / '+r.case_id+' #'+r.repeat+' · '+r.status+' · '+[...r.issues,...r.gaps||[]].join(', '))].join('\n'));
+  const fmtPct=x=>x==null?'N/A':(x*100).toFixed(1)+'%';
+  const auditTable=['## Kiểm toán nhãn & tránh né (Recall Audit & Avoidance)','',
+    '|Corpus|legacy_label_hits|sensitive_hits|adjudicated_root_hits|empty_graph_rate|counter_evidence_rate|cannot_determine_rate|fresh_rewrite_calls|transport_recovery_calls|',
+    '|---|---|---|---|---|---|---|---|---|',
+    ...Object.entries(summary.corpora).map(([k,v])=>{
+      const ra=v.recall_audit||{};
+      const av=v.avoidance||{};
+      return '|'+[k,ra.legacy_label_hits??0,ra.sensitive_hits??0,ra.adjudicated_root_hits??0,
+        fmtPct(av.accepted?.empty_graph_rate),fmtPct(av.accepted?.counter_evidence_rate),
+        fmtPct(av.verdicts_overall?.cannot_determine_rate),
+        av.retries?.fresh_rewrite_calls??0,av.retries?.transport_recovery_calls??0].join('|')+'|';
+    })];
   const lines=['# Đánh giá ARW offline','', 'Manifest '+manifest.id,'',
     '|Corpus|Case|Nhãn|Nhãn có root|Lượt hợp lệ|Finding hiển thị|Chưa phân xử|',
     '|---|---|---|---|---|---|---|',...Object.entries(summary.corpora).map(([k,v])=>'|'+[k,v.cases,v.expected,v.mapped,v.status.ELIGIBLE||0,v.visible,v.precision.unknown].join('|')+'|'),
     '','[Đối chiếu lịch sử](comparison.md) · [Chi phí từng bước](stage-yield.md) · [Rủi ro](regressions.md) · [Phân xử](adjudication-summary.md)',
-    '',...highlights(summary.stats,mappings,baseline),'','## Quyết định','',...gates.map(x=>'- **'+x.id+' '+x.status+'** — '+x.reason),
+    '',...auditTable,'',...highlights(summary.stats,mappings,baseline),'','## Quyết định','',...gates.map(x=>'- **'+x.id+' '+x.status+'** — '+x.reason),
     '','## Giới hạn','',
     'Tách tập phát triển đã dùng để đặt giả thuyết và tập đối chiếu hồi cứu. Tất cả repeat của cùng case nằm cùng tập. Không có tập kiểm chứng độc lập. Không tính xác suất đúng từ nhãn khớp dòng hoặc keyword. Chưa đo latency, precision hoặc chi phí của thay đổi trên Luna.',
     '','Số lượt theo trạng thái, mẫu thiếu và khoảng precision nằm trong summary.json. Nhóm nghi trùng chỉ phục vụ phân tích độ nhạy. Không cộng dồn Java study với corpus chính.'];

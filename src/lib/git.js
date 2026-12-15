@@ -79,6 +79,12 @@ function mergeBase(cwd, a, b) {
   return git(cwd, ['merge-base', a, b]).trim();
 }
 
+function mergeBases(cwd, a, b) {
+  const out = git(cwd, ['merge-base', '--all', a, b], { allowFail: true });
+  if (out == null) return [];
+  return out.split(/\r?\n/).map((s) => s.trim()).filter((s) => /^[0-9a-f]{40}$/.test(s));
+}
+
 // Uncommitted tracked changes or untracked files make a checkout unreviewable:
 // the review must read exactly the frozen commit.
 function isClean(cwd) {
@@ -196,4 +202,4 @@ function dirtyFiles(cwd) {
   return out;
 }
 
-module.exports = { git, worktreeGit, worktreeGitDir, revParse, mergeBase, isClean, changedFiles, diffPatch, showFile, grepFiles, readBlobs, treeEntries, dirtyFiles };
+module.exports = { git, worktreeGit, worktreeGitDir, revParse, mergeBase, mergeBases, isClean, changedFiles, diffPatch, showFile, grepFiles, readBlobs, treeEntries, dirtyFiles };

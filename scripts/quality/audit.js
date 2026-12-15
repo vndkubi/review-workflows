@@ -5,11 +5,11 @@ const {planDigest}=require('../../src/lib/freeze');
 const {sha256Value}=require('../../src/lib/util');
 const {validationDigest}=require('../../src/lib/artifacts');
 const {quoteMatchesAt}=require('../../src/lib/validate');
-const {assignProse,hitsLabel,matches,resolveCaseRepo}=require('../../src/lib/eval');
+const {assignProse,hitsLabel,labelSensitivity,labelsDigest,matches,resolveCaseRepo}=require('../../src/lib/eval');
 const {jobStage,findingStage}=require('../../src/lib/eval-yield');
 const {comparableDiff}=require('../../src/lib/eval-patch');
 const git=require('../../src/lib/git');
-const {metrics,stageSummary}=require('./analysis');
+const {metrics,stageSummary,avoidanceTelemetry}=require('./analysis');
 const digest=o=>hash(JSON.stringify(o));
 const safeFile=f=>typeof f==='string'&&f.length&&!path.isAbsolute(f)&&!/[\\:\0\r\n]/.test(f)&&!f.split('/').includes('..');
 const sha=s=>/^[a-f0-9]{40}$/.test(s);
@@ -39,13 +39,19 @@ function inventory(root) {
     const ids=c.expected.map(e=>e.id);
     requireTrue(new Set(ids).size===ids.length,'Duplicate expected label');
     c.repo=resolveCaseRepo(c.repo);
-    const info={id:c.id,base:c.base,head:c.head,case_hash:hash(raw),
+    const info={id:c.id,base:c.base,requested_base:c.source?.requested_base||c.base,effective_base:null,head:c.head,case_hash:hash(raw),
       labels_hash:digest([c.expected,c.not_expected,c.clean]),expected:ids,
       negative:(c.not_expected||[]).length,confirmed:Object.fromEntries(c.expected.filter(e=>e.root_cause_id).map(e=>[e.id,e.root_cause_id])),
       diff:null,fix_available:null};
     try {
       requireTrue(sha(c.base)&&sha(c.head),'Invalid SHA');
-      info.diff=comparableDiff(git.diffPatch(c.repo,c.base,c.head));
+      const mbs=git.mergeBases(c.repo,c.base,c.head);
+      requireTrue(mbs.length===1,mbs.length>1?'Ambiguous merge-base':'Merge-base unavailable');
+      info.effective_base=mbs[0];
+      requireTrue(info.effective_base!==c.head,'Effective base equals head');
+      const patch=git.diffPatch(c.repo,info.effective_base,c.head);
+      requireTrue(Boolean(patch&&patch.trim()),'Empty diff');
+      info.diff=comparableDiff(patch);
       if(sha(c.source?.fix)) info.fix_available=git.git(c.repo,['cat-file','-t',c.source.fix],{allowFail:true})?.trim()==='commit';
     } catch {info.source_error='Revision or diff unavailable';}
     cases.set(c.id,{c,info,cache:new Map()});
@@ -55,14 +61,15 @@ function inventory(root) {
 
 // Findings are checked against the trusted case clone, never an archived checkout path.
 function sourceReader(entry,findings,ctx,revision,bytes) {
-  const {c,cache}=entry,inputs=new Map();
+  const {c,info,cache}=entry,inputs=new Map();
+  const baseRev=info.effective_base||c.base;
   for(const side of ['base','head']) {
     const paths=new Set();
     for(const f of findings) for(const e of f.evidence||[]) if(e.kind==='code'&&!e.repo&&safeFile(e.path)&&
       (e.revision==='base'?'base':'head')===side&&!cache.has(side+'/'+e.path)) paths.add(e.path);
     if(!paths.size) continue;
     let blobs;
-    try {blobs=git.readBlobs(c.repo,c[side],[...paths]);} catch {blobs=new Map();}
+    try {blobs=git.readBlobs(c.repo,side==='base'?baseRev:c.head,[...paths]);} catch {blobs=new Map();}
     for(const file of paths) cache.set(side+'/'+file,blobs.get(file)?.split(/\r?\n/));
   }
   return e=>{
@@ -88,7 +95,10 @@ function inspectRun(dir,card,s,entry,corpus) {
   try {
     if(!entry) return Object.assign(row,{status:'INCOMPATIBLE',issues:['Case unavailable']});
     const {c,info}=entry;
-    Object.assign(row,{base:c.base,head:c.head,labels_hash:info.labels_hash,diff:info.diff});
+    const expectedBase=info.effective_base||c.base;
+    Object.assign(row,{base:expectedBase,requested_base:info.requested_base||c.base,effective_base:info.effective_base||null,
+      ...(info.effective_base&&info.effective_base!==c.base?{base_normalized:true}:{}),
+      head:c.head,labels_hash:info.labels_hash,diff:info.diff});
     dir=path.resolve(dir);
     if(!s.run_dir) return Object.assign(row,{status:'MISSING_ARTIFACT',issues:['Missing run directory']});
     const base=inside(dir,s.run_dir),raw=fs.existsSync(path.join(base,'raw-review.json'));
@@ -100,7 +110,7 @@ function inspectRun(dir,card,s,entry,corpus) {
       requireTrue(r.status===s.status&&(!card.model||r.model===card.model)&&(!card.effort||r.effort===card.effort),'Raw result mismatch');
       if(r.prompt_sha256) bytes(base,'prompt.txt',r.prompt_sha256);
       if(r.diff_sha256&&info.diff) {
-        const patch=git.diffPatch(c.repo,c.base,c.head);
+        const patch=git.diffPatch(c.repo,expectedBase,c.head);
         requireTrue(hash(patch)===r.diff_sha256||r.comparable_sha256===info.diff,'Raw diff mismatch');
       } else row.reconstructed_diff=true;
       full=r.findings;
@@ -167,20 +177,25 @@ function inspectRun(dir,card,s,entry,corpus) {
     const unknown=['calls','input_tokens','output_tokens','cached_input_tokens'].some(k=>s.cost?.[k]==null||row.cost[k]==null);
     row.accounting=mismatch.length?'MISMATCH':unknown||row.cost.uncached_input_tokens==null?'UNKNOWN':'MATCHED';
     if(mismatch.length) row.issues.push('Receipt mismatch '+mismatch.join(','));
-    if(!info.diff||source.base_sha!==c.base||source.head_sha!==c.head) row.issues.push('Source unavailable or revision mismatch');
+    if(!info.diff||info.effective_base===null||source.base_sha!==expectedBase||source.head_sha!==c.head) row.issues.push('Source unavailable or revision mismatch');
     if(s.inputs?.diff_sha256&&s.inputs.diff_sha256!==source.patch_sha256&&!raw) row.issues.push('Scorecard diff differs');
-    if(s.inputs?.labels_sha256&&s.inputs.labels_sha256!==digest([c.expected.filter(e=>e.excluded===undefined),c.not_expected,c.clean])) row.issues.push('Label version differs');
+    if(s.inputs?.labels_sha256&&s.inputs.labels_sha256!==labelsDigest(c)) row.issues.push('Label version differs');
     if(row.accounting==='UNKNOWN') row.issues.push('Missing usage');
     row.status=!s.complete||s.status!=='EXECUTED_PASS'||s.gap||validation?.complete===false||row.gaps?.length?'INCOMPLETE':row.issues.length?'INCOMPATIBLE':'ELIGIBLE';
-    if((s.inputs?.base&&s.inputs.base!==c.base)||(s.inputs?.head&&s.inputs.head!==c.head)) {
+    const baseMatchesScorecard=!s.inputs?.base||s.inputs.base===expectedBase||(s.inputs.base===c.base&&source.base_sha===expectedBase);
+    if(!baseMatchesScorecard||(s.inputs?.head&&s.inputs.head!==c.head)) {
       row.issues.push('Scorecard revision differs');
+      if(row.status==='ELIGIBLE') row.status='INCOMPATIBLE';
+    }
+    if(s.inputs?.preflight_drift||s.inputs?.artifact_drift||s.inputs?.verification_status==='DRIFT'||s.inputs?.verification_status==='UNVERIFIED') {
+      row.issues.push(s.inputs?.verification_status==='UNVERIFIED'?'Unverified run provenance':'Preflight revision or diff drift');
       if(row.status==='ELIGIBLE') row.status='INCOMPATIBLE';
     }
     if(!row.tool||!row.model||!row.executor||!row.effort) {
       row.issues.push('Missing configuration');
       if(row.status==='ELIGIBLE') row.status='INCOMPATIBLE';
     }
-    if(!info.diff||source.base_sha!==c.base||source.head_sha!==c.head||(!raw&&!validation.artifacts?.packets)){
+    if(!info.diff||info.effective_base===null||source.base_sha!==expectedBase||source.head_sha!==c.head||(!raw&&!validation.artifacts?.packets)){
       row.stages=stageSummary(jobs,[],[],{});
       return row;
     }
@@ -210,6 +225,8 @@ function analyze({row,c,info,entry,ctx,rev,meta,packets,full,files,units,jobs,va
     return {id:l.id,by,found:by.length>0,approx:!!l.approx};
   });
   row.labels=labels;
+  row.sensitivity=labelSensitivity(shown,expected);
+  row.avoidance=avoidanceTelemetry({packets,units,visible,jobs});
   row.archived={hits:s.found,total:s.expected};
   const packetsByFinding=new Map(packets.flatMap(x=>x.findings.map(f=>[f.id,x])));
   const findings=[];
@@ -233,13 +250,14 @@ function analyze({row,c,info,entry,ctx,rev,meta,packets,full,files,units,jobs,va
     const decision=adjudicate(status,positive===negative?null:positive?'tp':'fp');
     let stage=findingStage(f.id,units,raw);
     if(stage==='business') stage+='/'+packet.role;
+    const baseRev=info.effective_base||c.base;
     const record={id:f.id,stage,severity:f.severity,visible:visible.has(f.id),state:state?.state||null,
       hidden:!visible.has(f.id)&&state?.state!=='withdrawn',evidence:status,quotes:checks.length,
       linked_file:unit?cited:null,decision,labels:hits,duplicate_candidate:duplicate,
-      fingerprint:digest([c.base,c.head,f.title,refs])};
+      fingerprint:digest([baseRev,c.head,f.title,refs])};
     Object.defineProperty(record,'blind',{value:{severity:f.severity,title:f.title,asis:f.asis,tobe:f.tobe,impact:f.impact,
       evidence:own.map(e=>({path:e.path,start_line:e.start_line,end_line:e.end_line,quote:e.quote,
-        commit:e.revision==='base'?c.base:c.head}))}});
+        commit:e.revision==='base'?baseRev:c.head}))}});
     findings.push(record);
   }
   for(const [i,l] of labels.entries()) if(!l.found) {

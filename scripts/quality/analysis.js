@@ -134,4 +134,207 @@ function decisions(sims) {
     blocked('S5','Dòng đọc trùng chưa đủ chứng minh có thể loại bỏ mà giữ nguyên bằng chứng'),
     result('S6',combined,'Cần cả S2 và S3 đạt riêng, sau đó giảm ít nhất 25% input tổng')];
 }
-module.exports={roots,precision,metrics,stageSummary,replan,matchKey,simulate,decisions,gate};
+
+// Anti-avoidance & retry telemetry from accepted packets and receipts.
+// Returns null for zero denominators and incomplete token sums (never guesses 0).
+function avoidanceTelemetry({ packets = [], units = new Map(), visible = new Set(), jobs = [] } = {}) {
+  const graph = require('../../src/lib/evidence-graph');
+  const ratioOrNull = (n, d) => (d > 0 ? n / d : null);
+  const summarizeScope = (entries) => {
+    const inContract = entries.filter((x) => x.contractMode && x.contractMode !== 'off');
+    const withLinks = inContract.filter((x) => x.links);
+    let empty = 0, counterAny = 0, counterGraph = 0, counterSource = 0, validSupport = 0, validCounter = 0;
+    const byStatus = { LINKED: 0, PARTIAL: 0, UNAVAILABLE: 0, NOT_APPLICABLE: 0 };
+    const byMode = { required: 0, optional: 0 };
+    const buckets = { eq_0: { findings: 0, empty: 0 }, gt_0: { findings: 0, empty: 0 } };
+    for (const x of inContract) if (Object.hasOwn(byMode, x.contractMode)) byMode[x.contractMode]++;
+    for (const x of withLinks) {
+      const l = x.links;
+      const supports = Array.isArray(l.supports) ? l.supports : [];
+      const counters = Array.isArray(l.counter_evidence) ? l.counter_evidence : [];
+      const sources = Array.isArray(l.sources) ? l.sources : [];
+      const isEmpty = supports.length === 0 && counters.length === 0;
+      if (isEmpty) empty++;
+      const hasCounterGraph = counters.length > 0;
+      const hasCounterSource = sources.some((s) => s?.role === 'counter');
+      if (hasCounterGraph) counterGraph++;
+      if (hasCounterSource) counterSource++;
+      if (hasCounterGraph || hasCounterSource) counterAny++;
+      const compatible = x.compatibleIds;
+      const distSupport = new Set(supports.filter((id) => compatible.has(id)));
+      const distCounter = new Set(counters.filter((id) => compatible.has(id)));
+      validSupport += distSupport.size;
+      validCounter += distCounter.size;
+      if (Object.hasOwn(byStatus, l.graph_status)) byStatus[l.graph_status]++;
+      const b = x.candidateCount > 0 ? buckets.gt_0 : buckets.eq_0;
+      b.findings++;
+      if (isEmpty) b.empty++;
+    }
+    const d = withLinks.length;
+    return {
+      findings_total: entries.length,
+      findings_in_contract: inContract.length,
+      findings_with_links: d,
+      links_coverage: ratioOrNull(d, inContract.length),
+      empty_graph_links: empty,
+      empty_graph_rate: ratioOrNull(empty, d),
+      counter_evidence_findings: counterAny,
+      counter_evidence_rate: ratioOrNull(counterAny, d),
+      counter_graph_rate: ratioOrNull(counterGraph, d),
+      counter_source_rate: ratioOrNull(counterSource, d),
+      valid_graph_ids_per_finding: {
+        total: ratioOrNull(validSupport + validCounter, d),
+        support: ratioOrNull(validSupport, d),
+        counter: ratioOrNull(validCounter, d),
+      },
+      by_graph_status: byStatus,
+      by_contract_mode: byMode,
+      by_candidates: {
+        eq_0: { ...buckets.eq_0, empty_rate: ratioOrNull(buckets.eq_0.empty, buckets.eq_0.findings) },
+        gt_0: { ...buckets.gt_0, empty_rate: ratioOrNull(buckets.gt_0.empty, buckets.gt_0.findings) },
+      },
+    };
+  };
+
+  const findingEntries = [];
+  const vCounts = { item: { total: 0, cd: 0 }, viewpoint: { total: 0, cd: 0 }, impact: { total: 0, cd: 0 } };
+  for (const p of packets || []) {
+    const unit = units instanceof Map ? units.get(p.unit_id) : units?.[p.unit_id];
+    const contract = unit?.evidence_contract;
+    const contractMode = contract?.mode || null;
+    const knownIds = new Set((contract?.refs || []).map((r) => r.id));
+    for (const f of p.findings || []) {
+      const cands = contract && contract.mode !== 'off' && Array.isArray(f.evidence)
+        ? graph.candidates(f, unit)
+        : [];
+      const compatibleIds = new Set(cands.map((r) => r.reference));
+      findingEntries.push({
+        id: f.id,
+        visible: visible.has(f.id),
+        contractMode,
+        knownIds,
+        compatibleIds,
+        candidateCount: cands.length,
+        links: f.evidence_links || null,
+      });
+    }
+    for (const [k, field] of [['item', 'item_verdicts'], ['viewpoint', 'viewpoint_verdicts'], ['impact', 'impact_verdicts']]) {
+      for (const v of p[field] || []) {
+        vCounts[k].total++;
+        if (v?.verdict === 'cannot_determine') vCounts[k].cd++;
+      }
+    }
+  }
+  const overallTotal = vCounts.item.total + vCounts.viewpoint.total + vCounts.impact.total;
+  const overallCd = vCounts.item.cd + vCounts.viewpoint.cd + vCounts.impact.cd;
+
+  // Mutually-exclusive receipt classification reconciling 100% of jobs:
+  // transport_mode !== 'initial' (or legacy transport modes / fresh+transport_retry)
+  // is counted strictly as transport recovery, never as logical fresh full rewrite.
+  const LEGACY_TRANSPORT_MODES = new Set(['resume', 'network_retry', 'rate_limited', 'context_overflow', 'context_recovery']);
+  const initialJobs = [];
+  const repairJobs = [];
+  const freshJobs = [];
+  const transportJobs = [];
+  const unknownJobs = [];
+  let incompleteUsage = 0;
+  for (const j of jobs || []) {
+    const hasInput = valid(j.usage?.input_tokens);
+    if (!hasInput) incompleteUsage++;
+    const isTransport = (j.transport_mode && j.transport_mode !== 'initial') ||
+      (!j.transport_mode && (LEGACY_TRANSPORT_MODES.has(j.mode) || (j.mode === 'fresh' && j.transport_retry === true)));
+    if (isTransport) {
+      transportJobs.push(j);
+      continue;
+    }
+    const logical = j.logical_mode || j.mode || null;
+    if (logical === 'full') initialJobs.push(j);
+    else if (logical === 'repair') repairJobs.push(j);
+    else if (logical === 'fresh') freshJobs.push(j);
+    else unknownJobs.push(j);
+  }
+  const sumInput = (xs) => (!xs.length ? 0 : xs.every((j) => valid(j.usage?.input_tokens)) ? xs.reduce((a, j) => a + j.usage.input_tokens, 0) : null);
+
+  return {
+    accepted: summarizeScope(findingEntries),
+    visible: summarizeScope(findingEntries.filter((x) => x.visible)),
+    verdicts: {
+      item: { total: vCounts.item.total, cannot_determine: vCounts.item.cd, cannot_determine_rate: ratioOrNull(vCounts.item.cd, vCounts.item.total) },
+      viewpoint: { total: vCounts.viewpoint.total, cannot_determine: vCounts.viewpoint.cd, cannot_determine_rate: ratioOrNull(vCounts.viewpoint.cd, vCounts.viewpoint.total) },
+      impact: { total: vCounts.impact.total, cannot_determine: vCounts.impact.cd, cannot_determine_rate: ratioOrNull(vCounts.impact.cd, vCounts.impact.total) },
+      overall: { total: overallTotal, cannot_determine: overallCd, cannot_determine_rate: ratioOrNull(overallCd, overallTotal) },
+    },
+    retries: {
+      total_calls: (jobs || []).length,
+      initial_calls: initialJobs.length,
+      initial_input_tokens: sumInput(initialJobs),
+      repair_calls: repairJobs.length,
+      repair_input_tokens: sumInput(repairJobs),
+      fresh_rewrite_calls: freshJobs.length,
+      fresh_rewrite_input_tokens: sumInput(freshJobs),
+      transport_recovery_calls: transportJobs.length,
+      transport_recovery_input_tokens: sumInput(transportJobs),
+      unknown_mode_calls: unknownJobs.length,
+      unknown_mode_input_tokens: sumInput(unknownJobs),
+      incomplete_usage_calls: incompleteUsage,
+    },
+  };
+}
+
+// Distinct confirmed TP roots visible in the report with verified evidence.
+function adjudicatedRootHits(rows) {
+  const rootsSet = new Set();
+  for (const r of rows || []) {
+    for (const f of r.findings || []) {
+      if (f.visible && f.evidence === 'VERIFIED' && f.decision === 'CONFIRMED_TP' && f.human_root) {
+        rootsSet.add(r.case_id + '/' + f.human_root);
+      }
+    }
+  }
+  return rootsSet.size;
+}
+
+// Aggregate avoidanceTelemetry across multiple eligible rows without losing null semantics.
+function aggregateAvoidance(rows) {
+  const items = (rows || []).map((r) => r.avoidance).filter(Boolean);
+  const ratioOrNull = (n, d) => (d > 0 ? n / d : null);
+  const sumNullable = (vals) => (vals.some((v) => v == null) ? null : vals.reduce((a, b) => a + b, 0));
+  const mergeScope = (key) => {
+    const ss = items.map((x) => x[key]).filter(Boolean);
+    const sum = (f) => ss.reduce((a, s) => a + (f(s) || 0), 0);
+    const total = sum((s) => s.findings_total);
+    const inContract = sum((s) => s.findings_in_contract);
+    const withLinks = sum((s) => s.findings_with_links);
+    const empty = sum((s) => s.empty_graph_links);
+    const counter = sum((s) => s.counter_evidence_findings);
+    return {
+      findings_total: total,
+      findings_in_contract: inContract,
+      findings_with_links: withLinks,
+      links_coverage: ratioOrNull(withLinks, inContract),
+      empty_graph_links: empty,
+      empty_graph_rate: ratioOrNull(empty, withLinks),
+      counter_evidence_findings: counter,
+      counter_evidence_rate: ratioOrNull(counter, withLinks),
+    };
+  };
+  const vTotal = items.reduce((a, x) => a + (x.verdicts?.overall?.total || 0), 0);
+  const vCd = items.reduce((a, x) => a + (x.verdicts?.overall?.cannot_determine || 0), 0);
+  const rSum = (k) => items.reduce((a, x) => a + (x.retries?.[k] || 0), 0);
+  return {
+    rows_with_telemetry: items.length,
+    accepted: mergeScope('accepted'),
+    visible: mergeScope('visible'),
+    verdicts_overall: { total: vTotal, cannot_determine: vCd, cannot_determine_rate: ratioOrNull(vCd, vTotal) },
+    retries: {
+      repair_calls: rSum('repair_calls'),
+      repair_input_tokens: sumNullable(items.map((x) => x.retries?.repair_input_tokens)),
+      fresh_rewrite_calls: rSum('fresh_rewrite_calls'),
+      fresh_rewrite_input_tokens: sumNullable(items.map((x) => x.retries?.fresh_rewrite_input_tokens)),
+      transport_recovery_calls: rSum('transport_recovery_calls'),
+      transport_recovery_input_tokens: sumNullable(items.map((x) => x.retries?.transport_recovery_input_tokens)),
+      incomplete_usage_calls: rSum('incomplete_usage_calls'),
+    },
+  };
+}
+module.exports={roots,precision,metrics,stageSummary,replan,matchKey,simulate,decisions,gate,avoidanceTelemetry,adjudicatedRootHits,aggregateAvoidance};
