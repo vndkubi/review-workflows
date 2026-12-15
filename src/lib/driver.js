@@ -854,7 +854,7 @@ function collectState(runDir, context, review, grading) {
     return depUnit.roles.map((role) => (fs.existsSync(path.join(dir, packetRel(dep, role))) ? refFor(dep, role) : null));
   });
   const parallelFlow = parallelFlowEnabled();
-  for (const { unit, role, required } of jobsFor(review)) {
+  function loadJob({unit,role,required}) {
     const key = `${unit.id}/${role}`;
     const file = path.join(dir, packetRel(unit.id, role));
     let status = (jobsState[key] && jobsState[key].status) || STATUS.NOT_RUN;
@@ -874,6 +874,18 @@ function collectState(runDir, context, review, grading) {
       status = STATUS.NOT_RUN;
     }
     jobs.push({ unit_id: unit.id, role, required, status, errors: errorsByJob[key] || (jobsState[key] && jobsState[key].errors) || [] });
+  }
+
+  for(const job of jobsFor(review)) loadJob(job);
+  if(context.execution?.quality_mode==='deep'&&context.execution.quality_stage==='full'){
+    const seen=new Set();
+    for(let round=0;round<2;round++){
+      const {pending}=require('./quality').inspect(review.units,packets);
+      for(const unit of pending) if(!seen.has(unit.id)){
+        seen.add(unit.id);
+        loadJob({unit,role:'technical',required:true});
+      }
+    }
   }
 
   // Load any accepted (or attempted) hotspot mask-and-rehunt packets. These
@@ -948,6 +960,7 @@ function synthesisCheck(runDir, context, state, outcome) {
   const file = path.join(revisionDir(runDir, context.context_id), 'synthesis.json');
   if (!fs.existsSync(file)) return { present: false, valid: false, errors: [] };
   const errors = validateSynthesis(readJson(file), {
+    qualityFindings:outcome.quality&&outcome.findings,
     sources: state.sources,
     expectedPacketRefs: state.packets.map((p) => p.ref),
     findingIds: new Set(state.findingById.keys()),
@@ -1151,7 +1164,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     const staticLinters = staticDoc.linters || null;
     const staticImpactEdges = (staticDoc.impact && Array.isArray(staticDoc.impact.edges) ? staticDoc.impact.edges : []);
     const sevLimit = process.env.ARW_REBUTTAL_SEVERITY === 'P2' ? 'P2' : 'P3';
-    const streamW3 = !review.context_data && !skipRebuttals && process.env.ARW_STREAM_W3 !== 'off';
+    const streamW3 = !require('./quality').verifyAll(context) && !review.context_data && !skipRebuttals && process.env.ARW_STREAM_W3 !== 'off';
     const useSmartW3 = smartW3Enabled();
     const isRedundantMultiTool = (cluster, findFn) => {
       if (!useSmartW3 || !cluster || (cluster.votes || 1) < 2) return false;
@@ -1440,11 +1453,32 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       }
     }
 
+    if(context.execution?.quality_mode==='deep'&&context.execution.quality_stage==='full'){
+      const attempted=new Set();
+      for(let round=0;round<2;round++){
+        state=collectState(runDir,context,review,grading);
+        const pending=require('./quality').inspect(review.units,state.packets).pending.filter(u=>!attempted.has(u.id));
+        if(!pending.length) break;
+        await runPool(pending,workers,async unit=>{
+          attempted.add(unit.id);
+          const spec=packetJob(unit,'technical');
+          setJob(spec.key,await runModelJob(env,spec));
+        });
+      }
+    }
+
+    if(require('./quality').verifyAll(context)&&!skipRebuttals){
+      state=collectState(runDir,context,review,grading);
+      const targets=[...state.findingById.values()].filter(f=>!state.rebuttals.has(f.id)&&
+        !SUGGESTION.has(f.category)&&['P1','P2','P3'].includes(f.severity));
+      await runPool(targets,workers,runSingleRebuttal);
+    }
+
     // W3: one blind rebuttal per cluster with challengeable members (P1..P3 by
     // default, configurable via ARW_REBUTTAL_SEVERITY); a withdrawal or an
     // unresolved verdict hands the cluster to its next challengeable member.
     state = collectState(runDir, context, review, grading);
-    if (!skipRebuttals) {
+    if (!skipRebuttals && !require('./quality').verifyAll(context)) {
       const preCheck = coverage.apply(computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters }),coverage.ledger(review,state.packets,context.execution?.context_budget?.coverage_evidence));
       const metaById = new Map(preCheck.findings.map((m) => [m.id, m]));
       const challengeable = (id) => {
@@ -1502,7 +1536,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         buildPrompt: (repair, opts = {}) =>
           prompts.synthesisPrompt(runDir, context, { packetRefs, clusters: multi, rebuttalOutcomes, gaps: outcome.gaps, recommendation: outcome.recommendation, repair, ...opts }),
         validate: (candidate) =>
-          validateSynthesis(candidate, { sources: env.sources, expectedPacketRefs: packetRefs, findingIds: new Set(state.findingById.keys()), recommendation: outcome.recommendation }),
+          validateSynthesis(candidate, { qualityFindings:outcome.quality&&outcome.findings, sources: env.sources, expectedPacketRefs: packetRefs, findingIds: new Set(state.findingById.keys()), recommendation: outcome.recommendation }),
       });
       setJob('synthesis', res);
     }
@@ -1568,6 +1602,14 @@ function finish(runDir, optOuts = {}) {
   const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources, staticLinters });
   coverage.apply(outcome,ledger);
   const synth = synthesisCheck(runDir, context, state, outcome);
+  if(drift.length&&context.execution?.quality_mode==='deep'){
+    outcome.gaps.push('quality context drift. Refresh before relying on this review');
+    coverage.apply(outcome,[]);
+  }
+  if(outcome.quality&&synth.present&&!synth.valid){
+    outcome.gaps.push('quality invalid synthesis. Inspect the original findings');
+    coverage.apply(outcome,[]);
+  }
   const injection = readJsonIfExists(path.join(runDir, 'injection.json'), { hits: [] }).hits;
   const reviewReceipts = readJsonIfExists(path.join(dir, 'receipts.json'), {});
   const usage = sumUsage(reviewReceipts);
@@ -1599,6 +1641,8 @@ function finish(runDir, optOuts = {}) {
       deltaFindings = null;
     }
   }
+  const staticEvidenceForQuality=context.execution?.quality_mode==='shadow'&&context.inputs.some(i=>i.id==='static')
+    ?readJsonIfExists(evidenceFile(runDir,context,'static'),{}):null;
   const validation = {
     schema_version: '1.0',
     context_id: context.context_id,
@@ -1606,6 +1650,9 @@ function finish(runDir, optOuts = {}) {
     validated_at: nowIso(),
     status,
     drift,
+    ...(outcome.quality?{quality:outcome.quality}:context.execution?.quality_mode==='shadow'
+      ?{quality:{mode:'shadow',rows:require('./quality').plan(run.review.units,
+        staticEvidenceForQuality?.impact?.edges,[],context.execution.quality_stage).map(u=>({unit:u.id,origin:u.origin,proposed:u.covers}))}}:{}),
     complete: outcome.complete,
     recommendation: outcome.recommendation,
     gaps: outcome.gaps,

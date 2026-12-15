@@ -95,6 +95,8 @@ function executionManifest() {
     packet_completion: require('./output-policy').completionMode(),
     evidence_repair: process.env.ARW_EVIDENCE_REPAIR === 'targeted' ? 'targeted' : 'off',
     evidence_refs: process.env.ARW_EVIDENCE_REFS === 'index' ? 'index' : 'id',
+    quality_stage: require('./quality').stage(),
+    quality_mode: require('./quality').mode(),
     context_budget: require('./context-budget').settings(),
     context_compaction: process.env.ARW_CONTEXT_COMPACTION === 'compact' ? 'compact' : 'off',
     mcp_compaction: require('./mcp-compaction').mode(),

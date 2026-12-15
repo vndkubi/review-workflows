@@ -1,0 +1,42 @@
+[
+  {
+    "name": "A-standard",
+    "config": "multi-agent",
+    "env": {
+      "CODEX_MODEL": "gpt-6-luna",
+      "CODEX_JUDGE_MODEL": "gpt-6-luna",
+      "ARW_QUALITY_MODE": "standard",
+      "ARW_QUALITY_STAGE": "full"
+    }
+  },
+  {
+    "name": "B-flow",
+    "config": "multi-agent",
+    "env": {
+      "CODEX_MODEL": "gpt-6-luna",
+      "CODEX_JUDGE_MODEL": "gpt-6-luna",
+      "ARW_QUALITY_MODE": "deep",
+      "ARW_QUALITY_STAGE": "flow"
+    }
+  },
+  {
+    "name": "C-verify",
+    "config": "multi-agent",
+    "env": {
+      "CODEX_MODEL": "gpt-6-luna",
+      "CODEX_JUDGE_MODEL": "gpt-6-luna",
+      "ARW_QUALITY_MODE": "deep",
+      "ARW_QUALITY_STAGE": "verify"
+    }
+  },
+  {
+    "name": "D-full",
+    "config": "multi-agent",
+    "env": {
+      "CODEX_MODEL": "gpt-6-luna",
+      "CODEX_JUDGE_MODEL": "gpt-6-luna",
+      "ARW_QUALITY_MODE": "deep",
+      "ARW_QUALITY_STAGE": "full"
+    }
+  }
+]

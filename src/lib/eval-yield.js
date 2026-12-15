@@ -10,10 +10,11 @@ const { revisionDir } = require('./freeze');
 
 // "sweep": the checklist sweeps V0/V1 that the free review replaced (runs
 // before 18 Oct 2026).
-const STAGES = ['raw', 'plan', 'plain', 'free', 'sweep', 'business', 'technical', 'orphan', 'seam', 'flow', 'rehunt', 'vote', 'red team', 'synthesis', 'other'];
+const STAGES = ['raw', 'plan', 'plain', 'free', 'sweep', 'business', 'technical', 'orphan', 'seam', 'flow', 'rehunt', 'vote', 'quality', 'red team', 'synthesis', 'other'];
 
 function unitStage(unit) {
   if (!unit) return 'other';
+  if (unit.quality) return 'quality';
   if (unit.plain) return 'plain';
   if (unit.vote) return 'vote';
   if (unit.hunt) return 'free';
@@ -28,6 +29,7 @@ function jobStage(key, units) {
   if (key === 'synthesis.json') return 'synthesis';
   if (key.startsWith('rebuttals/')) return 'red team';
   const m = key.match(/^(?:packets\/[a-z]+|plain)\/([^/]+)\.json$/);
+  if (m && /^QF[0-9]+(?:_c[0-9]+)*(?:_r[12])?$/.test(m[1])) return 'quality';
   if (m && m[1].endsWith('_rehunt')) return 'rehunt';
   if (m && m[1].endsWith('_vote')) return 'vote';
   return m ? unitStage(units.get(m[1])) : 'other';
@@ -37,6 +39,7 @@ function jobStage(key, units) {
 function findingStage(id, units, raw) {
   if (raw) return 'raw';
   const m = String(id).match(/^(.+)-(?:business|technical)-F\d+$/);
+  if (m && /^QF[0-9]+(?:_c[0-9]+)*(?:_r[12])?$/.test(m[1])) return 'quality';
   if (m && m[1].endsWith('_rehunt')) return 'rehunt';
   if (m && m[1].endsWith('_vote')) return 'vote';
   return m ? unitStage(units.get(m[1])) : 'other';

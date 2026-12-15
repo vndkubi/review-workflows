@@ -70,12 +70,12 @@ function compare(rows) {
   const pairs=[];
   for(const [k,group] of groups) for(let i=0;i<group.length;i++) for(const b of group.slice(i+1)) {
     const a=group[i];
-    if(a.run===b.run||a.config===b.config) continue;
+    if(a.run===b.run||(a.config===b.config&&a.quality===b.quality)) continue;
     const hits=r=>r.labels.filter(e=>e.found).map(e=>e.id);
     const left=hits(a),right=hits(b);
     pairs.push({key:k,corpus:a.corpus,case_id:a.case_id,repeat:a.repeat,left:a.run,right:b.run,
       left_only:left.filter(x=>!right.includes(x)),right_only:right.filter(x=>!left.includes(x)),
-      config:[a.config,b.config],flags:[a.flags,b.flags],workload:a.workload});
+      quality:[a.quality,b.quality],config:[a.config,b.config],flags:[a.flags,b.flags],workload:a.workload});
   }
   return pairs;
 }
@@ -138,6 +138,11 @@ function build({entries,rows,manifest}) {
     // cases for future confirmation rather than relabelling repeats as holdout.
     r.partition=partition(entriesByKey.get(key(r)));
   }
+  for(const r of eligible) for(const f of r.findings){
+    if(f.decision!=='CONFIRMED_TP'||f.human_root||!f.labels?.length) continue;
+    const roots=new Set(f.labels.map(id=>groups.get(key(r)).confirmed[id]));
+    if(roots.size===1&&[...roots][0]) f.human_root=[...roots][0];
+  }
   const pairs=compare(eligible),control=baseline(rows);
   const sims=eligible.filter(r=>r.config==='multi-agent').map(simulate);
   const gates=decisions(sims);
@@ -145,7 +150,7 @@ function build({entries,rows,manifest}) {
   const queue=[],corpora={};
   const cohorts=new Map();
   for(const r of eligible) {
-    const k=digest([r.corpus,r.workload,r.tool,r.model,r.executor,r.effort,r.config,r.flags,r.labels_hash,r.case_id]);
+    const k=digest([r.corpus,r.workload,r.tool,r.model,r.executor,r.effort,r.config,r.quality,r.flags,r.labels_hash,r.case_id]);
     if(!cohorts.has(k)) cohorts.set(k,[]);
     cohorts.get(k).push(r);
   }
@@ -155,7 +160,7 @@ function build({entries,rows,manifest}) {
     const unique=other.length&&!other.some(r=>r.findings.some(g=>g.fingerprint===f.fingerprint));
     const control=!entriesByKey.get(key(e)).labels.length;
     const priority=(['P1','P2'].includes(f.severity)?4:0)+(unique?2:0)+(control?1:0);
-    queue.push({r:e,f,priority});
+    queue.push({r:e,f,priority,control});
   }
   for(const corpus of new Set(entries.map(x=>x.corpus))) {
     const cases=entries.filter(c=>c.corpus===corpus),all=rows.filter(r=>r.corpus===corpus);
@@ -171,16 +176,21 @@ function build({entries,rows,manifest}) {
   const spread=[...cohorts].map(([id,rs])=>({id,case:key(rs[0]),runs:rs.map(r=>[r.run,r.repeat]),
     min_hits:Math.min(...rs.map(r=>r.roots.labels.hits)),max_hits:Math.max(...rs.map(r=>r.roots.labels.hits))}));
   const stats=inventoryStats(rows,sims);
-  const summary={corpora,stats,baseline:control.status,pairs:pairs.length,simulations:sims.length,
+  const pilot=require('./pilot').pilot(rows);
+  const summary={pilot:pilot.status,adjudicated:manifest.adjudications?.count||0,corpora,stats,baseline:control.status,pairs:pairs.length,simulations:sims.length,
     decisions:gates.map(g=>g.id+' '+g.status),problems:manifest.problems.length};
-  return {summary,queue,mappings,baseline:control,pairs,sims,gates,spread};
+  return {summary,pilot,queue,mappings,baseline:control,pairs,sims,gates,spread};
 }
 function writeReports(out,blind,cmd,{manifest,rows},result) {
   const write=(name,data,base=out)=>fs.writeFileSync(path.join(base,name),
     (typeof data==='string'?data:JSON.stringify(data,null,2))+'\n',{flag:'wx',mode:0o600});
   const {summary,queue,mappings,baseline,pairs,sims,gates,spread}=result;
-  const include=name=>['all','report',name].includes(cmd);
+  const include=name=>['all','quality','report',name].includes(cmd);
   const identity=r=>({corpus:r.corpus,run:r.run,case_id:r.case_id,repeat:r.repeat,status:r.status});
+  if(include('misses')){
+    require('./misses').reports(rows,write,identity);
+    write('quality-gates.json',result.pilot);
+  }
   write('manifest.json',manifest);
   write('corpus-audit.json',rows.map(({findings,stages,labels,roots,...audit})=>audit));
   if(include('roots')) write('root-cause-candidates.json',{mappings,
@@ -200,12 +210,13 @@ function writeReports(out,blind,cmd,{manifest,rows},result) {
     write('evidence-audit.json',rows.filter(r=>r.findings).map(r=>({...identity(r),findings:r.findings})));
     const items=[],lookup={},cases=new Map();
     const shuffled=queue.map(q=>({...q,order:crypto.randomUUID()})).sort((a,b)=>b.priority-a.priority||a.order.localeCompare(b.order));
-    for(const {r,f} of shuffled) {
+    for(const {r,f,control} of require('./misses').order(shuffled)) {
       if(!cases.has(key(r))) cases.set(key(r),crypto.randomUUID());
       const id='B'+(items.length+1);
       items.push({blind_id:id,case:cases.get(key(r)),...f.blind});
-      lookup[id]={...identity(r),finding:f.id,artifact_digest:r.artifact_digest,labels_hash:r.labels_hash};
+      lookup[id]={...identity(r),finding:f.id,fingerprint:f.fingerprint,visible:f.visible,control,artifact_digest:r.artifact_digest,labels_hash:r.labels_hash};
     }
+    require('./misses').sample(items,lookup,write,blind);
     write('blind.json',items,blind);
     write('key.json',lookup,blind);
     write('labels.json',Object.fromEntries(items.map(x=>[x.blind_id,''])),blind);
@@ -213,7 +224,7 @@ function writeReports(out,blind,cmd,{manifest,rows},result) {
       ...Object.entries(summary.corpora).map(([k,v])=>'- '+k+' có '+v.visible+' finding hiển thị, '+v.precision.tp+' TP, '+v.precision.fp+' FP và '+v.precision.unknown+' chưa phân xử. Precision toàn bộ '+(v.precision.unknown?'N/A':v.precision.value??'N/A')+'.')].join('\n'));
   }
   if(include('simulate')) write('simulations.json',{decisions:gates,cases:sims});
-  if(!['all','report'].includes(cmd)) return;
+  if(!['all','quality','report'].includes(cmd)) return;
   write('comparison.json',{baseline,pairs,spread});
   write('comparison.md',['# Đối chiếu Appsmith lịch sử','',baseline.status+' · Bốn case cùng SHA, một lượt mỗi cấu hình. Các mode này có trước thử nghiệm context.','',
     '|Mode|Khớp nhãn|Finding khớp|Calls|Input|Chưa cache|Output|Phút|','|---|---|---|---|---|---|---|---|',

@@ -80,3 +80,90 @@ tự động vào case gốc. File có thể chứa dữ liệu nhạy cảm c�
   cả hai đạt riêng cùng mức giảm 25% tổng. Mọi phương án phải giữ nguyên các
   nghĩa vụ, evidence và root đã xác nhận. Dữ liệu thiếu hoặc chưa có đối chứng
   độc lập dẫn tới INCONCLUSIVE. Báo cáo offline không bật hoặc thay đổi job thật.
+
+## Quality First
+
+Chạy offline bằng `node scripts/review-quality.js misses --json` để truy vết nhãn
+và `node scripts/review-quality.js quality --json` để xuất trọn bộ báo cáo.
+`all` cũng bao gồm các báo cáo mới. Không có lệnh nào trong ba lệnh này gọi model.
+
+- `miss-analysis.json` và `miss-analysis.md` ghi mỗi lần một nhãn không khớp
+  trên lượt đủ điều kiện. Các lượt chưa hoàn thành được tách thành execution gaps.
+  `UNKNOWN` là mặc định. Danh sách ứng viên gồm thiếu phân công, thiếu liên kết
+  giữa các unit, reviewer bỏ sót, nhãn mơ hồ, rút nhầm hoặc gộp nhầm.
+  Thiếu prompt hay log đọc source không đủ để quy kết thiếu context.
+- `finding-lifecycle.json` lưu trạng thái, nguồn, bằng chứng, nhãn khớp và
+  revision. Một file được giao cho unit không chứng minh model đã đọc hoặc
+  hiểu hành vi. Prompt chứa path và chuỗi tại dòng đầu nhãn dài ít nhất 12 ký tự
+  chỉ là tín hiệu. MCP trả dòng trong phạm vi nhãn cũng không chứng minh suy luận.
+- `quality-baseline.md` tách workload, cấu hình và giai đoạn. `complexity.json`
+  ghi số hunk, file, caller, cạnh, seam, interaction và byte JSON của semantic
+  facts. Nhóm trên theo số hunk dùng ngưỡng phân vị 75 của các case khác nhau
+  trong từng corpus và workload, nhận cả giá trị bằng ngưỡng. Dưới bốn case
+  hoặc thiếu dữ liệu được ghi UNKNOWN. Độ lớn diff chỉ là một chiều độ phức tạp.
+
+### Phân xử
+
+Trong thư mục tạm, `batches.json` liệt kê ID mẫu ngẫu nhiên tối đa 30 finding
+hiển thị chưa phân xử mỗi corpus và tối đa 30 finding ưu tiên còn lại.
+Hàng ưu tiên xét P1 trước P2 rồi luân phiên các case cùng severity.
+`hidden` gồm finding bị rút hoặc ẩn. `controls` là nhóm không có nhãn kỳ vọng,
+có thể giao với mẫu khác. Không cộng các nhóm này với nhau để suy ra precision.
+Không chia sẻ key hoặc danh sách nhóm với người duyệt mù.
+
+Người duyệt giữ trống mục chưa xác định trong `labels.json`. Ví dụ nhãn đã duyệt
+
+```json
+{
+  "B1": {"decision":"tp","reason":"Verified against the pinned source","root":"R1","labels":["E1"]},
+  "B2": {"decision":"fp","reason":"An upstream guard prevents the trigger"}
+}
+```
+
+Đọc quyết định bằng `node scripts/review-quality.js quality --adjudications <folder>`,
+với cùng tập run. Thư mục chứa key và labels. Chỉ chấp nhận evidence hợp lệ,
+hash và fingerprint trùng. Mỗi ID chỉ được duyệt một lần. Root tùy chọn chỉ
+dành cho TP với danh sách nhãn xác nhận cùng nguyên nhân, có thể rỗng.
+Mapping không thay đổi quy tắc đếm khớp vị trí lịch sử. Giữ gói gốc để tái lập.
+Không tự động duyệt finding, sửa case hay ghi vào runs.
+
+### Chế độ review thử nghiệm
+
+`ARW_QUALITY_MODE=standard` giữ luồng cũ. `shadow` liệt kê nghĩa vụ giả định
+trong validation và báo cáo, giữ nguyên lịch job. `deep` chỉ dùng cho multi-agent.
+Đổi chế độ, giai đoạn hay tool digest cần refresh context. Tắt thử nghiệm bằng
+cách trả về standard và refresh. Không tái sử dụng packet của context cũ khi vào deep.
+
+| ARW_QUALITY_STAGE | Công việc bổ sung trong deep |
+|---|---|
+| flow | Q1, Q2, Q6, Q7 và Q3 tại seam, flow hoặc cạnh liên unit đã biết |
+| verify | Thêm Q4, Q5 và kiểm chứng riêng các finding P1–P3 thuộc nhóm cần phản biện |
+| full (mặc định) | Thêm Q9 tối đa hai vòng theo nghĩa vụ còn thiếu, dừng khi không tiến triển |
+
+Q10 đối chiếu finding với packet và giới hạn alias trong mọi giai đoạn deep.
+Mỗi câu hỏi dùng coverage row đã có. Q3 yêu cầu chứng cứ các phía.
+Q7 yêu cầu head và base cho file có sẵn. Thiếu câu trả lời hoặc bằng chứng
+là gap. Trích dẫn đúng không bảo đảm kết luận đúng. Các job mới đi qua cùng
+validator, repair, preflight, giới hạn ngân sách và kiểm tra frozen hash.
+Nếu giới hạn ngăn hoàn thành thì giữ trạng thái chưa xác minh.
+Không giảm số job hiện tại để bù chi phí.
+
+### Pilot khi có ngân sách
+
+`config/baselines/matrix-quality.json` định nghĩa A/B/C/D trên Luna. Chỉ chạy
+sau khi duyệt ngân sách. Giữ cùng SHA, effort, corpus và cấu hình còn lại.
+Chọn Appsmith, Sentry, Mindustry, Java và case sạch. Tách corpus Java,
+ticket/SPEC, diff-only và các case chưa dùng để phát triển. Lặp ít nhất ba lần.
+Dừng khi lỗi đúng đã xác nhận bị mất hoặc có gap quan trọng. Thiếu lượt,
+quota hoặc nhãn độc lập thì chưa kết luận. Đối chiếu recall P1/P2 đã xác nhận
+100%, precision mẫu độc lập ít nhất 95%, trùng nguyên nhân tối đa 5%, bằng chứng
+hợp lệ và không mất nghĩa vụ. Báo riêng token, repair, thời gian và biến động.
+Không tự động bật deep sau thử nghiệm.
+
+Dùng `quality --runs <id-A>,<id-B>,<id-C>,<id-D>` cho đúng một matrix.
+`quality-gates.json` đối chiếu cùng case, revision, model, effort, repeat,
+môi trường thực thi đã đóng băng và workload. Thiếu đối chứng, thiếu nhãn,
+thiếu repeat hoặc chỉ dùng executor giả thì không kết luận. Lỗi đã xác nhận
+bị mất hay rút nhầm sẽ dừng phương án đó. Trạng thái REVIEW_HOLDOUT vẫn
+cần người kiểm chứng trên tập độc lập. NOT_RUN nghĩa là chưa có lượt deep.
+Lệnh offline không tự chạy matrix.

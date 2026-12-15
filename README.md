@@ -181,6 +181,10 @@ Review inputs       -> frozen snapshot -> workers -> validation -> report
 GitHub PR           -> preview -> pending review -> human submission
 ```
 
+## Experimental review quality
+
+`ARW_QUALITY_MODE` defaults to `standard`. Use `shadow` to record proposed checks without scheduling extra jobs. The opt-in `deep` multi-agent mode can increase model calls substantially. `ARW_QUALITY_STAGE` selects `flow`, `verify` or `full` (default). Refresh frozen contexts after changing either setting. See [offline quality analysis and pilot gates](docs/review-quality.md).
+
 ## Documentation
 
 | I want to | Start here |

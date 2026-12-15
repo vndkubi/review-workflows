@@ -921,7 +921,7 @@ function resolveConfigFlags(config = null, extraFlags = null) {
 }
 
 function configDigest(configFlags, javaFeatures, cases, env = process.env) {
-  return sha256(JSON.stringify([configFlags, javaFeatures, cases.map(c=>[c.id,c.flags]),
+  return sha256(JSON.stringify([configFlags, javaFeatures,env.ARW_QUALITY_MODE||'standard',env.ARW_QUALITY_STAGE||'full', cases.map(c=>[c.id,c.flags]),
     Object.keys(env).filter(k=>/^(CODEX|ARW)_\w*(MODEL|EFFORT)$/.test(k)).sort().map(k=>[k,env[k]])]));
 }
 
@@ -955,6 +955,7 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
     executor: process.env.ARW_EXECUTOR_MODULE ? 'custom' : 'codex',
     config: config || 'per-case flags',
     java_features: javaFeatures,
+    quality_mode: require('./quality').mode(),quality_stage:require('./quality').stage(),
     assurance_mode: process.env.ARW_ASSURANCE || 'shadow',
     assurance_controls: sha256(JSON.stringify(['ARW_ASSURANCE_ESCALATE','ARW_WORKERS','ARW_MAX_CALLS',
       'ARW_MAX_INPUT_TOKENS','ARW_UNIT_CHECKS','ARW_HOTSPOT_VOTE','ARW_HOTSPOT_REHUNT',

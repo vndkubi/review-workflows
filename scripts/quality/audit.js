@@ -110,6 +110,11 @@ function inspectRun(dir,card,s,entry,corpus) {
       requireTrue(/^[a-f0-9]{16}$/.test(ptr.context_id),'Invalid context ID');
       rev=inside(base,'review/revisions/'+ptr.context_id);
       ctx=read(rev,'context.json');
+      const {quality_mode,quality_stage,...controls}=ctx.execution||{};
+      row.controls=ctx.execution?digest(controls):null;
+      row.quality=ctx.execution?.quality_mode==='deep'?ctx.execution.quality_stage:ctx.execution?.quality_mode||'standard';
+      if(card.quality_mode&&card.quality_mode!==(ctx.execution?.quality_mode||'standard')||
+         card.quality_stage&&card.quality_stage!==ctx.execution?.quality_stage) row.issues.push('Quality configuration mismatch');
       const {context_digest,context_id,frozen_at,...body}=ctx;
       requireTrue(context_id===ptr.context_id&&context_digest===ptr.context_digest&&sha256Value(body)===context_digest,'Context digest mismatch');
       source=ctx.source;
@@ -191,7 +196,8 @@ function inspectRun(dir,card,s,entry,corpus) {
 }
 
 function analyze({row,c,info,entry,ctx,rev,meta,packets,full,files,units,jobs,validation,bytes,s,raw}) {
-  const lines=sourceReader(entry,full,ctx,rev,bytes);
+  const labelEvidence=c.expected.filter(l=>l.path&&l.lines).map(l=>({kind:'code',path:l.path}));
+  const lines=sourceReader(entry,[...full,{evidence:labelEvidence}],ctx,rev,bytes);
   const visible=new Set(s.details.findings.map(f=>f.id));
   const byId=new Map(full.map(f=>[f.id,f]));
   requireTrue(byId.size===full.length&&[...visible].every(id=>byId.has(id)),'Finding list mismatch');
@@ -236,6 +242,14 @@ function analyze({row,c,info,entry,ctx,rev,meta,packets,full,files,units,jobs,va
         commit:e.revision==='base'?c.base:c.head}))}});
     findings.push(record);
   }
+  for(const [i,l] of labels.entries()) if(!l.found) {
+    const label=expected[i];
+    l.trace=require('./misses').trace(label,[...units.values()],findings.map((f,j)=>({
+      ...f,candidate:!label.approx&&hitsLabel(full[j],label)
+    })),raw);
+  }
+  const missed=labels.filter(l=>l.trace);
+  if(missed.length) require('./misses').delivery(missed,lines,raw?[]:jobs,rev,bytes);
   row.findings=findings;
   row.stages=stageSummary(jobs,findings,labels,info.confirmed);
   const withdrawn=findings.filter(f=>f.state==='withdrawn');
@@ -273,11 +287,13 @@ function analyze({row,c,info,entry,ctx,rev,meta,packets,full,files,units,jobs,va
     if(!doc) risk.push('missing_static');
     else {
       const impact=readStatic(bytes,rev,doc);
+      row.coverage.graph_edges=impact&&!impact.truncated&&Array.isArray(impact.edges)?impact.edges.length:null;
       if(!impact||impact.truncated||!Array.isArray(impact.edges)) risk.push('unknown_graph');
       else if(impact.edges.length) risk.push('graph_edges');
     }
     // Historical plans generally do not certify the absence of contract changes.
     const facts=all.flatMap(u=>u.java_review?.semantic||[]);
+    row.coverage.semantic_bytes=Buffer.byteLength(JSON.stringify(facts));
     if(!facts.length) risk.push('unknown_semantics');
     if(facts.some(x=>!['READ','REFERENCE'].includes(x.kind))) risk.push('potential_effect');
     if(!all.some(u=>u.hunt&&!u.plain)) risk.push('missing_v0');

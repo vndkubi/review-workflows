@@ -1134,6 +1134,14 @@ function validateSynthesis(synthesis, env) {
     if (aliasOf.has(a.id)) errors.push(`$.aliases[${i}]: ${a.id} aliased twice`);
     aliasOf.set(a.id, a.duplicate_of);
   });
+  if(env.qualityFindings){
+    const metas=new Map(env.qualityFindings.map(f=>[f.id,f]));
+    for(const [id,target] of aliasOf){
+      const from=metas.get(id),to=metas.get(target);
+      if(!from?.cluster_id||from.cluster_id!==to?.cluster_id||to.state==='withdrawn'||aliasOf.has(target))
+        errors.push('Deep review requires a visible target in the same runtime cluster for '+id);
+    }
+  }
   for (const start of aliasOf.keys()) {
     const visited = new Set([start]);
     let cur = aliasOf.get(start);

@@ -490,6 +490,15 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     writeJsonAtomic(path.join(runDir, 'static.json'), staticRecord);
   }
   if (size.large) log(`large PR: ${size.files} files, ${size.lines} changed lines (limits ${size.limits.files} files / ${size.limits.lines} lines); reviewing riskiest units first`);
+  if (require('./quality').mode()==='deep') {
+    const extra=require('./quality').plan(built.units,staticRecord?.impact?.edges,changed.filter(f=>f.status==='A').map(f=>f.path),require('./quality').stage());
+    if(reviewable.length&&!extra.length) throw Error('No independent review scope for deep quality');
+    const impact=staticRecord?.impact;
+    if(extra.length&&(!Array.isArray(impact?.edges)||impact.truncated))
+      extra[0].quality_gap='Call graph unavailable or truncated';
+    built.units.push(...extra);
+    built.required_coverage=[...new Set(built.units.flatMap(u=>u.covers))].sort();
+  }
   run.review = { plan_path: 'pr-review-plan.md', mode: reviewMode({ singleAgent, freeReview }), required_coverage: built.required_coverage, units: built.units, single_role: Boolean(singleRole), size, split: size.large ? suggestSplit(built.units, parsed) : null, ...(preprocessingGaps.length ? { preprocessing_gaps: preprocessingGaps } : {}) };
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
   writeFileAtomic(path.join(runDir, 'pr-review-plan.md'), planMd);
@@ -579,6 +588,7 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
 }
 
 async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, log = () => {}, prepared, ciApi = null }) {
+  if(require('./quality').mode()==='deep'&&(singleAgent||freeReview)) throw Error('Deep quality requires multi-agent review');
   // The single-agent baseline has no seams, red team or synthesis by definition.
   if (singleAgent) [skipSeams, skipRebuttals, skipSynthesis] = [true, true, true];
   const { runDir, run, info, priorBinding } = prepare({ repo, pr, prepared });
@@ -645,7 +655,7 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
       } catch { result={eligible:[],reason:'unverified_history'}; }
       writeJsonAtomic(path.join(dir,'split-reuse.json'),{...result,adopted:0});
     }
-    if (previous && !context.inputs.some(i=>i.id==='context-plan') && !previous.inputs.some(i=>['system-knowledge','knowledge-bank'].includes(i.id))) {
+    if (previous && context.execution.quality_mode!=='deep' && !context.inputs.some(i=>i.id==='context-plan') && !previous.inputs.some(i=>['system-knowledge','knowledge-bank'].includes(i.id))) {
       const carried = carryOver({ runDir, from: previous, to: context, units: run.review.units, grading: { requirements: planned.requirements, items: planned.items || [] }, log });
       phase(run, runDir, 'carry_over', carried.skipped ? 'SKIPPED' : 'EXECUTED_PASS', { from: previous.context_id, packets: carried.packets.length, rebuttals: carried.rebuttals.length, reason: carried.skipped });
     }

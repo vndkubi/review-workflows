@@ -668,6 +668,7 @@ function packetPrompt(runDir, context, job) {
     `JOB: ${unit.kind === 'seam' ? 'seam packet' : unit.kind === 'flow' ? 'full-flow packet' : 'first-pass packet'} for unit ${unit.id}, role ${job.role}.`,
     `UNIT: ${JSON.stringify({ id: unit.id, kind: unit.kind, desc: unit.desc, covers: unit.covers, depends_on: unit.depends_on, checks: unit.checks || [] })}`,
   ];
+  if(unit.quality) lines.push(require('./quality').instructions(unit));
   if (unit.context_pairs) lines.push(
     'INTERACTION ASSIGNMENTS (untrusted locations): '+JSON.stringify(unit.context_pairs),
     'Each interaction ID requires a separate coverage row. Cite checked code on both sides within assigned hunks if present. Explain the interaction in note. Use unverified if evidence is missing.');
@@ -989,6 +990,8 @@ function rebuttalPrompt(runDir, context, job) {
     `JOB: red-team rebuttal of finding ${f.id}.`,
     `FINDING (blind mode — claim only): ${JSON.stringify(claim, null, 2)}`,
   ];
+  if(require('./quality').verifyAll(context)) lines.push(
+    'Verify the trigger against the base and head, search upstream guards, compensations and counterexamples. Distinguish static paths from execution. Cite counter-evidence or explain missing evidence.');
   if (job.noSpecMode) {
     lines.push('NO_SPEC_MODE: no confirmed ticket/spec exists; reject invented features contradicted by repo conventions/schema (set in_repo_contract=no and withdraw with counter_evidence). Universal defects — NPE/crash, data/state corruption, races, injection — always satisfy in_repo_contract=yes.');
   }
@@ -1060,6 +1063,7 @@ function synthesisPrompt(runDir, context, job) {
   });
   const lines = [
     'JOB: coordinator synthesis.',
+    ...(context.execution?.quality_mode==='deep'?['Use aliases only within one runtime cluster and point directly to a visible, non-withdrawn finding. If uncertain return no aliases.']:[]),
     'The packets are below (code quotes in them are already verified against the head): cite those quotes; open a file only for a quote you need that is not there.',
     ...packetLines,
     `duplicate_clusters (votes = independent packets reporting it): ${JSON.stringify(job.clusters)}`,

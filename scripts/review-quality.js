@@ -8,13 +8,13 @@ const {inventory,inspectRun,digest}=require('./quality/audit');
 const {retrieval}=require('./quality/retrieval');
 const {build,writeReports}=require('./quality/report');
 const ROOT=path.resolve(__dirname,'..');
-const commands=['audit','roots','evidence','yield','simulate','report','all'];
+const commands=['misses','quality','audit','roots','evidence','yield','simulate','report','all'];
 function options(args) {
   const {values,positionals}=parseArgs({args,allowPositionals:true,options:{
-    corpus:{type:'string',default:'all'},runs:{type:'string'},out:{type:'string'},json:{type:'boolean'}}});
+    corpus:{type:'string',default:'all'},adjudications:{type:'string'},runs:{type:'string'},out:{type:'string'},json:{type:'boolean'}}});
   const command=positionals[0]||'all';
   if(positionals.length>1||!commands.includes(command)||!['main','java','all'].includes(values.corpus))
-    throw Error('Usage: node scripts/review-quality.js '+commands.join('|')+' [--corpus main|java|all] [--runs id,id] [--out new-directory] [--json]');
+    throw Error('Usage: node scripts/review-quality.js '+commands.join('|')+' [--corpus main|java|all] [--runs id,id] [--adjudications folder] [--out new-directory] [--json]');
   const ids=values.runs?.split(',');
   if(ids?.some(id=>!/^[a-zA-Z0-9_-]+$/.test(id))) throw Error('Invalid run ID');
   return {...values,command,ids};
@@ -49,8 +49,8 @@ async function collect(opts) {
         const row=card.id===id&&!id.includes('-INVALID-')?inspectRun(dir,card,c,cases.get(c.id),corpus):
           {run:id,case_id:c.id,corpus,repeat:c.repeat||1,config:card.config,status:'INVALID',
             issues:['Scorecard directory and ID disagree or run explicitly quarantined'],stored_cost:c.cost};
-        if(row.status==='ELIGIBLE'&&row.attempts&&['simulate','report','all'].includes(opts.command))
-          row.retrieval=await retrieval(row.attempts);
+        if(row.status==='ELIGIBLE'&&row.attempts&&['simulate','misses','quality','report','all'].includes(opts.command))
+          row.retrieval=await retrieval(row.attempts,row.labels);
         rows.push(row);
       }
     }
@@ -58,9 +58,10 @@ async function collect(opts) {
   }
   if(opts.ids?.some(id=>!found.has(id))) throw Error('Unknown run ID in selected corpus');
   if(!rows.length) throw Error('No local case runs found');
-  const source=Object.fromEntries([__filename,...['analysis','audit','report','retrieval'].map(name=>path.join(__dirname,'quality',name+'.js'))]
+  const source=Object.fromEntries([__filename,...['analysis','audit','report','retrieval','misses','adjudication','pilot'].map(name=>path.join(__dirname,'quality',name+'.js'))]
     .map(file=>[path.basename(file),hash(fs.readFileSync(file))]));
-  const manifest={version:1,source,node:process.version,command:opts.command,cards,problems,
+  const adjudications=opts.adjudications?require('./quality/adjudication').load(path.resolve(opts.adjudications),rows,entries):null;
+  const manifest={adjudications,version:1,source,node:process.version,command:opts.command,cards,problems,
     cases:entries.map(({labels,fix,...info})=>info),
     inputs:rows.map(r=>[r.corpus,r.run,r.case_id,r.repeat,r.artifact_digest,r.retrieval?.hashes])};
   manifest.id=digest(manifest);
@@ -87,7 +88,7 @@ async function main(args) {
   const result=build(input);
   const out=mainFolder(opts.out,input.manifest.id);
   let blind=null;
-  if(['all','evidence','report'].includes(opts.command)) {
+  if(['quality','all','evidence','report'].includes(opts.command)) {
     const temp=fs.realpathSync(os.tmpdir());
     if(!path.relative(ROOT,temp).startsWith('..')&&!path.isAbsolute(path.relative(ROOT,temp))) throw Error('Temporary directory must be outside the checkout');
     blind=fs.mkdtempSync(path.join(temp,'arw-blind-'));

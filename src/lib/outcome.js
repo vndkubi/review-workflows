@@ -373,11 +373,13 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   const result = calibrate(findings, calibrationMode(env), nonDefects);
   findings = result.findings;
   const blockingOpen = findings.filter((f) => BLOCKING.has(f.severity) && f.state !== 'withdrawn' && (!f.bucket || f.bucket === 'defect') && !f.suggestion);
+  const quality=units.some(u=>u.quality)
+    ?require('./quality').audit(units,packets,findings,rebuttals,gaps):null;
   let recommendation = 'no_blocking_findings';
   if (blockingOpen.length) recommendation = 'changes_requested';
   else if (gaps.length) recommendation = 'needs_investigation';
 
-  return { ...(result.diagnostics ? {rebuttal_calibration:result.diagnostics} : {}), findings, hypotheses, gaps, complete: gaps.length === 0, recommendation, items: itemResults, checks: viewpointMatrix(units, packets), impacts: impactMatrix(units, packets), leads: leadRows };
+  return { ...(quality?{quality}:{}), ...(result.diagnostics ? {rebuttal_calibration:result.diagnostics} : {}), findings, hypotheses, gaps, complete: gaps.length === 0, recommendation, items: itemResults, checks: viewpointMatrix(units, packets), impacts: impactMatrix(units, packets), leads: leadRows };
 }
 
 // One cell per assigned static lead of each unit (confirmed_defect,
