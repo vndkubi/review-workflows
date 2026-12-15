@@ -240,6 +240,10 @@ function flattenReceipts(receipts, prefix) {
         label: r.label || output,
         attempt: r.attempt,
         mode: r.mode,
+        ...(r.context_budget?.version === 1 ? {context_budget:Object.fromEntries(
+          ['window_tokens','effective_limit','estimated_input_tokens','peak_context_tokens','recovery_attempt','semantic_tokens']
+            .map(k=>[k,Number.isSafeInteger(r.context_budget[k]) ? r.context_budget[k] : null])
+            .concat([['decision',String(r.context_budget.decision).slice(0,24)]]))} : {}),
         model: r.model,
         elapsed_ms: r.elapsed_ms,
         tokens_in: (r.usage && r.usage.input_tokens) || 0,
@@ -265,6 +269,25 @@ function filesIn(base, relDir) {
 }
 
 // Every model call of a PR run (planning + review), with its attempt files.
+function contextEvents(dir) {
+  const file=path.join(dir,'context-events.jsonl');
+  if (!fs.existsSync(file)) return [];
+  const fd=fs.openSync(file,'r');
+  try {
+    const size=fs.fstatSync(fd).size;
+    const buf=Buffer.alloc(Math.min(size,32768));
+    const n=fs.readSync(fd,buf,0,buf.length,size-buf.length);
+    return buf.toString('utf8',0,n).split('\n').flatMap(line=>{
+      try {
+        const r=JSON.parse(line);
+        if (r.version!==1 || !['SPLIT_REQUIRED','OVERSIZED','COMPACT_REQUIRED','UNKNOWN','WARN'].includes(r.decision)) return [];
+        return [{label:String(r.label).slice(0,100),decision:r.decision,blocked:r.blocked===true,
+          estimate:Number(r.estimated_input_tokens)||0,limit:Number(r.effective_limit)||null}];
+      } catch { return []; } // partial first or last record
+    }).slice(-10);
+  } finally { fs.closeSync(fd); }
+}
+
 function prCalls(id, jobs = null) {
   const { dir } = prDirFromId(id);
   const rev = currentRevision(dir);
@@ -278,6 +301,15 @@ function prCalls(id, jobs = null) {
     const job = jobs.filter(j => j.kind === 'review' && j.target?.id === id)
       .sort((a,b) => String(b.queued_at).localeCompare(String(a.queued_at)))[0];
     const wall = Date.parse(job?.finished_at) - Date.parse(job?.started_at);
+    if (rev) {
+      const summary=path.join(rev.dir,'context-summary.json');
+      if (fs.existsSync(summary) && fs.statSync(summary).size<=128*1024) {
+        const data=readJsonIfExists(summary,null);
+        if (data?.version===1 && data.context_id===rev.id && Array.isArray(data.roots))
+          stats.context_roots=data.roots;
+      }
+    }
+    stats.context_events = [...contextEvents(path.join(dir,'plan-work')),...(rev ? contextEvents(rev.dir) : [])];
     stats.wall_ms = wall >= 0 ? wall : null;
     return { rows: rows.sort((a,b) => String(a.at).localeCompare(String(b.at))), stats };
   }
@@ -304,4 +336,4 @@ function ticketIntake(key) {
   return { source: intake.source || null, confluence_pages: intake.confluence_pages || [], extras: intake.extras || [], evidence, spec_history: history, docs };
 }
 
-module.exports = { reviewActivity, safeRead, prFile, ticketFile, prProgress, prCalls, ticketCalls, ticketIntake, parseDriverLog, reviewSteps };
+module.exports = { contextEvents, reviewActivity, safeRead, prFile, ticketFile, prProgress, prCalls, ticketCalls, ticketIntake, parseDriverLog, reviewSteps };

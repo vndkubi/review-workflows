@@ -2612,6 +2612,12 @@ function callBreakdown(s) {
       [t.name,t.calls,fmtNum(t.bytes),t.unknown_bytes,t.repeated,t.overlap,s.quotes_available ? t.quoted_reads : '–'])));
 }
 
+function contextSummary(c) {
+  const n = value => value == null ? 'unknown' : fmtNum(value);
+  return h('details',{class:'small'},h('summary',{},'Context '+c.decision+' ~'+n(c.estimated_input_tokens)),
+    'Window '+n(c.window_tokens)+' / input limit '+n(c.effective_limit)+' / peak '+n(c.peak_context_tokens)+' / recoveries '+n(c.recovery_attempt));
+}
+
 function callsTable(rows, fileUrl, stats = null) {
   if (!rows.length) return h('p', { class: 'muted' }, 'No model calls recorded.');
   const tin = rows.reduce((n, r) => n + r.tokens_in, 0);
@@ -2621,7 +2627,7 @@ function callsTable(rows, fileUrl, stats = null) {
     stats ? callBreakdown(stats) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (cached ${tin ? Math.round((100 * cached) / tin) : 0}%) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
     table(['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r, i) => [
       h('span', { class: 'small muted' }, fmtTime(r.at)),
-      h('span', { class: 'mono' }, r.label),
+      h('div', { class: 'mono' }, r.label, r.context_budget ? contextSummary(r.context_budget) : null),
       `${r.attempt} ${r.mode}`,
       r.model || 'default',
       fmtMs(r.elapsed_ms),
@@ -2635,7 +2641,19 @@ function callsTable(rows, fileUrl, stats = null) {
 async function callsView(id) {
   const base = `/api/prs/${encodeURIComponent(id)}`;
   const data = await api('GET', base + '/calls?breakdown=1');
-  return callsTable(data.rows || data, base + '/file', data.stats);
+  const events = data.stats?.context_events || [];
+  const calls=callsTable(data.rows || data, base + '/file', data.stats);
+  return [
+    (data.stats?.context_roots||[]).map(root=>h('details',{class:'panel'},
+      h('summary',{},root.id+' / split review / '+root.validated+' of '+root.required+
+        ' obligations validated / '+root.missing+' missing'),
+      ...root.children.map(c=>h('div',{class:'small'},c.seam?'Cross-unit ':'Unit ',c.id,' ',
+        h('span',{class:c.validated?'badge ok':'badge warn'},c.validated?'validated':'incomplete'))))),
+    events.length ? h('details',{class:'panel',open:events.some(e=>e.blocked)},
+      h('summary',{},'Recent context checks'),
+      ...events.map(e=>h('div',{class:'small'},e.label+' '+e.decision+' ~'+fmtNum(e.estimate)+' / '+(e.limit==null?'unknown':fmtNum(e.limit))))) : null,
+    ...(Array.isArray(calls) ? calls : [calls])
+  ];
 }
 
 // ---------- ticket extras ----------
