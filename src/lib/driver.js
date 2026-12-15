@@ -294,10 +294,57 @@ function reserve(env, estimate) {
   };
 }
 
+// Shared by scheduler preview and execution.
 // One model job with the repair loop: full -> repair x N -> one fresh full.
 // Inside an attempt, timeout/stall/network/silent-turn failures resume the
 // existing Codex thread (when ARW_SESSION_RESUME !== 'off') instead of
 // restarting cold and re-billing the entire prompt.
+function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveries=0,preview=false}={}) {
+  const {context,log}=env;
+  const config=context.execution?.context_budget || contextBudget.settings();
+  const executorName = String(process.env.ARW_EXECUTOR || 'codex').trim().toLowerCase();
+  const nativeSchema = Boolean(useSchema && spec.outputSchema && outputPolicy.nativeAllowed(spec.model, executorName));
+  const targeted = Boolean(spec.packetRole && executorName === 'codex' && !nativeSchema && outputPolicy.completionMode() === 'targeted');
+  const target = targeted ? repair?.target : null;
+  if (!preview && target?.evidence) for (const e of target.evidence) {
+    log('[EVIDENCE_REPAIR] '+spec.label+' finding='+e.finding_id+' errors='+e.errors.join(',')+' candidates='+e.candidates.length);
+  }
+  const packetSchema = targeted ? completion.template(spec.unit,spec.packetRole) : null;
+  const strategy = {
+    schema_mode: !spec.outputSchema ? 'none' : nativeSchema ? 'native' : 'inline',
+    completion_mode: target ? 'targeted' : targeted ? 'draft' : 'legacy',
+    ...(target?.evidence ? {evidence_repair: {
+      findings_before: target.packet.findings.length,
+      targets: target.evidence.map(e=>({id:e.finding_id, errors:e.errors, candidates:e.candidates.length})),
+    }} : {}),
+  };
+  const coverageOnly = target?.missing.length ? target.missing : null;
+  const index = context.execution?.evidence_refs === 'index';
+  const compact = context.execution?.context_compaction === 'compact';
+  const format = targeted && (index || compact) && spec.unit.evidence_contract?.mode !== 'off' &&
+    spec.unit.evidence_contract?.refs?.length ? {index,compact} : null;
+  const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
+    spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
+    (target ? '\n'+completion.instructions(target) : '') + (followup ? '\n'+followup : '');
+  let callPrompt = basePrompt;
+  if (format) {
+    const prepared = evidenceFormat.prepare(basePrompt, target, spec.unit, format);
+    strategy.evidence_format = prepared.stats;
+    callPrompt = prepared.prompt;
+  }
+  const requestOptions={config,model:spec.model, schema:nativeSchema && spec.outputSchema, images:spec.images,
+    hybrid:!!env.mcpServer && context.inputs?.some(i=>i.id==='semantic-facts')};
+  const original=callPrompt;
+  const recovery=require('./context-recovery');
+  let prepared=recovery.prepare(original,spec.unit,requestOptions,recoveries>0);
+  if (prepared) {
+    const before=contextBudget.measure(original,requestOptions);
+    if (!preview && before.blocked) contextBudget.event(revisionDir(env.runDir,context.context_id),spec.label,{...before,decision:'COMPACT_REQUIRED'},log);
+    callPrompt=prepared.prompt;
+  }
+  return {nativeSchema,targeted,target,strategy,format,requestOptions,original,recovery,prepared,callPrompt};
+}
+
 async function runModelJob(env, spec) {
   const { runDir, context, executor, log, receipts, flushReceipts } = env;
   const verify = env.verify || verifyContext;
@@ -344,46 +391,9 @@ async function runModelJob(env, spec) {
       }
       const mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
       if (mode !== 'repair') repair = null;
-      const executorName = String(process.env.ARW_EXECUTOR || 'codex').trim().toLowerCase();
-      const nativeSchema = Boolean(useSchema && spec.outputSchema && outputPolicy.nativeAllowed(spec.model, executorName));
-      const targeted = Boolean(spec.packetRole && executorName === 'codex' && !nativeSchema && outputPolicy.completionMode() === 'targeted');
-      const target = targeted ? repair?.target : null;
-      if (target?.evidence) for (const e of target.evidence) {
-        log('[EVIDENCE_REPAIR] '+spec.label+' finding='+e.finding_id+' errors='+e.errors.join(',')+' candidates='+e.candidates.length);
-      }
-      const packetSchema = targeted ? completion.template(spec.unit,spec.packetRole) : null;
-      const strategy = {
-        schema_mode: !spec.outputSchema ? 'none' : nativeSchema ? 'native' : 'inline',
-        completion_mode: target ? 'targeted' : targeted ? 'draft' : 'legacy',
-        ...(target?.evidence ? {evidence_repair: {
-          findings_before: target.packet.findings.length,
-          targets: target.evidence.map(e=>({id:e.finding_id, errors:e.errors, candidates:e.candidates.length})),
-        }} : {}),
-      };
-      const coverageOnly = target?.missing.length ? target.missing : null;
-      const index = context.execution?.evidence_refs === 'index';
-      const compact = context.execution?.context_compaction === 'compact';
-      const format = targeted && (index || compact) && spec.unit.evidence_contract?.mode !== 'off' &&
-        spec.unit.evidence_contract?.refs?.length ? {index,compact} : null;
-      const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
-        spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
-        (target ? '\n'+completion.instructions(target) : '') + (followup ? '\n'+followup : '');
-      let callPrompt = basePrompt;
-      if (format) {
-        const prepared = evidenceFormat.prepare(basePrompt, target, spec.unit, format);
-        strategy.evidence_format = prepared.stats;
-        callPrompt = prepared.prompt;
-      }
-      const requestOptions={config, schema:nativeSchema && spec.outputSchema, images:spec.images,
-        hybrid:!!env.mcpServer && context.inputs?.some(i=>i.id==='semantic-facts')};
-      const original=callPrompt;
-      const recovery=require('./context-recovery');
-      let prepared=recovery.prepare(original,spec.unit,requestOptions,recoveries>0);
-      if (prepared) {
-        const before=contextBudget.measure(original,requestOptions);
-        if (before.blocked) contextBudget.event(dir,spec.label,{...before,decision:'COMPACT_REQUIRED'},log);
-        callPrompt=prepared.prompt;
-      }
+      const request=renderRequest(env,spec,{useSchema,repair,followup,recoveries});
+      const {nativeSchema,targeted,target,strategy,format,requestOptions,original,recovery}=request;
+      let {prepared,callPrompt}=request;
       let callMode = mode;
       let activeThreadId = null;
       let resumeCount = 0;
@@ -1034,6 +1044,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         head_sha: context.source.head_sha,
         base_sha: context.source.base_sha,
         ...(context.inputs.some(i=>i.id==='semantic-facts') ? {
+          semantic_index:context.execution?.context_budget?.semantic_index,
           semantic_json:evidenceFile(runDir,context,'semantic-facts'),
           semantic_digest:context.inputs.find(i=>i.id==='semantic-facts').sha256
         } : {}),
@@ -1070,8 +1081,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       review.units.filter(c=>c.context_parent===u.context_parent && c.kind!=='seam').length <
         context.execution.context_budget.context_split_max_children && !!splitter.divide(u,review.context_data);
     const validKeys=()=>new Set(state.packets.map(p=>p.unit_id+'/'+p.role));
-    const advance=()=>{
-      const next=splitter.advance(dir,context,run.review,review,jobsState,validKeys());
+    const advance=(oversized)=>{
+      const next=splitter.advance(dir,context,run.review,review,jobsState,validKeys(),oversized);
       if (!next) return false;
       coverage.check(next);
       review=next;
@@ -1096,6 +1107,40 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       validate: (candidate) => validatePacket(candidate, { sources: env.sources, unit, role, requirements: grading.requirements, items: grading.items, expectedDependencyRefs: depRefs }),
       salvage: (candidate) => salvagePacket(candidate, env.sources),
     });
+
+    const cfg=context.execution?.context_budget;
+    const estimates=new Map();
+    function estimatePacket(unit,role) {
+      if (unit.plain) return null; // depends on the first review's output
+      const key=unit.id+'/'+role;
+      if (!estimates.has(key)) {
+        const paths=(unit.depends_on||[]).flatMap(id=>review.units.find(u=>u.id===id)?.roles
+          .map(r=>path.join(dir,packetRel(id,r)))||[]);
+        const req=renderRequest(env,packetJob(unit,role,[],paths),{preview:true});
+        estimates.set(key,contextBudget.measure(req.callPrompt,req.requestOptions));
+      }
+      return estimates.get(key);
+    }
+    if (review.context_data && cfg.split_planner==='delivery') {
+      if (advance(unit=>unit.kind!=='seam' && !unit.plain && unit.roles.some(role=>{
+        const info=estimatePacket(unit,role);
+        return info.effective_limit!=null && info.estimated_input_tokens>info.effective_limit*(unit.context_parent ? .8 : 1);
+      }))) estimates.clear();
+    }
+    function reportBudget() {
+      if (cfg?.budget_forecast!=='observe') return;
+      const valid=validKeys();
+      const jobs=jobsFor(review).filter(({unit,role})=>!valid.has(unit.id+'/'+role)).map(({unit,role,required})=>({
+        required,child:!!unit.context_parent && unit.kind!=='seam',seam:unit.kind==='seam',
+        estimate:estimatePacket(unit,role)?.estimated_input_tokens
+      }));
+      const planning=readJsonIfExists(path.join(runDir,'plan-work','receipts.json'),{});
+      const result=require('./context-forecast').forecast(jobs,[...Object.values(planning),...Object.values(receipts)].flat(),
+        {calls:envInt('ARW_MAX_CALLS',0),input:envInt('ARW_MAX_INPUT_TOKENS',0),repairs:envInt('ARW_REPAIR_ATTEMPTS',2)});
+      writeJsonAtomic(path.join(dir,'context-forecast.json'),result);
+      log('[forecast] '+result.status+' required packets='+result.minimum_packet_calls);
+    }
+    reportBudget();
 
     // Read frozen patch and static metadata once so streaming W3 and final W3
     // share the exact same pre-existing and caller-hint inputs.
@@ -1308,6 +1353,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // assigned leaves through the ordinary validated and budgeted packet job.
     if (review.context_data) state=collectState(runDir,context,review,grading);
     while (advance()) {
+      estimates.clear();
+      reportBudget();
       const validNow=validKeys();
       const fresh=jobsFor(review).filter(({unit,role})=>unit.context_parent && unit.kind!=='seam' &&
         !validNow.has(unit.id+'/'+role) && !jobsState[unit.id+'/'+role]);

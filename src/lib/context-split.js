@@ -148,6 +148,16 @@ function prefreeze(review,patch,edges,config) {
   const data=inputs(patch,edges);
   const result=plan(review,data,config,u=>{
     const facts=u.java_review?.semantic||[];
+    if (config.split_planner==='delivery') {
+      // Conservative lower bound only. The full rendered request is checked
+      // once frozen inputs, policy and native schema are available.
+      if (!facts.length) return false;
+      const raw=require('./java-business').prompt(u);
+      const options={config,hybrid:config.semantic_delivery==='hybrid'};
+      const next=require('./context-recovery').prepare(raw,u,options);
+      const info=measure(next?.prompt||raw,options);
+      return info.blocked;
+    }
     const semantic=facts.length?require('./context-compaction').compact(facts):'';
     const info=measure(JSON.stringify(u.covers)+semantic,{config});
     return info.effective_limit!=null && info.estimated_input_tokens>info.effective_limit*(u.context_parent ? .8 : 1);
@@ -176,11 +186,11 @@ function assignment(review) {
   return sha256Value(review.units.map(({status,...rest})=>rest));
 }
 
-function advance(dir,context,original,current,jobs,passed) {
+function advance(dir,context,original,current,jobs,passed,oversized) {
   if (!current.context_data) return null;
   const config=context.execution.context_budget;
-  const failed=u=>u.roles.some(r=>jobs[u.id+'/'+r]?.context_overflow) &&
-    !u.roles.some(r=>passed.has(u.id+'/'+r));
+  const failed=u=>!u.roles.some(r=>passed.has(u.id+'/'+r)) &&
+    (u.roles.some(r=>jobs[u.id+'/'+r]?.context_overflow) || !!oversized?.(u));
   if (!current.units.some(u=>u.kind!=='seam' && failed(u))) return null;
   const next=plan(original,current.context_data,config,failed,current.context_cuts);
   if (next.context_cuts.length===current.context_cuts.length) return null;

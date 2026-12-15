@@ -9,6 +9,8 @@ process.env.ARW_CONTEXT_GUARD='enforce';
 process.env.ARW_CONTEXT_SPLIT='auto';
 process.env.ARW_COVERAGE_EVIDENCE='shadow';
 process.env.ARW_CONTEXT_TELEMETRY='observe';
+process.env.ARW_BUDGET_FORECAST='observe';
+process.env.ARW_SPLIT_PLANNER='delivery';
 const config=require('../src/lib/context-budget').settings();
 const root={id:'T1',kind:'technical',roles:['technical'],required:true,depends_on:[],
   checks:['CK-AB-1'],impacts:[{id:'caller',to:{path:'a'}}],covers:['file:a','file:b','file:c','file:d'],
@@ -68,6 +70,8 @@ test('provider rejection replaces parent, revalidates seams and resumes without 
   await runBatch({runDir:dir,executor,skipSynthesis:true,skipRebuttals:true});
   assert.equal(calls.length,count);
   const rev=path.join(dir,'review/revisions',v.context_id);
+  const forecast=JSON.parse(fs.readFileSync(path.join(rev,'context-forecast.json')));
+  assert.equal(forecast.minimum_packet_calls,0);
   const seam=v.artifacts.packets.find(p=>p.unit_id.startsWith('T1_x'));
   fs.unlinkSync(path.join(rev,seam.path));
   const partial=finish(dir);

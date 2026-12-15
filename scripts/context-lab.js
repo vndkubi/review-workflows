@@ -54,9 +54,19 @@ function main() {
   const lines=['# ARW offline / '+phase,'','Commit '+commit,'','|Scenario|Before complete|After complete|','|---|---|---|',
     ...output.baseline.map((v,i)=>'|'+v.scenario+'|'+v.complete+'|'+output.candidate[i].complete+'|'),
     '', 'Coverage gate '+output.coverage_gate, '', 'Model quality NOT_RUN'];
+  if (phase==='B'||phase==='integrated') {
+    output.performance=require('./context-trials').runB();
+    lines.push('','|Cap|Hybrid|Legacy jobs|Delivery jobs|Max estimated Java tokens|','|---|---|---|---|---|');
+    for (const v of output.performance.plans)
+      lines.push('|'+[v.cap,v.hybrid,v.before.jobs,v.after.jobs,v.after.max_java].join('|')+'|');
+    lines.push('','|Facts|Queries|Scan p50 ms|Index p50 ms|Scan p95 ms|Index p95 ms|','|---|---|---|---|---|---|');
+    for (const v of output.performance.lookup) for(const [count,[a,b]] of Object.entries({cold:v.cold,...v.warm}))
+      lines.push('|'+[v.n,count,a.p50_ms,b.p50_ms,a.p95_ms,b.p95_ms].join('|')+'|');
+    output.peak_rss_kib=process.resourceUsage().maxRSS;
+  }
   fs.writeFileSync(path.join(dir,phase+'.json'),JSON.stringify(output,null,2));
   fs.writeFileSync(path.join(dir,phase+'.md'),lines.join('\n')+'\n');
   console.log(JSON.stringify(output));
 }
-if(require.main===module) main();
 module.exports={pair,runCoverage};
+if(require.main===module) main();

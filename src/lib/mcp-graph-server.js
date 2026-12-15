@@ -161,6 +161,7 @@ function clampBytes(text, limit = 16000) {
 }
 
 function createHandler(manifest, totals = {}) {
+  const semanticLookup=manifest?.semantic_json && require('./semantic-index').reader(manifest.semantic_digest,manifest.semantic_index);
   const mode = manifest?.mcp_compaction || 'off';
   const checkout = manifest && manifest.checkout ? String(manifest.checkout) : '';
   const headSha = manifest && manifest.head_sha ? String(manifest.head_sha) : 'HEAD';
@@ -214,9 +215,7 @@ function createHandler(manifest, totals = {}) {
         const filters=[id,file,symbol].filter(x=>x!==undefined);
         if (filters.length!==1 || typeof filters[0]!=='string' || !filters[0]) throw Error('Choose one id, file or symbol');
         const raw=fs.readFileSync(manifest.semantic_json,'utf8');
-        if (require('./util').sha256(raw)!==manifest.semantic_digest) throw Error('Semantic digest mismatch');
-        const facts=JSON.parse(raw).filter(f=>id ? f.id===id : file ? f.file===file :
-          [f.symbol,f.method,f.target,f.operation,f.field].includes(symbol));
+        const facts=semanticLookup(raw,{id,file,symbol});
         if (!facts.length) throw Error('Unknown semantic reference');
         const key=JSON.stringify([name,manifest.semantic_digest,id,file,symbol]);
         return {text:require('./graph/page').page({revision:manifest.head_sha,facts},key,cursor)};

@@ -16,7 +16,7 @@ function settings(env = process.env) {
 }
 
 // Proxy for visible input only. Never infer session occupancy from billed usage.
-function measure(prompt, {schema, images, resume, config = settings(), recovery = 0} = {}) {
+function measure(prompt, {model, schema, images, resume, config = settings(), recovery = 0} = {}) {
   const window = config.context_window_tokens;
   const cap = config.context_max_input_tokens;
   const available = window ? Math.max(0, Math.floor(window * (100-config.context_safety_percent)/100)
@@ -25,10 +25,14 @@ function measure(prompt, {schema, images, resume, config = settings(), recovery 
   const bytes = Buffer.byteLength(prompt);
   const schemaBytes = schema ? Buffer.byteLength(JSON.stringify(schema)) : 0;
   const estimate = Math.ceil((bytes + schemaBytes)/3);
+  // Shadow calibration only. A tokenizer is not necessarily the provider's
+  // encoding and cannot relax admission or change the frozen schedule.
+  const calibration=config.token_estimator==='calibrated'
+    ? require('./context-forecast').estimate(prompt+(schema?JSON.stringify(schema):''),model) : null;
   const partial = !!(resume || images?.length);
   const decision = limit != null && estimate > limit ? 'OVERSIZED'
     : !window || partial ? 'UNKNOWN' : estimate >= limit * .85 ? 'WARN' : 'ALLOW';
-  return {version:1, window_tokens:window || null, effective_limit:limit, estimated_input_tokens:estimate,
+  return {version:1, ...(calibration?{calibration}:{}), window_tokens:window || null, effective_limit:limit, estimated_input_tokens:estimate,
     prompt_bytes:bytes, schema_bytes:schemaBytes, estimator:'utf8-bytes/3', partial, peak_context_tokens:null,
     decision, recovery_attempt:recovery, blocked:config.context_guard === 'enforce' && decision === 'OVERSIZED'};
 }
@@ -57,7 +61,7 @@ async function execute(executor,args) {
 }
 
 async function direct(executor, args, dir, label=args.label) {
-  const info = measure(args.prompt);
+  const info = measure(args.prompt,{model:args.model});
   event(dir,label,info);
   if (info.blocked) return {ok:false,preflight:true,error_class:'context_overflow'};
   return {...await execute(executor,args),context_budget:info};

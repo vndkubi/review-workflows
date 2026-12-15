@@ -43,7 +43,7 @@ async function runLooseJob({ executor, label, workDir, cwd, model, effort, build
     }
     if (budget?.input && Object.values(receipts).flat().some(r=>!Number.isSafeInteger(r.usage?.input_tokens) || r.usage.input_tokens<0))
       return { ok:false, blocked:true, errors:['budget: missing token usage before '+label] };
-    const info = contextBudget.measure(prompt,{schema:native && outputSchema,images});
+    const info = contextBudget.measure(prompt,{model,schema:native && outputSchema,images});
     contextBudget.event(workDir,label,info,log);
     if (info.blocked) return {ok:false,blocked:true,errors:['context_overflow: estimated input '+info.estimated_input_tokens+' exceeds '+info.effective_limit]};
     const estimate = Math.ceil(prompt.length / 3); // tokens, on the high side
