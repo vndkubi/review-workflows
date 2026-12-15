@@ -435,3 +435,43 @@ test('/api/disk scans once for concurrent requests, keeps the answer for a while
     cleanup.diskUsageAsync = origAsync;
   }
 });
+
+// Seen on apache/camel#31818: the detail page shipped 8 MB even for the brief.
+test('PR tabs exclude raw evidence and graph indexes while retaining coverage and drill-downs', async (t) => {
+  const dir = prDir('perf/heavy', 88);
+  const blob = 'x'.repeat(1024 * 1024);
+  writeJson(path.join(dir, 'run.json'), { identity: { repo: 'perf/heavy', pr: 88 },
+    review: { units: [{ id: 'U', kind: 'file', desc: 'review', java_review: blob }] } });
+  writeJson(path.join(dir, 'static.json'), { head: 'abc', java_evidence: blob, touched_flow_files: ['A.java'] });
+  writeJson(path.join(dir, 'flow-graph.json'), { flows: [{ id: 'F' }], graph_v4: { nodes: [], edges: [blob] },
+    coverage: { status: 'PARTIAL', gaps: [{ reason: 'LIMIT', detail: blob }] } });
+  const { call } = await serve(t);
+  const url = '/api/prs/perf__heavy__88';
+  const { json: d, status } = await call('GET', url + '?view=summary');
+  assert.equal(status, 200);
+  assert.ok(Buffer.byteLength(JSON.stringify(d)) < 10000);
+  assert.equal(d.flow_graph.flow_count, 1);
+  assert.deepEqual(d.flow_graph.coverage.gaps, [{ reason: 'LIMIT' }]);
+  assert.deepEqual(d.touched_flow_files, ['A.java']);
+  const flows = (await call('GET', url + '?view=flows')).json;
+  assert.equal(flows.flow_graph.flows[0].id, 'F');
+  assert.equal(flows.flow_graph.graph_v4, true);
+  assert.equal((await call('GET', url + '?view=overview')).json.static.head, 'abc');
+  assert.equal((await call('GET', url + '?view=cost')).json.units[0].desc, 'review');
+  assert.equal((await call('GET', url)).json.static.java_evidence.length, blob.length);
+  assert.equal((await call('GET', '/api/prs/perf__missing__88?view=summary')).status, 404);
+  assert.equal((await call('GET', url + '?view=unknown')).status, 400);
+
+  const pr = mkPr('perf/validated', 89);
+  const validation = JSON.parse(fs.readFileSync(pr.validation, 'utf8'));
+  validation.checks = [{ unit_id: 'U', viewpoint: 'CK-AA-1', verdict: 'pass' }];
+  writeJson(pr.validation, validation);
+  writeJson(path.join(path.dirname(pr.validation), 'behavior.json'), { digest: 'invalid' });
+  const base = '/api/prs/perf__validated__89?view=';
+  const [summary, matrix] = await Promise.all(['summary', 'viewpoints'].map(v => call('GET', base + v)));
+  assert.equal(summary.json.validation.status, 'EXECUTED_PASS');
+  assert.equal(summary.json.viewpoints, undefined);
+  assert.equal(summary.json.behavior, undefined);
+  assert.equal((await call('GET', base + 'behavior')).json.behavior.gaps[0].reason, 'INVALID_BEHAVIOR_SNAPSHOT');
+  assert.equal(matrix.json.viewpoints.cells[0].viewpoint, 'CK-AA-1');
+});

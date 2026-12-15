@@ -296,7 +296,7 @@ async function render() {
     else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
     else if (view === 'pr') await renderPr(decodeURIComponent(arg));
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
-    else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}`));
+    else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}?view=findings`));
     else if (view === 'new-review') renderNewReview();
     else if (view === 'new-ticket') renderNewTicket();
     else if (view === 'insights') await renderInsights();
@@ -489,8 +489,13 @@ function tabList(prefix, label, names, selected, choose) {
 async function renderPr(id) {
   let d;
   let progress;
+  const picked = resolvePrView(sessionStorage.getItem(`pr-tab:${id}`));
+  const saved = resolvePrView(sessionStorage.getItem('pr-tab'));
+  const tab = picked || saved;
+  const view = ['Flows', 'Impact', 'Overview', 'Plan', 'Cost', 'Viewpoints', 'Behavior'].includes(tab?.[1])
+    ? tab[1].toLowerCase() : !tab || tab[0] === 'Brief & Decide' ? 'summary' : 'findings';
   try {
-    [d, progress] = await Promise.all([api('GET', `/api/prs/${encodeURIComponent(id)}`), api('GET', `/api/prs/${encodeURIComponent(id)}/progress`).catch(() => null)]);
+    [d, progress] = await Promise.all([api('GET', `/api/prs/${encodeURIComponent(id)}?view=${view}`), api('GET', `/api/prs/${encodeURIComponent(id)}/progress`).catch(() => null)]);
   } catch (err) {
     // A review that has just been queued has no run yet: show its live panel
     // (steps appear as soon as the run exists) instead of an error.
@@ -506,8 +511,6 @@ async function renderPr(id) {
   // from the PR. The Spec tab is always there, and says when there is none.
   const intent = d.intent && d.intent.key ? d.intent : null;
   const awaiting = d.phases.ticket && d.phases.ticket.status === 'AWAITING_INTENT';
-  const picked = resolvePrView(sessionStorage.getItem(`pr-tab:${id}`));
-  const saved = resolvePrView(sessionStorage.getItem('pr-tab'));
   const resolved = picked || (awaiting && !job ? ['Spec & Coverage', 'Spec'] : null) || saved || (v ? ['Brief & Decide', null] : ['Findings', null]);
   const primary = ['Flows','Impact'].includes(resolved[1])?'Code & Impact':resolved[0];
   const viewSpec = PR_VIEWS.find((x) => x.id === primary) || PR_VIEWS[0];
@@ -904,7 +907,7 @@ function preliminaryView(d, id, live) {
     let seen = d.preliminary ? d.preliminary.findings.length : 0;
     state.timers.push(setInterval(async () => {
       try {
-        const next = await api('GET', `/api/prs/${encodeURIComponent(id)}`);
+        const next = await api('GET', `/api/prs/${encodeURIComponent(id)}?view=findings`);
         if (next.validation) return render();
         const n = next.preliminary ? next.preliminary.findings.length : 0;
         if (n !== seen) {
@@ -1439,6 +1442,7 @@ function overviewView(d) {
 // were given to the reviewers as leads; they are not findings.
 function staticView(s) {
   const out = [];
+  if (s.error) out.push(h('p', { class: 'notice' }, s.error));
   const ciCls = { success: 'ok', failure: 'bad', timed_out: 'bad', action_required: 'warn', neutral: '', skipped: '' };
   if (s.ci) {
     out.push(...section(`CI at ${String(s.head).slice(0, 12)}`,
@@ -1553,7 +1557,7 @@ function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null) {
     if (!base) out.push(h('p', { class: 'small muted' }, 'Behaviour at base is not recorded: this compares the code at head with the spec, not before with after.'));
   }
   const fg = d && d.flow_graph;
-  const fgCount = fg ? ((fg.flows && fg.flows.length) || 0) + ((fg.witness_flows && fg.witness_flows.length) || 0) : 0;
+  const fgCount = fg?.flow_count ?? ((fg?.flows?.length || 0) + (fg?.witness_flows?.length || 0));
   if(fg?.coverage?.status==='PARTIAL') out.push(h('div',{class:'notice'},'Partial flow coverage · ',[...new Set(fg.coverage.gaps.map(g=>g.reason))].join(' · ')));
   if (fgCount) {
     out.push(h('h2', {}, 'Touched execution flows'),
@@ -3650,7 +3654,7 @@ function behaviorPanel(d,f){
 
 async function renderWorkspace(arg){
   const route=location.hash,[raw,q]=arg.split('?'),id=decodeURIComponent(raw),params=new URLSearchParams(q);
-  const url='/api/prs/'+encodeURIComponent(id),d=await api('GET',url);
+  const url='/api/prs/'+encodeURIComponent(id),d=await api('GET',url+'?view=workspace');
   if(location.hash!==route)return;
   const back=h('a',{href:'#/pr/'+raw},'← Review');
   const context=params.get('context'),meta=d.findings?.find(x=>x.id===params.get('finding'));
@@ -3868,7 +3872,7 @@ function renderExplorer(prId,link=new URLSearchParams()) {
     if(!scope.value)return put(status,'Choose a frozen PR for base and head behavior.');
     put(status,'Loading behavior…');
     try{
-      const d=await api('GET','/api/prs/'+encodeURIComponent(scope.value));
+      const d=await api('GET','/api/prs/'+encodeURIComponent(scope.value)+'?view=behavior');
       if(current!==epoch)return;
       put(status,'Frozen PR · ',d.validation.context_id);
       put(panel,behaviorPanel(d));
@@ -3894,7 +3898,7 @@ function renderExplorer(prId,link=new URLSearchParams()) {
   if(prId&&link.has('symbol')){
     repoFields.hidden=true;
     const t=++epoch;
-    api('GET','/api/prs/'+encodeURIComponent(prId)).then(d=>{
+    api('GET','/api/prs/'+encodeURIComponent(prId)+'?view=workspace').then(d=>{
       if(t!==epoch||!box.isConnected)return;
       const node=d.flow_graph?.graph_v4?.nodes.find(n=>n.id===link.get('symbol'));
       if(!node||link.get('context')!==d.validation?.context_id)return put(status,'Stale path. Reopen this finding.');

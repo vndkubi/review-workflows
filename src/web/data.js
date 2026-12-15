@@ -390,28 +390,54 @@ function computePublishSummary(dir, validation, findings) {
   }
 }
 
-function prDetail(id) {
+function detailFlow(dir, view) {
+  if (view && !['summary', 'flows', 'impact', 'workspace'].includes(view)) return undefined;
+  try {
+    const fg = require('../lib/graph/explorer').readFlow(dir, true);
+    if (!fg || !view) return fg;
+    if (view === 'workspace') return { graph_v4: fg.graph_v4 && { nodes: fg.graph_v4.nodes } };
+    const graph_v4 = Boolean(fg.graph_v4);
+    if (view === 'impact') return { graph_v4 };
+    const coverage = fg.coverage && {
+      status: fg.coverage.status, paths: fg.coverage.paths,
+      gaps: [...new Set((fg.coverage.gaps || []).map(g => g.reason))].map(reason => ({ reason })),
+    };
+    if (view === 'flows') return { ...fg, graph_v4, coverage };
+    return { flow_count: (fg.flows?.length || 0) + (fg.witness_flows?.length || 0),
+      entrypoints: fg.entrypoints, fanout_mode: fg.fanout_mode, coverage };
+  } catch {
+    return { flows: [], coverage: { status: 'PARTIAL', gaps: [{ reason: 'INVALID_SNAPSHOT' }] } };
+  }
+}
+
+function prDetail(id, view = null) {
   const { dir } = prDirFromId(id);
   const run = readJsonIfExists(path.join(dir, 'run.json'));
   if (!run) throw httpError(404, 'no such PR run');
   const validation = currentValidation(dir);
+  const needsImpact = !view || view === 'impact';
+  const units = run.review?.units || [];
+  // Validated findings use touched files for their bucket even outside Flows.
+  // Preliminary polling has no such join and can skip both large snapshots.
   let staticData;
-  try { staticData=require('../lib/freeze').staticEvidence(dir); }
-  catch { staticData={impact:{error:'Invalid static evidence snapshot'}}; }
+  if (validation || needsImpact || ['summary', 'flows', 'overview'].includes(view)) {
+    try { staticData = require('../lib/freeze').staticEvidence(dir); }
+    catch { staticData = { impact: { error: 'Invalid static evidence snapshot' } }; }
+  }
   const touchedFlowFiles = (staticData && Array.isArray(staticData.touched_flow_files)) ? staticData.touched_flow_files : [];
   const out = {
     id,
     identity: run.identity,
     phases: run.phases || {},
     intent: run.identity ? prIntent(run.identity) : null,
-    units: (run.review && run.review.units) || [],
-    plan: fs.existsSync(path.join(dir, 'pr-review-plan.md')) ? fs.readFileSync(path.join(dir, 'pr-review-plan.md'), 'utf8') : null,
+    units: !view ? units : view === 'cost' ? units.map(({ id, kind, desc }) => ({ id, kind, desc })) : undefined,
+    plan: (!view || view === 'plan') && fs.existsSync(path.join(dir, 'pr-review-plan.md')) ? fs.readFileSync(path.join(dir, 'pr-review-plan.md'), 'utf8') : null,
     published: readJsonIfExists(path.join(dir, 'published.json')),
-    static: staticData,
-    flow_graph: (() => {
-      try { return require('../lib/graph/explorer').readFlow(dir,true); }
-      catch { return {flows:[],coverage:{status:'PARTIAL',gaps:[{reason:'INVALID_SNAPSHOT'}]}}; }
-    })(),
+    static: !view ? staticData : view === 'overview' && staticData ? {
+      head: staticData.head, ci: staticData.ci, linters: staticData.linters || [],
+      tests: staticData.tests || { sources: [] }, skb: staticData.skb, error: staticData.impact?.error,
+    } : undefined,
+    flow_graph: detailFlow(dir, view),
     touched_flow_files: touchedFlowFiles,
     advisor: null,
     validation: null,
@@ -422,9 +448,9 @@ function prDetail(id) {
     gate: null,
   };
   // The impact index exists from planning on; caller verdicts join it once validated.
-  out.impact = impactView(out.static && out.static.impact, null, []);
   out.preliminary = null;
   if (!validation) {
+    if (needsImpact) out.impact = impactView(staticData?.impact, null, []);
     out.preliminary = preliminaryFindings(dir);
     return out;
   }
@@ -439,17 +465,21 @@ function prDetail(id) {
     if (packet) packets.push({ unit_id: job.unit_id, role: job.role, packet });
     if (packet) for (const f of packet.findings) full.set(f.id, f);
   }
-  // The shared checklist, then the repository's own PRJ viewpoints.
-  const checklistText = ['policy-policies-checklist', 'policy-project-checklist']
-    .map((id) => path.join(rdir, 'inputs', `${id}.txt`))
-    .filter((file) => fs.existsSync(file))
-    .map((file) => fs.readFileSync(file, 'utf8'))
-    .join('\n');
-  out.impact = impactView(out.static && out.static.impact, validation.impacts, packets);
+  if (!view || view === 'viewpoints') {
+    // The shared checklist, then the repository's own PRJ viewpoints.
+    const checklistText = ['policy-policies-checklist', 'policy-project-checklist']
+      .map((id) => path.join(rdir, 'inputs', `${id}.txt`))
+      .filter((file) => fs.existsSync(file))
+      .map((file) => fs.readFileSync(file, 'utf8'))
+      .join('\n');
+    out.viewpoints = viewpointView(validation.checks, packets, checklistText);
+  }
+  if (needsImpact) out.impact = impactView(staticData?.impact, validation.impacts, packets);
   out.judgements = require('../lib/judgements').view(dir,validation.context_id,full);
   out.hypotheses = validation.hypotheses || [];
   try{
-    const record=readJsonIfExists(path.join(rdir,'behavior.json'));
+    const needsBehavior = !view || ['behavior', 'flows', 'impact', 'workspace'].includes(view);
+    const record = needsBehavior && readJsonIfExists(path.join(rdir, 'behavior.json'));
     if(record){
       const b=record.data;
       if(!b||b.context_digest!==validation.context_digest||b.context_id!==validation.context_id||record.digest!==require('../lib/util').sha256(JSON.stringify(b)))throw Error('Stale analysis');
@@ -464,14 +494,14 @@ function prDetail(id) {
         services:(b.boundary?.links||[]).slice(0,100),gaps:b.gaps.slice(0,100),totals:[b.changes.length,b.impacts.length,b.boundary?.links?.length||0,b.gaps.length]};
     }
   }catch{out.behavior={gaps:[{reason:'INVALID_BEHAVIOR_SNAPSHOT'}]};}
-  out.viewpoints = viewpointView(validation.checks, packets, checklistText);
   const synthesis = validation.synthesis?.valid ? rawSynthesis : null;
   const aliases = validation.rebuttal_calibration?.mode === 'on'
     ? require('../lib/outcome').effectiveAliases(synthesis,validation.findings) : synthesis?.aliases || [];
   const aliasOf = new Map(aliases.map((a) => [a.id, a.duplicate_of]));
   const aliasReasonOf = new Map(aliases.map((a) => [a.id, a.reason || '']));
   const scope = memory.memoryScope(run.identity);
-  const ctxSource = (readJsonIfExists(path.join(rdir, 'context.json')) || {}).source || null;
+  const frozen = readJsonIfExists(path.join(rdir, 'context.json'));
+  const ctxSource = frozen?.source || null;
   const entries = memory.loadMemory().entries;
   const touchedSet = new Set(touchedFlowFiles);
   out.findings = validation.findings.map((meta) => {
@@ -508,9 +538,10 @@ function prDetail(id) {
   out.feedback = readJsonIfExists(path.join(dir, 'feedback.json'));
   // Refactor suggestions (ARW_REFACTOR) & Solution advisor (ARW_SOLUTION_ADVISOR):
   // validated and triaged again on read; null when not run for this context.
-  const frozen = readJsonIfExists(path.join(rdir, 'context.json'));
-  out.refactor = frozen ? loadRefactor(dir, frozen) : null;
-  out.advisor = frozen ? loadAdvice(dir, frozen) : null;
+  if (!view || view === 'findings') {
+    out.refactor = frozen ? loadRefactor(dir, frozen) : null;
+    out.advisor = frozen ? loadAdvice(dir, frozen) : null;
+  }
   const { findings, clusters, checks, impacts, ...rest } = validation;
   out.validation = { ...rest, counts: countBySeverity(validation.findings, new Set(aliasOf.keys())) };
   out.overview = synthesis ? { flows: synthesis.overview, unverified: synthesis.unverified } : null;

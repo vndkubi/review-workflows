@@ -72,8 +72,9 @@ function httpStatusOf(err) {
   return Number.isInteger(s) && s >= 400 && s <= 599 ? s : 500;
 }
 
+const detailBytes = Symbol('encoded PR detail');
 function send(res, status, body, type = 'application/json; charset=utf-8') {
-  const payload = type.startsWith('application/json') ? JSON.stringify(body) : body;
+  const payload = body?.[detailBytes] ?? (type.startsWith('application/json') ? JSON.stringify(body) : body);
   res.writeHead(status, { 'Content-Type': type, ...SECURITY_HEADERS });
   res.end(payload);
 }
@@ -211,6 +212,7 @@ function evalRunsSignature(dir) {
 }
 
 function createServer({ port, token = crypto.randomBytes(24).toString('hex'), queue = new JobQueue(), githubApi = github.apiGet, executor = null, onboardFn = null } = {}) {
+  const details = require('./detail-reader').detailReader();
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const who = `${os.userInfo().username} (dashboard)`;
   // A PR the watcher found becomes an ordinary review job.
@@ -367,7 +369,14 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       }
       return queue.enqueue({ kind: 'review', title: `local ${path.basename(dir)} (${mode})`, args, target: { type: 'pr', id } });
     }],
-    ['GET', /^\/api\/prs\/([^/]+)$/, (m) => data.prDetail(m[1])],
+    ['GET', /^\/api\/prs\/([^/]+)$/, async (m, q) => {
+      const view = q.get('view');
+      if (!view) return data.prDetail(m[1]);
+      if (!['summary', 'findings', 'flows', 'impact', 'overview', 'plan', 'cost', 'workspace', 'viewpoints', 'behavior'].includes(view)) {
+        throw data.httpError(400, 'Unknown PR detail view');
+      }
+      return { [detailBytes]: await details.read(m[1], view) };
+    }],
     ['GET', /^\/api\/prs\/([^/]+)\/(?:evidence|findings\/([^/]+)\/(evidence|trace))$/, (m,q) => {
       const {dir}=data.prDirFromId(m[1]);
       try{
@@ -632,6 +641,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
   // with Node's 5 s default, a socket the browser (or fetch) reuses can be
   // closed by the server at the same moment ("fetch failed", seen in CI on
   // Windows / Node 20). close() still drops idle connections.
+  server.once('close', details.close);
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
   server.queue = queue;
