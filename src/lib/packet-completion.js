@@ -240,13 +240,34 @@ function evidenceDelta(t, next) {
 // Verify post-canonicalization that NO protected field outside t.paths was
 // mutated by either the model patch or runtime canonicalizers.
 function scopeDelta(t, next) {
+  if (t.evidence && t.scoped) throw Error('target cannot combine evidence and scoped modes');
   if (t.evidence) return evidenceDelta(t, next);
   if (!t.scoped) return null;
   const copy = structuredClone(next);
+  if (Array.isArray(t.packet.findings) && (!Array.isArray(copy.findings) || copy.findings.length !== t.packet.findings.length)) {
+    throw Error('changed protected packet fields (finding count)');
+  }
   for (const lock of t.scoped.locked || []) {
     const afterVal = readPointer(copy, lock.path);
     if (!object(afterVal) || afterVal[lock.field] !== lock.value) {
       throw Error('cannot change locked ' + lock.field + ' identity');
+    }
+  }
+  for (const ep of t.scoped.evidencePreserve || []) {
+    const afterLinks = readPointer(copy, ep.path);
+    if (!object(afterLinks) || !Array.isArray(afterLinks.sources) || !Array.isArray(afterLinks.supports) || !Array.isArray(afterLinks.counter_evidence)) {
+      throw Error('invalid repaired evidence_links shape');
+    }
+    for (const key of ['supports', 'counter_evidence']) {
+      if (ep.preserve[key].some((id) => !afterLinks[key].includes(id))) {
+        throw Error('cannot drop a known graph reference');
+      }
+    }
+    for (const src of ep.preserve.sources || []) {
+      const kept = afterLinks.sources.some((s) => object(s) && s.evidence_index === src.evidence_index && s.role === src.role);
+      if (!kept) {
+        throw Error('cannot drop or re-role a valid source link');
+      }
     }
   }
   for (const ptr of t.paths) {
@@ -258,56 +279,153 @@ function scopeDelta(t, next) {
   return { paths: t.paths.length, kind: t.scoped.kind };
 }
 
-// Derive isolated fix / viewpoint_verdicts repair paths strictly from runtime
-// packet structure and validator diagnostics (never from arbitrary model text).
+const VALID_SOURCE_ROLES = new Set(['trigger', 'impact', 'requirement', 'counter']);
+
+function hasValidEvidenceLinksShape(f) {
+  if (!object(f) || !Array.isArray(f.evidence) || !f.evidence.every((e) => object(e)) || !object(f.evidence_links)) return false;
+  const l = f.evidence_links;
+  if (!Array.isArray(l.sources) || !Array.isArray(l.supports) || !Array.isArray(l.counter_evidence) || !Array.isArray(l.limitations)) return false;
+  // Allow non-negative integer evidence_index even when >= f.evidence.length so INVALID_EVIDENCE_INDEX can still be repaired.
+  if (!l.sources.every((s) => object(s) && Number.isInteger(s.evidence_index) && s.evidence_index >= 0 && VALID_SOURCE_ROLES.has(s.role))) return false;
+  if (!l.supports.every((x) => typeof x === 'string') || !l.counter_evidence.every((x) => typeof x === 'string')) return false;
+  if (!l.limitations.every((x) => typeof x === 'string')) return false;
+  return true;
+}
+
+const SAFE_MIXED_EVIDENCE_ERR = (e) =>
+  e === 'INVALID_EVIDENCE_INDEX' ||
+  e === 'MISSING_SOURCE_LINK' ||
+  e.startsWith('UNKNOWN_EVIDENCE_ID ') ||
+  e === 'LINKED needs support' ||
+  e === 'Unexpected graph references' ||
+  e === 'Missing graph limitation';
+
+function multisetEqual(a, b) {
+  if (a.length !== b.length) return false;
+  const counts = new Map();
+  for (const x of a) counts.set(x, (counts.get(x) || 0) + 1);
+  for (const x of b) {
+    const c = counts.get(x) || 0;
+    if (c <= 0) return false;
+    counts.set(x, c - 1);
+  }
+  return true;
+}
+
+// Derive isolated fix / viewpoint_verdicts / mixed evidence_links repair paths
+// strictly from runtime packet structure and validator diagnostics (never from arbitrary model text).
 function scopedTarget(packet, errors, context, spec) {
   const fixRe = /^\$\.findings\[(\d+)\]\.fix\.(?:tobe|asis): /;
   const vpRe = /^\$\.viewpoint_verdicts\[(\d+)\](?:\.evidence\[\d+\])?: /;
+  const evRe = /^\$\.findings\[(\d+)\]\.evidence_links: /;
   const proseOnlyRe = /^\$\.findings\[\d+\]\.fix\.tobe: must be replacement code, not prose/;
+  const vpAllowRe = /must quote each changed line|also needs the code that guarantees it|needs code evidence|quote not found|outside file|not a line|start_line|end_line/;
 
-  if (Array.isArray(packet.findings) && errors.every(e => fixRe.test(e))) {
-    // Preserve existing 2-call prose salvage path (test/wave4-cluster-stall-precision).
-    if (errors.every(e => proseOnlyRe.test(e))) return null;
-    const indices = new Set();
-    for (const e of errors) {
-      const idx = Number(fixRe.exec(e)[1]);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= packet.findings.length || !object(packet.findings[idx]?.fix)) return null;
-      indices.add(idx);
+  const fixIndices = new Set();
+  const vpIndices = new Set();
+  const evErrsByIdx = new Map();
+
+  for (const e of errors) {
+    const fm = fixRe.exec(e);
+    if (fm) {
+      const idx = Number(fm[1]);
+      if (!Array.isArray(packet.findings) || !Number.isInteger(idx) || idx < 0 || idx >= packet.findings.length || !object(packet.findings[idx]?.fix)) return null;
+      fixIndices.add(idx);
+      continue;
     }
-    const paths = [...indices].sort((a,b)=>a-b).map(i => '/findings/' + i + '/fix');
-    if (!paths.length || paths.length > 40) return null;
-    return {
-      packet,
-      hash: binding(packet, context, spec),
-      paths,
-      missing: [],
-      scoped: { kind: 'fix', errors: errors.slice(0, 40), locked: [] },
-    };
-  }
-
-  if (Array.isArray(packet.viewpoint_verdicts) && errors.every(e => vpRe.test(e))) {
-    const indices = new Set();
-    for (const e of errors) {
-      const idx = Number(vpRe.exec(e)[1]);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= packet.viewpoint_verdicts.length) return null;
+    const vm = vpRe.exec(e);
+    if (vm) {
+      const idx = Number(vm[1]);
+      if (!Array.isArray(packet.viewpoint_verdicts) || !Number.isInteger(idx) || idx < 0 || idx >= packet.viewpoint_verdicts.length) return null;
       const row = packet.viewpoint_verdicts[idx];
-      if (!object(row) || typeof row.viewpoint !== 'string' || !row.viewpoint) return null;
-      if (!/must quote each changed line|also needs the code that guarantees it|needs code evidence|quote not found|outside file|not a line|start_line|end_line/.test(e)) return null;
-      indices.add(idx);
+      if (!object(row) || typeof row.viewpoint !== 'string' || !row.viewpoint || !vpAllowRe.test(e)) return null;
+      vpIndices.add(idx);
+      continue;
     }
-    const sorted = [...indices].sort((a,b)=>a-b);
-    const paths = sorted.map(i => '/viewpoint_verdicts/' + i);
-    if (!paths.length || paths.length > 40) return null;
-    const locked = sorted.map(i => ({ path: '/viewpoint_verdicts/' + i, field: 'viewpoint', value: packet.viewpoint_verdicts[i].viewpoint }));
-    return {
-      packet,
-      hash: binding(packet, context, spec),
-      paths,
-      missing: [],
-      scoped: { kind: 'viewpoint_verdicts', errors: errors.slice(0, 40), locked },
-    };
+    const em = evRe.exec(e);
+    if (em) {
+      const idx = Number(em[1]);
+      if (!Array.isArray(packet.findings) || !Number.isInteger(idx) || idx < 0 || idx >= packet.findings.length) return null;
+      if (!evErrsByIdx.has(idx)) evErrsByIdx.set(idx, []);
+      evErrsByIdx.get(idx).push(e);
+      continue;
+    }
+    return null;
   }
-  return null;
+
+  const kinds = [
+    fixIndices.size ? 'fix' : null,
+    vpIndices.size ? 'viewpoint_verdicts' : null,
+    evErrsByIdx.size ? 'evidence_links' : null,
+  ].filter(Boolean);
+  if (!kinds.length) return null;
+  // Pure evidence_links-only repair keeps existing evidence_repair routing (never silently enables when evidence_repair=off).
+  if (kinds.length === 1 && kinds[0] === 'evidence_links') return null;
+  // Preserve existing 2-call prose salvage path (test/wave4-cluster-stall-precision).
+  if (kinds.length === 1 && kinds[0] === 'fix' && errors.every((e) => proseOnlyRe.test(e))) return null;
+
+  const evidencePreserve = [];
+  if (evErrsByIdx.size) {
+    const graph = require('./evidence-graph');
+    const unit = spec?.unit;
+    if (!unit?.evidence_contract) return null;
+    const refs = Array.isArray(unit.evidence_contract.refs) ? unit.evidence_contract.refs : [];
+    const known = new Set(refs.map((n) => n.id));
+    for (const idx of [...evErrsByIdx.keys()].sort((a, b) => a - b)) {
+      const f = packet.findings[idx];
+      if (!hasValidEvidenceLinksShape(f)) return null;
+      const issues = graph.validate(f, unit);
+      if (!issues.length || !issues.every(SAFE_MIXED_EVIDENCE_ERR)) return null;
+      const expected = issues.map((issue) => '$.findings[' + idx + '].evidence_links: ' + issue);
+      if (!multisetEqual(evErrsByIdx.get(idx), expected)) return null;
+      const candidates = graph.candidates(f, unit);
+      const candIds = new Set(candidates.map((c) => c.reference));
+      const preserveSupports = f.evidence_links.supports.filter((id) => known.has(id) && candIds.has(id));
+      const preserveCounter = f.evidence_links.counter_evidence.filter((id) => known.has(id) && candIds.has(id));
+      if (preserveSupports.some((id) => preserveCounter.includes(id))) return null;
+      const seenSrc = new Set();
+      const preserveSources = [];
+      for (const s of f.evidence_links.sources) {
+        if (s.evidence_index >= 0 && s.evidence_index < f.evidence.length) {
+          const sk = `${s.evidence_index}:${s.role}`;
+          if (!seenSrc.has(sk)) {
+            seenSrc.add(sk);
+            preserveSources.push({ evidence_index: s.evidence_index, role: s.role });
+          }
+        }
+      }
+      evidencePreserve.push({
+        path: '/findings/' + idx + '/evidence_links',
+        finding_id: f.id,
+        preserve: { supports: preserveSupports, counter_evidence: preserveCounter, sources: preserveSources },
+        candidates: candidates.slice(0, 20),
+      });
+    }
+  }
+
+  const pathSet = new Set();
+  for (const i of fixIndices) pathSet.add('/findings/' + i + '/fix');
+  const sortedVp = [...vpIndices].sort((a, b) => a - b);
+  for (const i of sortedVp) pathSet.add('/viewpoint_verdicts/' + i);
+  for (const ep of evidencePreserve) pathSet.add(ep.path);
+  const paths = [...pathSet].sort();
+  if (!paths.length || paths.length > 40) return null;
+
+  const locked = sortedVp.map((i) => ({ path: '/viewpoint_verdicts/' + i, field: 'viewpoint', value: packet.viewpoint_verdicts[i].viewpoint }));
+  const kind = kinds.length === 1 ? kinds[0] : 'mixed';
+  return {
+    packet,
+    hash: binding(packet, context, spec),
+    paths,
+    missing: [],
+    scoped: {
+      kind,
+      kinds,
+      errors: errors.slice(0, 40),
+      locked,
+      ...(evidencePreserve.length ? { evidencePreserve } : {}),
+    },
+  };
 }
 
 // Structural one-to-one claim integrity telemetry (diagnostic only; never
@@ -485,8 +603,12 @@ function instructions(t) {
   }
   if (t.scoped) {
     lines.push(
-      'Replace ONLY the indicated ' + t.scoped.kind + ' path(s) below. Do not modify or remove any other findings, verdicts, or coverage rows.',
+      'Replace ONLY the indicated ' + t.scoped.kind + ' path(s) below. Change only the listed paths. Do not create, delete, reorder or renumber findings, verdicts, or coverage rows.',
       ...(t.scoped.locked?.length ? ['Keep locked identities unchanged: ' + JSON.stringify(t.scoped.locked)] : []),
+      ...(t.scoped.evidencePreserve?.length ? [
+        'For evidence_links paths: preserve every listed known reference ID in its original supports or counter_evidence array, and preserve every listed valid (evidence_index, role) pair in sources (including counter roles; remove only out-of-range indices). Use the existing evidence quotes and their zero-based indices.',
+        'Runtime evidence_links constraints (trusted IDs/candidates only): ' + JSON.stringify(t.scoped.evidencePreserve),
+      ] : []),
       'Validator errors to fix: ' + JSON.stringify(t.scoped.errors),
     );
   }
