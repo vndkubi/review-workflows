@@ -244,6 +244,23 @@ async function loadSidebar() {
   put(document.getElementById('recent-tickets'),ticketItems.length ? ticketItems : 'No tickets yet.');
 }
 
+function pollVisible(refresh, ms, immediate = false) {
+  let busy = false, stopped = false;
+  const tick = async () => {
+    if (stopped || busy || document.hidden) return;
+    busy = true;
+    try { await refresh(); } finally { busy = false; }
+  };
+  const timer = setInterval(tick, ms);
+  document.addEventListener('visibilitychange', tick);
+  if (immediate) tick();
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', tick);
+  };
+}
+
 async function refreshJobs() {
   try {
     const before = new Map(state.jobs.map((j) => [j.id, j.status]));
@@ -303,7 +320,8 @@ async function render() {
   state.navigationRead = new AbortController();
   const { signal } = state.navigationRead;
   state.refreshInbox = null;
-  clearInterval(state.viewTimer);
+  state.viewTimer?.();
+  state.viewTimer = null;
   closeStreams();
   const hash = location.hash || '#/';
   if (hash.startsWith('#/pr/') && state.reviewRoute !== hash) {
@@ -333,7 +351,7 @@ async function render() {
     else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
     else if (view === 'pr') await renderPr(decodeURIComponent(arg), signal);
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
-    else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}?view=findings`));
+    else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}?view=common`, undefined, signal));
     else if (view === 'new-review') renderNewReview();
     else if (view === 'new-ticket') renderNewTicket();
     else if (view === 'insights') await renderInsights();
@@ -530,7 +548,7 @@ async function renderPr(id, signal) {
   const saved = resolvePrView(sessionStorage.getItem('pr-tab'));
   const tab = picked || saved;
   const view = ['Flows', 'Impact', 'Overview', 'Plan', 'Cost', 'Viewpoints', 'Behavior'].includes(tab?.[1])
-    ? tab[1].toLowerCase() : !tab || tab[0] === 'Brief & Decide' ? 'summary' : 'findings';
+    ? tab[1].toLowerCase() : !tab || tab[0] === 'Brief & Decide' ? 'summary' : tab[0] === 'Findings' ? 'findings' : 'common';
   try {
     const base = '/api/prs/' + encodeURIComponent(id);
     [d, progress] = await Promise.all([api('GET', base + '?view=' + view, undefined, signal),
@@ -588,7 +606,7 @@ async function renderPr(id, signal) {
       h('span', { class: 'mono' }, `head ${String(idn.head_sha || '').slice(0, 12)}`),
       h('span', { class: 'mono' }, `base ${String(idn.base_sha || '').slice(0, 12)}`),
       idn.ticket ? h('a', { href: `#/ticket/${idn.ticket}` }, idn.ticket) : h('span', {}, 'no ticket')),
-    job ? livePanel(job, () => prProgressView(id)) : progress ? cliReviewPanel(id, progress) || h('details', { class: 'fold my10', open: !v },
+    job ? livePanel(job, first => prProgressView(id, first ? progress : null)) : progress ? cliReviewPanel(id, progress) || h('details', { class: 'fold my10', open: !v },
       h('summary', {}, 'Execution timeline · ' + progress.steps.length + ' steps'), stepsView(progress.steps)) : null,
     !job && awaiting
       ? h('div', { class: 'notice' }, 'This PR has no ticket. Its intent (business or technical) was derived from what the author wrote, and the review waits until you confirm it: open Coverage → Spec below, answer its open questions by approving or rejecting with a note, then review the PR with the confirmed spec.')
@@ -624,7 +642,7 @@ async function renderPr(id, signal) {
   if (current === 'Progress' || current === 'Calls') {
     put(body,h('p',{role:'status'},'Loading '+current.toLowerCase()+'…'));
     try {
-      put(body, await (current === 'Progress' ? prProgressView(id) : callsView(id)));
+      put(body, await (current === 'Progress' ? prProgressView(id, progress) : callsView(id)));
     } catch (err) {
       put(body,h('p',{class:'notice bad',role:'alert'},current+' unavailable. '+err.message,
         h('button',{class:'btn',onclick:()=>render()},'Retry')));
@@ -945,9 +963,10 @@ function preliminaryView(d, id, live) {
   draw(d.preliminary);
   if (live) {
     let seen = d.preliminary ? d.preliminary.findings.length : 0;
-    state.timers.push(setInterval(async () => {
+    const signal = state.navigationRead?.signal;
+    state.timers.push(pollVisible(async () => {
       try {
-        const next = await api('GET', `/api/prs/${encodeURIComponent(id)}?view=findings`);
+        const next = await api('GET', `/api/prs/${encodeURIComponent(id)}?view=common`, undefined, signal);
         if (next.validation) return render();
         const n = next.preliminary ? next.preliminary.findings.length : 0;
         if (n !== seen) {
@@ -2268,14 +2287,15 @@ function renderJobs() {
         h('td', {}, ['queued', 'running'].includes(j.status) ? h('button', { class: 'btn danger', onclick: cancel(j) }, 'Cancel') : null)))];
       }))) : h('p', { class: 'muted' }, 'No jobs yet.'),
   );
-  clearInterval(state.viewTimer);
+  state.viewTimer?.();
   const signature = () => JSON.stringify(state.jobs.map(j => [j.id, j.status]));
   const shown = signature();
-  state.viewTimer = setInterval(() => { if (location.hash === '#/jobs' && signature() !== shown) renderJobs(); }, 3000);
+  state.viewTimer = pollVisible(() => { if (location.hash === '#/jobs' && signature() !== shown) renderJobs(); }, 3000);
 }
 
 // The log streams over Server-Sent Events as the job writes it.
 function renderJob(id) {
+  const signal = state.navigationRead?.signal;
   const job = state.jobs.find((j) => j.id === id);
   if (!job) return put($main, h('div', { class: 'notice bad' }, 'Unknown job.'));
   const log = h('pre', { class: 'log live-log tall-log' });
@@ -2302,16 +2322,16 @@ function renderJob(id) {
         /* not started yet */
       }
     };
-    refresh();
-    state.timers.push(setInterval(refresh, 2000));
+    state.timers.push(pollVisible(refresh, 2000, true));
   }
   followJob(id, {
     pre: log,
     onStatus: (j) => drawHead(j, false),
     onEnd: async () => {
       await refreshJobs();
+      if (signal?.aborted) return;
       drawHead(state.jobs.find((j) => j.id === id) || job, true);
-      for (const t of state.timers) clearInterval(t);
+      for (const stop of state.timers) stop();
     },
   });
 }
@@ -2321,7 +2341,7 @@ function renderJob(id) {
 function closeStreams() {
   for (const s of state.streams || []) s.close();
   state.streams = [];
-  for (const t of state.timers || []) clearInterval(t);
+  for (const stop of state.timers || []) stop();
   state.timers = [];
 }
 
@@ -2398,15 +2418,17 @@ function livePanel(job, progressView) {
     },
   });
   if (progressView) {
+    let first = !document.hidden;
     const refresh = async () => {
       try {
-        put(progress, await progressView());
+        const initial = first;
+        first = false;
+        put(progress, await progressView(initial));
       } catch {
         /* run dir not ready yet */
       }
     };
-    refresh();
-    state.timers.push(setInterval(refresh, 2000));
+    state.timers.push(pollVisible(refresh, 2000, true));
   }
   return panel;
 }
@@ -2441,7 +2463,7 @@ function cliReviewPanel(id, initial) {
       const p = first || await api('GET', url + '/progress');
       if (!panel.isConnected) return;
       if (!running(p)) {
-        clearInterval(timer);
+        stop();
         return render();
       }
       // Without a queue job the server measures elapsed only up to the last log entry.
@@ -2462,16 +2484,31 @@ function cliReviewPanel(id, initial) {
       busy = false;
     }
   }
-  const timer = setInterval(refresh, 2000);
-  state.timers.push(timer);
-  queueMicrotask(() => refresh(initial));
+  const stop = pollVisible(refresh, 2000);
+  state.timers.push(stop);
+  queueMicrotask(() => { if (!document.hidden) return refresh(initial); });
   return panel;
+}
+
+// The live header and the Progress tab can mount during the same render.
+// Share JSON in flight only. Each caller builds its own DOM nodes.
+const progressReads = new Map();
+function progressRead(id, endpoint) {
+  const url = '/api/prs/' + encodeURIComponent(id) + '/' + endpoint;
+  const signal = state.navigationRead?.signal;
+  const current = progressReads.get(url);
+  if (current && current.signal === signal) return current.promise;
+  const promise = api('GET', url, undefined, signal).finally(() => {
+    if (progressReads.get(url)?.promise === promise) progressReads.delete(url);
+  });
+  progressReads.set(url, { signal, promise });
+  return promise;
 }
 
 async function prProgressView(id, snapshot) {
   const [p, live] = await Promise.all([
-    snapshot || api('GET', `/api/prs/${encodeURIComponent(id)}/progress`),
-    api('GET', `/api/prs/${encodeURIComponent(id)}/live-findings`).catch(() => null),
+    snapshot || progressRead(id, 'progress'),
+    progressRead(id, 'live-findings').catch(() => null),
   ]);
   const total = p.total_units != null ? p.total_units : p.units.length;
   const done = p.done_units != null ? p.done_units : p.units.filter((u) => u.status === 'EXECUTED_PASS').length;
@@ -3480,7 +3517,7 @@ async function renderOnboard(id) {
       reloaded = true;
       loadConfig().catch(() => {});
     }
-    if (!onboardLive(s)) clearInterval(state.viewTimer);
+    if (!onboardLive(s)) state.viewTimer?.();
   };
   const actions = {
     answer: async (value, seq) => {
@@ -3497,7 +3534,7 @@ async function renderOnboard(id) {
       try {
         s = await api('POST', `${url}/cancel`, {});
         draw(true);
-        clearInterval(state.viewTimer);
+        state.viewTimer?.();
       } catch (err) {
         toast(err.message);
       }
@@ -3505,7 +3542,7 @@ async function renderOnboard(id) {
     again: () => { location.hash = '#/onboard'; },
   };
   draw(true);
-  if (onboardLive(s)) state.viewTimer = setInterval(() => refresh().catch(() => {}), 800);
+  if (onboardLive(s)) state.viewTimer = pollVisible(() => refresh().catch(() => {}), 800);
   else if (s.result && s.result.status === 'WRITTEN') loadConfig().catch(() => {});
 }
 
@@ -3977,6 +4014,6 @@ window.addEventListener('hashchange', () => {
   navigation();
   await refreshJobs();
   render();
-  setInterval(refreshJobs, 2000);
-  setInterval(refreshSidebar, 10000);
+  pollVisible(refreshJobs, 2000);
+  pollVisible(refreshSidebar, 10000);
 })();

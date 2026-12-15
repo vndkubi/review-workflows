@@ -115,6 +115,30 @@ test('a stale PR response cannot overwrite a newer tab on the same route', async
   assert.doesNotMatch(main.textContent,/obsolete/);
 });
 
+test('dashboard polling skips hidden pages, resumes once and never overlaps', async () => {
+  const app = makeContext();
+  let tick, resume, release, calls = 0;
+  app.setInterval = callback => { tick = callback; return 1; };
+  app.document.addEventListener = (event, callback) => { resume = callback; };
+  app.document.removeEventListener = () => { resume = null; };
+  const poll = vm.runInContext('pollVisible', app);
+  app.document.hidden = true;
+  const stop = poll(() => new Promise(resolve => { calls++; release = resolve; }), 2000, true);
+  tick();
+  assert.equal(calls,0);
+  app.document.hidden = false;
+  const pending = resume();
+  tick();
+  assert.equal(calls,1);
+  release();
+  await pending;
+  tick();
+  assert.equal(calls,2);
+  release();
+  stop();
+  assert.equal(resume,null);
+});
+
 test('saving preferences skips untouched fields even when the browser normalized their value', () => {
   const field = vm.runInContext('settingField', makeContext());
   const { input, read } = field({ key: 'ARW_MAX_CALLS', title: 'Calls', type: 'number', source: '.env', value: 'invalid', help: '' });

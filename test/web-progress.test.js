@@ -126,7 +126,9 @@ test('a running CLI batch follows progress without a dashboard job or a cancel c
   const progress = {phases:{batch:{status:'RUNNING',at:new Date(Date.now()-60000).toISOString()}}, steps:[{state:'running'}]};
   let start, poll, stopped, rendered, snapshot;
   const requests = [];
-  const panel = require('node:vm').runInNewContext('('+snippet[0]+')', {
+  const polling = source.match(/function pollVisible\([\s\S]*?\n\}/)[0];
+  const panel = require('node:vm').runInNewContext(polling+'\n('+snippet[0]+')', {
+    document:{hidden:false,addEventListener(){},removeEventListener(){}},
     h:()=>({isConnected:true}), state:{timers}, setInterval:fn=>{poll=fn;return 1;},
     clearInterval:id=>{stopped=id;}, queueMicrotask:fn=>{start=fn;}, render:()=>{rendered=true;},
     api:async(method,url)=>{
