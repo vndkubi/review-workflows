@@ -75,6 +75,23 @@ The pilot stops on budget exhaustion, quota, invalid evidence, incomplete
 usage or a failed review. A miss or false alarm is retained and the pilot
 continues. A new live command starts a new pilot and spends new quota.
 
+To continue a pilot that stopped at a token threshold, explicitly opt in to
+advisory token limits for every remaining case. This can spend substantially
+more tokens. The 12-call ceiling per case, quota and evidence stops still apply.
+
+```bash
+node scripts/security-pilot.js resume --live --allow-token-overrun --pilot <id>
+```
+
+This creates a separate checkpoint, verifies the earlier scorecards and
+receipts, and skips their completed cases. The tool digest, corpus, labels,
+model and case order must match. The original checkpoint stays intact.
+Use the new pilot ID for the combined report. Resuming the original checkpoint
+again would repeat the remaining cases and consume additional quota.
+An advisory run interrupted before starting a case by an unrelated dashboard
+commit can also continue if only dashboard source and web tests changed.
+An invalid or attempted review cannot be retried this way.
+
 Each case has its own eval scorecard. Local checkpoints and reports live under
 `_study/arw-m4/<id>/`. The report command replays the checkpoint offline.
 Only validated cases contribute to scoring. An incomplete pair has no pair
@@ -82,7 +99,10 @@ accuracy result. A stop can leave partial cost data. The preflight receipt
 records no model name, so its tokens count but the total price may be unknown.
 
 Inspect the case-level diagnosis and raw evidence before attributing a miss.
-Label matching uses evidence locations and keywords. Report unlabelled findings
+Label matching uses evidence locations and keywords. A missing-test suggestion
+can match a negative label without raising a clean defect alarm. Inspect the
+separate question and test gap counts before interpreting precision or pair
+accuracy as defect detection quality. Report unlabelled findings
 separately. Wilson intervals describe this small synthetic sample only.
 A single pass cannot establish repeatability or security in production.
 

@@ -20,11 +20,13 @@ function metrics(rows, planned) {
   const fp = clean.filter(s => s.fp > 0).length;
   const pending = clean.filter(s => !s.fp && (s.clean_alarm || s.unlabelled)).length;
   const questionHits = cases.flatMap(s => s.details.findings).filter(f => f.kind === 'question' && f.verdict === 'tp');
+  const gaps = cases.flatMap(s => s.details.findings).filter(f => f.kind === 'test_gap');
   const ratio = (k, n) => ({ k, n, interval: wilsonCI(k, n) });
   return {
     cases: { tp, fn: positive.length - tp, fp, tn: clean.length - fp - pending, pending },
     findings: { tp: totals.tp, fp: totals.fp, effective_fp: totals.effective_fp, unlabelled: totals.unlabelled,
-      question_hits: questionHits.length },
+      question_hits: questionHits.length, test_gap_tp: gaps.filter(f => f.verdict === 'tp').length,
+      test_gap_fp: gaps.filter(f => f.verdict === 'fp').length },
     recall: ratio(totals.found, totals.scored_expected),
     precision: totals.precision == null ? ratio(0, 0) : ratio(totals.tp, totals.tp + totals.fp),
     clean_alarm: ratio(totals.clean_alarm_cases, clean.length),
@@ -72,13 +74,15 @@ function report(dir, state) {
   const write = (name, lines) => writeFileAtomic(path.join(dir, name + '.md'), lines.join('\n') + '\n');
   write('pilot-protocol', ['# Security pilot', '', 'Commit ' + state.plan.commit, 'Tool ' + state.plan.tool,
     'Corpus ' + state.plan.fingerprint, 'Model ' + state.plan.model + ', effort ' + state.plan.effort,
-    'One pass per case. Stop on quota, invalid evidence or exhausted budget. Continue on misses and alerts.',
+    state.continuation ? 'Continuation with advisory token thresholds. Call ceiling and evidence checks remain mandatory. ' +
+      JSON.stringify(state.continuation) : 'One pass per case. Stop on quota, invalid evidence or exhausted budget. Continue on misses and alerts.',
     'Limits per case in calls and per pair in tokens ' + JSON.stringify(state.plan.limits),
     '', ...state.plan.order.map(r => '- ' + r.pair_id + ' / ' + r.check + ' / ' + r.id)]);
   const fmt = x => x.interval ? x.k + '/' + x.n + ' [' + x.interval.lo + ', ' + x.interval.hi + ']' : 'N/A';
   write('security-scorecard', ['# ' + state.status, '', state.reason || '', 'Automated matches only. Wilson 95% intervals are descriptive for this synthetic sample.',
     'Control alarms count detector signals. Unlabelled findings await adjudication.',
-    'Question hits are lexical matches, not confirmed defects. Precision requires negative labels.', '',
+    'Question and test gap matches require separate adjudication. Precision requires negative labels.',
+    'Clean alarm counts new defect alerts. Pair accuracy also rejects negative label matches from other finding types.', '',
     '| Metric | Overall | ' + Object.keys(groups).join(' | ') + ' |', '|---|---|---|---|---|',
     ...['recall','precision','clean_alarm','pair_accuracy','assigned','conclusive','complete'].map(k =>
       '| ' + k + ' | ' + [all,...Object.values(groups)].map(g => fmt(g[k])).join(' | ') + ' |'),
@@ -86,10 +90,11 @@ function report(dir, state) {
   write('cost-runtime-report', ['# Recorded costs', '', accounted ? 'All attempts accounted for.' : 'Partial usage only. Missing costs are unknown.',
     'Cached input is included in input. Tokens per confirmed TP require independent adjudication.',
     '', ...Object.entries(cost).map(([key,v]) => '- ' + key + ' = ' + (v ?? 'unknown')),
-    '', ...state.rows.map(r => '- ' + r.id + ' / ' + (r.score?.wall_ms ?? 'unknown') + ' ms / ' + JSON.stringify(r.score?.cost || null))]);
+    '', ...state.rows.map(r => '- ' + r.id + ' / ' + (r.score?.wall_ms ?? 'unknown') + ' ms / ' +
+      JSON.stringify(r.score?.cost || null) + (r.token_warning ? ' / ' + r.token_warning : ''))]);
   write('miss-and-false-positive-analysis', ['# Diagnostic leads', '', 'Verify context, raw output, validation, rebuttal, synthesis and matching before attributing a cause.',
     '', ...state.rows.map(r => '- ' + [r.id, r.run || 'no scorecard', r.check, r.evidence?.checks.map(c => c.verdict).join(', ') || 'unavailable',
-      diagnose(r), r.score?.details?.findings.map(f => f.id + ' ' + f.verdict).join(', ') || 'no scored findings'].join(' / '))]);
+      diagnose(r), r.score?.details?.findings.map(f => f.id + ' ' + f.kind + ' ' + f.verdict).join(', ') || 'no scored findings'].join(' / '))]);
   const { fn, fp, pending } = all.cases;
   const next = valid.length !== state.plan.order.length ? 'Investigate incomplete data and budget first.'
     : fn >= 2 || fp >= 2 ? 'Prioritize confirmed failure modes before expanding.'

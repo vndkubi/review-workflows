@@ -13,6 +13,14 @@ const order = Array.from({ length: 12 }, (_, i) => ({
   base: 'b', head: 'h', labels: 'l', check: 'CK-SC-1',
 }));
 const plan = { order, limits: LIMIT };
+test('only an unrelated dashboard change qualifies for preflight recovery', () => {
+  const { dashboardOnly } = require('../scripts/security-pilot');
+  assert.ok(dashboardOnly(['src/web/server.js', 'test/web-perf.test.js']));
+  for (const f of ['src/lib/eval.js', 'config/policies/checklist.md', 'scripts/security-benchmark.js']) {
+    assert.equal(dashboardOnly(['src/web/server.js', f]), false);
+  }
+  assert.equal(dashboardOnly([]), false);
+});
 function fake(c, remaining, row) {
   row.evidence = { checks: [{ unit: 'T1', verdict: 'cannot_determine' }] };
   row.score = {
@@ -90,6 +98,28 @@ test('pair token thresholds use both cases and prevent the next pair', async () 
   assert.throws(() => evidence(order[0], { stopped: 'usage limit' }), /usage limit/);
 });
 
+test('explicit continuation skips the completed case and keeps the call and quota stops', async () => {
+  const first = await pilot(plan, (...args) => { fake(...args); args[2].score.cost.output_tokens = 36919; }, () => {});
+  const executed = [];
+  const resumed = await pilot(plan, (c, input, row) => {
+    executed.push(c.id);
+    fake(c, input, row);
+    row.score.cost.input_tokens = 700000;
+    row.score.cost.output_tokens = 35000;
+  }, () => {}, first);
+  assert.deepEqual(executed, order.slice(1).map(c => c.id));
+  assert.equal(resumed.status, 'COMPLETED');
+  assert.equal(first.rows.length, 1);
+  assert.ok(resumed.rows.slice(1).every(r => r.token_warning && r.input_limit === 0));
+  const over = await pilot(plan, (...args) => { fake(...args); args[2].score.cost.calls = 13; }, () => {}, first);
+  assert.equal(over.status, 'STOPPED');
+  assert.equal(over.rows.length, 2);
+  const quota = await pilot(plan, () => { throw Error('quota'); }, () => {}, first);
+  assert.equal(quota.reason, 'quota');
+  await assert.rejects(pilot(plan, fake, () => {}, quota), /matching token stop/);
+  await assert.rejects(pilot({ ...plan, tool: 'changed' }, fake, () => {}, first), /matching token stop/);
+});
+
 test('a partial pair has no accuracy denominator and unlabelled findings remain separate', () => {
   const row = { ...order[0] };
   fake(row, LIMIT.input, row);
@@ -118,4 +148,10 @@ test('a matched question without a negative control does not establish precision
   assert.equal(b.cases.tn, 0);
   assert.equal(b.cases.pending, 1);
   assert.equal(b.clean_alarm.k, 1);
+  Object.assign(control.score, { fp: 1, clean_alarm: false, unlabelled: 0 });
+  control.score.details.findings = [{ id: 'F2', kind: 'test_gap', verdict: 'fp' }];
+  const gap = metrics([row, control], 12);
+  assert.equal(gap.findings.test_gap_fp, 1);
+  assert.equal(gap.clean_alarm.k, 0);
+  assert.equal(gap.pair_accuracy.k, 0);
 });

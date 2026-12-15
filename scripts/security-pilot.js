@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ROOT, sha256Value, sha256, readJson, writeJsonAtomic, loadEnv } = require('../src/lib/util');
 const { verify } = require('./security-benchmark');
-const { runEval, loadCases, evalDir, tokenStop } = require('../src/lib/eval');
+const { runEval, loadRun, loadCases, evalDir, tokenStop } = require('../src/lib/eval');
 const { receiptsOf } = require('../src/lib/eval-measure');
 const { loadContext, revisionDir, toolDigest, planDigest } = require('../src/lib/freeze');
 const { verifyArtifacts } = require('../src/lib/artifacts');
@@ -82,12 +82,23 @@ function verifyReceipts(execution, receipts, score) {
 
 // runCase and save are injected in offline tests. A score is admitted only
 // after validating the pinned review and its receipts. Never retry a stop.
-async function pilot(plan, runCase, save) {
-  const state = { plan, status: 'RUNNING', rows: [], started: new Date().toISOString() };
+async function pilot(plan, runCase, save, previous = null) {
+  const rows = previous ? previous.rows.map(row => ({ ...row })) : [];
+  if (previous) {
+    const { commit, ...original } = previous.plan;
+    const { commit: current, ...next } = plan;
+    if (previous.status !== 'STOPPED' || !(/^budget: \d+ (input|output) tokens/.test(previous.reason) || previous.dashboardOnly) ||
+        !rows.length || rows.length >= plan.order.length || sha256Value(original) !== sha256Value(next) ||
+        rows.some((r, i) => !r.valid || r.id !== plan.order[i].id)) throw Error('Not a matching token stop');
+    rows.forEach((r, i) => acceptedScore(plan.order[i], r.score));
+  }
+  const state = { plan, status: 'RUNNING', rows, started: new Date().toISOString() };
+  if (previous) state.continuation = { from: previous.id, prior_commit: previous.plan.commit,
+    reused: rows.length, token_limits: 'advisory' };
   save(state);
-  for (const c of plan.order) {
+  for (const c of plan.order.slice(rows.length)) {
     const pair = state.rows.filter(r => r.pair_id === c.pair_id);
-    const remaining = LIMIT.input - pair.reduce((n, r) => n + r.score.cost.input_tokens, 0);
+    const remaining = previous ? 0 : LIMIT.input - pair.reduce((n, r) => n + r.score.cost.input_tokens, 0);
     const row = { ...c, input_limit: remaining, valid: false };
     state.rows.push(row);
     save(state);
@@ -96,7 +107,8 @@ async function pilot(plan, runCase, save) {
       acceptedScore(c, row.score);
       row.valid = true;
       const stop = tokenStop([{ cases: [...pair, row].map(r => r.score) }], LIMIT);
-      if (stop) throw Error(stop);
+      if (stop && previous) row.token_warning = stop;
+      else if (stop) throw Error(stop);
     } catch (err) {
       state.status = 'STOPPED';
       state.reason = err.message;
@@ -125,21 +137,58 @@ function configure() {
   });
 }
 
-function replay(id, study = STUDY) {
+function checkpoint(id, study = STUDY) {
   if (!/^m4-[0-9TZ-]+$/.test(id)) throw Error('Invalid pilot id');
   const dir = path.join(study, id);
   const { state, digest } = readJson(path.join(dir, 'checkpoint.json'));
   if (sha256Value(state) !== digest) throw Error('Checkpoint changed');
-  return report(dir, state);
+  return state;
+}
+
+function replay(id, study = STUDY) {
+  const state = checkpoint(id, study);
+  return report(path.join(study, id), state);
+}
+
+function dashboardOnly(files) {
+  return files.length > 0 && files.every(f => f.startsWith('src/web/') || /^test\/web[^/]*\.test\.js$/.test(f));
+}
+
+function priorPilot(id) {
+  const state = checkpoint(id);
+  // A dashboard commit can land while an eval is running. A preflight
+  // placeholder has no calls to replay. Never retry an attempted review.
+  if (state.reason === 'Preflight drift' && state.continuation && /^[a-f0-9]{40}$/.test(state.plan.commit)) {
+    const pending = state.rows.at(-1);
+    const files = git(ROOT, ['diff', '--name-only', state.plan.commit, 'HEAD']).trim().split('\n');
+    if (pending && !pending.valid && !pending.run && !pending.score && dashboardOnly(files)) {
+      state.rows.pop();
+      state.dashboardOnly = true;
+    }
+  }
+  for (const [i, row] of state.rows.entries()) {
+    if (!/^[\w.-]+$/.test(row.run) || row.run.startsWith('.')) throw Error('Invalid run reference');
+    const card = loadRun(row.run);
+    const commit = row.commit || (i < state.continuation?.reused ? state.continuation.prior_commit : state.plan.commit);
+    const actual = evidence(row, card, path.join(evalDir(), 'runs', row.run), { ...state.plan, commit });
+    if (sha256Value(actual) !== sha256Value(row.evidence) || sha256Value(card.cases[0]) !== sha256Value(row.score)) {
+      throw Error('Prior evidence changed');
+    }
+    row.commit = commit;
+  }
+  return { ...state, id };
 }
 
 async function main(args) {
   if (args.length === 3 && args[0] === 'report' && args[1] === '--pilot') return replay(args[2]);
-  const live = args.length === 2 && args[0] === 'run' && args[1] === '--live';
+  const resume = args.length === 5 && args[0] === 'resume' && args[1] === '--live' &&
+    args[2] === '--allow-token-overrun' && args[3] === '--pilot';
+  const live = resume || (args.length === 2 && args[0] === 'run' && args[1] === '--live');
   if (!live && !(args.length === 1 && args[0] === 'prepare')) throw Error('Usage: security-pilot.js prepare | run --live | report --pilot <id>');
   configure();
   const plan = prepare();
   if (!live) return plan;
+  const previous = resume ? priorPilot(args[4]) : null;
   const id = 'm4-' + new Date().toISOString().replace(/[:.]/g, '');
   const dir = path.join(STUDY, id);
   fs.mkdirSync(STUDY, { recursive: true });
@@ -154,7 +203,7 @@ async function main(args) {
     row.run = card.id;
     row.score = card.cases[0] || null;
     row.evidence = evidence(c, card, outDir, plan);
-  }, state => writeJsonAtomic(path.join(dir, 'checkpoint.json'), { state, digest: sha256Value(state) }));
+  }, state => writeJsonAtomic(path.join(dir, 'checkpoint.json'), { state, digest: sha256Value(state) }), previous);
   if (result.status !== 'COMPLETED') process.exitCode = 1;
   return replay(id);
 }
@@ -162,4 +211,4 @@ async function main(args) {
 if (require.main === module) main(process.argv.slice(2)).then(x => console.log(JSON.stringify(x, null, 2)))
   .catch(err => { console.error(err.message); process.exitCode = 1; });
 
-module.exports = { pilot, acceptedScore, evidence, verifyReceipts, prepare, configure, replay, LIMIT };
+module.exports = { pilot, acceptedScore, evidence, verifyReceipts, prepare, configure, replay, dashboardOnly, LIMIT };
