@@ -61,7 +61,7 @@ test('MCP v4 navigation is limited to the manifest snapshot',()=>{
  assert.equal(r.revision,head);
  assert.equal(r.nodes.length,1);
 });
-test('the frozen PR wins over stale root files and rejects tampering',()=>{
+test('the frozen PR wins over stale root files and rejects tampering',t=>{
  const fs=require('node:fs'),path=require('node:path');
  const {freezeContext,revisionDir,staticEvidence}=require('../src/lib/freeze');
  const {execute}=require('../src/lib/graph/explorer');
@@ -71,7 +71,11 @@ test('the frozen PR wins over stale root files and rejects tampering',()=>{
      {id:'static',kind:'evidence',content:JSON.stringify({impact})}]});
  for(const id of ['flow-graph','static']) fs.writeFileSync(path.join(runDir,id+'.json'),'{}');
  assert.equal(execute('symbol',{repo,pr,query:'PriceRule.fee'}).total,1);
+ const original=fs.readFileSync;
+ const reads=t.mock.method(fs,'readFileSync',function(...args){return original.apply(this,args);});
  assert.equal(staticEvidence(runDir).impact.edges.length,impact.edges.length);
+ assert.equal(reads.mock.calls.filter(c=>String(c.arguments[0]).endsWith('static.txt')).length,1);
+ reads.mock.restore();
  for(const id of ['flow-graph','static']) fs.writeFileSync(path.join(revisionDir(runDir,ctx.context_id),'inputs',id+'.txt'),'{}');
  assert.throws(()=>execute('symbol',{repo,pr}),/digest/);
  assert.throws(()=>staticEvidence(runDir),/snapshot/);
