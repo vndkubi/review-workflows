@@ -127,6 +127,8 @@ Diagnostics / Calls distinguishes verified obligations from validated packets.
 fields and sends only affected findings for isolated evidence repairs when
 smaller. The runtime checks the patch against the full protected draft.
 Receipts expose `evidence_format` with byte counts and mapping diagnostics.
+See [Evidence repair diagnostics](docs/evidence-repair.md) for the before/after
+comparison, legacy receipt limits and offline experiments.
 Use `node scripts/phase4-replay.js` with the saved local pilot runs to
 compare the four settings offline. Byte reductions do not measure billing.
 
