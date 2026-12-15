@@ -74,14 +74,14 @@ test('conflicts require the same scenario, input and observation',()=>{
  assert.ok(records(dir,data,keys).every(r=>r.status==='CONFLICTING_EVIDENCE'));
 });
 
-test('a frozen review binds the snapshot and admits verified references on explicit replan only',()=>{
+test('a frozen review binds the snapshot and admits verified references on explicit replan only',t=>{
  const {freezeContext,revisionDir}=require('../src/lib/freeze');
  const {inspect,fingerprint,carry}=require('../src/lib/behavior/view');
  const {dir:checkout,base,head}=require('./helpers').makeRepo();
- const dir=tmpDir(),file=path.join(dir,'bundle.json'),keys=path.join(dir,'keys.json');
+ const dir=require('../src/lib/runs').prDir(data.repo,45),file=path.join(dir,'bundle.json'),keys=path.join(dir,'keys.json');
  const a={...data.assessments[0],change_id:'change'};
  const snapshot={version:2,config:{mode:'shadow'},repo:data.repo,base,head,changes:[{id:'change'}],
-   assessments:[a],observables:[{id:a.observable_ids[0]}],gaps:[],causal_paths:[{change_id:'change',observable_id:a.observable_ids[0]}]};
+   impacts:[],assessments:[a],observables:[{id:a.observable_ids[0]}],gaps:[],causal_paths:[{change_id:'change',observable_id:a.observable_ids[0]}]};
  const ctx=freezeContext({checkout,runDir:dir,base,head,project:data.repo,changed:[],reviewable:[],patch:'',review:{units:[]},
    inputs:[{id:'behavior-binding',kind:'evidence',content:fingerprint(snapshot)}]});
  const target=path.join(revisionDir(dir,ctx.context_id),'behavior.json');
@@ -96,6 +96,15 @@ test('a frozen review binds the snapshot and admits verified references on expli
    process.env.ARW_BEHAVIOR_TRUST_STORE=keys;
    assert.equal(inspect(dir,'import',{bundle:file}).status,'OBSERVED_DIFFERENCE');
    assert.equal(inspect(dir,'trace',{change:'change'}).assessments[0].observations.length,1);
+   fs.writeFileSync(path.join(dir,'run.json'),JSON.stringify({identity:{repo:data.repo,pr:45}}));
+   fs.writeFileSync(path.join(path.dirname(target),'validation.json'),JSON.stringify({
+     context_id:ctx.context_id,context_digest:ctx.context_digest,findings:[],jobs:[]}));
+   const dashboard=()=>require('../src/web/data').prDetail('owner__demo__45','behavior').behavior;
+   const original=fs.readFileSync;
+   const reads=t.mock.method(fs,'readFileSync',function(...args){return original.apply(this,args);});
+   assert.equal(dashboard().assessments[0].observations.length,1);
+   assert.equal(reads.mock.calls.filter(c=>c.arguments[0]===target).length,1);
+   reads.mock.restore();
    assert.throws(()=>inspect(dir,'show',{context:'stale'}));
    const next=structuredClone(snapshot);
    carry(dir,next);assert.equal(next.assessments[0].verified_imports,undefined);
@@ -103,8 +112,10 @@ test('a frozen review binds the snapshot and admits verified references on expli
    assert.equal(next.assessments[0].verified_imports[0].status,'OBSERVED_DIFFERENCE');
    fs.writeFileSync(keys,JSON.stringify([{...key,revoked:true}]));
    assert.equal(inspect(dir,'verify').imports[0].status,'UNVERIFIED_IMPORT');
+   assert.equal(dashboard().imports[0].status,'UNVERIFIED_IMPORT');
    store({...b,assessments:[]});
    assert.throws(()=>inspect(dir),/Unbound/);
+   assert.equal(dashboard().gaps[0].reason,'INVALID_BEHAVIOR_SNAPSHOT');
    store({...b,version:1});
    assert.throws(()=>inspect(dir),/Unbound/);
  }finally{

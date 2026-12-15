@@ -479,11 +479,9 @@ function prDetail(id, view = null) {
   out.hypotheses = validation.hypotheses || [];
   try{
     const needsBehavior = !view || ['behavior', 'flows', 'impact', 'workspace'].includes(view);
-    const record = needsBehavior && readJsonIfExists(path.join(rdir, 'behavior.json'));
-    if(record){
-      const b=record.data;
-      if(!b||b.context_digest!==validation.context_digest||b.context_id!==validation.context_id||record.digest!==require('../lib/util').sha256(JSON.stringify(b)))throw Error('Stale analysis');
-      const view=b.version===2?require('../lib/behavior/view').inspect(dir,'show',{context:validation.context_id}):null;
+    const snapshot = needsBehavior && require('../lib/behavior/view').dashboardSnapshot(dir, validation);
+    if(snapshot){
+      const { b, view } = snapshot;
       const changes=new Map(b.changes.map(c=>[c.id,c]));
       const assessments=view?.assessments.map(a=>{
         const c=changes.get(a.change_id);

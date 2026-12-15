@@ -11,6 +11,9 @@ function load(runDir,expected){
   const dir=freeze.revisionDir(runDir,ctx.context_id);
   const record=readJsonIfExists(path.join(dir,'behavior.json'));
   if(!record)return null;
+  return verifyRecord(ctx,dir,record);
+}
+function verifyRecord(ctx,dir,record){
   const b=record.data;
   if(!b||b.context_digest!==ctx.context_digest||b.context_id!==ctx.context_id||record.digest!==sha256(JSON.stringify(b)))
     throw Error('Invalid behavior digest');
@@ -23,6 +26,27 @@ function load(runDir,expected){
 }
 function inspect(runDir,action='show',args={}){
   const saved=load(runDir,args.context);
+  return inspectSaved(saved,action,args);
+}
+
+// The dashboard needs raw changes and verified observations from the same bytes.
+// Legacy records predate the v2 binding and only have the validation digest.
+function dashboardSnapshot(runDir,validation){
+  const freeze=require('../freeze');
+  const dir=freeze.revisionDir(runDir,validation.context_id);
+  const record=readJsonIfExists(path.join(dir,'behavior.json'));
+  if(!record)return null;
+  const b=record.data;
+  if(!b||b.context_id!==validation.context_id||b.context_digest!==validation.context_digest)throw Error('Stale analysis');
+  if(b.version!==2){
+    if(record.digest!==sha256(JSON.stringify(b)))throw Error('Invalid behavior digest');
+    return {b,view:null};
+  }
+  const saved=verifyRecord(freeze.loadContext(runDir),dir,record);
+  return {b,view:inspectSaved(saved,'show',{})};
+}
+
+function inspectSaved(saved,action,args){
   if(!saved){
     if(action==='import')throw Error('Missing behavior snapshot');
     return {legacy:true,gaps:[{reason:'NO_BEHAVIOR_SNAPSHOT'}]};
@@ -86,4 +110,4 @@ function lines(b,imports=[]){
       (a.entry?' · '+(a.sink||'paired path')+' · inputs '+JSON.stringify(a.inputs):'')),
     ...(b.assessments.length>100?['- Additional assessments available via the behavior CLI.']:[]),''];
 }
-module.exports={inspect,load,fingerprint,carry,lines};
+module.exports={inspect,load,fingerprint,carry,lines,dashboardSnapshot};
