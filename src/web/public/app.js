@@ -2615,7 +2615,7 @@ function callBreakdown(s) {
 function contextSummary(c) {
   const n = value => value == null ? 'unknown' : fmtNum(value);
   return h('details',{class:'small'},h('summary',{},'Context '+c.decision+' ~'+n(c.estimated_input_tokens)),
-    'Window '+n(c.window_tokens)+' / input limit '+n(c.effective_limit)+' / peak '+n(c.peak_context_tokens)+' / recoveries '+n(c.recovery_attempt));
+    'Window '+n(c.window_tokens)+' / input limit '+n(c.effective_limit)+' / peak '+n(c.peak_context_tokens)+(c.max_turn_input==null?'':' / max turn input '+n(c.max_turn_input))+' / recoveries '+n(c.recovery_attempt));
 }
 
 function callsTable(rows, fileUrl, stats = null) {
@@ -2644,11 +2644,14 @@ async function callsView(id) {
   const events = data.stats?.context_events || [];
   const calls=callsTable(data.rows || data, base + '/file', data.stats);
   return [
+    data.stats?.forecast ? h('p',{class:'small'},'Packet forecast '+data.stats.forecast.status+
+      ' / minimum remaining calls '+fmtNum(data.stats.forecast.minimum_packet_calls)+
+      ' / estimated input ~'+fmtNum(data.stats.forecast.estimated_input)+' (excludes repairs and synthesis)') : null,
     (data.stats?.context_roots||[]).map(root=>h('details',{class:'panel'},
       h('summary',{},root.id+' / split review / '+root.validated+' of '+root.required+
-        ' obligations validated / '+root.missing+' missing'),
+        ' obligations validated / '+(root.mode?root.verified+' verified / '+root.unresolved+' unresolved ('+root.mode+') / ':'')+root.missing+' missing'),
       ...root.children.map(c=>h('div',{class:'small'},c.seam?'Cross-unit ':'Unit ',c.id,' ',
-        h('span',{class:c.validated?'badge ok':'badge warn'},c.validated?'validated':'incomplete'))))),
+        h('span',{class:(c.verified??c.validated)?'badge ok':'badge warn'},c.verified===false?'unresolved':c.validated?'validated':'incomplete'))))),
     events.length ? h('details',{class:'panel',open:events.some(e=>e.blocked)},
       h('summary',{},'Recent context checks'),
       ...events.map(e=>h('div',{class:'small'},e.label+' '+e.decision+' ~'+fmtNum(e.estimate)+' / '+(e.limit==null?'unknown':fmtNum(e.limit))))) : null,

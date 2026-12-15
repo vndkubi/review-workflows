@@ -15,3 +15,13 @@ test('context events are bounded, tolerate partial writes and omit source',()=>{
   assert.equal(events[0].blocked,true);
   assert.ok(!JSON.stringify(events).includes('secret'));
 });
+test('advisory forecast omits raw fields and ignores oversized or partial data',()=>{
+  const {readForecast}=require('../src/web/insights');
+  const file=path.join(process.env.ARW_RUNS_DIR,'context-forecast.json');
+  for(const data of ['{','x'.repeat(4500),'{}']) {
+    fs.writeFileSync(file,data);
+    assert.equal(readForecast(process.env.ARW_RUNS_DIR),null);
+  }
+  fs.writeFileSync(file,JSON.stringify({version:1,status:'LOWER_BOUND',minimum_packet_calls:1,estimated_input:99,secret:'omit'}));
+  assert.deepEqual(readForecast(process.env.ARW_RUNS_DIR),{status:'LOWER_BOUND',minimum_packet_calls:1,estimated_input:99});
+});

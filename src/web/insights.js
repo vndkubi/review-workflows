@@ -241,7 +241,7 @@ function flattenReceipts(receipts, prefix) {
         attempt: r.attempt,
         mode: r.mode,
         ...(r.context_budget?.version === 1 ? {context_budget:Object.fromEntries(
-          ['window_tokens','effective_limit','estimated_input_tokens','peak_context_tokens','recovery_attempt','semantic_tokens']
+          ['window_tokens','effective_limit','estimated_input_tokens','peak_context_tokens','max_turn_input','context_samples','recovery_attempt','semantic_tokens']
             .map(k=>[k,Number.isSafeInteger(r.context_budget[k]) ? r.context_budget[k] : null])
             .concat([['decision',String(r.context_budget.decision).slice(0,24)]]))} : {}),
         model: r.model,
@@ -288,6 +288,18 @@ function contextEvents(dir) {
   } finally { fs.closeSync(fd); }
 }
 
+function readForecast(dir) {
+  const file=path.join(dir,'context-forecast.json');
+  try {
+    if(fs.statSync(file).size>4096) return null;
+    const {version,status,minimum_packet_calls,estimated_input}=readJsonIfExists(file,null);
+    if(version===1 && ['LOWER_BOUND','UNKNOWN','BUDGET_AT_RISK'].includes(status) &&
+        [minimum_packet_calls,estimated_input].every(n=>Number.isSafeInteger(n)&&n>=0))
+      return {status,minimum_packet_calls,estimated_input};
+  } catch { /* unavailable or partial observation */ }
+  return null;
+}
+
 function prCalls(id, jobs = null) {
   const { dir } = prDirFromId(id);
   const rev = currentRevision(dir);
@@ -302,6 +314,7 @@ function prCalls(id, jobs = null) {
       .sort((a,b) => String(b.queued_at).localeCompare(String(a.queued_at)))[0];
     const wall = Date.parse(job?.finished_at) - Date.parse(job?.started_at);
     if (rev) {
+      stats.forecast=readForecast(rev.dir);
       const summary=path.join(rev.dir,'context-summary.json');
       if (fs.existsSync(summary) && fs.statSync(summary).size<=128*1024) {
         const data=readJsonIfExists(summary,null);
@@ -336,4 +349,4 @@ function ticketIntake(key) {
   return { source: intake.source || null, confluence_pages: intake.confluence_pages || [], extras: intake.extras || [], evidence, spec_history: history, docs };
 }
 
-module.exports = { contextEvents, reviewActivity, safeRead, prFile, ticketFile, prProgress, prCalls, ticketCalls, ticketIntake, parseDriverLog, reviewSteps };
+module.exports = { readForecast, contextEvents, reviewActivity, safeRead, prFile, ticketFile, prProgress, prCalls, ticketCalls, ticketIntake, parseDriverLog, reviewSteps };
