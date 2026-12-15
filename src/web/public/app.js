@@ -715,6 +715,7 @@ async function prSpecView(intent, d) {
   }
   const whose = intent.source === 'ticket' ? `Spec of ticket ${intent.key}` : `Intent derived from the PR (${intent.key})`;
   const notBuilt = (state) => h('p', { class: 'muted' }, `${whose}: not built yet${state ? ` (${state})` : ''}. Review the PR again: the review builds it (requirements, spec tables) and stops at the SPEC gate.`);
+  if (intent.state === null) return notBuilt(null);
   let t;
   try {
     t = await api('GET', `/api/tickets/${encodeURIComponent(intent.key)}`);

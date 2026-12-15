@@ -139,6 +139,18 @@ test('dashboard polling skips hidden pages, resumes once and never overlaps', as
   assert.equal(resume,null);
 });
 
+test('Coverage skips the ticket request when detail already found no ticket run', async () => {
+  const app = makeContext();
+  let reads = 0;
+  app.fetch = async () => { reads++; throw Error('missing'); };
+  const spec = vm.runInContext('prSpecView', app);
+  const intent = { key:'CAMEL-28318', source:'ticket', state:null };
+  assert.match((await spec(intent,{})).textContent,/not built yet/);
+  assert.equal(reads,0);
+  await spec({...intent,state:'READY'},{});
+  assert.equal(reads,1);
+});
+
 test('saving preferences skips untouched fields even when the browser normalized their value', () => {
   const field = vm.runInContext('settingField', makeContext());
   const { input, read } = field({ key: 'ARW_MAX_CALLS', title: 'Calls', type: 'number', source: '.env', value: 'invalid', help: '' });
