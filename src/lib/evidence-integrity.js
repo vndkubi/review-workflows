@@ -62,7 +62,7 @@ function compare(before,after,unit) {
     }
     const from=a.evidence_links,to=b.evidence_links;
     Object.assign(row,{before:0,after:0,kept:0,known_removed:0,invalid_removed:0,
-      supported_removed:0,counter_removed:0,unsupported_removed:0,role_changed:0,added:0,
+      supported_removed:0,counter_removed:0,unsupported_removed:0,role_changed:0,linkage_lost:0,added:0,
       from:from.graph_status,to:to.graph_status,candidates:graph.candidates({...b,evidence:b.evidence.filter(Boolean)},unit).length,
       supports_before:from.supports.length,supports:to.supports.length,
       counter_before:from.counter_evidence.length,counter:to.counter_evidence.length,
@@ -75,9 +75,19 @@ function compare(before,after,unit) {
       }
       row.before++;
       const current=right.ids.get(key);
-      if(current===role){row.kept++;continue;}
       const {missing,matched}=graph.linkage(contract,ref,left.sources);
       const linked=matched&&!missing;
+      if(current===role){
+        row.kept++;
+        if(linked) {
+          const rightLink=graph.linkage(contract,ref,right.sources);
+          if(!rightLink.matched||rightLink.missing) {
+            row.linkage_lost++;
+            row.changes.push({reference:key,from:role,to:current,linked:true,linkage_lost:true});
+          }
+        }
+        continue;
+      }
       row.changes.push({reference:key,from:role,to:current||null,linked});
       if(current){row.role_changed++;continue;}
       row.known_removed++;
@@ -92,6 +102,8 @@ function compare(before,after,unit) {
     emit('COUNTER_EVIDENCE_LOST','warning',row.counter_removed);
     emit('ROLE_CHANGED','warning',row.role_changed);
     emit('SUPPORTED_REF_LOST','warning',row.supported_removed);
+    emit('LINKAGE_LOST','warning',row.linkage_lost);
+    if(from.graph_status==='LINKED' && to.graph_status==='UNAVAILABLE')emit('GRAPH_STATUS_DOWNGRADED','warning',1);
     if(row.before && ['title','asis','impact'].some(k=>!isDeepStrictEqual(a[k],b[k])))emit('CLAIM_CHANGED');
     if(row.before && (!isDeepStrictEqual(left.sources,right.sources) ||
       !isDeepStrictEqual(from.sources.map(s=>s.role),to.sources.map(s=>s.role))))emit('SOURCES_CHANGED');
@@ -119,6 +131,8 @@ const reasons={
   UNSUPPORTED_REF_REMOVED:'Removed references without matching cited sources',
   COUNTER_EVIDENCE_LOST:'Lost linked counter evidence',
   SUPPORTED_REF_LOST:'Lost linked support',
+  LINKAGE_LOST:'Reference kept but its source linkage broke',
+  GRAPH_STATUS_DOWNGRADED:'Linked graph status downgraded to unavailable',
   ROLE_CHANGED:'References changed sides',
   CLAIM_CHANGED:'Claim text changed. Recheck relevance',
   SOURCES_CHANGED:'Cited sources changed. Recheck relevance',

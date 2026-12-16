@@ -50,7 +50,7 @@ function renderAnchors(anchors, files) {
 }
 
 // Returns { evidence } or { error } for one anchor string.
-function resolveAnchor(anchor, anchors, code) {
+function resolveAnchor(anchor, anchors, code, { exact = false } = {}) {
   const m = String(anchor).match(ANCHOR);
   const a = m && anchors.find((x) => x.id === `H${m[1]}`);
   if (!a) return { error: `"${anchor}" is not a diff hunk of this review (ids are listed under DIFF ANCHORS)` };
@@ -60,7 +60,11 @@ function resolveAnchor(anchor, anchors, code) {
   // A line just outside the hunk is still real code of the same file; a line
   // with nothing to show (a brace) moves to the nearest one that has some,
   // within the hunk when it was inside it, the earlier one on a tie.
+  // In exact mode, never trim and never relocate an explicitly requested line.
   if (!MEANINGFUL.test(lines[line - 1])) {
+    if (exact && m[2]) {
+      return { error: `"${anchor}": line ${line} of ${a.path} has no meaningful code for exact materialization` };
+    }
     const inside = line >= a.start && line <= a.end;
     const lo = inside ? a.start : 1;
     const hi = inside ? a.end : lines.length;
@@ -69,7 +73,11 @@ function resolveAnchor(anchor, anchors, code) {
       if (line + d <= hi && MEANINGFUL.test(lines[line + d - 1])) { line += d; break; }
     }
   }
-  return { evidence: { kind: 'code', path: a.path, revision: a.revision, start_line: line, end_line: line, quote: lines[line - 1].trim() || lines[line - 1] } };
+  if (exact && !MEANINGFUL.test(lines[line - 1])) {
+    return { error: `"${anchor}": line ${line} of ${a.path} has no meaningful code for exact materialization` };
+  }
+  const raw = lines[line - 1];
+  return { evidence: { kind: 'code', path: a.path, revision: a.revision, start_line: line, end_line: line, quote: exact ? raw : raw.trim() || raw } };
 }
 
 module.exports = { hunkAnchors, renderAnchors, resolveAnchor, ANCHOR };

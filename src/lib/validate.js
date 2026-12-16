@@ -305,9 +305,18 @@ function findingOverlapsViewpoint(f, v, unit) {
 // place in the cited file, drop sha256 values models invent for code/input
 // evidence, and strip decorations around requirement ids. Quote text itself
 // is never altered. Returns the list of changes made.
-function canonicalizeCandidate(candidate, sources, unit = null) {
+function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
   const changes = [];
   const groundedPreQuotes = new Map();
+  const materializer = require('./evidence-materializer');
+  const allowSet = Array.isArray(options.allowedPaths) ? new Set(options.allowedPaths) : null;
+  const atToPtr = (at) => String(at || '').replace(/^\$/, '').replace(/\[(\d+)\]/g, '/$1').replace(/\./g, '/');
+  const isAllowedPtr = (ptr) => !allowSet || allowSet.has(ptr) || [...allowSet].some((a) => ptr.startsWith(a + '/'));
+  const canMutateSpan = (at) => {
+    if (!options.preserveEvidence) return true;
+    const ptr = atToPtr(at);
+    return isAllowedPtr(ptr) || (isAllowedPtr(ptr + '/start_line') && isAllowedPtr(ptr + '/end_line'));
+  };
   const fixEvidence = (ev, at) => {
     if (!ev || typeof ev !== 'object') return;
     if ((ev.kind === 'code' || ev.kind === 'input') && 'sha256' in ev) {
@@ -366,7 +375,16 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
     }
     const lines = linesFor(ev, sources);
     if (!lines) return;
+    if (ev.kind === 'input' && ev.path === 'evidence-pack') {
+      const mat = materializer.materializePackQuote(ev, lines);
+      if (mat.applied) {
+        ev.quote = mat.value;
+        changes.push(`${at}: materialized evidence-pack trailing tags (${mat.proof.restored_lines} line(s))`);
+        return;
+      }
+    }
     const match = quoteMatchesAt(lines, ev.start_line, ev.end_line, ev.quote);
+    if (options.preserveEvidence && !canMutateSpan(at)) return;
     // A quote found only by extending past the cited end line: the cited
     // window (start .. end + END_SLACK) names the place. One occurrence in it
     // gets its real lines; more than one is left for the validator to reject.
@@ -495,6 +513,7 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
     }
     list(f.evidence, `$.findings[${i}].evidence`);
     if (
+      !options.preserveEvidence &&
       f.fix &&
       f.fix.kind === 'code_change' &&
       typeof f.fix.asis === 'string' &&
@@ -513,7 +532,7 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
         }
       }
     }
-    if (Array.isArray(f.evidence) && f.evidence.length > 1) {
+    if (!options.preserveEvidence && Array.isArray(f.evidence) && f.evidence.length > 1) {
       const hasOtherSubstantive = (skipIdx) =>
         f.evidence.some((o, idx) => idx !== skipIdx && o && o.kind === 'code' && typeof o.quote === 'string' && hasSubstance(o.quote));
       const dropIdx = new Set();
@@ -549,7 +568,7 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
       // Verification evidence only shows how the reviewer checked; a quote
       // found nowhere in its file is dropped, not a reason to lose the
       // packet. The finding's evidence and authority stay strictly checked.
-      if (Array.isArray(f.verification.evidence)) {
+      if (!options.preserveEvidence && Array.isArray(f.verification.evidence)) {
         f.verification.evidence = f.verification.evidence.filter((ev, j) => {
           if (!ev || typeof ev !== 'object' || ev.anchor !== undefined || (ev.kind !== 'code' && ev.kind !== 'input') || typeof ev.quote !== 'string') return true;
           const lines = linesFor(ev, sources);
@@ -557,6 +576,27 @@ function canonicalizeCandidate(candidate, sources, unit = null) {
           changes.push(`${at}[${j}]: dropped, quote not found in ${ev.kind} "${ev.path}"`);
           return false;
         });
+      }
+    }
+    if ((!options.preserveEvidence || isAllowedPtr(`/findings/${i}/evidence_links`)) &&
+        unit?.evidence_contract?.refs?.length && f.evidence_links && typeof f.evidence_links === 'object' && Array.isArray(f.evidence)) {
+      const l = f.evidence_links;
+      if (Array.isArray(l.sources) && Array.isArray(l.supports) && Array.isArray(l.counter_evidence)) {
+        const graph = require('./evidence-graph');
+        const refsById = new Map(unit.evidence_contract.refs.map((r) => [r.id, r]));
+        const selectedSources = l.sources
+          .filter((s) => s && typeof s === 'object' && Number.isInteger(s.evidence_index) && s.evidence_index >= 0 && s.evidence_index < f.evidence.length)
+          .map((s) => f.evidence[s.evidence_index]);
+        for (const role of ['supports', 'counter_evidence']) {
+          const otherRole = role === 'supports' ? 'counter_evidence' : 'supports';
+          for (let k = 0; k < l[role].length; k += 1) {
+            const res = materializer.canonicalGraphReference(l[role][k], refsById, selectedSources, graph.linkage, unit.evidence_contract);
+            if (!res.applied) continue;
+            if (l[role].includes(res.value) || l[otherRole].includes(res.value)) continue;
+            l[role][k] = res.value;
+            changes.push(`$.findings[${i}].evidence_links.${role}[${k}]: normalized annotated graph reference to ${res.value}`);
+          }
+        }
       }
     }
     if (f.authority) {

@@ -840,7 +840,7 @@ async function runModelJob(env, spec) {
               if (targeted) completion.fillDraft(probe,spec.unit,spec.packetRole);
               if (!targeted || !validateAgainst('review',probe,'packet').length) {
                 spec.canonicalize?.(probe);
-                canonicalizeCandidate(probe,env.sources,spec.unit || null);
+                canonicalizeCandidate(probe,env.sources,spec.unit || null,{preserveEvidence:Boolean(target?.scoped),allowedPaths:target?.scoped?target.paths:null});
                 info.validation_passed = !spec.validate(probe).length &&
                   protectedIds.every(id=>probe.findings?.some(f=>f.id===id));
                 if (target?.evidence) completion.evidenceDelta(target,probe);
@@ -896,7 +896,7 @@ async function runModelJob(env, spec) {
       const malformed = targeted && validateAgainst('review', candidate, 'packet').length > 0;
       if (!malformed) {
         if (spec.canonicalize) changes.push(...spec.canonicalize(candidate));
-        changes.push(...canonicalizeCandidate(candidate, env.sources, spec.unit || null));
+        changes.push(...canonicalizeCandidate(candidate, env.sources, spec.unit || null, { preserveEvidence: Boolean(target?.scoped), allowedPaths: target?.scoped ? target.paths : null }));
       }
       let errors = malformed ? completion.diagnostics(candidate, spec.unit, spec.packetRole, env.sources) : spec.validate(candidate);
       const placeholder = targeted && errors.length && completion.isPlaceholder(candidate,receipt);
@@ -1014,7 +1014,7 @@ async function runModelJob(env, spec) {
             let pTarget = null;
             const pStr = JSON.stringify(pSnap, null, 1);
             if (targeted) {
-              const candTarget = completion.target(pSnap, errors, context, spec);
+              const candTarget = completion.target(pSnap, errors, context, spec, env.sources);
               if (candTarget && (!candTarget.paths.length || pStr.length <= 60000) && !(malformed && candTarget.evidence)) {
                 pTarget = candTarget;
               }
@@ -1044,7 +1044,7 @@ async function runModelJob(env, spec) {
           let nextTarget = null;
           const prevStr = JSON.stringify(snap, null, 1);
           if (targeted) {
-            const candidateTarget = completion.target(snap, errors, context, spec);
+            const candidateTarget = completion.target(snap, errors, context, spec, env.sources);
             if (candidateTarget && (!candidateTarget.paths.length || prevStr.length <= 60000) && !(malformed && candidateTarget.evidence)) {
               nextTarget = candidateTarget;
             }
@@ -1079,7 +1079,7 @@ async function runModelJob(env, spec) {
         } else {
           repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
           if (targeted && !placeholder) {
-            const next = completion.target(candidate,errors,context,spec);
+            const next = completion.target(candidate,errors,context,spec,env.sources);
             if (next && (!next.paths.length || repair.previous.length <= 60000) && !(malformed && next.evidence)) {
               repair.target = next;
               if (protectedDraft && protectedDraft.attempt === attempt + 1 && !protectedDraft.target) {

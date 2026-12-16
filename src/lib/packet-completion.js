@@ -136,31 +136,58 @@ const ZERO_CANDIDATE_ALLOWED = e =>
 // from an error string (unknown IDs may contain arbitrary model text).
 function evidenceTarget(packet, errors, context, spec) {
   const {unit} = spec;
-  if (!unit.evidence_contract?.refs?.length || !Array.isArray(packet.findings)) return null;
+  const contract = unit?.evidence_contract;
+  if (!contract || contract.mode === 'off' || !Array.isArray(contract.refs) || !Array.isArray(packet.findings)) return null;
   const graph = require('./evidence-graph');
+  const materializer = require('./evidence-materializer');
   const evidence = [], expected = [], paths = [];
   for (const [i,f] of packet.findings.entries()) {
     const links = f.evidence_links;
     if (!links) continue;
+    if (!Array.isArray(f.evidence) || !object(links) || !Array.isArray(links.sources) ||
+        !Array.isArray(links.supports) || !Array.isArray(links.counter_evidence) ||
+        !Array.isArray(links.limitations)) return null;
     const issues = graph.validate(f,unit);
     if (!issues.length) continue;
     const candidates = graph.candidates(f,unit);
-    const known = new Set(unit.evidence_contract.refs.map(n=>n.id));
-    const preserve = key=>links[key].filter(id=>known.has(id));
+    const candIds = new Set(candidates.map(c => c.reference));
+    const known = new Set(contract.refs.map(n=>n.id));
+    const cls = materializer.classifyReferences({contract, finding: f, linkage: graph.linkage});
+    const linkedSet = {
+      supports: new Set(cls.linkedValid.supports),
+      counter_evidence: new Set(cls.linkedValid.counter_evidence),
+    };
+    const preserve = key => links[key].filter(id => linkedSet[key].has(id) || (known.has(id) && candIds.has(id)));
     const supports = preserve('supports'), counter_evidence = preserve('counter_evidence');
     const zeroCandidateUnknownOnly = !candidates.length && !supports.length && !counter_evidence.length &&
+      !cls.knownUnsupported.length && !cls.missingEndpoints.length &&
       issues.some(e=>e.startsWith('UNKNOWN_EVIDENCE_ID ')) && issues.every(ZERO_CANDIDATE_ALLOWED);
-    if (!zeroCandidateUnknownOnly) {
+    const unsupportedCounterOnly = !zeroCandidateUnknownOnly && !candidates.length &&
+      !cls.missingEndpoints.length && links.graph_status !== 'LINKED' &&
+      cls.knownUnsupported.length > 0 && cls.knownUnsupported.every(u => u.role === 'counter_evidence') &&
+      issues.every(e => e.startsWith('UNSUPPORTED_GRAPH_CLAIM ') || e.startsWith('UNKNOWN_EVIDENCE_ID ') ||
+        e === 'Unexpected graph references' || e === 'Missing graph limitation');
+    let allowedStatuses = null;
+    if (zeroCandidateUnknownOnly) {
+      allowedStatuses = links.graph_status === 'PARTIAL' ? ['PARTIAL', 'UNAVAILABLE']
+        : links.graph_status === 'NOT_APPLICABLE' ? ['NOT_APPLICABLE', 'UNAVAILABLE']
+        : ['UNAVAILABLE'];
+    } else if (unsupportedCounterOnly) {
+      allowedStatuses = [links.graph_status];
+    } else {
       if (!issues.some(e=>/^(UNKNOWN_EVIDENCE_ID|UNSUPPORTED_GRAPH_CLAIM) /.test(e)) ||
           issues.some(e=>!e.startsWith('UNKNOWN_EVIDENCE_ID ') && !e.startsWith('UNSUPPORTED_GRAPH_CLAIM ') &&
             e !== 'Unexpected graph references' && !e.startsWith('Missing cross-service quote '))) return null;
-      if (!candidates.length || [...supports,...counter_evidence].some(id=>!candidates.some(c=>c.reference===id))) return null;
+      if (!candidates.length || cls.knownUnsupported.some(u => !candIds.has(u.id)) ||
+          [...supports,...counter_evidence].some(id=>!candIds.has(id))) return null;
     }
     expected.push(...issues.map(e=>'$.findings['+i+'].evidence_links: '+e));
     const path = '/findings/'+i+'/evidence_links';
     paths.push(path);
     evidence.push({path,finding_id:f.id,errors:[...new Set(issues.map(e=>e.split(' ')[0]))],
-      preserve:{supports,counter_evidence},candidates,...(zeroCandidateUnknownOnly ? {zero_candidate:true} : {})});
+      preserve:{supports,counter_evidence,...((zeroCandidateUnknownOnly || unsupportedCounterOnly) ? {sources:cls.validSources} : {})},candidates,
+      ...(zeroCandidateUnknownOnly ? {zero_candidate:true, allowed_statuses: allowedStatuses} : {}),
+      ...(unsupportedCounterOnly ? {unsupported_counter:true, allowed_statuses: allowedStatuses} : {})});
   }
   if (!paths.length || paths.length>40 || expected.length!==errors.length || expected.some((e,i)=>errors[i]!==e)) return null;
   return {packet,hash:binding(packet,context,spec),paths,missing:[],evidence};
@@ -216,19 +243,43 @@ function evidenceDelta(t, next) {
     const i = Number(entry.path.split('/')[2]);
     const before = t.packet.findings[i].evidence_links, after = copy.findings[i].evidence_links;
     if (entry.zero_candidate) {
+      const allowed = Array.isArray(entry.allowed_statuses) && entry.allowed_statuses.length ? entry.allowed_statuses : ['UNAVAILABLE'];
+      const needsLim = after?.graph_status === 'UNAVAILABLE' || after?.graph_status === 'PARTIAL';
       if (!object(after) || !Array.isArray(after.supports) || !Array.isArray(after.counter_evidence) ||
-          after.supports.length || after.counter_evidence.length ||
-          after.graph_status !== 'UNAVAILABLE' ||
-          !Array.isArray(after.limitations) || !after.limitations.some(x => typeof x === 'string' && x.trim())) {
+          !Array.isArray(after.sources) || after.supports.length || after.counter_evidence.length ||
+          !allowed.includes(after.graph_status) ||
+          (needsLim && (!Array.isArray(after.limitations) || !after.limitations.some(x => typeof x === 'string' && x.trim())))) {
         throw Error('zero-candidate evidence repair must set UNAVAILABLE with empty reference lists and a concrete limitation');
+      }
+      for (const src of entry.preserve.sources || []) {
+        const kept = after.sources.some((s) => object(s) && s.evidence_index === src.evidence_index && s.role === src.role);
+        if (!kept) throw Error('cannot drop or re-role a valid source link');
+      }
+    }
+    if (entry.unsupported_counter) {
+      const allowed = Array.isArray(entry.allowed_statuses) && entry.allowed_statuses.length ? entry.allowed_statuses : [before.graph_status];
+      if (!object(after) || !Array.isArray(after.supports) || !Array.isArray(after.counter_evidence) ||
+          !allowed.includes(after.graph_status)) {
+        throw Error('unsupported-counter evidence repair cannot change graph_status');
+      }
+      if (!require('node:util').isDeepStrictEqual(after.sources, before.sources)) {
+        throw Error('unsupported-counter evidence repair cannot modify sources');
+      }
+      if (!require('node:util').isDeepStrictEqual(after.limitations, before.limitations)) {
+        throw Error('unsupported-counter evidence repair cannot modify limitations');
       }
     }
     for (const key of ['supports','counter_evidence']) {
       if (!Array.isArray(after?.[key]) || entry.preserve[key].some(id=>!after[key].includes(id)))
         throw Error('cannot drop a known graph reference');
+      if (new Set(after[key]).size !== after[key].length)
+        throw Error('duplicate evidence reference');
       const old = new Set(before[key]), current = new Set(after[key]);
       for (const id of old) totals[current.has(id)?'kept':'removed']++;
       for (const id of current) if (!old.has(id)) totals.added++;
+    }
+    if (after.supports.some(id => after.counter_evidence.includes(id))) {
+      throw Error('contradictory evidence references');
     }
     if (before.graph_status!==after.graph_status) totals.status_changes++;
     copy.findings[i].evidence_links = before;
@@ -262,6 +313,12 @@ function scopeDelta(t, next) {
       if (ep.preserve[key].some((id) => !afterLinks[key].includes(id))) {
         throw Error('cannot drop a known graph reference');
       }
+      if (new Set(afterLinks[key]).size !== afterLinks[key].length) {
+        throw Error('duplicate evidence reference');
+      }
+    }
+    if (afterLinks.supports.some((id) => afterLinks.counter_evidence.includes(id))) {
+      throw Error('contradictory evidence references');
     }
     for (const src of ep.preserve.sources || []) {
       const kept = afterLinks.sources.some((s) => object(s) && s.evidence_index === src.evidence_index && s.role === src.role);
@@ -312,18 +369,23 @@ function multisetEqual(a, b) {
   return true;
 }
 
-// Derive isolated fix / viewpoint_verdicts / mixed evidence_links repair paths
+// Derive isolated fix / viewpoint_verdicts / evidence leaf / mixed evidence_links repair paths
 // strictly from runtime packet structure and validator diagnostics (never from arbitrary model text).
-function scopedTarget(packet, errors, context, spec) {
+function scopedTarget(packet, errors, context, spec, sources = null) {
   const fixRe = /^\$\.findings\[(\d+)\]\.fix\.(?:tobe|asis): /;
   const vpRe = /^\$\.viewpoint_verdicts\[(\d+)\](?:\.evidence\[\d+\])?: /;
   const evRe = /^\$\.findings\[(\d+)\]\.evidence_links: /;
+  const evLeafRe = /^\$\.findings\[(\d+)\]\.(?:(verification)\.)?evidence\[(\d+)\](?:\.(path))?: (.+)$/;
   const proseOnlyRe = /^\$\.findings\[\d+\]\.fix\.tobe: must be replacement code, not prose/;
   const vpAllowRe = /must quote each changed line|also needs the code that guarantees it|needs code evidence|quote not found|outside file|not a line|start_line|end_line/;
+  const evPathAllowRe = /does not exist|must be repository-relative/;
+  const evQuoteAllowRe = /quote not found|quote is ambiguous|quote has no letters or digits/;
+  const evRangeAllowRe = /invalid line range|start_line \d+ is past the end|exceeds \d+ lines/;
 
   const fixIndices = new Set();
   const vpIndices = new Set();
   const evErrsByIdx = new Map();
+  const evLeafItems = new Map(); // key -> { fi, isVerif, ei, at, fields: Set, errs: [] }
 
   for (const e of errors) {
     const fm = fixRe.exec(e);
@@ -350,12 +412,56 @@ function scopedTarget(packet, errors, context, spec) {
       evErrsByIdx.get(idx).push(e);
       continue;
     }
+    const lm = evLeafRe.exec(e);
+    if (lm) {
+      const fi = Number(lm[1]);
+      const isVerif = lm[2] === 'verification';
+      const ei = Number(lm[3]);
+      const subField = lm[4] || '';
+      const msg = lm[5];
+      if (!Array.isArray(packet.findings) || !Number.isInteger(fi) || fi < 0 || fi >= packet.findings.length) return null;
+      const arr = isVerif ? packet.findings[fi]?.verification?.evidence : packet.findings[fi]?.evidence;
+      if (!Array.isArray(arr) || !Number.isInteger(ei) || ei < 0 || ei >= arr.length || !object(arr[ei])) return null;
+      const item = arr[ei];
+      if (item.kind !== 'code' && item.kind !== 'input') return null;
+      const key = `${fi}:${isVerif ? 'v' : 'e'}:${ei}`;
+      const at = `$.findings[${fi}].${isVerif ? 'verification.' : ''}evidence[${ei}]`;
+      if (!evLeafItems.has(key)) evLeafItems.set(key, { fi, isVerif, ei, at, item, fields: new Set(), errs: [] });
+      const rec = evLeafItems.get(key);
+      if (subField === 'path' && evPathAllowRe.test(msg)) {
+        if (typeof item.path !== 'string') return null;
+        rec.fields.add('path');
+      } else if (!subField && evQuoteAllowRe.test(msg)) {
+        if (typeof item.quote !== 'string') return null;
+        rec.fields.add('quote');
+      } else if (!subField && evRangeAllowRe.test(msg)) {
+        if (typeof item.quote !== 'string') return null;
+        rec.fields.add('start_line');
+        rec.fields.add('end_line');
+        rec.fields.add('quote');
+      } else {
+        return null;
+      }
+      rec.errs.push(e);
+      continue;
+    }
     return null;
+  }
+
+  // Re-verify leaf evidence errors against frozen sources (fail closed when sources missing).
+  if (evLeafItems.size) {
+    if (!sources) return null;
+    const { validateEvidence } = require('./validate');
+    for (const rec of evLeafItems.values()) {
+      const recomputed = validateEvidence(rec.item, sources, rec.at);
+      if (!recomputed.length || !multisetEqual(rec.errs, recomputed)) return null;
+    }
   }
 
   const kinds = [
     fixIndices.size ? 'fix' : null,
     vpIndices.size ? 'viewpoint_verdicts' : null,
+    evLeafItems.size ? 'evidence' : null,
     evErrsByIdx.size ? 'evidence_links' : null,
   ].filter(Boolean);
   if (!kinds.length) return null;
@@ -407,6 +513,10 @@ function scopedTarget(packet, errors, context, spec) {
   for (const i of fixIndices) pathSet.add('/findings/' + i + '/fix');
   const sortedVp = [...vpIndices].sort((a, b) => a - b);
   for (const i of sortedVp) pathSet.add('/viewpoint_verdicts/' + i);
+  for (const rec of evLeafItems.values()) {
+    const prefix = `/findings/${rec.fi}/${rec.isVerif ? 'verification/' : ''}evidence/${rec.ei}/`;
+    for (const field of rec.fields) pathSet.add(prefix + field);
+  }
   for (const ep of evidencePreserve) pathSet.add(ep.path);
   const paths = [...pathSet].sort();
   if (!paths.length || paths.length > 40) return null;
@@ -558,12 +668,12 @@ function claimIntegrity(beforeFindings, afterFindings, { idPrefix = null } = {})
 
 // Derive paths only from runtime schema diagnostics. Never take an index
 // from an arbitrary error message or allow replacement of an existing row.
-function target(packet, errors, context, spec) {
+function target(packet, errors, context, spec, sources = null) {
   if (!object(packet) || !errors.length) return null;
   if (context.execution?.evidence_repair==='targeted' && errors.every(e=>/^\$\.findings\[\d+\]\.evidence_links: /.test(e))) {
     return evidenceTarget(packet,errors,context,spec);
   }
-  const scoped = scopedTarget(packet, errors, context, spec);
+  const scoped = scopedTarget(packet, errors, context, spec, sources);
   if (scoped) return scoped;
   // Compute the allowed IDs from the unit, never from model-provided text.
   const seen = new Set(list(packet.coverage).map(row => row?.id));
@@ -591,15 +701,24 @@ function instructions(t) {
   const result = {};
   const lines = ['TARGETED COMPLETION. Return only the object below. Do not repeat the packet.'];
   if (t.evidence) {
+    const hasUnsupCounter = t.evidence.some(e => e.unsupported_counter);
     lines.push(
-      'Replace ONLY the indicated evidence_links objects. Keep each known ID in its original list. Never put prose in supports or counter_evidence.',
+      hasUnsupCounter
+        ? 'Replace ONLY the indicated evidence_links objects. Keep each preserved ID in its original list. Never put prose in supports or counter_evidence.'
+        : 'Replace ONLY the indicated evidence_links objects. Keep each known ID in its original list. Never put prose in supports or counter_evidence.',
       'Candidate indices are location matches only. Decide relevance and roles from the quoted code. Link each retained ID to a matching sources index and each endpoint when listed.',
       'Use only listed IDs. If none substantively support the claim disclose the limitation. Do not invent or downgrade evidence to pass validation.',
     );
     if (t.evidence.some(e => e.zero_candidate)) {
-      lines.push('For zero_candidate entries (no graph node matches the quoted lines), set supports: [], counter_evidence: [], graph_status: "UNAVAILABLE", and a concrete limitations entry.');
+      const flexStatus = t.evidence.some(e => e.zero_candidate && e.allowed_statuses?.some(s => s !== 'UNAVAILABLE'));
+      lines.push(flexStatus
+        ? 'For zero_candidate entries (no graph node matches the quoted lines), set supports: [], counter_evidence: [], keep a valid allowed graph_status (or set "UNAVAILABLE") with a concrete limitations entry when required.'
+        : 'For zero_candidate entries (no graph node matches the quoted lines), set supports: [], counter_evidence: [], graph_status: "UNAVAILABLE", and a concrete limitations entry.');
       if (require('./evidence-graph').contractClarityMode() === '2a0')
         lines.push(require('./evidence-format').preserveCounters);
+    }
+    if (t.evidence.some(e => e.unsupported_counter)) {
+      lines.push('For unsupported_counter entries, remove unsupported counter_evidence IDs while keeping graph_status, limitations, sources and any preserved IDs unchanged.');
     }
     lines.push('Frozen location diagnostics: '+JSON.stringify(t.evidence));
   }

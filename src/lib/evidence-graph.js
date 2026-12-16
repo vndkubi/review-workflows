@@ -175,6 +175,7 @@ function validate(f,unit){
       !l.supports.some(k=>refs.get(k)?.verified_imports?.some(r=>r.status===status)))
       errors.push('UNSUPPORTED_OBSERVATION '+status);
   }
+  if(new Set(l.supports).size!==l.supports.length || new Set(l.counter_evidence).size!==l.counter_evidence.length)errors.push('Duplicate evidence reference');
   if(l.supports.some(k=>l.counter_evidence.includes(k)))errors.push('Contradictory evidence IDs');
   if(l.graph_status==='LINKED'&&!l.supports.length)errors.push('LINKED needs support');
   if(['NOT_APPLICABLE','UNAVAILABLE'].includes(l.graph_status)&&(l.supports.length||l.counter_evidence.length))errors.push('Unexpected graph references');
