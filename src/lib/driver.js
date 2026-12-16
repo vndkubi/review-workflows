@@ -545,6 +545,8 @@ async function runModelJob(env, spec) {
       const request=renderRequest(env,spec,{useSchema,repair,followup,recoveries});
       const {nativeSchema,targeted,target,strategy,format,requestOptions,original,recovery}=request;
       let {prepared,callPrompt}=request;
+      const baseSemanticTokens=prepared==null && spec.unit?.java_review?.semantic
+        ? recovery.measureSemantic(callPrompt,spec.unit,requestOptions) : null;
       let callMode = mode;
       let transportMode = 'initial';
       let activeThreadId = null;
@@ -574,7 +576,7 @@ async function runModelJob(env, spec) {
         const info = contextBudget.measure(callPrompt, {...requestOptions,recovery:recoveries,resume:callMode==='resume'});
         if (callMode!=='resume' && spec.unit?.java_review?.semantic) {
           info.delivery=prepared?.delivery || 'inline';
-          info.semantic_tokens=prepared?.semantic_tokens ?? Math.ceil(Buffer.byteLength(JSON.stringify(spec.unit.java_review.semantic))/3);
+          info.semantic_tokens=prepared ? prepared.semantic_tokens : baseSemanticTokens;
           info.original_tokens=prepared?.original_tokens ?? info.estimated_input_tokens;
         }
         if (info.effective_limit!=null && info.estimated_input_tokens>info.effective_limit*.8 &&

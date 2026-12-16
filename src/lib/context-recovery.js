@@ -2,25 +2,57 @@
 const budget=require('./context-budget');
 const {compact,hybrid}=require('./context-compaction');
 
+function locateSemantic(prompt,unit,options={}) {
+  const facts=unit?.java_review?.semantic;
+  if (!facts?.length) return {status:'absent',tokens:0};
+  const presentation=options?.config?.semantic_presentation ?? process.env.ARW_SEMANTIC_PRESENTATION ?? 'legacy';
+  const {text:section,view}=require('./java-business').promptWithView(unit,process.env,presentation);
+  if (!view) return {status:'absent',tokens:0};
+  const lfStart=prompt.indexOf(section);
+  const lfDup=lfStart>=0 && prompt.lastIndexOf(section)!==lfStart;
+  const sectionCrlf=section.includes('\n') ? section.replace(/\n/g,'\r\n') : null;
+  const crlfStart=sectionCrlf && prompt.includes('\r\n') ? prompt.indexOf(sectionCrlf) : -1;
+  const crlfDup=crlfStart>=0 && prompt.lastIndexOf(sectionCrlf)!==crlfStart;
+  if (lfStart<0 && crlfStart<0) return {status:'absent',tokens:0,view,section,presentation};
+  if ((lfStart>=0 && crlfStart>=0) || lfDup || crlfDup) {
+    return {status:'ambiguous',tokens:null,view,section,presentation};
+  }
+  const useCrlf=lfStart<0;
+  const matchedSection=useCrlf ? sectionCrlf : section;
+  const matchedView=useCrlf ? view.text.replace(/\n/g,'\r\n') : view.text;
+  const start=useCrlf ? crlfStart : lfStart;
+  const pos=matchedSection.indexOf(matchedView);
+  if (pos<0 || matchedSection.lastIndexOf(matchedView)!==pos) {
+    return {status:'ambiguous',tokens:null,view,section,presentation};
+  }
+  return {
+    status:'found',offset:start+pos,matchLength:matchedView.length,newline:useCrlf?'\r\n':'\n',
+    tokens:Math.ceil(Buffer.byteLength(matchedView,'utf8')/3),view,section,presentation,
+  };
+}
+
+function measureSemantic(prompt,unit,options={}) {
+  return locateSemantic(prompt,unit,options).tokens;
+}
+
 // Transform only the trusted Java section, never arbitrary JSON from source or PR text.
-function candidates(prompt,unit,options) {
+function candidates(prompt,unit,options={}) {
   const facts=unit?.java_review?.semantic;
   const base={prompt,delivery:'inline'};
   const list=[base];
   if (!facts?.length) return list;
-  const section=require('./java-business').prompt(unit);
-  const raw=JSON.stringify(facts);
-  const start=prompt.indexOf(section);
-  if (start<0 || prompt.lastIndexOf(section)!==start || !section.includes(raw)) return list;
-  const offset=start+section.indexOf(raw);
+  const found=locateSemantic(prompt,unit,options);
+  if (found.status!=='found') return list;
+  const {offset,matchLength,newline,tokens}=found;
   const add=(text,delivery)=>{
-    const next=prompt.slice(0,offset)+text+prompt.slice(offset+raw.length);
+    const rendered=newline==='\r\n' ? text.replace(/\n/g,'\r\n') : text;
+    const next=prompt.slice(0,offset)+rendered+prompt.slice(offset+matchLength);
     if (budget.measure(next,options).estimated_input_tokens<budget.measure(list.at(-1).prompt,options).estimated_input_tokens)
-      list.push({prompt:next,delivery,semantic_tokens:Math.ceil(Buffer.byteLength(text)/3)});
+      list.push({prompt:next,delivery,semantic_tokens:Math.ceil(Buffer.byteLength(rendered,'utf8')/3)});
   };
-  base.semantic_tokens=Math.ceil(Buffer.byteLength(raw)/3);
+  base.semantic_tokens=tokens;
   add(compact(facts),'compact');
-  if (options.hybrid) add(hybrid(facts),'hybrid');
+  if (options?.hybrid) add(hybrid(facts),'hybrid');
   return list;
 }
 
@@ -33,4 +65,4 @@ function prepare(prompt,unit,options,force=false) {
   const next=list.find(x=>!budget.measure(x.prompt,options).blocked && (cfg.semantic_delivery!=='hybrid' || x.delivery==='hybrid')) || list.at(-1);
   return {...next,original_tokens:before.estimated_input_tokens};
 }
-module.exports={candidates,prepare};
+module.exports={candidates,prepare,measureSemantic};

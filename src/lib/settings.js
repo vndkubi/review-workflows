@@ -131,6 +131,7 @@ const ENV_SETTINGS = [
   ["ARW_CONTEXT_SAFETY_PERCENT","review","number","20","Context safety margin",null,[0,99]],
   ["ARW_CONTEXT_MAX_RECOVERY","review","number","1","Smaller fresh retries per job",null,[0,2]],
   ["ARW_SEMANTIC_DELIVERY","review","enum","inline","Semantic evidence delivery",["inline","compact","hybrid"]],
+  ["ARW_SEMANTIC_PRESENTATION","review","enum","legacy","Experimental lossless Java semantic presentation.",["legacy","compact_alias"]],
   ["ARW_CONTEXT_SPLIT","review","enum","off","Split oversized review units",["off","auto"]],
   ["ARW_CONTEXT_SPLIT_MAX_DEPTH","review","number","3","Maximum split depth",null,[1,8]],
   ["ARW_CONTEXT_SPLIT_MAX_CHILDREN","review","number","8","Maximum split leaves per root",null,[2,64]],

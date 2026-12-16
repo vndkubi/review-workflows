@@ -3,6 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {tmpDir}=require('./helpers');
 process.env.ARW_RUNS_DIR=tmpDir('arw-compact-');
+delete process.env.ARW_SEMANTIC_PRESENTATION;
 const facts=Array.from({length:100},(_,i)=>({id:String(i),kind:'GUARD',line:i+1,file:'src/path/to/LongClass.java',
   method:'approveTransaction',resolution:'UNRESOLVED',origins:[['src/path/to/LongClass.java',5,'Transaction']],execution:'UNKNOWN',laterSourceReads:Array(30).fill(5)}));
 const unit={java_review:{ids:[],links:[],semantic:facts}};

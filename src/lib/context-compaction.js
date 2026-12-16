@@ -1,4 +1,8 @@
 'use strict';
+const COMPACT_HEADER='Rows start with shape index, followed by fields in shapes[index] order. {"$":n} means dictionary[n]. Unwrap literal values. Optional order lists row indices including repeats.\n';
+const ALIAS_HEADER='Generated J<n> values in id/fact_id are local references only. Do not use as tool or evidence IDs.\n';
+const RAW_HEX24_RE=/^[a-f0-9]{24}$/;
+const LOCAL_ALIAS_RE=/^J\d+$/;
 // Preserve JSON key order, missing fields, duplicate rows and array order.
 function encode(facts) {
   const shapes=[], groups=new Map(), dictionary=[], ids=new Map(), counts=new Map();
@@ -49,8 +53,109 @@ function compact(facts) {
   const table=encode(facts);
   const original=JSON.stringify(facts);
   if (JSON.stringify(decode(table))!==original) return original;
-  const s='Rows start with shape index, followed by fields in shapes[index] order. {"$":n} means dictionary[n]. Unwrap literal values. Optional order lists row indices including repeats.\n'+JSON.stringify(table);
-  return Buffer.byteLength(s)<Buffer.byteLength(original) ? s : original;
+  const s=COMPACT_HEADER+JSON.stringify(table);
+  return Buffer.byteLength(s,'utf8')<Buffer.byteLength(original,'utf8') ? s : original;
+}
+
+function collectReserved(value, reserved) {
+  if (Array.isArray(value)) {
+    for (const item of value) collectReserved(item, reserved);
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  for (const key of Object.keys(value)) {
+    const v = value[key];
+    if ((key === 'id' || key === 'fact_id') && typeof v === 'string' && LOCAL_ALIAS_RE.test(v)) {
+      reserved.add(v);
+    } else if (v && typeof v === 'object') {
+      collectReserved(v, reserved);
+    }
+  }
+}
+
+function applyAliases(value, aliases, reverseAliases, reserved, state) {
+  if (Array.isArray(value)) return value.map((item) => applyAliases(item, aliases, reverseAliases, reserved, state));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value).map((key) => {
+    const v = value[key];
+    if ((key === 'id' || key === 'fact_id') && typeof v === 'string' && RAW_HEX24_RE.test(v)) {
+      let local = aliases.get(v);
+      if (!local) {
+        do {
+          local = 'J' + state.next++;
+        } while (reserved.has(local));
+        aliases.set(v, local);
+        reverseAliases.set(local, v);
+      }
+      return [key, local];
+    }
+    return [key, applyAliases(v, aliases, reverseAliases, reserved, state)];
+  }));
+}
+
+function restoreAliases(value, reverseAliases) {
+  if (Array.isArray(value)) return value.map((item) => restoreAliases(item, reverseAliases));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value).map((key) => {
+    const v = value[key];
+    if ((key === 'id' || key === 'fact_id') && typeof v === 'string' && reverseAliases?.has(v)) {
+      return [key, reverseAliases.get(v)];
+    }
+    return [key, restoreAliases(v, reverseAliases)];
+  }));
+}
+
+function semanticView(facts, { presentation = 'legacy' } = {}) {
+  const original = JSON.stringify(facts);
+  const original_bytes = Buffer.byteLength(original, 'utf8');
+  const rawResult = (fallback = null) => ({
+    text: original,
+    payload: original,
+    header: '',
+    aliases: new Map(),
+    reverseAliases: new Map(),
+    stats: {
+      format: 'raw',
+      original_bytes,
+      rendered_bytes: original_bytes,
+      alias_count: 0,
+      fallback,
+    },
+  });
+  if (presentation !== 'compact_alias') return rawResult(null);
+  if (!Array.isArray(facts) || !facts.length) return rawResult('not_smaller');
+  const reserved = new Set();
+  collectReserved(facts, reserved);
+  const aliases = new Map();
+  const reverseAliases = new Map();
+  const aliased = applyAliases(facts, aliases, reverseAliases, reserved, { next: 0 });
+  let payload;
+  try {
+    const table = encode(aliased);
+    payload = JSON.stringify(table);
+    const restored = restoreAliases(decode(JSON.parse(payload)), reverseAliases);
+    if (JSON.stringify(restored) !== original) return rawResult('roundtrip_failed');
+  } catch {
+    return rawResult('roundtrip_failed');
+  }
+  const header = COMPACT_HEADER + (aliases.size > 0 ? ALIAS_HEADER : '');
+  const text = header + payload;
+  const rendered_bytes = Buffer.byteLength(text, 'utf8');
+  if (rendered_bytes >= original_bytes) return rawResult('not_smaller');
+  return {
+    text,
+    payload,
+    header,
+    aliases,
+    reverseAliases,
+    stats: {
+      format: 'compact',
+      original_bytes,
+      rendered_bytes,
+      alias_count: aliases.size,
+      fallback: null,
+    },
+  };
 }
 
 // The selected facts remain inline. Only optional supporting fields move to MCP.
@@ -64,4 +169,4 @@ function hybrid(facts) {
   return 'Optional supporting fields are retrievable via arw_semantic_get by id. Follow next_cursor to the end. Missing data is unknown.\n'+compact(rows);
 }
 
-module.exports={encode,decode,compact,hybrid};
+module.exports={encode,decode,compact,hybrid,semanticView,restoreAliases};

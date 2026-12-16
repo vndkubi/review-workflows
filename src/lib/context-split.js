@@ -158,13 +158,16 @@ function prefreeze(review,patch,edges,config) {
       // Conservative lower bound only. The full rendered request is checked
       // once frozen inputs, policy and native schema are available.
       if (!facts.length) return false;
-      const raw=require('./java-business').prompt(u);
+      const presentation=config.semantic_presentation ?? 'legacy';
+      const raw=require('./java-business').prompt(u,process.env,presentation);
       const options={config,hybrid:config.semantic_delivery==='hybrid'};
       const next=require('./context-recovery').prepare(raw,u,options);
       const info=measure(next?.prompt||raw,options);
       return info.blocked;
     }
-    const semantic=facts.length?require('./context-compaction').compact(facts):'';
+    const cc=require('./context-compaction');
+    const semantic=!facts.length ? '' : config.semantic_presentation==='compact_alias'
+      ? cc.semanticView(facts,{presentation:'compact_alias'}).text : cc.compact(facts);
     const info=measure(JSON.stringify(u.covers)+semantic,{config});
     return info.effective_limit!=null && info.estimated_input_tokens>info.effective_limit*(u.context_parent ? .8 : 1);
   });

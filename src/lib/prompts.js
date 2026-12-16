@@ -360,7 +360,7 @@ Report only real, actionable issues. For each one give:
 - a suggested fix
 
 End with a one-line verdict: "approve" or "request changes". Do not modify any file.`];
-  if (unit.java_review) parts.push(require('./java-business').prompt(unit));
+  if (unit.java_review) parts.push(require('./java-business').prompt(unit, process.env, context.execution?.context_budget?.semantic_presentation ?? process.env.ARW_SEMANTIC_PRESENTATION ?? 'legacy'));
   if (repair) {
     parts.push(`Your previous answer was REJECTED by the harness:
 ${repair.errors.map((e) => `- ${e}`).join('\n')}
@@ -865,7 +865,7 @@ Walk concrete input values across these 5 flow archetypes (Default verdict for e
 5. Sibling & Async Parity: sibling endpoints/entity writers and downstream async consumers apply matching guards, contracts, and validation.
 Causal citation rule: for any flow-level defect caused by a mismatch between changed code and an unchanged entrypoint/sink, include code evidence from BOTH ends (a changed line/hunk AND the entrypoint or sink).`);
   }
-  if (unit.java_review) lines.push(require('./java-business').prompt(unit));
+  if (unit.java_review) lines.push(require('./java-business').prompt(unit, process.env, context.execution?.context_budget?.semantic_presentation ?? process.env.ARW_SEMANTIC_PRESENTATION ?? 'legacy'));
   lines.push(graphPrompt(unit));
   const hypothesisPrompt = require('./hypotheses').prompt(unit,job.role);
   if (hypothesisPrompt) lines.push(hypothesisPrompt);
