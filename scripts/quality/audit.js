@@ -9,7 +9,7 @@ const {assignProse,hitsLabel,labelSensitivity,labelsDigest,matches,resolveCaseRe
 const {jobStage,findingStage}=require('../../src/lib/eval-yield');
 const {comparableDiff}=require('../../src/lib/eval-patch');
 const git=require('../../src/lib/git');
-const {metrics,stageSummary,avoidanceTelemetry}=require('./analysis');
+const {metrics,stageSummary,packetUnit,avoidanceTelemetry}=require('./analysis');
 const digest=o=>hash(JSON.stringify(o));
 const safeFile=f=>typeof f==='string'&&f.length&&!path.isAbsolute(f)&&!/[\\:\0\r\n]/.test(f)&&!f.split('/').includes('..');
 const sha=s=>/^[a-f0-9]{40}$/.test(s);
@@ -232,7 +232,7 @@ function analyze({row,c,info,entry,ctx,rev,meta,packets,full,files,units,jobs,va
   const findings=[];
 
   for(const f of full) {
-    const state=meta.find(m=>m.id===f.id),packet=packetsByFinding.get(f.id),unit=units.get(packet?.unit_id);
+    const state=meta.find(m=>m.id===f.id),packet=packetsByFinding.get(f.id),unit=packetUnit(units,packet?.unit_id);
     const checks=(f.evidence||[]).map(e=>verifyQuote(e,lines));
     const status=checks.includes('EVIDENCE_INVALID')?'EVIDENCE_INVALID':
       !checks.length||checks.includes('INSUFFICIENT_CONTEXT')?'INSUFFICIENT_CONTEXT':'VERIFIED';

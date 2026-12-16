@@ -135,6 +135,15 @@ function decisions(sims) {
     result('S6',combined,'Cần cả S2 và S3 đạt riêng, sau đó giảm ít nhất 25% input tổng')];
 }
 
+// Dynamic votes are absent from units.json. Keep the planned inventory unchanged.
+function packetUnit(units, id) {
+  const get = key => units instanceof Map ? units.get(key) : units?.[key];
+  const planned = get(id);
+  if (planned || !id?.endsWith('_vote')) return planned;
+  const parent = get(id.slice(0, -5));
+  return parent && require('../../src/lib/driver').voteUnitFor(parent);
+}
+
 // Anti-avoidance & retry telemetry from accepted packets and receipts.
 // Returns null for zero denominators and incomplete token sums (never guesses 0).
 function avoidanceTelemetry({ packets = [], units = new Map(), visible = new Set(), jobs = [] } = {}) {
@@ -211,7 +220,7 @@ function avoidanceTelemetry({ packets = [], units = new Map(), visible = new Set
   const findingEntries = [];
   const vCounts = { item: { total: 0, cd: 0 }, viewpoint: { total: 0, cd: 0 }, impact: { total: 0, cd: 0 } };
   for (const p of packets || []) {
-    const unit = units instanceof Map ? units.get(p.unit_id) : units?.[p.unit_id];
+    const unit = packetUnit(units, p.unit_id);
     const contract = unit?.evidence_contract;
     const contractMode = contract?.mode || null;
     const knownIds = new Set((contract?.refs || []).map((r) => r.id));
@@ -355,4 +364,4 @@ function aggregateAvoidance(rows) {
     },
   };
 }
-module.exports={roots,precision,metrics,stageSummary,replan,matchKey,simulate,decisions,gate,avoidanceTelemetry,adjudicatedRootHits,aggregateAvoidance};
+module.exports={packetUnit,roots,precision,metrics,stageSummary,replan,matchKey,simulate,decisions,gate,avoidanceTelemetry,adjudicatedRootHits,aggregateAvoidance};

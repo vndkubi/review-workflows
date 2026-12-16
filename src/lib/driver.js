@@ -2020,4 +2020,4 @@ function modelFor(unit, models) {
   return models.review;
 }
 
-module.exports = { runBatch, finish, collectState, runModelJob, acquireLock, acquireLockFile, reclaimStale, ContextDrift, STATUS, packetRel, modelFor };
+module.exports = { voteUnitFor, runBatch, finish, collectState, runModelJob, acquireLock, acquireLockFile, reclaimStale, ContextDrift, STATUS, packetRel, modelFor };

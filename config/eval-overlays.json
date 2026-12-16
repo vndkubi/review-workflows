@@ -1,0 +1,7 @@
+{
+  "keycloak-clean-3e1b06e1": {
+    "status": "disputed_clean",
+    "provenance": "RoleContainerResource.java:603,607,621",
+    "reason": "The clean designation is disputed. Impact on generated clients has not been assessed."
+  }
+}

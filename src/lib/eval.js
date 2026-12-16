@@ -664,11 +664,47 @@ function precisionBounds(tp, fp, unlabelled) {
   return { precision_range: { lo: ratio(tp, n), hi: ratio(tp + unlabelled, n) }, labelled_share: ratio(tp + fp, n) };
 }
 
+// Adjudications are explicit human input scoped by the caller to one case execution.
+// A reused anchor, model verdict or legacy tp/fp never confers human confirmation.
+function humanDecisions(rows = []) {
+  const decisions = new Map();
+  for (const row of rows) {
+    if (!row.finding_id || !['TP', 'FP'].includes(row.verdict) ||
+        typeof row.reviewer !== 'string' || !row.reviewer.trim() || decisions.has(row.finding_id) ||
+        (row.label_ids != null && !Array.isArray(row.label_ids))) throw Error('Invalid or duplicate adjudication');
+    decisions.set(row.finding_id, row);
+  }
+  return decisions;
+}
+
+function matchConfidence(f, label, decision) {
+  if (decision?.verdict === 'TP' && decision.label_ids?.includes(label.id)) return 'human_confirmed';
+  // The legacy matcher still allows slack and anchors. Only direct overlap is exact.
+  return !label.approx && label.lines && matchesWithSlack(f, label, 0) ? 'exact_line' : 'approx_candidate';
+}
+
+function confidenceBreakdown(expected) {
+  const counts = { human_confirmed: 0, exact_line: 0, approx_candidate: 0 };
+  for (const e of expected) if (e.match_confidence) counts[e.match_confidence]++;
+  return counts;
+}
+
+function cleanOverlay(id, overlays = require('../../config/eval-overlays.json')) {
+  const entry = overlays[id];
+  return entry?.status === 'disputed_clean' && entry.reason && entry.provenance ? entry : null;
+}
+
+function isCleanAlarm(f) {
+  return (!f.bucket || f.bucket === 'defect') && !f.pre_existing && !['test_gap', 'process'].includes(f.category);
+}
+
 function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
-  const isOpts = Boolean(pricesOrOpts && typeof pricesOrOpts === 'object' && ('preflight' in pricesOrOpts || 'preserveInputs' in pricesOrOpts || 'prices' in pricesOrOpts));
+  const isOpts = Boolean(pricesOrOpts && typeof pricesOrOpts === 'object' && ('preflight' in pricesOrOpts || 'preserveInputs' in pricesOrOpts || 'prices' in pricesOrOpts || 'overlays' in pricesOrOpts || 'adjudications' in pricesOrOpts));
   const prices = isOpts ? (pricesOrOpts.prices ?? measure.loadPrices()) : pricesOrOpts;
   const preflight = isOpts ? (pricesOrOpts.preflight || null) : null;
   const preserveInputs = isOpts ? (pricesOrOpts.preserveInputs || null) : null;
+  const decisions = humanDecisions(isOpts ? pricesOrOpts.adjudications : undefined);
+  const overlay = caseIn.clean ? cleanOverlay(caseIn.id, isOpts ? pricesOrOpts.overlays : undefined) : null;
   const excluded = excludedLabels(caseIn.expected);
   const c = { ...caseIn, expected: scoredLabels(caseIn.expected) };
   const res = runDir && reviewFindings(runDir);
@@ -684,6 +720,7 @@ function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
       excluded,
       expected: (c.expected || []).length,
       scored_expected: 0,
+      confidence_breakdown: confidenceBreakdown([]),
       not_expected: notExpected,
       found: 0,
       // No result is a gap, not a miss: it is excluded from the recall denominator.
@@ -894,12 +931,16 @@ function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
   const near = nearMisses(shown, c.expected || [], taken);
   const expected = (c.expected || []).map((e) => {
     const hits = hitsOf(shown, proseShown, e);
+    const by = Object.fromEntries(hits.map(f => [f.id, matchConfidence(f, e, decisions.get(f.id))]));
+    const levels = Object.values(by);
     const best = hits.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])[0];
     return {
       id: e.id,
       ...(e.root_cause_id ? {root_cause_id:e.root_cause_id} : {}),
       found: Boolean(best),
       by: hits.map((f) => f.id),
+      match_confidence_by: by,
+      match_confidence: ['human_confirmed', 'exact_line', 'approx_candidate'].find(k => levels.includes(k)) || null,
       near: best ? [] : near[e.id] || [],
       core: isCore(e),
       ...(e.approx ? { approx: true, prose: e.prose } : {}),
@@ -918,7 +959,7 @@ function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
     const exp = (c.expected || []).filter((e) => hitsOf([f], proseShown, e).length).map((e) => e.id);
     const fps = (c.not_expected || []).filter((e) => matches(f, e)).map((e) => e.id);
     const at = (f.evidence || []).find((e) => e.kind === 'code') || {};
-    return { id: f.id, kind: f.category === 'test_gap' ? 'test_gap' : f.bucket || 'defect', severity: f.severity, label: f.label, title: f.title, path: at.path || null, lines: at.path ? [at.start_line, at.end_line] : null, verdict: exp.length ? 'tp' : fps.length ? 'fp' : 'unlabelled', labels: exp.length ? exp : fps };
+    return { adjudication: decisions.get(f.id)?.verdict || 'PENDING_HUMAN', id: f.id, kind: f.category === 'test_gap' ? 'test_gap' : f.bucket || 'defect', severity: f.severity, label: f.label, title: f.title, path: at.path || null, lines: at.path ? [at.start_line, at.end_line] : null, verdict: exp.length ? 'tp' : fps.length ? 'fp' : 'unlabelled', labels: exp.length ? exp : fps };
   });
   const tp = findings.filter((f) => f.verdict === 'tp').length;
   const fp = findings.filter((f) => f.verdict === 'fp').length;
@@ -926,7 +967,8 @@ function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
   // findings is the ordered projection of shown. A control can have both
   // a negative label and a clean alarm for the very same finding.
   if (clean) shown.forEach((f, i) => {
-    if ((f.bucket && f.bucket !== 'defect') || f.pre_existing || f.category === 'test_gap' || f.category === 'process') return;
+    if (!isCleanAlarm(f)) return;
+    findings[i].clean_alarm = true;
     cleanFalseAlarms++;
     if (findings[i].verdict === 'fp') labelledCleanAlarms++;
   });
@@ -951,6 +993,7 @@ function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
     excluded,
     expected: expected.length,
     scored_expected: expected.length,
+    confidence_breakdown: confidenceBreakdown(expected),
     not_expected: notExpected,
     found,
     recall: ratio(found, expected.length),
@@ -962,6 +1005,8 @@ function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
     fp,
     unlabelled: findings.length - tp - fp,
     clean_false_alarms: cleanFalseAlarms,
+    clean_overlay: overlay,
+    clean_confirmed_fp_alarms: findings.filter(f => f.clean_alarm && f.adjudication === 'FP').length,
     labelled_clean_alarms: labelledCleanAlarms,
     clean_alarm: clean && cleanFalseAlarms > 0,
     needs_verification: needsVerification,
@@ -1070,6 +1115,7 @@ function aggregate(scores) {
     completed: scores.filter((s) => s.status === 'EXECUTED_PASS').length,
     expected,
     scored_expected: scoredExpected,
+    confidence_breakdown: confidenceBreakdown(scored.flatMap(s => s.details?.expected || [])),
     found,
     recall: recallVal,
     recall_ci: stats.wilsonCI(found, scoredExpected),
@@ -1097,6 +1143,9 @@ function aggregate(scores) {
     f2: stats.fBeta(precisionForF, recallVal, 2),
     quality: require('./java-pilot').quality(scored),
     clean_cases: cleanCompleted.length,
+    clean_disputed_cases: cleanCompleted.filter(s => s.clean_overlay).length,
+    clean_disputed_alarms: cleanCompleted.reduce((n, s) => n + (s.clean_overlay ? s.clean_false_alarms : 0), 0),
+    clean_confirmed_fp_alarms: cleanCompleted.reduce((n, s) => n + (s.clean_confirmed_fp_alarms || 0), 0),
     clean_attempted_cases: cleanAttempted.length,
     clean_incomplete_cases: cleanIncomplete.length,
     clean_alarm_cases: cleanAlarmCases,
@@ -1200,6 +1249,10 @@ function renderScorecard(card) {
     `- reads: ${t.reads && t.reads.calls ? `${t.reads.commands} shell commands in ${t.reads.calls} counted call(s), ${t.reads.per_call} per call` : 'not counted (receipts without command counts)'}`,
     `- cost ${t.usd == null ? `USD unknown${t.unpriced && t.unpriced.length ? ` (no price for ${t.unpriced.join(', ')})` : ''}` : `$${t.usd} · $${t.usd_per_tp == null ? '–' : t.usd_per_tp} per true positive`}${card.prices && card.prices.date ? ` · prices of ${card.prices.date}` : ''}`,
     ...(t.f05 != null || t.f2 != null || t.recall_ci || t.fdr != null ? [`- F0.5 ${pct(t.f05)} · F2 ${pct(t.f2)}${t.fdr != null ? ` · FDR ${pct(t.fdr)}` : ''}${t.effective_precision != null && t.precision == null ? ` · effective precision ${pct(t.effective_precision)} (${t.tp} TP, ${t.effective_fp} FP incl. clean alarms)` : ''}${t.recall_ci ? ` · recall 95% Wilson CI [${pct(t.recall_ci.lo)}, ${pct(t.recall_ci.hi)}]` : ''}${t.precision_ci ? ` · precision 95% Wilson CI [${pct(t.precision_ci.lo)}, ${pct(t.precision_ci.hi)}]` : ''}`] : []),
+    ...(t.confidence_breakdown ? [
+      `- Matched labels by strongest link (legacy metrics above use matcher hits): ${t.confidence_breakdown.human_confirmed} human_confirmed, ${t.confidence_breakdown.exact_line} exact_line, ${t.confidence_breakdown.approx_candidate} approx_candidate. Only human_confirmed establishes a human judgement.`,
+      `- Clean controls: ${t.clean_disputed_cases} disputed case(s), ${t.clean_disputed_alarms} disputed alarm(s), ${t.clean_confirmed_fp_alarms} human-confirmed FP alarm(s). Raw FAR retains disputed controls.`,
+    ] : []),
     ...(t.clean_cases
       ? [`- clean negative-control PRs: ${t.clean_alarm_cases}/${t.clean_cases} triggered false alarms (${pct(t.clean_false_alarm_rate)} false-alarm rate, ${t.clean_false_alarms} finding(s))${t.clean_incomplete_cases ? `; ${t.clean_incomplete_cases} incomplete clean control(s) excluded from FAR (${t.clean_incomplete_alarms || 0} observed alarm(s))` : ''}`]
       : t.clean_incomplete_cases
@@ -2191,4 +2244,4 @@ function corpusHealth(cases, { minClean = 15 } = {}) {
   };
 }
 
-module.exports = { tokenStop, configDigest, corpusDigest, labelsDigest, isScoreEligible, runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, preflightCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, labelSensitivity, nearMisses, assignProse, keywordsOf };
+module.exports = { humanDecisions, matchConfidence, cleanOverlay, isCleanAlarm, tokenStop, configDigest, corpusDigest, labelsDigest, isScoreEligible, runMatrix, resolveConfigFlags, resolveCaseRepo, blindExport, blindImport, pairedStats, scoredNow, CONFIGS, evalDir, casesDir, writeCase, loadCases, loadCasesAsync, validateCase, preflightCase, scoreCase, aggregate, finalize, renderScorecard, precisionText, corpusHealth, runEval, resumeEval, rescore, listRuns, loadRun, compare, caseFromRun, labelFinding, auditEvalRun, renderAudit, diagnoseEvalRun, renderDiagnosis, matches, hitsLabel, labelSensitivity, nearMisses, assignProse, keywordsOf };
