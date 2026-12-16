@@ -976,6 +976,18 @@ function formatRebuttalFlowAndCalleeBlocks({ flowSpines = [], globalGuards = [],
   return `${combined.slice(0, Math.max(0, maxChars - 18))}\n... (truncated)`;
 }
 
+// Mirror validateRebuttal's reviewed-code filter. Never forward the evidence objects.
+function excludedFindingRanges(finding) {
+  const unique = new Map();
+  for (const ev of finding.evidence || []) {
+    if (!ev || ev.kind !== 'code' || ev.repo || ev.revision === 'base') continue;
+    const { path, start_line, end_line } = ev;
+    unique.set(JSON.stringify([path, start_line, end_line]), { path, start_line, end_line });
+  }
+  return [...unique.values()].sort((a, b) =>
+    (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) || a.start_line - b.start_line || a.end_line - b.end_line);
+}
+
 function rebuttalPrompt(runDir, context, job) {
   const f = job.finding;
   const firstCode = f.evidence.find((ev) => ev.kind === 'code');
@@ -992,6 +1004,15 @@ function rebuttalPrompt(runDir, context, job) {
     `JOB: red-team rebuttal of finding ${f.id}.`,
     `FINDING (blind mode — claim only): ${JSON.stringify(claim, null, 2)}`,
   ];
+  if (require('./settings').redteamExcludedRangesMode() === 'on' && process.env.ARW_REDTEAM_STRICT !== 'off') {
+    const ranges = excludedFindingRanges(f).map(({path, start_line, end_line}) =>
+      path.replace(/[\r\n\u0085\u2028\u2029]/g, encodeURIComponent) + ':' + start_line + '-' + end_line);
+    if (ranges.length) lines.push(
+      'EXCLUDED FINDING RANGES (for the FINDING_STANDS independent-code rule, when applicable): ' + ranges.join(', '),
+      'For FINDING_STANDS, include at least one code quote that does not overlap any listed range. Other supporting quotes may overlap. Use UNRESOLVED if reachability cannot be verified.',
+      'The independent-code exclusion does not apply when all cited reviewed files are tiny (15 lines or fewer).',
+    );
+  }
   if(require('./quality').verifyAll(context)) lines.push(
     'Verify the trigger against the base and head, search upstream guards, compensations and counterexamples. Distinguish static paths from execution. Cite counter-evidence or explain missing evidence.');
   if (job.noSpecMode) {
@@ -1246,4 +1267,4 @@ Do NOT modify files or run builds/tests. Give one clusters[] entry per listed cl
     .join('\n\n');
 }
 
-module.exports = { repairBlock, packetPrompt, rehuntPrompt, plainPrompt, rebuttalPrompt, synthesisPrompt, refactorPrompt, advisorPrompt, planPrompt, researchPrompt, requirementsPrompt, auditPrompt, analysisPrompt, specPrompt, wrapUntrusted, globalRules, numbered, codeAtHead, buildUnitDossier, dependencyCheck, compactEvidenceOverview, scopedUnitEvidence, minimalRebuttalRunBlock };
+module.exports = { excludedFindingRanges, repairBlock, packetPrompt, rehuntPrompt, plainPrompt, rebuttalPrompt, synthesisPrompt, refactorPrompt, advisorPrompt, planPrompt, researchPrompt, requirementsPrompt, auditPrompt, analysisPrompt, specPrompt, wrapUntrusted, globalRules, numbered, codeAtHead, buildUnitDossier, dependencyCheck, compactEvidenceOverview, scopedUnitEvidence, minimalRebuttalRunBlock };

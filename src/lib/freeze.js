@@ -100,6 +100,7 @@ function executionManifest() {
     context_budget: require('./context-budget').settings(),
     context_compaction: process.env.ARW_CONTEXT_COMPACTION === 'compact' ? 'compact' : 'off',
     mcp_compaction: require('./mcp-compaction').mode(),
+    redteam_excluded_ranges: require('./settings').redteamExcludedRangesMode(),
     evidence_contract_clarity: require('./evidence-graph').contractClarityMode(),
     json_recovery: require('./json-recovery').mode(),
     rebuttal_calibration: require('./rebuttal-calibration').calibrationMode(),

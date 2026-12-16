@@ -1442,6 +1442,7 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
   const configFlags = resolveConfigFlags(config, extraFlags);
   require('./java-capabilities').features();
   const javaFeatures = require('./java-capabilities').settings();
+  const excludedRanges = require('./settings').redteamExcludedRangesMode();
   const cases = loadCases({ only });
   if (!cases.length) throw new Error(`no eval cases in ${casesDir()}${only ? ` matching ${only.join(', ')}` : ''}`);
   const bad = cases.filter((c) => c.errors.length);
@@ -1474,9 +1475,11 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
     quality_mode: require('./quality').mode(),quality_stage:require('./quality').stage(),
     assurance_mode: process.env.ARW_ASSURANCE || 'shadow',
     evidence_contract_clarity: require('./evidence-graph').contractClarityMode(),
+    redteam_excluded_ranges: excludedRanges,
     assurance_controls: sha256(JSON.stringify(['ARW_ASSURANCE_ESCALATE','ARW_WORKERS','ARW_MAX_CALLS',
       'ARW_MAX_INPUT_TOKENS','ARW_UNIT_CHECKS','ARW_HOTSPOT_VOTE','ARW_HOTSPOT_REHUNT',
-      'ARW_BEHAVIORAL_IMPACT','ARW_BEHAVIOR_READERS','ARW_BEHAVIOR_COMPARE','ARW_BEHAVIOR_NEGATIVE_PATHS','ARW_EVIDENCE_LINKS','ARW_EVIDENCE_CONTRACT_CLARITY','ARW_PROMPT_DIET'].map(k=>[k,process.env[k] ?? null]))),
+      'ARW_BEHAVIORAL_IMPACT','ARW_BEHAVIOR_READERS','ARW_BEHAVIOR_COMPARE','ARW_BEHAVIOR_NEGATIVE_PATHS','ARW_EVIDENCE_LINKS','ARW_EVIDENCE_CONTRACT_CLARITY','ARW_PROMPT_DIET'].map(k=>[k,process.env[k] ?? null])
+      .concat([['ARW_REDTEAM_EXCLUDED_RANGES', excludedRanges]]))),
     config_sha256: configDigest(configFlags, javaFeatures, cases),
     ...(extraFlags && Object.keys(extraFlags).length ? { config_flags: extraFlags } : {}),
     prices: pricesNote(measure.loadPrices()),
@@ -1548,6 +1551,9 @@ async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs =
     throw Error('Restore original ARW_ASSURANCE before resuming');
   if ((card.evidence_contract_clarity || 'off') !== require('./evidence-graph').contractClarityMode())
     throw Error('Restore original ARW_EVIDENCE_CONTRACT_CLARITY before resuming');
+  const originalRanges = card.redteam_excluded_ranges === undefined ? 'off' : card.redteam_excluded_ranges;
+  if (originalRanges !== require('./settings').redteamExcludedRangesMode())
+    throw Error('Restore original ARW_REDTEAM_EXCLUDED_RANGES before resuming');
   const baseConfig = card.config && CONFIGS[card.config] ? card.config : null;
   const configFlags = resolveConfigFlags(baseConfig, card.config_flags || null);
   if (card.java_features && ['ARW_HYPOTHESIS_REVIEW','ARW_FEEDBACK_HINTS'].some(k=>(card.java_features[k]||'off')!==(process.env[k]||'off')))

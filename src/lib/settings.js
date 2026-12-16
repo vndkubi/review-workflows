@@ -98,6 +98,7 @@ const ENV_SETTINGS = [
   ['ARW_ORACLE_CARDS', 'review', 'enum', 'on', 'Attach positive-evidence oracle cards (DB constraints, @Version/lock, @ExceptionHandler, global guards) to W3 red-team prompts without auto-dismissing missing graph edges.', ['on', 'off']],
   ['ARW_MAX_LEADS_PER_UNIT', 'review', 'number', '15', 'Maximum added-line static/secret/CI leads assigned per unit for explicit LLM reachability triage. 0 = off.', null, [0, 100]],
   ['ARW_STRUCTURAL_LEADS', 'static', 'enum', 'on', 'Zero-token built-in structural/contract lead detectors (nullable callee dereference, falsy-zero .get(), zip(dict.values()), undeclared serializer keys, ReDoS, loop rescan, unused private methods) routed to LLM triage.', ['on', 'off']],
+  ['ARW_REDTEAM_EXCLUDED_RANGES', 'review', 'enum', 'off', 'Show reviewed-code exclusion ranges in blind W3 prompts without sharing additional quotes or reviewer metadata.', ['off', 'on']],
   ['ARW_REDTEAM_STRICT', 'review', 'enum', 'on', 'Require FINDING_STANDS red-team rebuttals to quote code outside the finding\'s own lines (caller, callee, guard, or enclosing context) rather than merely re-quoting the claim.', ['on', 'off']],
   ['ARW_SMART_W3', 'review', 'enum', 'on', 'Prioritize SINGLE_PASS findings first in W3 red-team rebuttal and skip redundant W3 on clusters already corroborated by both >=2 voters and a static tool lead.', ['on', 'off']],
   ['ARW_TRUST_TIER_INLINE', 'review', 'enum', 'on', 'Gate inline PR review comments by trust tier: CORROBORATED and W3-verified SINGLE_PASS go inline; unverified SINGLE_PASS goes into the Needs verification body section.', ['on', 'off']],
@@ -257,7 +258,15 @@ function readEnvSettings() {
   });
 }
 
+function redteamExcludedRangesMode(env = process.env) {
+  const value = env.ARW_REDTEAM_EXCLUDED_RANGES;
+  if (value === undefined) return 'off';
+  if (value === 'off' || value === 'on') return value;
+  throw new Error('ARW_REDTEAM_EXCLUDED_RANGES must be off or on');
+}
+
 function validateValue(s, value) {
+  if (s.key === 'ARW_REDTEAM_EXCLUDED_RANGES' && value === '') return s.key + ': must be off or on';
   if (value === '' && s.type !== 'bool') return null;
   if (/[\r\n]/.test(value)) return `${s.key}: must be a single line`;
   if (s.type === 'bool' && !['0', '1'].includes(value)) return `${s.key}: must be 0 or 1`;
@@ -288,7 +297,7 @@ function writeEnvSettings(changes) {
       apply.set(key, null);
       continue;
     }
-    const value = String(raw).trim();
+    const value = key === 'ARW_REDTEAM_EXCLUDED_RANGES' ? String(raw) : String(raw).trim();
     if (s.type === 'secret' && value === '') continue;
     const err = validateValue(s, value);
     if (err) errors.push(err);
@@ -489,4 +498,4 @@ function files() {
   return { env: ENV_FILE(), repos: REPOS_FILE(), mcp: MCP_FILE() };
 }
 
-module.exports = { ENV_SETTINGS, ESSENTIAL_KEYS, files, readAll, readEnvSettings, writeEnvSettings, readRepos, writeRepos, addRepo, upsertRepo, readMcp, writeMcp, parseEnvFile, modelSuggestions };
+module.exports = { redteamExcludedRangesMode, ENV_SETTINGS, ESSENTIAL_KEYS, files, readAll, readEnvSettings, writeEnvSettings, readRepos, writeRepos, addRepo, upsertRepo, readMcp, writeMcp, parseEnvFile, modelSuggestions };

@@ -146,6 +146,12 @@ with the local study artifacts to compare text and serialized payload sizes.
 and prose in review and repair prompts. The default is `off`. Changing the mode
 requires a fresh context. The schema and validation rules stay the same.
 
+`ARW_REDTEAM_EXCLUDED_RANGES=on` lists distinct reviewed-code ranges in blind W3
+prompts when strict validation is enabled. It shares no additional quotes,
+severity, votes or reviewer metadata. The default is `off`. Changing this mode
+requires a fresh context. Resume evaluations with the original mode. Strict
+rebuttal validation stays unchanged.
+
 `ARW_JSON_RECOVERY=off` (default), `shadow` or `on` controls a fallback for
 one complete object with up to eight redundant closing brackets or braces.
 Shadow records validation only. On uses the normal validation and repair gates.
