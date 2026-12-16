@@ -16,13 +16,17 @@ function check(ok, message) {
 }
 
 // Use the archived by[] lists, never reassign historical hits against edited labels.
-function labelsFor(root, s) {
+function labelsFor(root, s, strict = false) {
   const file = path.resolve(root, '../../cases', s.id + '.json');
   let source;
   if (s.inputs?.labels_sha256 && fs.existsSync(file)) {
     const c = read(path.resolve(root, '../../cases'), s.id + '.json');
-    if (c.id === s.id && labelsDigest(c) === s.inputs.labels_sha256) source = c.expected;
+    if (c.id === s.id && labelsDigest(c) === s.inputs.labels_sha256) source = strict ?
+      (c.expected || []).filter(l => l.excluded === undefined) : c.expected;
   }
+  if (strict) check(source && source.length === s.details.expected.length &&
+    new Set(source.map(l => l.id)).size === source.length &&
+    source.every(l => l.id && s.details.expected.some(e => e.id === l.id)), 'Unverified labels digest or inventory ' + s.id);
   return s.details.expected.map(e => {
     const original = source?.find(l => l.id === e.id);
     const { id, approx, lines, prose, path: file, paths } = original || e;
@@ -38,20 +42,22 @@ function artifacts(root, s) {
   const v = read(rev, 'validation.json');
   check(ptr.context_digest && ptr.context_digest === v.context_digest && ptr.context_id === v.context_id,
     'Validation context mismatch ' + s.id);
-  const packets = new Map();
+  const packets = new Map(), digests = new Map();
   for (const job of v.jobs) {
     if (job.status !== 'EXECUTED_PASS') continue;
     const rel = 'packets/' + job.role + '/' + job.unit_id + '.json';
     const bytes = fs.readFileSync(inside(rev, rel));
+    const digest = hash(bytes);
     if (v.artifacts?.packets) {
       const ref = v.artifacts.packets.find(a => a.path === rel);
-      check(ref?.sha256 === hash(bytes), 'Packet digest mismatch ' + rel);
+      check(ref?.sha256 === digest, 'Packet digest mismatch ' + rel);
     }
     const p = JSON.parse(bytes);
     check(p.context_digest === ptr.context_digest && p.unit_id === job.unit_id && p.role === job.role, 'Packet mismatch ' + rel);
     for (const f of p.findings) {
       check(!packets.has(f.id), 'Duplicate finding ' + f.id);
       packets.set(f.id, f);
+      digests.set(f.id, digest);
     }
   }
   return s.details.findings.map(row => {
@@ -62,7 +68,7 @@ function artifacts(root, s) {
     const rep = from ? read(rev, 'rebuttals/' + from + '.json') : null;
     if (rep) check(rep.context_digest === ptr.context_digest && rep.finding_id === from &&
       (!rep.finding_sha256 || (packets.has(from) && rep.finding_sha256 === sha256Value(packets.get(from)))), 'Rebuttal mismatch ' + from);
-    return { f, m, rep };
+    return { f, m, rep, context_digest: ptr.context_digest, packet_sha256: digests.get(f.id) };
   });
 }
 
@@ -195,4 +201,4 @@ function main(args) {
 }
 
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { buildReport, markdown, main };
+module.exports = { buildReport, markdown, main, labelsFor, artifacts };

@@ -205,7 +205,7 @@ function reconcileProgress(labels, progress) {
 
 function loadSession(dir, { batch = 'random', corpus = null } = {}) {
   const folder = path.resolve(dir);
-  const blindPath = path.join(folder, 'blind.json');
+  const blindPath = path.join(folder, fs.existsSync(path.join(folder, 'blind.json')) ? 'blind.json' : 'items.json');
   const labelsPath = path.join(folder, 'labels.json');
   const batchesPath = path.join(folder, 'batches.json');
   const progressPath = path.join(folder, 'adjudication-progress.json');
@@ -510,11 +510,95 @@ async function runInteractive(session, { input = process.stdin, output = process
   }
 }
 
+const phases = {
+  finding: { file: 'labels.json', field: 'finding_verdict', choices: { t: 'TP', f: 'FP', u: 'UNKNOWN' } },
+  link: { file: 'link-decisions.json', field: 'label_link_verdict',
+    choices: { c: 'CONFIRMED_LINK', w: 'WRONG_LABEL', i: 'INSUFFICIENT_ORACLE', u: 'UNKNOWN' } },
+};
+
+// Both the reviewer and the importer use the same public identities and enums.
+function loadAudit(folder) {
+  const file = path.join(folder, 'items.json');
+  const bytes = fs.readFileSync(file);
+  const items = JSON.parse(bytes);
+  const digest = sha256(bytes);
+  function phase(name) {
+    const spec = phases[name];
+    const target = path.join(folder, spec.file);
+    const queue = items.flatMap(item => name === 'finding' ? [{ item }] :
+      item.candidates.map(candidate => ({ item, candidate })));
+    const ids = new Map(queue.map(({ item, candidate }) => [candidate?.candidate_id ?? item.blind_id, item.blind_id]));
+    if (ids.size !== queue.length) throw Error('Duplicate blind identity');
+    const raw = fs.existsSync(target) ? fs.readFileSync(target) : null;
+    const data = raw ? JSON.parse(raw) : { schema_version: 1, items_sha256: digest, rows: [] };
+    if (data.schema_version !== 1 || data.items_sha256 !== digest || !Array.isArray(data.rows))
+      throw Error('Stale or invalid ' + spec.file);
+    const decisions = new Map();
+    for (const row of data.rows) {
+      const id = name === 'finding' ? row.blind_id : row.candidate_id;
+      if (!ids.has(id) || ids.get(id) !== row.blind_id || decisions.has(id) ||
+          !Object.values(spec.choices).includes(row[spec.field]) || typeof row.reason !== 'string')
+        throw Error('Invalid or duplicate decision in ' + spec.file);
+      decisions.set(id, row);
+    }
+    return { ...spec, queue, decisions, data, target, previous: raw && sha256(raw) };
+  }
+  const finding = phase('finding'), link = phase('link');
+  for (const row of link.decisions.values()) {
+    if (row.label_link_verdict === 'CONFIRMED_LINK' && finding.decisions.get(row.blind_id)?.finding_verdict === 'FP')
+      throw Error('Contradiction: FP + CONFIRMED_LINK');
+  }
+  return { finding, link, digest, file };
+}
+
+async function reviewAudit(folder, name, status) {
+  if (!Object.hasOwn(phases, name)) throw Error('Expected --phase finding or link');
+  const lock = status ? null : acquireWriterLock(folder);
+  let rl;
+  try {
+    const audit = loadAudit(folder);
+    const progress = p => ({ total: p.queue.length, decided: p.decisions.size, pending: p.queue.length - p.decisions.size });
+    if (status) return console.log(JSON.stringify({ finding: progress(audit.finding), link: progress(audit.link) }));
+    const p = audit[name];
+    rl = readline.createInterface({ input: process.stdin, terminal: !!process.stdin.isTTY, output: process.stdout });
+    const lines = rl[Symbol.asyncIterator]();
+    for (const { item, candidate } of p.queue) {
+      const { blind_id, severity, title, asis, tobe, impact, evidence } = item;
+      if (p.decisions.has(candidate?.candidate_id ?? blind_id)) continue;
+      console.log(JSON.stringify({ blind_id, severity, title, asis, tobe, impact, evidence, candidate }, null, 2));
+      console.log(Object.entries(p.choices).map(([k, v]) => '[' + k + '] ' + v).join('  ') + '  [s] Skip  [q] Quit (optional reason on same line)');
+      for (;;) {
+        const { done, value } = await lines.next();
+        if (done) return;
+        const [key, ...words] = value.trim().split(/\s+/);
+        if (key === 'q') return;
+        if (key === 's') break;
+        if (!Object.hasOwn(p.choices, key)) { console.log('Invalid choice'); continue; }
+        if ((key === 'c' && audit.finding.decisions.get(blind_id)?.finding_verdict === 'FP') ||
+            (key === 'f' && item.candidates.some(c => audit.link.decisions.get(c.candidate_id)?.label_link_verdict === 'CONFIRMED_LINK'))) {
+          console.log('Contradiction: FP + CONFIRMED_LINK');
+          continue;
+        }
+        if (fileDigestOrNull(audit.file) !== audit.digest || fileDigestOrNull(p.target) !== p.previous)
+          throw Error('Stale audit session');
+        p.data.rows.push({ blind_id, ...(candidate && { candidate_id: candidate.candidate_id }),
+          [p.field]: p.choices[key], reason: words.join(' ') });
+        p.previous = writeJsonAtomic(p.target, p.data);
+        break;
+      }
+    }
+  } finally {
+    rl?.close();
+    lock?.release();
+  }
+}
+
 async function main(argv = process.argv.slice(2)) {
   const { values } = parseArgs({
     args: argv,
     options: {
       input: { type: 'string' },
+      phase: { type: 'string' },
       batch: { type: 'string', default: 'random' },
       corpus: { type: 'string' },
       status: { type: 'boolean', default: false },
@@ -524,6 +608,11 @@ async function main(argv = process.argv.slice(2)) {
     console.error('Usage: node scripts/adjudicate.js --input <blind-folder> [--batch random|priority|hidden|controls|all] [--corpus <name>] [--status]');
     process.exit(2);
   }
+  const folder = fs.existsSync(path.join(values.input, 'blind/items.json')) ? path.join(values.input, 'blind') : values.input;
+  const items = path.join(folder, 'items.json');
+  if (values.phase !== undefined || (fs.existsSync(items) && !fs.existsSync(path.join(folder, 'blind.json')) &&
+      JSON.parse(fs.readFileSync(items, 'utf8')).every(i => Array.isArray(i.candidates))))
+    return reviewAudit(folder, values.phase ?? 'finding', values.status);
   const session = loadSession(values.input, { batch: values.batch, corpus: values.corpus || null });
   if (values.status) {
     console.log(JSON.stringify(statusSummary(session), null, 2));
@@ -540,6 +629,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  loadAudit, writeJsonAtomic,
   loadSession,
   selectBatch,
   applyChoice,
