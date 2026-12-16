@@ -66,6 +66,8 @@ function references(refs, options = {}) {
   return Buffer.byteLength(small) < Buffer.byteLength(plain) ? small : plain;
 }
 
+const preserveCounters = 'Preserve every valid code quote index and role in sources[], including role:"counter", even with empty ID lists. Keep prose out of both ID lists.';
+
 function repair(target, unit, index, options = {}) {
   if (!target?.evidence?.length || target.missing.length || target.paths.length !== target.evidence.length) return null;
   const contract = unit.evidence_contract;
@@ -81,8 +83,9 @@ function repair(target, unit, index, options = {}) {
   if (refs.length !== selected.size) return null;
   const schema = require('./schema').prunedSchema('review','packet').$defs.finding.properties.evidence_links;
   const graph = require('./evidence-graph');
-  const selectedGraph = refs.length ? graph.prompt({evidence_contract:{...contract,refs}}, {index,compact:true,preindexed:true}) : 'No matching graph references exist for the quoted lines.';
-  options.repairGraph = measure(graph.prompt(unit), selectedGraph);
+  const clarity = options.clarity ?? graph.contractClarityMode();
+  const selectedGraph = refs.length ? graph.prompt({evidence_contract:{...contract,refs}}, {index,compact:true,preindexed:true,clarity}) : 'No matching graph references exist for the quoted lines.';
+  options.repairGraph = measure(graph.prompt(unit,{clarity}), selectedGraph);
   const data = JSON.stringify({affected,previous_rejection:target.rejected}).replaceAll('<','\\u003c');
   const hasZero = target.evidence.some(e => e.zero_candidate);
   return [
@@ -92,6 +95,7 @@ function repair(target, unit, index, options = {}) {
     JSON.stringify({changes:target.paths.map(path => ({path,value:null}))}),
     'Preserve every known ID in its original list. Candidate indices only indicate location. Check relevance, quote roles and both endpoints where listed. Never invent support or downgrade evidence to pass validation.',
     ...(hasZero ? ['For zero_candidate entries set supports:[], counter_evidence:[], graph_status:"UNAVAILABLE" with a concrete limitations entry.'] : []),
+    ...(hasZero && clarity === '2a0' ? [preserveCounters] : []),
     'Value schema '+JSON.stringify(schema),
     selectedGraph,
     '<<<UNTRUSTED affected findings>>>',data,'<<<END UNTRUSTED affected findings>>>',
@@ -121,4 +125,4 @@ function prepare(full, target, unit, options) {
     isolated_repair:prompt !== full, fallback, ...size}};
 }
 
-module.exports = {decode,prepare,table,aliases,references,repair,measure};
+module.exports = {preserveCounters,decode,prepare,table,aliases,references,repair,measure};

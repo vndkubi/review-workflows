@@ -598,6 +598,8 @@ function instructions(t) {
     );
     if (t.evidence.some(e => e.zero_candidate)) {
       lines.push('For zero_candidate entries (no graph node matches the quoted lines), set supports: [], counter_evidence: [], graph_status: "UNAVAILABLE", and a concrete limitations entry.');
+      if (require('./evidence-graph').contractClarityMode() === '2a0')
+        lines.push(require('./evidence-format').preserveCounters);
     }
     lines.push('Frozen location diagnostics: '+JSON.stringify(t.evidence));
   }

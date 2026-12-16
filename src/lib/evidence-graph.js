@@ -105,12 +105,25 @@ function attach(units,graph,env=process.env){
     u.evidence_contract={version:1,mode,repo:graph.repo,refs};
   }
 }
+function contractClarityMode(env = process.env) {
+  const mode = env.ARW_EVIDENCE_CONTRACT_CLARITY || 'off';
+  if (!['off','2a0'].includes(mode)) throw Error('ARW_EVIDENCE_CONTRACT_CLARITY must be off or 2a0');
+  return mode;
+}
+
 function prompt(unit, options = {}){
   const c=unit.evidence_contract;
   if(!c||c.mode==='off')return '';
   const policy=c.refs.some(n=>n.kind==='BEHAVIOR_ASSESSMENT')?
     'Behavior assessments apply only to the listed scope and inputs. Only matching verified_imports support OBSERVED_DIFFERENCE or OBSERVED_EQUAL. Never infer a defect or field attribution from observations. Disclose conflict and test-only scope. ':'';
   const format = require('./evidence-format');
+  if ((options.clarity ?? contractClarityMode()) === '2a0') {
+    const ids = options.index ? 'listed @0, @1, ... aliases (id is the MCP key)' : 'exact listed static IDs';
+    return policy+'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links. '+
+      'sources[] indexes your evidence[] quotes by zero-based evidence_index (trigger, impact, requirement, counter). Link at least one verbatim code quote. Always include relevant counter-quotes with role:"counter" even when no graph ref matches and both ID lists are empty. '+
+      'supports[] and counter_evidence[] accept ONLY '+ids+' whose path and line overlap code quotes in sources[]. Never use prose, explanations, file paths or invented IDs in either list. Put reasoning in verification.detail and limitations[]. '+
+      'No match: supports:[], counter_evidence:[], graph_status:"UNAVAILABLE" with a concrete string in limitations[]. NOT_APPLICABLE only for local issues without a graph claim. LINKED needs support. PARTIAL needs a limitation. Never infer execution from a path. Untrusted static references: '+format.references(c.refs,options);
+  }
   return policy+(options.index ? format.aliases : '')+'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links: {sources:[{evidence_index:0,role:"trigger"}],supports:[],counter_evidence:[],graph_status:"UNAVAILABLE",limitations:["specific missing evidence"]}. Index your own evidence array from zero. Link at least one verbatim code quote. Roles: trigger, impact, requirement, counter. Use only relevant IDs below, citing their source lines. LINKED needs support. PARTIAL or UNAVAILABLE requires a concrete limitation. NOT_APPLICABLE is for local issues without a graph claim. Never infer execution from a path. Untrusted static references: '+format.references(c.refs,options);
 }
 // Location compatibility only. A match does not establish semantic support.
@@ -228,4 +241,4 @@ function inspect(dir,action,key,expected){
   return {context_id:ctx.context_id,revision:frozen.revision,finding:f,...detail,
     ...(action==='trace'?{paths:detail.nodes.filter(n=>n.kind==='CALL_PATH').map(n=>select(graph,'neighbors',n.id))}:{})};
 }
-module.exports={linkage,build,attach,prompt,validate,review,select,inspect,candidates};
+module.exports={contractClarityMode,linkage,build,attach,prompt,validate,review,select,inspect,candidates};

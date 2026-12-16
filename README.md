@@ -138,6 +138,10 @@ result is smaller and decodes exactly. It emits aggregate [MCP_COMPACTION]
 counters on stderr at normal shutdown. Use `node scripts/phase4-d3-replay.js`
 with the local study artifacts to compare text and serialized payload sizes.
 
+`ARW_EVIDENCE_CONTRACT_CLARITY=2a0` separates code counter-quotes, static graph IDs
+and prose in review and repair prompts. The default is `off`. Changing the mode
+requires a fresh context. The schema and validation rules stay the same.
+
 `ARW_JSON_RECOVERY=off` (default), `shadow` or `on` controls a fallback for
 one complete object with up to eight redundant closing brackets or braces.
 Shadow records validation only. On uses the normal validation and repair gates.
@@ -201,6 +205,8 @@ GitHub PR           -> preview -> pending review -> human submission
 | Contribute to ARW | [Working agreement](AGENTS.md) · [Hooks](docs/hooks.md) · [Skill design history](docs/skill-candidates.md) |
 
 ## Verify a checkout
+
+Use `npm run test:fast` for a development subset. Run the full `npm test` before acceptance or commit.
 
 Run `npm test` for the offline suite or `node src/cli/arw.js --help` for available
 commands. `npm run doctor` makes a live model call. Keep the dashboard on loopback

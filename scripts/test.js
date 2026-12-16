@@ -7,7 +7,13 @@ const { spawnSync } = require('node:child_process');
 
 const dir = path.join(__dirname, '..', 'test');
 const files = fs.readdirSync(dir).filter((f) => f.endsWith('.test.js')).sort().map((f) => path.join(dir, f));
-const only = process.argv.slice(2);
+const args = process.argv.slice(2);
+const only = args.filter(arg => arg !== '--fast');
+if (!only.length && args.includes('--fast')) {
+  for (const name of ['ai-config', 'eval-matcher-controls', 'eval-sensitivity-avoidance',
+    'p3a-measurement-integrity', 'p4-2a0-contract-clarity', 'evidence-links',
+    'evidence-repair', 'p3b-json-recovery-corpus']) only.push(path.join(dir, name + '.test.js'));
+}
 // A git hook (pre-push) exports GIT_DIR and friends; left in place, every
 // fixture repository's git commands would act on this repository instead
 // (one set core.bare=true here). Drop git's repository-local variables.

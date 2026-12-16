@@ -654,9 +654,11 @@ function coverageInstructions(unit) {
 function graphPrompt(unit) {
   const graph = require('./evidence-graph');
   const options = require('./output-policy').promptScope.getStore()?.evidenceFormat;
-  if (!options) return graph.prompt(unit);
-  const text = graph.prompt(unit, options);
-  options.graph = require('./evidence-format').measure(graph.prompt(unit), text);
+  const clarity = graph.contractClarityMode();
+  const original = graph.prompt(unit, {clarity});
+  if (!options) return original;
+  const text = graph.prompt(unit, {...options, clarity});
+  options.graph = require('./evidence-format').measure(original, text);
   return text;
 }
 

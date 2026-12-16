@@ -1421,7 +1421,7 @@ function resolveConfigFlags(config = null, extraFlags = null) {
 }
 
 function configDigest(configFlags, javaFeatures, cases, env = process.env) {
-  return sha256(JSON.stringify([configFlags, javaFeatures,env.ARW_QUALITY_MODE||'standard',env.ARW_QUALITY_STAGE||'full', cases.map(c=>[c.id,c.flags]),
+  return sha256(JSON.stringify([configFlags, javaFeatures,require('./evidence-graph').contractClarityMode(env),env.ARW_QUALITY_MODE||'standard',env.ARW_QUALITY_STAGE||'full', cases.map(c=>[c.id,c.flags]),
     Object.keys(env).filter(k=>/^(CODEX|ARW)_\w*(MODEL|EFFORT)$/.test(k)).sort().map(k=>[k,env[k]])]));
 }
 
@@ -1465,9 +1465,10 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
     java_features: javaFeatures,
     quality_mode: require('./quality').mode(),quality_stage:require('./quality').stage(),
     assurance_mode: process.env.ARW_ASSURANCE || 'shadow',
+    evidence_contract_clarity: require('./evidence-graph').contractClarityMode(),
     assurance_controls: sha256(JSON.stringify(['ARW_ASSURANCE_ESCALATE','ARW_WORKERS','ARW_MAX_CALLS',
       'ARW_MAX_INPUT_TOKENS','ARW_UNIT_CHECKS','ARW_HOTSPOT_VOTE','ARW_HOTSPOT_REHUNT',
-      'ARW_BEHAVIORAL_IMPACT','ARW_BEHAVIOR_READERS','ARW_BEHAVIOR_COMPARE','ARW_BEHAVIOR_NEGATIVE_PATHS','ARW_EVIDENCE_LINKS','ARW_PROMPT_DIET'].map(k=>[k,process.env[k] ?? null]))),
+      'ARW_BEHAVIORAL_IMPACT','ARW_BEHAVIOR_READERS','ARW_BEHAVIOR_COMPARE','ARW_BEHAVIOR_NEGATIVE_PATHS','ARW_EVIDENCE_LINKS','ARW_EVIDENCE_CONTRACT_CLARITY','ARW_PROMPT_DIET'].map(k=>[k,process.env[k] ?? null]))),
     config_sha256: configDigest(configFlags, javaFeatures, cases),
     ...(extraFlags && Object.keys(extraFlags).length ? { config_flags: extraFlags } : {}),
     prices: pricesNote(measure.loadPrices()),
@@ -1537,6 +1538,8 @@ async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs =
   }
   if (card.assurance_mode && card.assurance_mode !== (process.env.ARW_ASSURANCE || 'shadow'))
     throw Error('Restore original ARW_ASSURANCE before resuming');
+  if ((card.evidence_contract_clarity || 'off') !== require('./evidence-graph').contractClarityMode())
+    throw Error('Restore original ARW_EVIDENCE_CONTRACT_CLARITY before resuming');
   const baseConfig = card.config && CONFIGS[card.config] ? card.config : null;
   const configFlags = resolveConfigFlags(baseConfig, card.config_flags || null);
   if (card.java_features && ['ARW_HYPOTHESIS_REVIEW','ARW_FEEDBACK_HINTS'].some(k=>(card.java_features[k]||'off')!==(process.env[k]||'off')))
