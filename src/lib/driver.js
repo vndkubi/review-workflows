@@ -323,16 +323,46 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
   const coverageOnly = target?.missing.length ? target.missing : null;
   const index = context.execution?.evidence_refs === 'index';
   const compact = context.execution?.context_compaction === 'compact';
-  const format = targeted && (index || compact) && spec.unit.evidence_contract?.mode !== 'off' &&
-    spec.unit.evidence_contract?.refs?.length ? {index,compact} : null;
+  const graphFormat = targeted && (index || compact) && spec.unit.evidence_contract?.mode !== 'off' &&
+    spec.unit.evidence_contract?.refs?.length > 0;
+  const repairFormat = targeted && compact && Boolean(target);
+  const format = graphFormat ? {index,compact} : null;
   const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
     spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
     (target ? '\n'+completion.instructions(target) : '') + (followup ? '\n'+followup : '');
   let callPrompt = basePrompt;
-  if (format) {
-    const prepared = evidenceFormat.prepare(basePrompt, target, spec.unit, format);
+  let repairMeta = null;
+  if (graphFormat || repairFormat) {
+    const closure = repairFormat ? completion.repairContext(target, {
+      unit: spec.unit,
+      sources: env.sources,
+      anchors: typeof env.sources?.anchors === 'function' ? env.sources.anchors() : undefined,
+    }) : null;
+    const prepared = evidenceFormat.prepare(basePrompt, target, spec.unit, {
+      index: Boolean(format?.index),
+      compact,
+      ...(format?.graph ? { graph: format.graph } : {}),
+      ...(closure ? { closure } : {}),
+    });
     strategy.evidence_format = prepared.stats;
     callPrompt = prepared.prompt;
+    if (repairFormat) {
+      repairMeta = {
+        isolated: Boolean(prepared.stats.isolated_repair),
+        kind: closure?.kind || (target.evidence ? 'evidence' : target.missing?.length ? 'coverage' : target.scoped?.kind || 'other'),
+        fallback: prepared.stats.isolated_repair ? null : (prepared.stats.fallback || 'insufficient_context'),
+        full_bytes: Buffer.byteLength(basePrompt, 'utf8'),
+        rendered_bytes: Buffer.byteLength(callPrompt, 'utf8'),
+      };
+    }
+  } else if (target) {
+    repairMeta = {
+      isolated: false,
+      kind: target.evidence ? 'evidence' : target.missing?.length ? 'coverage' : target.scoped?.kind || 'other',
+      fallback: 'compact_off',
+      full_bytes: Buffer.byteLength(basePrompt, 'utf8'),
+      rendered_bytes: Buffer.byteLength(basePrompt, 'utf8'),
+    };
   }
   const requestOptions={config,model:spec.model, schema:nativeSchema && spec.outputSchema, images:spec.images,
     hybrid:!!env.mcpServer && context.inputs?.some(i=>i.id==='semantic-facts')};
@@ -344,7 +374,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     if (!preview && before.blocked) contextBudget.event(revisionDir(env.runDir,context.context_id),spec.label,{...before,decision:'COMPACT_REQUIRED'},log);
     callPrompt=prepared.prompt;
   }
-  return {nativeSchema,targeted,target,strategy,format,requestOptions,original,recovery,prepared,callPrompt};
+  return {nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery,prepared,callPrompt};
 }
 
 async function runModelJob(env, spec) {
@@ -543,7 +573,7 @@ async function runModelJob(env, spec) {
       }
       if (mode !== 'repair') repair = null;
       const request=renderRequest(env,spec,{useSchema,repair,followup,recoveries});
-      const {nativeSchema,targeted,target,strategy,format,requestOptions,original,recovery}=request;
+      const {nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery}=request;
       let {prepared,callPrompt}=request;
       const baseSemanticTokens=prepared==null && spec.unit?.java_review?.semantic
         ? recovery.measureSemantic(callPrompt,spec.unit,requestOptions) : null;
@@ -573,6 +603,26 @@ async function runModelJob(env, spec) {
           return {status:STATUS.INCONCLUSIVE, errors:[detail]};
         }
         if (target && callMode === 'resume') callPrompt = 'Continue the targeted completion. Return ONLY the requested repair object for the allowed fields and coverage IDs.';
+        if (callMode === 'resume' && (repairMeta || mode === 'repair')) {
+          const sent = Buffer.byteLength(callPrompt, 'utf8');
+          strategy.repair_context = {
+            mode: 'resume',
+            kind: repairMeta?.kind || (target?.evidence ? 'evidence' : target?.missing?.length ? 'coverage' : target?.scoped?.kind || 'repair'),
+            fallback: null,
+            full_bytes: repairMeta?.full_bytes ?? sent,
+            rendered_bytes: sent,
+            sent_bytes: sent,
+          };
+        } else if (repairMeta) {
+          strategy.repair_context = {
+            mode: repairMeta.isolated ? 'isolated' : 'full_fallback',
+            kind: repairMeta.kind,
+            fallback: repairMeta.fallback,
+            full_bytes: repairMeta.full_bytes,
+            rendered_bytes: repairMeta.rendered_bytes,
+            sent_bytes: Buffer.byteLength(callPrompt, 'utf8'),
+          };
+        }
         const info = contextBudget.measure(callPrompt, {...requestOptions,recovery:recoveries,resume:callMode==='resume'});
         if (callMode!=='resume' && spec.unit?.java_review?.semantic) {
           info.delivery=prepared?.delivery || 'inline';

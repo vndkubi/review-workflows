@@ -175,7 +175,7 @@ function evidenceTarget(packet, errors, context, spec) {
     } else if (unsupportedCounterOnly) {
       allowedStatuses = [links.graph_status];
     } else {
-      if (!issues.some(e=>/^(UNKNOWN_EVIDENCE_ID|UNSUPPORTED_GRAPH_CLAIM) /.test(e)) ||
+      if (!issues.some(e=>/^(UNKNOWN_EVIDENCE_ID|UNSUPPORTED_GRAPH_CLAIM|Missing cross-service quote) /.test(e)) ||
           issues.some(e=>!e.startsWith('UNKNOWN_EVIDENCE_ID ') && !e.startsWith('UNSUPPORTED_GRAPH_CLAIM ') &&
             e !== 'Unexpected graph references' && !e.startsWith('Missing cross-service quote '))) return null;
       if (!candidates.length || cls.knownUnsupported.some(u => !candIds.has(u.id)) ||
@@ -777,4 +777,172 @@ function merge(t, patch, context, spec) {
   return next;
 }
 
-module.exports = {safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,scopeDelta,integrity,claimIntegrity};
+const LEAF_PTR_RE = /^\/findings\/(\d+)\/(?:(verification)\/)?evidence\/(\d+)\/(path|quote|start_line|end_line)$/;
+
+function repairContext(target, deps = {}) {
+  const unit = deps.unit;
+  if (!target || !unit) return { complete: false, kind: 'other', reason: 'no_target' };
+
+  // 1. Evidence-only repair closure (candidate-backed, zero-candidate, refs: [], unsupported_counter)
+  if (target.evidence?.length && !target.missing?.length && target.paths?.length === target.evidence.length) {
+    const contract = unit.evidence_contract;
+    if (!contract || contract.mode === 'off' || !Array.isArray(contract.refs)) {
+      return { complete: false, kind: 'evidence', reason: 'insufficient_context' };
+    }
+    const refsById = new Map(contract.refs.map((r, i) => [r.id, { ref: r, idx: i }]));
+    const selected = new Set();
+    const affected = [];
+    for (const e of target.evidence) {
+      const fi = Number(e.path.split('/')[2]);
+      const f = target.packet?.findings?.[fi];
+      if (!f || f.id !== e.finding_id || !Array.isArray(f.evidence) || !f.evidence.length) {
+        return { complete: false, kind: 'evidence', reason: 'insufficient_context' };
+      }
+      if (!e.candidates?.length && !e.zero_candidate && !e.unsupported_counter) {
+        return { complete: false, kind: 'evidence', reason: 'insufficient_context' };
+      }
+      for (const c of e.candidates || []) {
+        const hit = refsById.get(c.reference);
+        if (!hit) return { complete: false, kind: 'evidence', reason: 'missing_reference' };
+        if (!Array.isArray(c.candidate_evidence_indices) || !c.candidate_evidence_indices.length ||
+            c.candidate_evidence_indices.some((idx) => !Number.isInteger(idx) || idx < 0 || idx >= f.evidence.length)) {
+          return { complete: false, kind: 'evidence', reason: 'insufficient_context' };
+        }
+        if (hit.ref.from?.repo && hit.ref.to?.repo) {
+          const endpoints = [hit.ref.from, hit.ref.to];
+          const okEnd = Array.isArray(c.endpoint_indices) && c.endpoint_indices.length === 2 &&
+            c.endpoint_indices.every((arr, ei) => Array.isArray(arr) && arr.length > 0 &&
+              arr.every((idx) => {
+                if (!Number.isInteger(idx) || idx < 0 || idx >= f.evidence.length) return false;
+                const s = f.evidence[idx];
+                const ep = endpoints[ei];
+                return s?.kind === 'code' && (s.repo || contract.repo) === ep.repo && s.revision !== 'base' &&
+                  s.path === ep.path && s.start_line <= ep.line && ep.line <= s.end_line;
+              }));
+          if (!okEnd) return { complete: false, kind: 'evidence', reason: 'missing_endpoint' };
+        }
+        selected.add(c.reference);
+      }
+      affected.push({ diagnostics: e, finding: f });
+    }
+    const refs = contract.refs.flatMap((r, i) => (selected.has(r.id) ? [{ ref: r, idx: i }] : []));
+    if (refs.length !== selected.size) {
+      return { complete: false, kind: 'evidence', reason: 'missing_reference' };
+    }
+    return {
+      complete: true,
+      kind: 'evidence',
+      paths: [...target.paths],
+      missing: [],
+      affected,
+      refs,
+      anchors: [],
+      snippets: [],
+      rejected: target.rejected,
+    };
+  }
+
+  // 2. Missing-coverage repair closure (strictly requires frozen anchors for every missing file)
+  if (target.missing?.length && !target.paths?.length && !target.evidence && !target.scoped) {
+    const allowedIds = new Set(coverageIds(unit));
+    if (target.missing.some((id) => !allowedIds.has(id))) {
+      return { complete: false, kind: 'coverage', reason: 'insufficient_context' };
+    }
+    const allAnchors = Array.isArray(deps.anchors) ? deps.anchors : (typeof deps.sources?.anchors === 'function' ? deps.sources.anchors() : []);
+    if (!Array.isArray(allAnchors) || !allAnchors.length) {
+      return { complete: false, kind: 'coverage', reason: 'missing_anchor' };
+    }
+    const neededFiles = new Set();
+    for (const id of target.missing) {
+      if (!id.startsWith('file:')) return { complete: false, kind: 'coverage', reason: 'missing_anchor' };
+      neededFiles.add(id.slice(5));
+    }
+    const matchedAnchors = allAnchors.filter((a) => neededFiles.has(a.path));
+    const coveredFiles = new Set(matchedAnchors.map((a) => a.path));
+    for (const file of neededFiles) {
+      if (!coveredFiles.has(file)) return { complete: false, kind: 'coverage', reason: 'missing_anchor' };
+    }
+    return {
+      complete: true,
+      kind: 'coverage',
+      paths: [],
+      missing: [...target.missing],
+      affected: [],
+      refs: [],
+      anchors: matchedAnchors,
+      snippets: [],
+      rejected: target.rejected,
+    };
+  }
+
+  // 3. Scoped evidence leaf repair closure (path/quote/range on finding or verification evidence)
+  if (target.scoped?.kind === 'evidence' && target.paths?.length && !target.missing?.length) {
+    const byFinding = new Map();
+    const itemNeeds = new Map();
+    for (const ptr of target.paths) {
+      const m = LEAF_PTR_RE.exec(ptr);
+      if (!m) return { complete: false, kind: 'evidence_leaf', reason: 'unsupported_scope' };
+      const fi = Number(m[1]);
+      const isVerif = m[2] === 'verification';
+      const ei = Number(m[3]);
+      const field = m[4];
+      const f = target.packet?.findings?.[fi];
+      const arr = isVerif ? f?.verification?.evidence : f?.evidence;
+      const item = Array.isArray(arr) ? arr[ei] : null;
+      if (!f || !object(item)) return { complete: false, kind: 'evidence_leaf', reason: 'insufficient_context' };
+      byFinding.set(fi, f);
+      const key = `${fi}:${isVerif ? 'v' : 'e'}:${ei}`;
+      if (!itemNeeds.has(key)) itemNeeds.set(key, { fi, isVerif, ei, item, fields: new Set() });
+      itemNeeds.get(key).fields.add(field);
+    }
+    const allAnchors = Array.isArray(deps.anchors) ? deps.anchors : (typeof deps.sources?.anchors === 'function' ? deps.sources.anchors() : []);
+    const unitFiles = new Set((unit.covers || []).filter((c) => c.startsWith('file:')).map((c) => c.slice(5)));
+    const matchedAnchors = (Array.isArray(allAnchors) ? allAnchors : []).filter((a) => unitFiles.has(a.path));
+    const snippets = [];
+    for (const rec of itemNeeds.values()) {
+      const { item, fields } = rec;
+      const needsQuoteLines = fields.has('quote') || fields.has('start_line') || fields.has('end_line');
+      if (needsQuoteLines) {
+        const sources = deps.sources;
+        if (!sources) return { complete: false, kind: 'evidence_leaf', reason: 'insufficient_context' };
+        let lines = null;
+        if (item.kind === 'input' && typeof sources.input === 'function') lines = sources.input(item.path);
+        else if (item.kind === 'code' && typeof sources.code === 'function') lines = sources.code(item.path, item.revision || 'reviewed', item.repo, item.source_ref_id);
+        if (!Array.isArray(lines) || !lines.length) return { complete: false, kind: 'evidence_leaf', reason: 'insufficient_context' };
+        const lo = Math.max(1, (Number.isInteger(item.start_line) ? item.start_line : 1) - 10);
+        const hi = Math.min(lines.length, (Number.isInteger(item.end_line) ? item.end_line : lo) + 10);
+        if (lo > hi) return { complete: false, kind: 'evidence_leaf', reason: 'insufficient_context' };
+        const sliced = lines.slice(lo - 1, hi);
+        if (!sliced.length) return { complete: false, kind: 'evidence_leaf', reason: 'insufficient_context' };
+        snippets.push({
+          kind: item.kind,
+          path: item.path,
+          revision: item.revision || 'reviewed',
+          start_line: lo,
+          end_line: hi,
+          lines: sliced.map((l, idx) => `${lo + idx}: ${l}`),
+        });
+      } else if (fields.has('path')) {
+        if (!matchedAnchors.length) {
+          return { complete: false, kind: 'evidence_leaf', reason: 'missing_anchor' };
+        }
+      }
+    }
+    return {
+      complete: true,
+      kind: 'evidence_leaf',
+      paths: [...target.paths],
+      missing: [],
+      affected: [...byFinding.entries()].sort((a, b) => a[0] - b[0]).map(([index, finding]) => ({ index, finding })),
+      refs: [],
+      anchors: matchedAnchors,
+      snippets,
+      errors: target.scoped.errors || [],
+      rejected: target.rejected,
+    };
+  }
+
+  return { complete: false, kind: 'other', reason: 'unsupported_scope' };
+}
+
+module.exports = {safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,scopeDelta,integrity,claimIntegrity,repairContext};
