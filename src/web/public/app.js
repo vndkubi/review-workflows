@@ -128,18 +128,38 @@ function section(title, ...children) {
   return [h('h2', {}, title), ...children];
 }
 
+function isDemoMode() {
+  return Boolean(state.config && state.config.demo_mode);
+}
+
 // ---------- chrome ----------
 async function loadConfig() {
   state.config = await api('GET', '/api/config');
   const c = state.config;
   const chips = document.getElementById('config');
-  put(chips, 
+  put(chips,
+    c.demo_mode ? h('span', { class: 'chip badge warn', title: 'Synthetic read-only demo mode' }, 'DEMO / READ-ONLY') : null,
     h('span', { class: 'chip', title: 'review model' }, c.model),
     c.judge_model !== c.model ? h('span', { class: 'chip', title: 'judge model' }, `judge ${c.judge_model}`) : null,
     h('span', { class: 'chip' }, `effort ${c.effort || 'default'}`),
     h('span', { class: 'chip' }, c.language),
     h('span', { class: 'chip' }, `workers ${c.workers}`),
   );
+  if (c.demo_mode && !document.getElementById('demo-banner')) {
+    const banner = h('div', { id: 'demo-banner', class: 'demo-banner', role: 'status' },
+      h('strong', {}, 'DEMO / READ-ONLY MODE'),
+      ' — Synthetic isolated review fixture. Publishing, gate approvals, settings changes, and model runs are disabled.',
+    );
+    const layout = document.querySelector('.layout');
+    if (layout && layout.parentNode) layout.parentNode.insertBefore(banner, layout);
+    const newBtn = document.querySelector('header.topbar a[href="#/new-review"]');
+    if (newBtn) {
+      newBtn.setAttribute('aria-disabled', 'true');
+      newBtn.classList.add('disabled');
+      newBtn.title = 'Disabled in demo mode (read-only)';
+      newBtn.addEventListener('click', (ev) => { ev.preventDefault(); toast('Disabled in demo mode (read-only)'); });
+    }
+  }
 }
 
 function navigation() {
@@ -924,13 +944,13 @@ function prActions(d) {
       ` · Publish preview: ${consequenceText}`,
       h('span', { class: 'muted mono' }, ` · context ${d.validation.context_id}`)) : null,
     d.validation ? h('div', { class: 'row mt8' },
-      note,
-      h('button', { class: 'btn', onclick: decide('approved') }, 'Approve'),
-      h('button', { class: 'btn danger', onclick: decide('rejected') }, 'Reject'),
+      isDemoMode() ? h('input', { type: 'text', placeholder: 'disabled in demo mode (read-only)', class: 'minw', disabled: true }) : note,
+      h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: decide('approved') }, 'Approve'),
+      h('button', { class: 'btn danger', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: decide('rejected') }, 'Reject'),
       h('span', { class: 'spacer' }),
       h('a', { class: 'btn', href: `#/publish/${d.id}` }, local ? 'Preview draft…' : 'Publish…'),
-      h('button', { class: 'btn', onclick: () => startJob(api('POST', `/api/prs/${encodeURIComponent(d.id)}/validate`, {}), 'Validate') }, 'Re-validate'),
-      h('button', { class: 'btn', onclick: rerun }, local ? 'Re-run (new snapshot)' : 'Re-run (refresh)')) : null,
+      h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: () => startJob(api('POST', `/api/prs/${encodeURIComponent(d.id)}/validate`, {}), 'Validate') }, 'Re-validate'),
+      h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: rerun }, local ? 'Re-run (new snapshot)' : 'Re-run (refresh)')) : null,
     confirmHost,
     local ? h('div', { class: 'small muted mt8' }, `Local review of ${local.dir} (${local.mode}, base ${local.base}). There is no pull request yet, so it cannot be published.`) : null,
     d.published ? h('div', { class: 'small muted mt8' },
@@ -1413,19 +1433,20 @@ function threadBadge(fb) {
 // Rejecting a finding remembers it for this repository: look-alikes in later
 // reviews are marked, and minor ones are left out of the published draft.
 function judgementPanel(d,meta) {
-  const state=d.judgements;
-  if (!state?.hashes[meta.id]) return null;
-  const entries=state.entries.filter(e=>e.finding_id===meta.id);
+  const jState=d.judgements;
+  if (!jState?.hashes[meta.id]) return null;
+  const entries=jState.entries.filter(e=>e.finding_id===meta.id);
   const latest=entries.filter(e=>!e.stale).at(-1);
-  const label=h('select', {'aria-label':'Feedback label'},
+  const label=h('select', {'aria-label':'Feedback label', disabled: isDemoMode()},
     h('option',{value:''},'Choose assessment'),
-    state.labels.map(k=>h('option',{value:k},k.replaceAll('_',' '))));
-  const reason=h('input',{type:'text',maxlength:'500',placeholder:'Reason for assessment','aria-label':'Feedback reason'});
+    jState.labels.map(k=>h('option',{value:k},k.replaceAll('_',' '))));
+  const reason=h('input',{type:'text',maxlength:'500',placeholder: isDemoMode() ? 'disabled in demo mode (read-only)' : 'Reason for assessment','aria-label':'Feedback reason', disabled: isDemoMode()});
   const save=async()=>{
+    if (isDemoMode()) return;
     if (!label.value || !reason.value.trim()) return toast('Choose an assessment and explain why');
     try {
       await api('POST','/api/prs/'+encodeURIComponent(d.id)+'/judgements',{
-        context_id:state.context_id,version:state.version,finding_id:meta.id,finding_hash:state.hashes[meta.id],
+        context_id:jState.context_id,version:jState.version,finding_id:meta.id,finding_hash:jState.hashes[meta.id],
         label:label.value,reason:reason.value.trim()
       });
       toast('Feedback saved locally');
@@ -1433,14 +1454,15 @@ function judgementPanel(d,meta) {
     } catch (err) { toast(err.message); }
   };
   return h('details',{class:'mt8'},h('summary',{},'Developer feedback'+(latest?' · '+latest.label:'')),
-    h('p',{class:'small muted'},'Local assessment only. Does not reject, publish or approve.'),
-    h('div',{class:'row'},label,reason,h('button',{class:'btn',type:'button',onclick:save},'Save feedback')),
+    h('p',{class:'small muted'}, isDemoMode() ? 'Disabled in demo mode (read-only).' : 'Local assessment only. Does not reject, publish or approve.'),
+    h('div',{class:'row'},label,reason,h('button',{class:'btn',type:'button',disabled: isDemoMode(),onclick:save},'Save feedback')),
     entries.map(e=>h('p',{class:'small'},(e.stale?'Previous revision · ':'')+fmtTime(e.at)+' · '+e.label+' · '+e.reason)));
 }
 
 function rejectPanel(d, meta) {
   const r = meta.rejected;
   const forget = async () => {
+    if (isDemoMode()) return;
     try {
       await api('POST', `/api/memory/${encodeURIComponent(r.entry_id)}/forget`, {});
       toast('Forgotten');
@@ -1454,7 +1476,7 @@ function rejectPanel(d, meta) {
     r.kind ? [' ', h('span', { class: 'badge' }, r.kind)] : null,
     `: ${r.reason} — ${r.source || ''} ${fmtTime(r.at)}. `,
     meta.publish_action === 'omit' ? 'It is left out of the published draft. ' : 'It is still published because of its severity. ',
-    h('button', { type: 'button', class: 'linkbtn', onclick: forget }, r.same ? 'Undo' : 'Forget that rejection')) : null;
+    h('button', { type: 'button', class: 'linkbtn', disabled: isDemoMode(), onclick: forget }, r.same ? 'Undo' : 'Forget that rejection')) : null;
   if (r && r.same) return note;
   const kindOptions = [
     ['false_positive', 'False positive (not a defect)'],
@@ -1462,9 +1484,10 @@ function rejectPanel(d, meta) {
     ['out_of_scope', 'Out of PR scope'],
     ['duplicate', 'Duplicate of another finding'],
   ];
-  const kindSel = h('select', { 'aria-label': 'rejection kind' }, kindOptions.map(([val, lbl]) => h('option', { value: val }, lbl)));
-  const reason = h('input', { type: 'text', class: 'minw', placeholder: 'why it is wrong or not worth raising', maxlength: '500' });
+  const kindSel = h('select', { 'aria-label': 'rejection kind', disabled: isDemoMode() }, kindOptions.map(([val, lbl]) => h('option', { value: val }, lbl)));
+  const reason = h('input', { type: 'text', class: 'minw', placeholder: isDemoMode() ? 'disabled in demo mode (read-only)' : 'why it is wrong or not worth raising', maxlength: '500', disabled: isDemoMode() });
   const reject = async () => {
+    if (isDemoMode()) return;
     if (!reason.value.trim()) return toast('Give a reason: it is shown when a similar finding comes back');
     try {
       await api('POST', `/api/prs/${encodeURIComponent(d.id)}/findings/${encodeURIComponent(meta.id)}/reject`, { reason: reason.value.trim(), kind: kindSel.value });
@@ -1474,7 +1497,7 @@ function rejectPanel(d, meta) {
       toast(err.message);
     }
   };
-  return [note, h('div', { class: 'row mt8' }, kindSel, reason, h('button', { type: 'button', class: 'btn danger', onclick: reject }, 'Reject finding'))];
+  return [note, h('div', { class: 'row mt8' }, kindSel, reason, h('button', { type: 'button', class: 'btn danger', disabled: isDemoMode(), onclick: reject }, 'Reject finding'))];
 }
 
 function diffView(asis, tobe) {
@@ -1902,8 +1925,8 @@ function previewGuard() {
 
 async function openPublish(d) {
   const guard = previewGuard();
-  const publish = h('button',{class:'btn primary',disabled:true,onclick:async () => {
-    if (d.identity.local || !guard.ready(min.value)) return;
+  const publish = h('button',{class:'btn primary',disabled:true,title:isDemoMode()?'Disabled in demo mode (read-only)':null,onclick:async () => {
+    if (isDemoMode() || d.identity.local || !guard.ready(min.value)) return;
     if (!confirm('Create a pending GitHub review for '+d.identity.repo+'#'+d.identity.pr+' at '+min.value+' and above?')) return;
     guard.begin(null);
     publish.disabled = min.disabled = true;
@@ -3339,12 +3362,14 @@ async function watchPanel() {
       toast(err.message);
     }
   };
-  const prs = Object.entries(w.state.prs || {}).sort((a, b) => String(b[1].queued_at).localeCompare(String(a[1].queued_at))).slice(0, 10);
+  const wRepos = Array.isArray(w.repos) ? w.repos : [];
+  const wState = w.state || {};
+  const prs = Object.entries(wState.prs || {}).sort((a, b) => String(b[1].queued_at).localeCompare(String(a[1].queued_at))).slice(0, 10);
   return h('section', { class: 'panel' },
     h('h2', {}, 'Watcher'),
-    h('p', { class: 'small' }, w.enabled ? `On: every ${w.interval_s}s` : 'Off (set ARW_WATCH to on under Automation)', ' · watching ', w.repos.length ? w.repos.map((r) => r.name).join(', ') : 'no repository (tick Watch above)'),
-    h('div', { class: 'row' }, h('button', { class: 'btn', disabled: !w.repos.length, onclick: pollNow }, 'Poll now'),
-      (w.state.polls || [])[0] ? h('span', { class: 'small muted' }, `last poll ${fmtTime(w.state.polls[0].at)}: ${w.state.polls[0].queued} queued${w.state.polls[0].errors.length ? ` · ${w.state.polls[0].errors.join('; ')}` : ''}`) : null),
+    h('p', { class: 'small' }, w.enabled ? `On: every ${w.interval_s}s` : 'Off (set ARW_WATCH to on under Automation)', ' · watching ', wRepos.length ? wRepos.map((r) => r.name).join(', ') : 'no repository (tick Watch above)'),
+    h('div', { class: 'row' }, h('button', { class: 'btn', disabled: isDemoMode() || !wRepos.length, onclick: pollNow }, 'Poll now'),
+      (wState.polls || [])[0] ? h('span', { class: 'small muted' }, `last poll ${fmtTime(wState.polls[0].at)}: ${wState.polls[0].queued} queued${wState.polls[0].errors.length ? ` · ${wState.polls[0].errors.join('; ')}` : ''}`) : null),
     prs.length ? table(['PR', 'Head', 'Why', 'Queued'], prs.map(([k, v]) => [k, h('span', { class: 'mono small' }, String(v.head).slice(0, 12)), v.reason, fmtTime(v.queued_at)])) : null);
 }
 
@@ -3373,20 +3398,33 @@ async function memoryPanel() {
 
 async function renderSettings(workspace) {
   const s = await api('GET', '/api/settings');
+  if (isDemoMode() || s.demo_mode) {
+    return put($main,
+      h('h1', {}, workspace ? 'Repositories & system health' : 'Settings'),
+      h('section', { class: 'panel' },
+        h('h2', {}, 'Read-only demo mode'),
+        h('p', {}, 'Host settings, repository mappings, diagnostics, and credentials are isolated and disabled in ', h('code', {}, 'arw demo'), '.'),
+        h('p', { class: 'small muted' }, 'Run ', h('code', {}, 'node src/cli/arw.js setup --check'), ' or ', h('code', {}, 'node src/cli/arw.js ui'), ' outside demo mode to configure your local environment.'),
+        h('div', { class: 'row' },
+          h('a', { class: 'btn primary', href: '#/' }, 'Back to Review inbox'),
+          workspace ? h('a', { class: 'btn', href: '#/settings' }, 'Settings notice') : h('a', { class: 'btn', href: '#/settings/workspace' }, 'Repositories & health notice'))));
+  }
+  const envList = Array.isArray(s.env) ? s.env : [];
+  const modelsList = Array.isArray(s.models) ? s.models : [];
   if (!workspace) {
-    const preset = s.env.find(e => e.key === 'ARW_PRESET');
+    const preset = envList.find(e => e.key === 'ARW_PRESET');
     return put($main,
       h('div', { class: 'row' }, h('h1', {}, 'Settings'), h('span', { class: 'spacer' }),
         h('a', { class: 'btn', href: '#/settings/workspace' }, 'Repositories & health →')),
-      h('datalist', { id: 'model-list' }, s.models.map(m => h('option', { value: m }))),
+      h('datalist', { id: 'model-list' }, modelsList.map(m => h('option', { value: m }))),
       h('div', { class: 'row pref-intro' },
         h('span', {}, 'Last preset applied: ', h('strong', {}, preset?.value || 'None')),
         h('a', { href: '#/setup' }, 'Open setup'),
         h('span', { class: 'small muted' }, 'Changes to .env apply to new jobs. Environment variables take precedence.')),
-      preferences(s.env));
+      preferences(envList));
   }
-  const jira = s.env.filter(e => e.group === 'jira');
-  const active = s.mcp ? 'MCP server' : jira.find((e) => e.key === 'JIRA_URL').value ? 'Jira REST' : 'files only (--from-file / paste)';
+  const jira = envList.filter(e => e.group === 'jira');
+  const active = s.mcp ? 'MCP server' : jira.find((e) => e.key === 'JIRA_URL')?.value ? 'Jira REST' : 'files only (--from-file / paste)';
   const running = state.jobs.find((j) => j.kind === 'doctor' && ['queued', 'running'].includes(j.status));
   const last = !running && state.jobs.find((j) => j.kind === 'doctor');
   let diag = null;
@@ -3639,6 +3677,15 @@ async function renderOnboardStart() {
 // The same core as `arw setup`: this machine, a preset, a repository, a first review.
 async function renderSetup() {
   const [s, cfg] = await Promise.all([api('GET', '/api/setup'), api('GET', '/api/settings')]);
+  if (isDemoMode() || s.demo_mode) {
+    return put($main,
+      h('h1', {}, 'Set up arw'),
+      h('section', { class: 'panel' },
+        h('h2', {}, 'Read-only demo mode'),
+        h('p', {}, 'Setup actions (initializing ', h('code', {}, '.env'), ', applying presets, and mapping repositories) are disabled in ', h('code', {}, 'arw demo'), '.'),
+        h('p', { class: 'small muted' }, 'Run ', h('code', {}, 'node src/cli/arw.js setup --check'), ' in your terminal to inspect offline and model readiness on your machine.'),
+        h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/' }, 'Back to Review inbox'))));
+  }
   const env = s.environment;
   const status = (i) => (i.ok ? h('span', { class: 'badge ok' }, 'ok') : h('span', { class: `badge ${i.required ? 'bad' : ''}` }, i.required ? 'missing' : 'optional'));
   const have = new Map(env.items.map((i) => [i.id, i.ok]));

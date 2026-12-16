@@ -186,7 +186,12 @@ function checkEnvironment({ probe = defaultProbe, platform = process.platform } 
     const fix = r.ok ? null : r.fix || SIGN_IN[id] || (hintName && fixHint(hintName, platform)) || null;
     return { id, label, required, ok: Boolean(r.ok), detail: r.detail || '', fix };
   });
-  return { items, ready: items.every((i) => !i.required || i.ok) };
+  const byId = Object.fromEntries(items.map((i) => [i.id, i]));
+  return {
+    items,
+    ready: items.every((i) => !i.required || i.ok),
+    offline_ready: Boolean(byId.node?.ok && byId.git?.ok),
+  };
 }
 
 async function checkEnvironmentAsync({ probe = defaultProbeAsync, platform = process.platform } = {}) {
@@ -195,7 +200,12 @@ async function checkEnvironmentAsync({ probe = defaultProbeAsync, platform = pro
     const fix = r.ok ? null : r.fix || SIGN_IN[id] || (hintName && fixHint(hintName, platform)) || null;
     return { id, label, required, ok: Boolean(r.ok), detail: r.detail || '', fix };
   }));
-  return { items, ready: items.every((i) => !i.required || i.ok) };
+  const byId = Object.fromEntries(items.map((i) => [i.id, i]));
+  return {
+    items,
+    ready: items.every((i) => !i.required || i.ok),
+    offline_ready: Boolean(byId.node?.ok && byId.git?.ok),
+  };
 }
 
 function projectState() {

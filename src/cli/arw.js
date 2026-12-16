@@ -1,5 +1,30 @@
 #!/usr/bin/env node
 'use strict';
+// Early isolated dispatch for zero-model/sandboxed commands (`check`, `demo`)
+// BEFORE loadEnv(), executor backend resolution, ARW_EXECUTOR_MODULE, or runs.js.
+if (require.main === module) {
+  const earlyCmd = process.argv[2];
+  if (earlyCmd === 'check') {
+    try {
+      const code = require('../lib/offline-check').runCheckCli(process.argv.slice(3));
+      process.exit(code || 0);
+    } catch (err) {
+      console.error(`error: ${err.message}`);
+      process.exit(2);
+    }
+  }
+  if (earlyCmd === 'demo') {
+    require('../lib/demo').runDemoCli(process.argv.slice(3)).then(
+      (code) => process.exit(code || 0),
+      (err) => {
+        console.error(`error: ${err.message}`);
+        process.exit(2);
+      },
+    );
+    return;
+  }
+}
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
@@ -24,6 +49,8 @@ Ticket pipeline (understand the requirement; stops at each human gate):
                                                linked issues, commits; never the diff), confirmed at the SPEC gate
 
 PR review (plan -> freeze -> waves -> validate -> report):
+  arw check --offline --local [<repo dir>] [--base <ref>] [--head <sha>] [--mode branch|staged] [--format summary|agent-json]
+                                               zero-model, zero-network preflight leads (secrets, structural, disabled tests, test impact)
   arw behavior show|trace|observables|gaps|verify --repo owner/name --pr N [--change ID] [--json]
   arw behavior import --repo owner/name --pr N --bundle result.json [--json]
   arw evidence show|trace|gaps --repo owner/name --pr N [--finding ID]
@@ -67,6 +94,8 @@ Automation:
   (notifications: ARW_SLACK_WEBHOOK / ARW_NOTIFY_WEBHOOK, sent when a review finishes)
 
 Other:
+  arw demo [--port 8787] [--no-open] [--no-serve] [--dir <parent>]
+                    explore a synthetic read-only review in an isolated local dashboard (no model, no GitHub)
   arw ui [--port 8787] [--no-open]   local dashboard (loopback only)
   arw clean [--older-than 14] [--runs] [--no-worktrees] [--no-attempts] [--apply]
                     disk usage and cleanup of old runs (preview unless --apply)
@@ -648,6 +677,14 @@ function cmdSetup(argv) {
     }
   }
   const state = setup.projectState();
+  console.log('\nChoose how to start');
+  console.log('  demo         arw demo                                 explore a synthetic read-only review locally');
+  console.log('  offline      arw check --offline --local <repo>       inspect local changes without a model');
+  console.log('  fast         arw setup --preset fast                  model-assisted single-agent review (20-call cap)');
+  console.log('  thorough     arw setup --preset thorough              full multi-agent review (units, seams, red team, synthesis)');
+  console.log(`\nReadiness`);
+  console.log(`  Offline checks   ${env.offline_ready ? 'READY' : 'NOT READY — Node 20+ and git required'}`);
+  console.log(`  Model review     ${env.ready ? 'READY' : 'NOT READY — Codex CLI sign-in (or BYOK) required'}`);
   console.log('\nPresets (arw setup --preset <id>, or Settings in the dashboard)');
   for (const p of setup.PRESETS) {
     console.log(`  ${p.id.padEnd(12)} ${p.name}${state.preset === p.id ? ' (current)' : ''}: ${p.summary}`);

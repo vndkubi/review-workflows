@@ -11,22 +11,19 @@ pinned revision. You decide which findings to submit.
 
 ## Quickstart
 
-For a first review, stage a change in an existing Git repository. Replace
-`../payment-api` with that checkout's path. Run these commands from ARW with
-Node.js 20+, Git and a signed-in Codex CLI. There are no npm dependencies.
-See [installation](docs/setup.md) for a new machine or a custom provider.
+Choose whichever starting path fits your setup (each path works independently; Node.js 20+ and Git are enough for `demo` and `check --offline`, and there are no npm dependencies). Replace `../payment-api` with a local Git checkout. See [installation](docs/setup.md) for a new machine or a custom provider.
 
 ```bash
+node src/cli/arw.js demo
+node src/cli/arw.js check --offline --local ../payment-api
 node src/cli/arw.js setup --check
 node src/cli/arw.js setup --preset fast
 node src/cli/arw.js review --local ../payment-api --mode staged
-node src/cli/arw.js ui
 ```
 
-The check is offline. Setup writes local configuration. The fast preset uses one
-reviewer and a 20-call limit. Review sends context to your configured model.
-Open the printed `report.md` or visit the dashboard at `http://127.0.0.1:8787`.
-Untracked files are outside the staged snapshot.
+- **Demo (`arw demo`):** Launches an isolated, read-only local dashboard on a synthetic PR (finding, verified quote, duplicate cluster, rebuttal withdrawal, coverage gap, unapproved gate) with zero model calls and zero host data; press `Ctrl+C` to stop and clean up.
+- **Offline (`arw check --offline`):** Runs zero-model, zero-network deterministic leads (secrets, structural/security rules, disabled tests, test impact, optional local linters) in `--format summary` or `--format agent-json` without mutating the repository.
+- **Model-assisted (`fast` or `thorough`):** `setup --check` separates offline readiness from model readiness. Use `--preset fast` (single-agent, low effort, 20-call cap) for quick local reviews, or `--preset thorough` (full multi-agent waves: units, seams, red team, synthesis, high effort, 120-call cap) as the deeper alternative. `review` sends context to your configured model and writes `report.md` (inspectable via `node src/cli/arw.js ui` at `http://127.0.0.1:8787`). Untracked files are outside the staged snapshot.
 
 For a PR, sign in with `gh auth login`, [map the local clone](docs/setup.md#map-the-repository-before-your-first-pr)
 and run `node src/cli/arw.js review --repo your-org/payment-api --pr 123`.

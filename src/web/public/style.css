@@ -478,3 +478,15 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
   .main :is(.tab,.subtab) { min-height: 36px; }
   .main [role=tab], .main summary { scroll-margin-top: var(--header); }
 }
+
+.demo-banner {
+  background: #fef3c7;
+  color: #78350f;
+  border-bottom: 1px solid #f59e0b;
+  padding: 8px 16px;
+  font-size: 13px;
+}
+.btn.disabled, button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

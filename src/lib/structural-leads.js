@@ -398,9 +398,10 @@ function hasChainedDerefAfterCall(text, callName, { receiver = null, sameFile = 
   return false;
 }
 
-function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = null, callees = null, env = process.env }) {
+function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = null, callees = null, env = process.env, readFile = null }) {
   if (env.ARW_STRUCTURAL_LEADS === 'off') return [];
-  const cap = envInt('ARW_MAX_STRUCTURAL_LEADS', 15);
+  const rawCap = env && env.ARW_MAX_STRUCTURAL_LEADS !== undefined ? Number(env.ARW_MAX_STRUCTURAL_LEADS) : envInt('ARW_MAX_STRUCTURAL_LEADS', 15);
+  const cap = Number.isFinite(rawCap) ? Math.floor(rawCap) : 15;
   if (cap <= 0) return [];
 
   const allowed = files ? new Set(files) : null;
@@ -411,9 +412,10 @@ function scanStructuralLeads({ checkout, head = 'HEAD', parsed = [], files = nul
   });
   if (!eligible.length) return [];
 
-  // Batch-read head blobs in a single git cat-file --batch call.
-  const blobs = checkout ? git.readBlobs(checkout, head, eligible.map((f) => f.path)) : new Map();
+  // Batch-read head blobs in a single git cat-file --batch call unless a snapshot reader was supplied.
+  const blobs = (!readFile && checkout) ? git.readBlobs(checkout, head, eligible.map((f) => f.path)) : new Map();
   const readSrc = (rel) => {
+    if (readFile) return readFile(rel);
     if (blobs.has(rel)) return blobs.get(rel);
     if (checkout && fs.existsSync(path.join(checkout, rel))) {
       try {

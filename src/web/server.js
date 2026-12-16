@@ -211,11 +211,71 @@ function evalRunsSignature(dir) {
   }
 }
 
-function createServer({ port, token = crypto.randomBytes(24).toString('hex'), queue = new JobQueue(), githubApi = github.apiGet, executor = null, onboardFn = null } = {}) {
+function createServer({ port, token = crypto.randomBytes(24).toString('hex'), queue = new JobQueue(), githubApi = github.apiGet, executor = null, onboardFn = null, demoMode = false } = {}) {
   const details = require('./detail-reader').detailReader();
   const sidebar = require('./detail-reader').detailReader();
-  const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  const allowedHosts = new Set(port ? [`127.0.0.1:${port}`, `localhost:${port}`] : []);
   const who = `${os.userInfo().username} (dashboard)`;
+  const demoSafeRoutes = demoMode ? new Map([
+    ['/api/config', () => ({
+      demo_mode: true,
+      repos: ['demo/billing-service'],
+      checkouts: [],
+      model: 'demo-synthetic',
+      judge_model: 'demo-synthetic',
+      effort: 'demo',
+      language: 'English',
+      jira: false,
+      workers: 1,
+      review_mode: 'multi-agent',
+      preset: null,
+    })],
+    ['/api/system', () => ({
+      demo_mode: true,
+      executor: { model: 'demo-synthetic', judge_model: 'demo-synthetic', effort: 'demo', output_schema: false, user_config: false, windows_sandbox: 'demo', timeout_ms: 0 },
+      review: { workers: 1, repair_attempts: 0, language: 'English', auto_approve_spec: false },
+      ticket_source: { kind: 'demo' },
+      repos: {},
+      runs_dir: 'isolated-demo',
+      node: process.version,
+      platform: process.platform,
+    })],
+    ['/api/setup', () => ({
+      demo_mode: true,
+      environment: { items: [], ready: false, offline_ready: true },
+      state: { env: false, repos: 0, preset: null },
+      presets: [],
+      essentials: [],
+    })],
+    ['/api/settings', () => ({
+      demo_mode: true,
+      env: [],
+      models: ['demo-synthetic'],
+      repos: {},
+      mcp: null,
+      files: { env: 'isolated-demo/.env', repos: 'isolated-demo/repos.json', mcp: 'isolated-demo/mcp.json' },
+    })],
+    ['/api/jobs', () => []],
+    ['/api/evals', () => ({ demo_mode: true, cases: [], runs: [], dir: 'isolated-demo/evals' })],
+    ['/api/memory', () => []],
+    ['/api/watch', () => ({ enabled: false, demo_mode: true, interval_s: 300, repos: [], state: { prs: {}, polls: [] } })],
+    ['/api/acceptance', () => ({ total: { kept: 0, edited: 0, dropped: 0, rate: null }, runs: [], groups: {} })],
+    ['/api/retro', () => ({
+      demo_mode: true,
+      totals: { runs: 0, calls: 0, repairs: 0, input_tokens: 0, findings: 0, withdrawn: 0 },
+      suggestions: [],
+      kinds: {},
+      patterns: [],
+      producers: {},
+    })],
+    ['/api/checklist/proposals', () => ({ demo_mode: true, proposals: [], decided: 0 })],
+  ]) : null;
+  const demoReadAllowlist = [
+    /^\/api\/runs$/,
+    /^\/api\/prs\/([^/]+)$/,
+    /^\/api\/prs\/([^/]+)\/(?:progress|live-findings|log|calls|file|source|evidence|behavior|publish-preview|judgements)$/,
+    /^\/api\/prs\/([^/]+)\/findings\/([^/]+)\/(?:evidence|trace)$/,
+  ];
   // A PR the watcher found becomes an ordinary review job.
   const watchEnqueue = (j) => queue.enqueue({ kind: 'review', title: `${j.repo}#${j.pr} (watch)`, args: ['review', '--repo', j.repo, '--pr', String(j.pr)], target: { type: 'pr', id: `${j.repo.replace('/', '__')}__${j.pr}` } });
 
@@ -621,14 +681,23 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       if (req.method === 'GET' && STATIC[url.pathname]) {
         return send(res, 200, fs.readFileSync(path.join(PUBLIC, url.pathname.slice(1)), 'utf8'), `${STATIC[url.pathname]}; charset=utf-8`);
       }
-      const stream = req.method === 'GET' && url.pathname.match(/^\/api\/jobs\/([\w-]+)\/stream$/);
-      if (stream) return streamJob(req, res, stream[1], Number(url.searchParams.get('from')) || 0);
       if (req.method !== 'GET') {
+        if (demoMode) return send(res, 403, { error: 'demo mode is read-only: publishing, gates, and model runs are disabled' });
         const origin = req.headers.origin;
         if (origin && !allowedHosts.has(origin.replace(/^https?:\/\//, ''))) return send(res, 403, { error: 'cross-origin write rejected' });
         const given = String(req.headers['x-arw-token'] || '');
         if (given.length !== token.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(token))) return send(res, 403, { error: 'missing or wrong token' });
       }
+      if (demoMode && req.method === 'GET' && url.pathname.startsWith('/api/')) {
+        if (demoSafeRoutes.has(url.pathname)) {
+          return send(res, 200, demoSafeRoutes.get(url.pathname)());
+        }
+        if (!demoReadAllowlist.some((re) => re.test(url.pathname))) {
+          return send(res, 403, { error: 'endpoint disabled in demo mode' });
+        }
+      }
+      const stream = req.method === 'GET' && url.pathname.match(/^\/api\/jobs\/([\w-]+)\/stream$/);
+      if (stream) return streamJob(req, res, stream[1], Number(url.searchParams.get('from')) || 0);
       for (const [method, re, handler] of routes) {
         const m = url.pathname.match(re);
         if (!m || method !== req.method) continue;
@@ -648,6 +717,13 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
   // with Node's 5 s default, a socket the browser (or fetch) reuses can be
   // closed by the server at the same moment ("fetch failed", seen in CI on
   // Windows / Node 20). close() still drops idle connections.
+  server.once('listening', () => {
+    const addr = server.address();
+    if (addr && typeof addr === 'object' && addr.port) {
+      allowedHosts.add(`127.0.0.1:${addr.port}`);
+      allowedHosts.add(`localhost:${addr.port}`);
+    }
+  });
   server.once('close', details.close);
   server.once('close', sidebar.close);
   server.keepAliveTimeout = 65000;
@@ -657,26 +733,30 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
   return server;
 }
 
-function startDashboard({ port = 8787, open = true } = {}) {
-  const server = createServer({ port });
+function startDashboard({ port = 8787, open = true, demoMode = false } = {}) {
+  const server = createServer({ port, demoMode });
   // Watcher: checked every minute so Settings changes apply without a
   // restart; polls only when ARW_WATCH=on and the interval has passed.
+  // Never run the watcher in demo mode.
   let lastPoll = 0;
-  const watchTimer = setInterval(() => {
-    if (process.env.ARW_WATCH !== 'on') return;
-    const every = Math.max(60, Number(process.env.ARW_WATCH_INTERVAL) || 300) * 1000;
-    if (Date.now() - lastPoll < every) return;
-    lastPoll = Date.now();
-    require('../lib/watch').pollOnceAsync({ enqueue: server.watchEnqueue, log: (m) => process.stderr.write(`${m}\n`) }).catch((err) => {
-      process.stderr.write(`watch: ${err.message}\n`);
-    });
-  }, 60000);
-  watchTimer.unref();
+  if (!demoMode) {
+    const watchTimer = setInterval(() => {
+      if (process.env.ARW_WATCH !== 'on') return;
+      const every = Math.max(60, Number(process.env.ARW_WATCH_INTERVAL) || 300) * 1000;
+      if (Date.now() - lastPoll < every) return;
+      lastPoll = Date.now();
+      require('../lib/watch').pollOnceAsync({ enqueue: server.watchEnqueue, log: (m) => process.stderr.write(`${m}\n`) }).catch((err) => {
+        process.stderr.write(`watch: ${err.message}\n`);
+      });
+    }, 60000);
+    watchTimer.unref();
+  }
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', () => {
-      const url = `http://127.0.0.1:${port}/`;
-      process.stderr.write(`dashboard: ${url} (loopback only; Ctrl+C to stop)\n`);
+      const boundPort = server.address().port;
+      const url = `http://127.0.0.1:${boundPort}/`;
+      process.stderr.write(`${demoMode ? 'demo dashboard (read-only)' : 'dashboard'}: ${url} (loopback only; Ctrl+C to stop)\n`);
       if (open) {
         try {
           if (process.platform === 'win32') execFileSync('cmd', ['/c', 'start', '', url], { stdio: 'ignore' });
