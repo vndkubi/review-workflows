@@ -147,56 +147,145 @@ function astCacheKey(cwd, files, classpath, env = process.env, jdkVer = null) {
       entries.push(`${f}:${e.sha}`);
     }
     const ver = jdkVer || javaVersion({ cwd, env }) || 0;
-    return sha256(`v2|jdk=${ver}|idx=${indexerHash()}|cp=${classpath || ''}\n${entries.join('\n')}`).slice(0, 24);
+    return sha256(`v3|jdk=${ver}|idx=${indexerHash()}|cp=${classpath || ''}\n${entries.join('\n')}`).slice(0, 24);
   } catch {
     return null;
   }
 }
 
-function readAstCache(cacheFile) {
-  if (!cacheFile || !fs.existsSync(cacheFile)) return null;
+const LIMITS = {
+  // N2 scoped high-water mark: 516925800 bytes, 1352527 rows, 1250796 IR.
+  bytes: 576 * 1024 * 1024, record: 2 * 1024 * 1024, chunk: 65536,
+  rows: 1600000, ir: 1450000, cache: 32 * 1024 * 1024,
+};
+
+function fail(code) {
+  throw Object.assign(new Error(code), { code });
+}
+
+// Heap pressure is a backstop in addition to deterministic input limits.
+// Keep headroom for the structural graph and a possible scoped retry.
+function checkHeap() {
+  const { heap_size_limit, used_heap_size } = require('node:v8').getHeapStatistics();
+  if (used_heap_size > heap_size_limit * 0.85) fail('HEAP_LIMIT');
+}
+
+// Split on bytes so a chunk boundary never splits a decoded character.
+function readRecords(file, consume, limits) {
+  const cap = { ...LIMITS, ...limits };
+  const bytes = fs.statSync(file).size;
+  if (bytes > cap.bytes) fail('OUTPUT_LIMIT');
+  const buf = Buffer.allocUnsafe(cap.chunk);
+  const line = Buffer.allocUnsafe(cap.record);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let length = 0, rows = 0, ir = 0, total = 0;
+  function emit() {
+    if (length && line[length - 1] === 13) length--;
+    if (!length) return;
+    if (++rows > cap.rows) fail('ROW_LIMIT');
+    if (rows % 8192 === 0) checkHeap();
+    let x;
+    try { x = JSON.parse(decoder.decode(line.subarray(0, length))); }
+    catch { fail('INVALID_RECORD'); }
+    if (!['ir','call','type','parse_error','causal','fact'].includes(x?.k)) fail('INVALID_RECORD');
+    if (x.k === 'ir' && ++ir > cap.ir) fail('IR_LIMIT');
+    consume(x);
+    length = 0;
+  }
+  const fd = fs.openSync(file, 'r');
   try {
-    const raw = JSON.parse(zlib.gunzipSync(fs.readFileSync(cacheFile)).toString('utf8'));
-    if (!raw || raw.v !== 1) return null;
-    return {
-      types: new Map(raw.types || []),
-      calls: new Map(raw.calls || []),
-      ...(raw.causal ? { causal: raw.causal } : {}),
-      ...(raw.analysis ? { analysis: raw.analysis } : {}),
-      ...(raw.facts ? { facts: raw.facts } : {}),
-      parseErrors: raw.parseErrors || [],
-      ambiguous: new Set(raw.ambiguous || []),
-    };
-  } catch {
-    return null;
-  }
+    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null));) {
+      total += n;
+      if (total > cap.bytes) fail('OUTPUT_LIMIT');
+      for (let start = 0; start < n;) {
+        const lf = buf.subarray(0, n).indexOf(10, start);
+        const end = lf < 0 ? n : lf;
+        if (length + end - start > cap.record) fail('RECORD_LIMIT');
+        length += buf.copy(line, length, start, end);
+        if (lf >= 0) emit();
+        start = end + 1;
+      }
+    }
+    emit();
+    if (total !== bytes) fail('INCOMPLETE_OUTPUT');
+    return { stdout_bytes: total, rows, ir_rows: ir };
+  } finally { fs.closeSync(fd); }
 }
 
-function writeAstCache(cacheFile, graph) {
+function diagnostics(file) {
+  const fd = fs.openSync(file, 'r');
+  const buf = Buffer.allocUnsafe(16384);
+  let tail = '', incomplete = false;
+  try {
+    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null));) {
+      const text = tail + buf.toString('utf8', 0, n);
+      if (/^analyze:/m.test(text)) incomplete = true;
+      tail = text.slice(-16384);
+    }
+    return { incomplete };
+  } finally { fs.closeSync(fd); }
+}
+
+function readAstCache(cacheFile, { cache = LIMITS.cache } = {}) {
+  if (!cacheFile) return null;
+  try {
+    if (fs.statSync(cacheFile).size > cache) return null;
+    const raw = JSON.parse(zlib.gunzipSync(fs.readFileSync(cacheFile), { maxOutputLength: cache }).toString('utf8'));
+    if (raw?.v !== 2 || !['types','calls','parseErrors','ambiguous'].every(k => Array.isArray(raw[k]))) return null;
+    if (raw.calls.some(pair => !Array.isArray(pair?.[1]) || pair[1].some(c => !c?.name))) return null;
+    if (raw.types.some(pair => !Array.isArray(pair?.[1]?.supers))) return null;
+    const { types, calls, ambiguous, parseErrors, facts, causal, analysis } = raw;
+    return { types: new Map(types), calls: new Map(calls), ambiguous: new Set(ambiguous), parseErrors, facts, causal, analysis };
+  } catch { return null; }
+}
+
+// Encode incrementally, including nested program and per-method arrays.
+function writeAstCache(cacheFile, graph, { cache = LIMITS.cache } = {}) {
   if (!cacheFile || !graph) return;
+  const tmp = cacheFile + '.' + require('node:crypto').randomUUID() + '.tmp';
   try {
+    const chunks = [];
+    let size = 0, pending = '';
+    function append(s) {
+      size += Buffer.byteLength(s);
+      if (size > cache) fail('CACHE_SKIPPED_SIZE');
+      pending += s;
+      if (pending.length >= 65536) { chunks.push(Buffer.from(pending)); pending = ''; }
+    }
+    function encode(x, depth = 0) {
+      if (depth > 128) fail('CACHE_SKIPPED_SIZE');
+      if (!x || typeof x !== 'object') {
+        if (typeof x === 'string' && x.length > cache - size) fail('CACHE_SKIPPED_SIZE');
+        return append(JSON.stringify(x) ?? 'null');
+      }
+      const list = Array.isArray(x) || x instanceof Set || x instanceof Map;
+      append(list ? '[' : '{');
+      let first = true;
+      for (const k of list ? x : Object.keys(x)) {
+        if (!list && x[k] === undefined) continue;
+        if (!first) append(',');
+        first = false;
+        if (!list) { append(JSON.stringify(k)); append(':'); }
+        encode(list ? k : x[k], depth + 1);
+      }
+      append(list ? ']' : '}');
+    }
+    const { types, calls, causal, analysis, facts, parseErrors = [], ambiguous = [] } = graph;
+    encode({ v: 2, types, calls, causal, analysis, facts, parseErrors, ambiguous });
+    chunks.push(Buffer.from(pending));
+    const gz = zlib.gzipSync(Buffer.concat(chunks), { level: 1 });
+    if (gz.length > cache) fail('CACHE_SKIPPED_SIZE');
     ensureDir(path.dirname(cacheFile));
-    const payload = {
-      v: 1,
-      types: [...graph.types.entries()],
-      calls: [...graph.calls.entries()],
-      ...(graph.causal ? { causal: graph.causal } : {}),
-      ...(graph.analysis ? { analysis: graph.analysis } : {}),
-      ...(graph.facts ? { facts: graph.facts } : {}),
-      parseErrors: graph.parseErrors || [],
-      ambiguous: [...(graph.ambiguous || [])],
-    };
-    const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'), { level: 1 });
-    const tmp = `${cacheFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, gz);
+    fs.writeFileSync(tmp, gz, {flag:'wx'});
     fs.renameSync(tmp, cacheFile);
-  } catch {
-    /* best-effort cache */
+  } catch (e) {
+    return e.code === 'CACHE_SKIPPED_SIZE' ? e.code : 'CACHE_WRITE_FAILED';
+  } finally {
+    try { fs.rmSync(tmp, {force:true}); } catch { /* best effort */ }
   }
 }
 
-// Select a PR-scoped closure of Java files for mega-repos exceeding ARW_JAVA_AST_MAX_FILES
-// so javac runs in 1-5s on ~200-1500 related files instead of aborting to T0.
+// Select the PR closure for proactive scoping and full-analysis recovery.
 function selectScopedJavaFiles({ indexes = [], changedFiles = [], changedDecls = [], graphCtx = null, maxFiles = 1500 } = {}) {
   const cap = Math.max(50, Number(maxFiles) || 1500);
   const javaByPath = new Map();
@@ -286,11 +375,39 @@ function selectScopedJavaFiles({ indexes = [], changedFiles = [], changedDecls =
 }
 
 // { types: Map(fqn -> { supers, file, line }), calls: Map('file:line' -> [{ name, owner, params, in }]), ms, cached, jdkVersion, jdkSource, jdkHome } or { error }.
-function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH || '', timeoutMs = envInt('ARW_JAVA_AST_TIMEOUT_MS', 180000), env = process.env, findJdks = null } = {}) {
+function javaCallGraph(cwd, files, options = {}) {
+  const warnings = [];
+  const fds = new Set();
+  let dir;
+  function close() {
+    for (const fd of fds) {
+      try { fs.closeSync(fd); fds.delete(fd); }
+      catch { warnings.push('FD_CLOSE_FAILED'); }
+    }
+  }
+  try {
+    const result = extract(cwd, files, options, () => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arw-javaidx-'));
+      return dir;
+    }, fds, close);
+    return { ...result, warnings };
+  } catch (e) {
+    const message = e?.path ? 'Java index I/O failed (' + e.code + ')' : String(e?.message || e).slice(0,300);
+    return { error: message, code: e?.code || 'JAVAC_FAILED', warnings };
+  } finally {
+    close();
+    if (dir) {
+      try { fs.rmSync(dir, {recursive:true,force:true,maxRetries:5,retryDelay:100}); }
+      catch { warnings.push('TEMP_CLEANUP_FAILED'); }
+    }
+  }
+}
+
+function extract(cwd, files, { limits = {}, classpath = process.env.ARW_JAVA_CLASSPATH || '', timeoutMs = envInt('ARW_JAVA_AST_TIMEOUT_MS', 180000), env = process.env, findJdks = null }, makeDir, fds, close) {
   if (!files.length) return { types: new Map(), calls: new Map(), parseErrors: [], ambiguous: new Set(), ms: 0, cached: false };
-  if (files.length > envInt('ARW_JAVA_AST_MAX_FILES', 8000)) return { error: `${files.length} Java files is above ARW_JAVA_AST_MAX_FILES` };
+  if (files.length > envInt('ARW_JAVA_AST_MAX_FILES', 8000)) return { code:'FILE_LIMIT', error: `${files.length} Java files is above ARW_JAVA_AST_MAX_FILES` };
   const jdk = resolveJava({ cwd, env, findJdks });
-  if (!(jdk.version >= 11 && jdk.compiler)) return { error: jdk.error || 'JDK 11+ with javac not found' };
+  if (!(jdk.version >= 11 && jdk.compiler)) return { code: 'JDK_UNAVAILABLE', error: jdk.error || 'JDK 11+ with javac not found' };
   const started = Date.now();
   const { level, enabled: withFacts, causal: withCausal } = require('./java-capabilities').features(env);
   const advanced = level !== 'legacy';
@@ -311,17 +428,27 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
   }
   const cacheFile = key ? path.join(javaAstCacheDir(env), key + (withCausal ? '.causal' : withFacts ? '.facts' : '') + '.json.gz') : null;
   if (cacheFile) {
-    const cached = readAstCache(cacheFile);
+    const cached = readAstCache(cacheFile, limits);
     const valid = !advanced || (cached?.analysis?.level===level && cached.analysis.version===1 &&
       ['facts','edges','summaries','gaps'].every(k=>Array.isArray(cached.analysis[k])));
     if (cached && valid) return { ...cached, ...(advanced?{files}:{}), ms: Date.now() - started, cached: true, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
   }
-  const list = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'arw-javaidx-')), 'files.txt');
-  fs.writeFileSync(list, `${files.join('\n')}\n`);
-  const opts = advanced ? ['facts',withCausal?'causal':'off','semantic'] : [...(withFacts ? ['facts'] : []), ...(withCausal ? ['causal'] : [])];
-  const r = spawnSync(jdk.bin, [INDEXER, cwd, list, classpath, ...opts], { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024, windowsHide: true });
-  fs.rmSync(path.dirname(list), { recursive: true, force: true });
-  if (r.error || r.status !== 0) return { error: (r.error ? r.error.message : `exit ${r.status}: ${String(r.stderr || '').trim().split('\n').pop()}`).slice(0, 300) };
+  const dir = makeDir();
+  const list = path.join(dir, 'files.txt');
+  fs.writeFileSync(list, files.join('\n') + '\n');
+  const output = path.join(dir, 'stdout.jsonl'), errors = path.join(dir, 'stderr.txt');
+  for (const file of [output, errors]) fds.add(fs.openSync(file, 'wx'));
+  const opts = [withFacts || advanced ? 'facts' : 'off', withCausal ? 'causal' : 'off',
+    advanced ? 'semantic' : 'off', String(limits.bytes ?? LIMITS.bytes)];
+  const r = spawnSync(jdk.bin, [INDEXER, cwd, list, classpath, ...opts], {
+    cwd, stdio: ['ignore', ...fds], timeout: timeoutMs, windowsHide: true,
+  });
+  close();
+  if (r.error) throw r.error;
+  if (r.status === 42) return {error:'OUTPUT_LIMIT', code:'OUTPUT_LIMIT', metrics:{stdout_bytes:fs.statSync(output).size}};
+  if (r.status === 43) fail('OUTPUT_WRITE_FAILED');
+  const stderr = diagnostics(errors);
+  if (r.status !== 0) return { error: 'javac exit ' + r.status, code:'JAVAC_EXIT' };
   const types = new Map();
   const calls = new Map();
   const parseErrors = [];
@@ -330,18 +457,19 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
   // 11 variants of one API): javac kept one of them, so its answers for that
   // name cannot be trusted.
   const ambiguous = new Set();
-  for (const line of String(r.stdout).split('\n')) {
-    if (!line.startsWith('{')) continue;
-    let x;
-    try {
-      x = JSON.parse(line);
-    } catch {
-      if (advanced) return {error:'Invalid javac analysis record'};
-      continue;
-    }
+  const metrics = readRecords(output, x => {
     if (x.k === 'parse_error') parseErrors.push({ file: x.file, line: x.line, msg: x.msg });
     else if (x.k === 'causal') causal.push(x);
-    else if (x.k === 'ir') rows.push(x);
+    else if (x.k === 'ir') {
+      // Rows from one method repeat long qualified symbols and paths.
+      // Reuse adjacent strings without an unbounded intern table.
+      const previous = rows.at(-1);
+      if (previous && x.file === previous.file) {
+        x.file = previous.file;
+        if (x.method === previous.method) x.method = previous.method;
+      }
+      rows.push(x);
+    }
     else if (x.k === 'fact') facts.push(x);
     else if (x.k === 'type') {
       if (types.has(x.fqn) && types.get(x.fqn).file !== x.file) ambiguous.add(x.fqn);
@@ -351,22 +479,27 @@ function javaCallGraph(cwd, files, { classpath = process.env.ARW_JAVA_CLASSPATH 
       if (!calls.has(key2)) calls.set(key2, []);
       calls.get(key2).push({ name: x.name, owner: x.owner, params: x.params, in: x.in });
     }
-  }
-  const res = { types, calls, parseErrors, ambiguous, ms: Date.now() - started, cached: false, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
+  }, limits);
+  const res = { metrics, types, calls, parseErrors, ambiguous, ms: Date.now() - started, cached: false, jdkVersion: jdk.version, jdkSource: jdk.source, jdkHome: jdk.home || null };
   if (withCausal) res.causal = causal;
   if (withFacts) res.facts = facts;
   if (advanced) {
     res.files = files;
     try {
-      res.analysis = require('./java-analysis').analyze(rows,level,new Set(parseErrors.map(e=>e.file)),ambiguous);
-      if (/^analyze:/m.test(r.stderr)) res.analysis.gaps.push('javac attribution incomplete');
+      checkHeap();
+      res.analysis = require('./java-analysis').analyze(rows, level,
+        new Set(parseErrors.map(e => e.file)), ambiguous, 'head', checkHeap);
+      if (stderr.incomplete) res.analysis.gaps.push('javac attribution incomplete');
     } catch (e) {
-      res.analysis = {version:1,level,facts:[],edges:[],summaries:[],gaps:['Semantic analysis failed: '+e.message]};
-      key = null;
+      if (e.code === 'HEAP_LIMIT') throw e;
+      return { error: 'Semantic analysis failed: ' + e.message, code: 'SEMANTIC_FAILED', metrics };
     }
     res.ms = Date.now()-started;
   }
-  if (cacheFile && key) writeAstCache(cacheFile, res);
+  if (cacheFile && key) {
+    const warning = writeAstCache(cacheFile, res, limits);
+    if (warning) res.cache_warning = warning;
+  }
   return res;
 }
 
@@ -390,4 +523,4 @@ function fqnOf(graph, file, simpleName) {
   return null;
 }
 
-module.exports = { enabled, javaBin, javaInfo, javaVersion, resolveJava, projectJavaLevel, javaCallGraph, selectScopedJavaFiles, isSubtypeFqn, fqnOf, INDEXER };
+module.exports = { readRecords, readAstCache, writeAstCache, enabled, javaBin, javaInfo, javaVersion, resolveJava, projectJavaLevel, javaCallGraph, selectScopedJavaFiles, isSubtypeFqn, fqnOf, INDEXER };

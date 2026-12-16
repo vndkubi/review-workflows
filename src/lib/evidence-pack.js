@@ -284,13 +284,13 @@ function buildEvidencePack({ onAnalysis, cwd, base, head, changed, parsed, relat
     }
   }
   if(onAnalysis)onAnalysis(javaAst?.analysis,javaAst?.files,javaAst?.jdkHome);
-  let flows = null;
+  let flows = null, flowError = null;
   if (process.env.ARW_FULL_FLOW !== 'off') {
     try {
       const flowIndexes = sharedIndexes || (impact && !impact.error ? indexAll(cwd).indexes : []);
       flows = buildFlowSpines({ cwd, base, head, impact, callees, indexes: flowIndexes, parsed, semantic: javaFlags.context ? javaEvidence?.semantic : null, analysis: javaFlags.context ? javaAst?.analysis : null });
     } catch {
-      flows = null;
+      flowError = 'FLOW_BUILD_FAILED';
     }
   }
   const revPaths = reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
@@ -318,6 +318,7 @@ function buildEvidencePack({ onAnalysis, cwd, base, head, changed, parsed, relat
     cochange,
     callees,
     flows,
+    ...(flowError ? { flow_error: flowError } : {}),
     db_schema: dbSchema,
     ...(javaEvidence ? { java_evidence: javaEvidence } : {}),
     implicit_spec: implicitSpec,
@@ -329,7 +330,8 @@ function buildEvidencePack({ onAnalysis, cwd, base, head, changed, parsed, relat
       + renderDbSchemaSummary(dbSchema, { reviewable: revPaths })
       + renderImplicitSpec(implicitSpec)
       + renderCalleeCards(callees)
-      + (impact && !impact.error ? renderImpact(impact) : '')
+      + (impact?.error ? '\n## Impact analysis - UNAVAILABLE\nStructural analysis failed. Caller and reachability coverage are unknown.\n'
+        : impact ? renderImpact(impact) : '')
       + renderFlowSpines(flows)
       + (javaEvidence ? java.render(javaEvidence, revPaths) : ''),
   };

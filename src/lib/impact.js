@@ -931,6 +931,31 @@ function computeTiers(indexes, parsed, { hasJavac = false, cliTiers = {} } = {})
   return tiers;
 }
 
+function useScopedJava(mode, count, max, scopeMax, advanced) {
+  return mode === 'scoped' || (mode === 'auto' && count > (advanced ? Math.min(max, scopeMax) : max));
+}
+
+function runJavaAttempts({ files, scoped, select, run }) {
+  const attempts = [];
+  let error = 'EMPTY_SCOPE';
+  for (const closure of scoped ? [true] : [false, true]) {
+    const target = closure ? select() : files;
+    if (!target.length || (attempts.length && target.length >= files.length)) break;
+    let graph;
+    try { graph = run(target); }
+    catch (e) { graph = { error: String(e.message || e).slice(0,300), code: e.code }; }
+    const scope = target.length < files.length ? 'scoped' : 'all';
+    const warnings = [...(graph.warnings || [])];
+    if (graph.cache_warning) warnings.push(graph.cache_warning);
+    attempts.push({ scope, selected: target.length, reason: graph.error ? graph.code || 'JAVAC_FAILED' : 'OK',
+      ...(warnings.length ? { warnings } : {}), ...graph.metrics });
+    if (!graph.error) return { graph, attempts };
+    error = graph.error;
+    if (['JDK_UNAVAILABLE','ENOENT','ENOSPC','EACCES','EPERM'].includes(graph.code)) break;
+  }
+  return { graph: null, error, attempts };
+}
+
 // { changed: [...], edges: [...], truncated, scanned, related, tiers }
 // related: [{ name, dir, sha?, role?, resolved_refs? }]
 function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes = null, onJava = null }) {
@@ -963,67 +988,72 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
   let usedJdkVersion = null;
   let usedJdkSource = null;
   const javaFiles = indexes.filter((i) => i.lang === 'java').map((i) => i.path);
-  if (javaFiles.length && javaAst.enabled({ cwd })) {
-    const scopePref = String(process.env.ARW_JAVA_AST_SCOPE || 'auto').trim().toLowerCase();
-    const maxJavaAll = envInt('ARW_JAVA_AST_MAX_FILES', 8000);
-    const scopeMax = envInt('ARW_JAVA_AST_SCOPE_MAX', 1500);
-    const useScoped = scopePref === 'scoped' || (scopePref === 'auto' && javaFiles.length > maxJavaAll);
-    let targetJavaFiles = javaFiles;
-    if (useScoped) {
-      const scoped = javaAst.selectScopedJavaFiles({
-        indexes,
-        changedFiles: (parsed || []).map((f) => f.path).filter(Boolean),
-        changedDecls: changed,
-        graphCtx,
-        maxFiles: scopeMax,
+  const astNotes = [];
+  const scopePref = String(process.env.ARW_JAVA_AST_SCOPE || 'auto').trim().toLowerCase();
+  let attempts = [];
+  if (javaFiles.length && process.env.ARW_JAVA_AST !== 'off') {
+    try {
+      const max = envInt('ARW_JAVA_AST_MAX_FILES', 8000);
+      const scopeMax = envInt('ARW_JAVA_AST_SCOPE_MAX', 1500);
+      const advanced = require('./java-capabilities').features().level !== 'legacy';
+      const result = runJavaAttempts({
+        files: javaFiles,
+        scoped: max > 0 && useScopedJava(scopePref, javaFiles.length, max, scopeMax, advanced),
+        select: () => max <= 0 ? [] : javaAst.selectScopedJavaFiles({
+          indexes, changedFiles: (parsed || []).map(f => f.path).filter(Boolean),
+          changedDecls: changed, graphCtx, maxFiles: Math.min(max, scopeMax),
+        }).files.slice(0, max),
+        run: files => javaAst.javaCallGraph(cwd, files),
       });
-      targetJavaFiles = scoped.files;
-      javacScopeMode = scoped.scoped ? 'scoped' : 'all';
-    } else {
-      javacScopeMode = 'all';
-    }
-    javacScopedFiles = targetJavaFiles.length;
-    if (targetJavaFiles.length) {
-      const g = javaAst.javaCallGraph(cwd, targetJavaFiles);
-      if (g.error) astError = g.error;
-      else {
-        ast = g;
-        javacCached = Boolean(g.cached);
-        usedJdkVersion = g.jdkVersion || javaAst.javaVersion({ cwd });
-        usedJdkSource = g.jdkSource || null;
-        const tag = javacScopeMode === 'scoped' ? `javac-scoped (${javacScopedFiles}/${javaFiles.length})` : 'javac';
-        engine = `${tag} (JDK ${usedJdkVersion}, ${g.ms} ms) + structural`;
+      attempts = result.attempts;
+      ast = result.graph;
+      astError = result.error || null;
+      if (ast) {
+        javacScopeMode = attempts.at(-1).scope;
+        javacScopedFiles = attempts.at(-1).selected;
+        javacCached = Boolean(ast.cached);
+        usedJdkVersion = ast.jdkVersion || javaAst.javaVersion({ cwd });
+        usedJdkSource = ast.jdkSource || null;
+        const tag = javacScopeMode === 'scoped' ? 'javac-scoped (' + javacScopedFiles + '/' + javaFiles.length + ')' : 'javac';
+        engine = tag + ' (JDK ' + usedJdkVersion + ', ' + ast.ms + ' ms) + structural';
       }
+      // The legacy javac rows identify only owner + arity. Never transfer a
+      // binding across two same-arity overloads when full signatures exist.
+      if(ast?.analysis && require('./java-capabilities').features().context) {
+        const decls=new Map(),calls=new Map();
+        for(const f of ast.analysis.facts) {
+          if(f.kind==='DECLARATION'&&!f.symbol&&f.resolution==='RESOLVED') decls.set(f.method,f);
+          if(f.kind==='CALL'&&f.resolution==='RESOLVED') {
+            const key=JSON.stringify([f.file,f.line,f.operation]);
+            if(!calls.has(key)) calls.set(key,[]);
+            calls.get(key).push(f.target);
+          }
+        }
+        graphCtx.accepts=(file,line,target)=>{
+          const names=calls.get(JSON.stringify([file,line,target.name]));
+          if(!names) return null;
+          const resolved=names.map(name=>decls.get(name));
+          if(resolved.some(d=>!d||d.file!==target.path)) return null;
+          return resolved.some(d=>d.line<=target.start&&d.end>=target.start);
+        };
+      }
+      if (ast) {
+        const level = javaAst.projectJavaLevel(cwd);
+        if (level && usedJdkVersion && level > usedJdkVersion) astNotes.push(`the project builds with Java ${level} but javac is JDK ${usedJdkVersion}: newer syntax cannot be read (set ARW_JAVA_HOME to a JDK ${level}+)`);
+        if (ast.parseErrors.length) astNotes.push(`javac could not parse ${ast.parseErrors.length} file(s); their calls use the structural match: ${ast.parseErrors.slice(0, 5).map((e) => `${e.file}:${e.line} (${e.msg})`).join('; ')}${ast.parseErrors.length > 5 ? '; ...' : ''}`);
+        if (ast.ambiguous.size) astNotes.push(`declared in more than one file, so javac's answer is not used for them: ${[...ast.ambiguous].slice(0, 5).join(', ')}${ast.ambiguous.size > 5 ? ', ...' : ''}`);
+      }
+    } catch (err) {
+      astError = String(err.message || err).slice(0, 300);
+      delete graphCtx.accepts;
+      ast = usedJdkSource = usedJdkVersion = null;
+      javacScopeMode = 'none';
+      javacScopedFiles = 0;
+      javacCached = false;
+      engine = 'structural';
     }
   }
   if (onJava) onJava(ast);
-  // The legacy javac rows identify only owner + arity. Never transfer a
-  // binding across two same-arity overloads when full signatures exist.
-  if(ast?.analysis && require('./java-capabilities').features().context) {
-    const decls=new Map(),calls=new Map();
-    for(const f of ast.analysis.facts) {
-      if(f.kind==='DECLARATION'&&!f.symbol&&f.resolution==='RESOLVED') decls.set(f.method,f);
-      if(f.kind==='CALL'&&f.resolution==='RESOLVED') {
-        const key=JSON.stringify([f.file,f.line,f.operation]);
-        if(!calls.has(key)) calls.set(key,[]);
-        calls.get(key).push(f.target);
-      }
-    }
-    graphCtx.accepts=(file,line,target)=>{
-      const names=calls.get(JSON.stringify([file,line,target.name]));
-      if(!names) return null;
-      const resolved=names.map(name=>decls.get(name));
-      if(resolved.some(d=>!d||d.file!==target.path)) return null;
-      return resolved.some(d=>d.line<=target.start&&d.end>=target.start);
-    };
-  }
-  const astNotes = [];
-  if (ast) {
-    const level = javaAst.projectJavaLevel(cwd);
-    if (level && usedJdkVersion && level > usedJdkVersion) astNotes.push(`the project builds with Java ${level} but javac is JDK ${usedJdkVersion}: newer syntax cannot be read (set ARW_JAVA_HOME to a JDK ${level}+)`);
-    if (ast.parseErrors.length) astNotes.push(`javac could not parse ${ast.parseErrors.length} file(s); their calls use the structural match: ${ast.parseErrors.slice(0, 5).map((e) => `${e.file}:${e.line} (${e.msg})`).join('; ')}${ast.parseErrors.length > 5 ? '; ...' : ''}`);
-    if (ast.ambiguous.size) astNotes.push(`declared in more than one file, so javac's answer is not used for them: ${[...ast.ambiguous].slice(0, 5).join(', ')}${ast.ambiguous.size > 5 ? ', ...' : ''}`);
-  }
   const cliRefined = require('./ast-cli').refineWithCli({
     cwd,
     indexes,
@@ -1212,6 +1242,9 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
     ...(index.skipped.count ? { index_note: skippedText(index, max) } : {}),
     engine,
     tiers,
+    javac_total: javaFiles.length,
+    javac_requested: scopePref,
+    javac_attempts: attempts,
     javac_scope_mode: javacScopeMode,
     javac_scoped_files: javacScopedFiles,
     javac_cached: javacCached,
@@ -1284,4 +1317,4 @@ function renderImpact(r) {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { analyzeImpact, renderImpact, renderTiers, indexFile, indexAll, enclosing, indexJava, indexPython, stripJava, stripPython, callSites, referenceSites, changedMethods };
+module.exports = { useScopedJava, runJavaAttempts, analyzeImpact, renderImpact, renderTiers, indexFile, indexAll, enclosing, indexJava, indexPython, stripJava, stripPython, callSites, referenceSites, changedMethods };

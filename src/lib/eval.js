@@ -717,6 +717,7 @@ function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
       clean,
       archetype,
       status: 'NO_RESULT',
+      ...require('./capabilities').fields(null),
       excluded,
       expected: (c.expected || []).length,
       scored_expected: 0,
@@ -1016,6 +1017,7 @@ function scoreCase(caseIn, runDir, pricesOrOpts = measure.loadPrices()) {
     precision: notExpected ? ratio(tp, tp + fp) : null,
     precision_denominator: tp + fp,
     ...precisionBounds(tp, fp, findings.length - tp - fp),
+    ...require('./capabilities').fields(validation),
     verification_gaps: Array.isArray(validation.gaps) ? validation.gaps.length : null,
     followup_requests: receipts.filter(r=>r.followup_requested).length,
     redteam_withdrew_real: expected.filter((e) => !e.found && e.withdrawn_by.length).map((e) => e.id),
@@ -1178,6 +1180,8 @@ function aggregate(scores) {
 function finalize(card) {
   card.repeat = card.repeat || 1;
   card.totals = aggregate(card.cases);
+  card.totals.capability_gaps = card.cases.reduce((n,s) => n + (s.capability_gaps?.length || 0), 0);
+  card.totals.capabilities_recorded = card.cases.filter(s => s.capabilities).length;
   card.gaps = card.cases
     .filter((s) => s.status === 'NO_RESULT')
     .map((s) => ({ id: s.id, repeat: s.repeat || 1, reason: s.gap || s.error || 'NO_RESULT' }));
@@ -1272,6 +1276,10 @@ function renderScorecard(card) {
       ? 'NO_RESULT (gap, excluded from recall)'
       : (s.details.expected || []).filter((e) => !e.found).map((e) => e.id + (e.withdrawn_by && e.withdrawn_by.length ? ' (withdrawn by red team)' : '')).join(', ') || '–';
     lines.push(`| ${s.id} | ${s.status} | ${pct(s.recall)} | ${pct(s.precision)} | ${s.tp} | ${s.fp} | ${s.unlabelled} | ${s.cost ? s.cost.calls : 0} | ${missed} |`);
+  }
+  lines.push('', '## Analysis capabilities', '');
+  for (const s of card.cases) {
+    lines.push('### ' + s.id + ' (repeat ' + (s.repeat || 1) + ')', '', ...require('./capabilities').markdown(s), '');
   }
   const decision = [
     `- repeat: ${card.repeat || 1}${(card.repeat || 1) === 1 ? ' (one run per case: the per-case spread is not measured; use --repeat k)' : ''}`,

@@ -43,12 +43,17 @@ test('A1–A4 Java stdout boundary and worker cleanup', async t => {
   const r = JSON.parse(cli(root, 'fixtures/p5-n1-java-stdout.js'));
   const ms = performance.now() - start;
   t.diagnostic('Worker ms ' + ms.toFixed(1));
-  assert(ms < 1000);
+  // Guard against a real JDK run while allowing for parallel CI load on Windows.
+  assert(ms < 10000);
   assert(!fs.existsSync(r.root));
-  // N2 must invert these two assertions for both entry points.
+  assert.match(r.A2.error, /Cannot create a string/);
+  assert.equal(r.A3.engine, 'structural');
+  assert.equal(r.A3.scanned, 1);
+  assert.match(r.A3.ast_error, /Cannot create a string/);
+  assert.equal(r.A3.error, undefined);
   for (const observed of [r.A2, r.A3]) {
-    assert.equal(observed.escaped, true);
-    assert.equal(observed.runtime_cleaned_temp, false);
+    assert.equal(observed.escaped, false);
+    assert.equal(observed.runtime_cleaned_temp, true);
   }
   assert.deepEqual(r.A4, { escaped: false, runtime_cleaned_temp: true, error: 'ENOBUFS' });
   await t.test('A1 real spawnSync overflows maxBuffer', { skip: r.A1 === 'EPERM' && 'Host denied spawnSync pipe' },

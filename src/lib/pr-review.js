@@ -282,7 +282,6 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     staticRecord.touched_flow_files = [...new Set([...(pack.flows.flows || []), ...(pack.flows.witness_flows || [])].flatMap((f) => f.files || []).filter(Boolean))];
     writeJsonAtomic(path.join(runDir, 'flow-graph.json'), { ...pack.flows, schema_version: '4.0' });
   }
-  writeJsonAtomic(path.join(runDir, 'static.json'), staticRecord);
   pack.text += `\n${staticMarkdown}`;
   // Instruction-like text aimed at an AI reviewer, anywhere in PR content.
   const injection = scanInjection([...addedLines(parsed), { where: 'PR description', lines: textLines(info.body) }, { where: 'ticket', lines: textLines(tickets.evidence) }]);
@@ -487,8 +486,9 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   if (preprocessingGaps.length) {
     pack.text += `\n## Preprocessing capability gaps (${preprocessingGaps.length})\n${preprocessingGaps.map((g) => `- ${g}`).join('\n')}\n`;
     staticRecord.preprocessing_gaps = preprocessingGaps;
-    writeJsonAtomic(path.join(runDir, 'static.json'), staticRecord);
   }
+  Object.assign(staticRecord, require('./capabilities').build(pack, behavior));
+  writeJsonAtomic(path.join(runDir, 'static.json'), staticRecord);
   if (size.large) log(`large PR: ${size.files} files, ${size.lines} changed lines (limits ${size.limits.files} files / ${size.limits.lines} lines); reviewing riskiest units first`);
   if (require('./quality').mode()==='deep') {
     const extra=require('./quality').plan(built.units,staticRecord?.impact?.edges,changed.filter(f=>f.status==='A').map(f=>f.path),require('./quality').stage());

@@ -1926,7 +1926,13 @@ function finish(runDir, optOuts = {}) {
   }
   const staticEvidenceForQuality=context.execution?.quality_mode==='shadow'&&context.inputs.some(i=>i.id==='static')
     ?readJsonIfExists(evidenceFile(runDir,context,'static'),{}):null;
+  let recorded = null;
+  if (!drift.length && context.inputs.some(i => i.id === 'static')) {
+    try { recorded = JSON.parse(readInput(runDir, context, 'static')); }
+    catch { /* Older contexts may have unstructured static evidence. */ }
+  }
   const validation = {
+    ...require('./capabilities').fields(recorded),
     schema_version: '1.0',
     context_id: context.context_id,
     context_digest: context.context_digest,

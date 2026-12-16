@@ -32,7 +32,7 @@ function adapter(n) {
   return {effect,guards};
 }
 
-function analyze(rows,level,invalid,ambiguous,revision='head') {
+function analyze(rows,level,invalid,ambiguous,revision='head',checkHeap=null) {
   const at = name=>levels.indexOf(level)>=levels.indexOf(name);
   const facts=[],edges=[],gaps=new Set(),methods=[],byMethod=new Map(),files=new Map();
   const edgeKeys=new Set();
@@ -41,7 +41,9 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
     const key=from+'|'+to+'|'+kind;
     if(!edgeKeys.has(key)) { edgeKeys.add(key); edges.push({from,to,kind}); }
   }
+  let visited = 0;
   for(const n of rows) {
+    if (checkHeap && ++visited % 8192 === 0) checkHeap();
     if(invalid.has(n.file)) { gaps.add(n.file+': parse failure'); continue; }
     if(!files.has(n.file)) files.set(n.file,new Map());
     const nodes=files.get(n.file);
@@ -63,6 +65,7 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
     return f;
   }
   for(const m of methods) {
+    if (checkHeap && ++visited % 512 === 0) checkHeap();
     const {nodes,root}=m;
     const get=id=>nodes.get(id);
     const values=new Map(), bindings=new Map(), declarations=new Map();
@@ -318,8 +321,28 @@ function analyze(rows,level,invalid,ambiguous,revision='head') {
     resolution:m.decl.resolution,effects:[...m.effects.values()],
     sources:at('effects')?(grouped.get(m.file+'|'+m.method)||[]).filter(f=>['MUTATION','SIDE_EFFECT','RETURN_FLOW','THROW','WRITE','ASYNC_BOUNDARY'].includes(f.kind)).map(f=>f.id):[],
     cfg:m.cfg}));
-  const output=JSON.parse(JSON.stringify({version:1,level,facts,edges,summaries,gaps:[...gaps].sort()}));
-  if(level==='diff')output.program=methods.map(require('./behavior/ir').lower);
+  // Normalize each record in place in the result arrays. Never duplicate
+  // the entire graph as a string or retain a second complete graph.
+  function normalize(value) {
+    if (Array.isArray(value)) return value.map(v => normalize(v) ?? null);
+    if (value && typeof value === 'object') {
+      const record = {};
+      for (const [key,v] of Object.entries(value)) if (v !== undefined) record[key] = normalize(v);
+      return record;
+    }
+    return typeof value === 'number' && !Number.isFinite(value) ? null : value;
+  }
+  for (const list of [facts,edges,summaries]) {
+    for (let i=0; i<list.length; i++) {
+      if (checkHeap && i % 8192 === 0) checkHeap();
+      list[i] = normalize(list[i]);
+    }
+  }
+  const output={version:1,level,facts,edges,summaries,gaps:[...gaps].sort()};
+  if(level==='diff')output.program=methods.map((m,i) => {
+    if (checkHeap && i % 512 === 0) checkHeap();
+    return require('./behavior/ir').lower(m);
+  });
   return output;
 }
 

@@ -70,3 +70,15 @@ test('cold, warm, corrupt, dirty, classpath and missing-revision inputs', {skip:
     assert.deepEqual(broken.analysis.facts,[]);
   });
 });
+
+test('N2 oversized cache is a warning, never a partial cache entry', t => {
+  const dir = tmpDir('n2-cache-');
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const file = path.join(dir,'entry.gz');
+  const graph = {types:new Map(),calls:new Map(),facts:[{name:'A'.repeat(400)}]};
+  assert.equal(ast.writeAstCache(file,graph,{cache:128}), 'CACHE_SKIPPED_SIZE');
+  assert.deepEqual(fs.readdirSync(dir),[]);
+  ast.writeAstCache(file,graph);
+  assert.deepEqual(ast.readAstCache(file).facts,graph.facts);
+  assert.equal(ast.readAstCache(file,{cache:200}),null);
+});

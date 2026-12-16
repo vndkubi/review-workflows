@@ -317,6 +317,23 @@ public class JavaIndex {
     }
   }
 
+  // PrintStream swallows IOExceptions. Enforce the cap before writing.
+  static final class LimitedOutput extends OutputStream {
+    private final OutputStream sink = new FileOutputStream(FileDescriptor.out);
+    private long remaining;
+    LimitedOutput(long limit) { remaining = limit; }
+    private void reserve(int n) {
+      if (n > remaining) System.exit(42);
+      remaining -= n;
+    }
+    public void write(int b) throws IOException { reserve(1); sink.write(b); }
+    public void write(byte[] b, int off, int len) throws IOException {
+      reserve(len);
+      sink.write(b, off, len);
+    }
+    public void flush() throws IOException { sink.flush(); }
+  }
+
   public static void main(String[] args) throws Exception {
     Path root = Paths.get(args[0]).toAbsolutePath();
     List<String> rels = Files.readAllLines(Paths.get(args[1]), StandardCharsets.UTF_8);
@@ -342,7 +359,8 @@ public class JavaIndex {
     List<Diagnostic<? extends JavaFileObject>> parseErrors = new ArrayList<>(diags.getDiagnostics());
     try { task.analyze(); } catch (Throwable t) { System.err.println("analyze: " + t); }
     Trees trees = Trees.instance(task);
-    PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8");
+    long limit = args.length > 6 ? Long.parseLong(args[6]) : Long.MAX_VALUE;
+    PrintStream out = new PrintStream(new LimitedOutput(limit), true, "UTF-8");
     Set<String> reported = new HashSet<>();
     for (Diagnostic<? extends JavaFileObject> d : parseErrors) {
       if (d.getKind() != Diagnostic.Kind.ERROR || d.getSource() == null) continue;
@@ -505,6 +523,6 @@ public class JavaIndex {
         }
       }.scan(new TreePath(u), null);
     }
-    out.flush();
+    if (out.checkError()) System.exit(43);
   }
 }

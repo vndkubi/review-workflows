@@ -92,7 +92,7 @@ const ENV_SETTINGS = [
   ['ARW_SKIP_SYNTHESIS', 'review', 'enum', 'on', 'Skip the W4 LLM synthesis call and rely on deterministic runtime outcome/report generation (off = run legacy W4 coordinator synthesis).', ['on', 'off']],
   ['ARW_GRAPH_MCP', 'executor', 'enum', 'on', 'Attach the local read-only arw-graph-mcp server to codex workers for sub-millisecond UTF-8 reads, caller lookups, and flow traces.', ['on', 'off']],
   ['ARW_BRAIN_BACKEND', 'static', 'enum', 'auto', 'Persistent incremental Repo Brain backend: auto (node:sqlite on Node 22+, compact pack fallback on Node 20), sqlite, or pack.', ['auto', 'sqlite', 'pack']],
-  ['ARW_JAVA_AST_SCOPE', 'static', 'enum', 'auto', 'javac AST scope mode: auto (scoped closure when Java files > ARW_JAVA_AST_MAX_FILES), scoped, or all.', ['auto', 'scoped', 'all']],
+  ['ARW_JAVA_AST_SCOPE', 'static', 'enum', 'auto', 'javac AST scope mode: auto (advanced uses the smaller of the scope and file limits), scoped, or all. Failed full analysis may retry scoped.', ['auto', 'scoped', 'all']],
   ['ARW_JAVA_AST_SCOPE_MAX', 'static', 'number', '1500', 'Maximum Java files included in PR-scoped javac AST closure.', null, [100, 8000]],
   ['ARW_SCHEMA_READER', 'static', 'enum', 'on', 'Zero-token DB migration & schema constraint reader (Liquibase XML, SQL DDL, Prisma) fed into implicit spec and W3 oracle cards.', ['on', 'off']],
   ['ARW_ORACLE_CARDS', 'review', 'enum', 'on', 'Attach positive-evidence oracle cards (DB constraints, @Version/lock, @ExceptionHandler, global guards) to W3 red-team prompts without auto-dismissing missing graph edges.', ['on', 'off']],

@@ -48,6 +48,16 @@ test('configurations: the single-agent baseline runs one reviewer, no planner, o
     const s = card.cases[0];
     assert.equal(s.status, 'EXECUTED_PASS', s.error);
     assert.equal(s.found, 1);
+    assert.equal(s.capabilities.javac_ast.status, 'DISABLED');
+    assert.ok(Array.isArray(s.capability_gaps));
+    assert.match(evals.renderScorecard(card), /Analysis capabilities/);
+    const rev = path.join(outDir, s.run_dir, 'review', 'revisions');
+    const revDir = path.join(rev, fs.readdirSync(rev)[0]);
+    const validation = JSON.parse(fs.readFileSync(path.join(revDir, 'validation.json'), 'utf8'));
+    assert.deepEqual(s.capabilities, validation.capabilities);
+    assert.deepEqual(s.capability_gaps, validation.capability_gaps);
+    assert.equal(s.verification_gaps, validation.gaps.length);
+    assert.match(fs.readFileSync(path.join(revDir, 'report.md'), 'utf8'), /Analysis capabilities/);
     const run = JSON.parse(fs.readFileSync(path.join(outDir, s.run_dir, 'run.json'), 'utf8'));
     assert.equal(run.review.mode, 'single-agent');
     assert.deepEqual(run.review.units.map((u) => [u.id, u.roles]), [['T1', ['technical']]], 'one unit, one reviewer');
@@ -151,4 +161,33 @@ test('loadCases and loadCasesAsync batch git checks per repo and match validateC
   } finally {
     process.env.ARW_EVAL_DIR = saved;
   }
+});
+
+test('N2 frozen capability gaps survive revalidation without changing verification gaps', async t => {
+  const r = repoWithBugs();
+  const {reviewPr,revalidate} = require('../src/lib/pr-review');
+  const previous = process.env.ARW_IMPACT;
+  t.after(() => {
+    if (previous == null) delete process.env.ARW_IMPACT;
+    else process.env.ARW_IMPACT = previous;
+  });
+  process.env.ARW_IMPACT = 'off';
+  const {runDir,validation} = await reviewPr({
+    repo:'local/n2',pr:1,prIntent:false,singleAgent:true,
+    executor:require('./fixtures/fake-review-executor'),
+    prepared:{checkout:r.dir,base:r.base,head:r.head,local:{dir:r.dir},info:{title:'totals',body:''}},
+  });
+  assert.equal(validation.capabilities.impact.status,'DISABLED');
+  assert.equal(validation.capabilities.flow_graph.status,'UNAVAILABLE');
+  assert(validation.capability_gaps.some(g=>g.reason==='IMPACT_UNAVAILABLE'));
+  process.env.ARW_IMPACT = 'on';
+  const again = revalidate(runDir).validation;
+  assert.deepEqual(again.capabilities,validation.capabilities);
+  assert.deepEqual(again.gaps,validation.gaps);
+  const score = evals.scoreCase({id:'n2',repo:r.dir,base:r.base,head:r.head,expected:[]},runDir);
+  assert.equal(score.verification_gaps,validation.gaps.length);
+  assert.deepEqual(score.capability_gaps,validation.capability_gaps);
+  const card = {id:'n2',tool_sha256:'abcdef123456',cases:[score]};
+  evals.finalize(card);
+  assert.match(evals.renderScorecard(card),/IMPACT_UNAVAILABLE/);
 });
