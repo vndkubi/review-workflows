@@ -24,7 +24,7 @@ const { checkRole, renderSites } = require('./viewpoint-checks');
 const { hunkAnchors, renderAnchors } = require('./anchors');
 const { coverageIds } = require('./validate');
 const { LENSES } = require('./plan');
-const { impactLine } = require('./impact-checks');
+const { renderImpactChecks } = require('./impact-checks');
 const { leadLine } = require('./lead-checks');
 const { envInt } = require('./util');
 const git = require('./git');
@@ -785,7 +785,7 @@ The lines above are the reviewed head, numbered with their real line numbers (ne
   const callers = unit.impacts || [];
   if (callers.length && job.role === checkRole(unit)) {
     lines.push(`IMPACT CHECKS (required): the impact index found these call sites of declarations this unit changes. Give exactly one impact_verdicts entry per caller id. Open each caller and judge whether it still works with the changed behaviour (arguments, return values, exceptions, nulls, side effects, transactions).
-${callers.map((c) => `- ${impactLine(c)}`).join('\n')}
+${renderImpactChecks(callers)}
 - "compatible": the caller still gets what it relies on; evidence quotes the caller (its file, near that line).
 - "not_affected": the caller does not reach the changed behaviour; evidence quotes the caller.
 - "broken": it no longer works; record a finding whose code evidence includes the caller. A caller marked SIGNATURE MISMATCH most likely does not compile: it is "broken" unless an overload elsewhere accepts the call ("cannot_determine").

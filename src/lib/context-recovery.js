@@ -35,22 +35,49 @@ function measureSemantic(prompt,unit,options={}) {
   return locateSemantic(prompt,unit,options).tokens;
 }
 
-// Transform only the trusted Java section, never arbitrary JSON from source or PR text.
+function flattenImpacts(prompt,unit) {
+  const callers=unit?.impacts;
+  if (!callers?.length || !callers.every(c=>c && c.from && c.to)) return null;
+  const {renderImpactChecks,impactLine}=require('./impact-checks');
+  const grouped=renderImpactChecks(callers);
+  const flat=callers.map(c=>`- ${impactLine(c)}`).join('\n');
+  if (grouped===flat) return null;
+  const lfStart=prompt.indexOf(grouped);
+  const lfDup=lfStart>=0 && prompt.lastIndexOf(grouped)!==lfStart;
+  const groupedCrlf=grouped.includes('\n') ? grouped.replace(/\n/g,'\r\n') : null;
+  const crlfStart=groupedCrlf && prompt.includes('\r\n') ? prompt.indexOf(groupedCrlf) : -1;
+  const crlfDup=crlfStart>=0 && prompt.lastIndexOf(groupedCrlf)!==crlfStart;
+  if ((lfStart<0 && crlfStart<0) || (lfStart>=0 && crlfStart>=0) || lfDup || crlfDup) return null;
+  const useCrlf=lfStart<0;
+  const start=useCrlf ? crlfStart : lfStart;
+  const matchedLen=useCrlf ? groupedCrlf.length : grouped.length;
+  const replacement=useCrlf ? flat.replace(/\n/g,'\r\n') : flat;
+  return prompt.slice(0,start)+replacement+prompt.slice(start+matchedLen);
+}
+
+// Transform only trusted runtime sections, never arbitrary JSON from source or PR text.
 function candidates(prompt,unit,options={}) {
   const facts=unit?.java_review?.semantic;
   const base={prompt,delivery:'inline'};
   const list=[base];
+  const flattened=flattenImpacts(prompt,unit);
+  let seed=prompt;
+  if (flattened && budget.measure(flattened,options).estimated_input_tokens<budget.measure(prompt,options).estimated_input_tokens) {
+    seed=flattened;
+    list.push({prompt:flattened,delivery:'inline',impacts_flattened:true});
+  }
   if (!facts?.length) return list;
-  const found=locateSemantic(prompt,unit,options);
+  const found=locateSemantic(seed,unit,options);
   if (found.status!=='found') return list;
   const {offset,matchLength,newline,tokens}=found;
   const add=(text,delivery)=>{
     const rendered=newline==='\r\n' ? text.replace(/\n/g,'\r\n') : text;
-    const next=prompt.slice(0,offset)+rendered+prompt.slice(offset+matchLength);
+    const next=seed.slice(0,offset)+rendered+seed.slice(offset+matchLength);
     if (budget.measure(next,options).estimated_input_tokens<budget.measure(list.at(-1).prompt,options).estimated_input_tokens)
       list.push({prompt:next,delivery,semantic_tokens:Math.ceil(Buffer.byteLength(rendered,'utf8')/3)});
   };
   base.semantic_tokens=tokens;
+  if (list.length>1) list[1].semantic_tokens=tokens;
   add(compact(facts),'compact');
   if (options?.hybrid) add(hybrid(facts),'hybrid');
   return list;
