@@ -44,6 +44,34 @@ const TOOLS = [
     annotations: READ_ONLY_ANNOTATIONS,
   },
   {
+    name: 'arw_read_batch',
+    description: 'Read 1-4 independent numbered UTF-8 source line ranges from the frozen checkout revision in one round trip (max 150 lines / 16 KiB per item, 32 KiB total response).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['requests'],
+      properties: {
+        requests: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 4,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['path', 'start', 'end'],
+            properties: {
+              path: { type: 'string', minLength: 1, description: 'Repository-relative path with forward slashes.' },
+              start: { type: 'integer', minimum: 1, description: '1-based start line (inclusive).' },
+              end: { type: 'integer', minimum: 1, description: '1-based end line (inclusive).' },
+              revision: { type: 'string', enum: ['head', 'base'], default: 'head', description: 'head (default) or base.' },
+            },
+          },
+        },
+      },
+    },
+    annotations: READ_ONLY_ANNOTATIONS,
+  },
+  {
     name: 'arw_diff_hunk',
     description: 'Return the unified diff hunks for one repository-relative file from the frozen patch.',
     inputSchema: {
@@ -160,6 +188,99 @@ function clampBytes(text, limit = 16000) {
   return `${s.slice(0, limit)}\n... (truncated at ${limit} chars)`;
 }
 
+const MAX_READ_LINES = 150;
+const MAX_READ_ITEM_BYTES = 16384;
+const MAX_BATCH_ITEMS = 4;
+const MAX_BATCH_RESPONSE_BYTES = 32768;
+const MAX_BATCH_ID_BYTES = 1024;
+const BATCH_ITEM_KEYS = new Set(['path', 'start', 'end', 'revision']);
+
+function formatReadRange(rel, revLabel, lines, s, e) {
+  const width = String(e).length;
+  const body = lines.slice(s - 1, e).map((l, idx) => `${String(s + idx).padStart(width)}| ${l}`).join('\n');
+  return `${rel} (${revLabel}) lines ${s}-${e} of ${lines.length}:\n${body}`;
+}
+
+function readRangeCore({
+  path: rawPath,
+  revision,
+  start,
+  end,
+  content,
+  maxLines = MAX_READ_LINES,
+  maxBytes = MAX_READ_ITEM_BYTES,
+  strictRange = false,
+} = {}) {
+  const err = (code, extra = {}) => ({
+    status: 'ERROR',
+    text: '',
+    start: null,
+    end: null,
+    total_lines: null,
+    next_start: null,
+    error: code,
+    ...extra,
+  });
+  const rel = safeRelPath(rawPath);
+  if (!rel) return err('INVALID_PATH');
+  if (revision !== undefined && revision !== 'head' && revision !== 'base') return err('INVALID_REVISION');
+  const revLabel = revision === 'base' ? 'base' : 'head';
+  if (strictRange && (!Number.isInteger(start) || start < 1 || !Number.isInteger(end) || end < 1 || end < start)) {
+    return err('INVALID_RANGE');
+  }
+  if (content == null) return err('FILE_NOT_FOUND');
+
+  const lines = String(content).replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+  const total = lines.length;
+  if (strictRange && start > total) {
+    return err('OUT_OF_RANGE', { total_lines: total });
+  }
+  const reqStart = Number.isInteger(start) ? start : 1;
+  const actualStart = Math.max(1, Math.min(total, reqStart));
+  const reqEnd = Number.isInteger(end) ? end : actualStart + 40;
+  const targetEnd = Math.max(actualStart, Math.min(total, reqEnd));
+  const capEnd = Math.min(targetEnd, actualStart + maxLines - 1);
+
+  let actualEnd = capEnd;
+  let text = formatReadRange(rel, revLabel, lines, actualStart, capEnd);
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    const first = formatReadRange(rel, revLabel, lines, actualStart, actualStart);
+    if (Buffer.byteLength(first, 'utf8') > maxBytes) {
+      return err('LINE_TOO_LARGE', { start: actualStart, end: actualStart, total_lines: total });
+    }
+    let lo = actualStart;
+    let hi = capEnd - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const cand = formatReadRange(rel, revLabel, lines, actualStart, mid);
+      if (Buffer.byteLength(cand, 'utf8') <= maxBytes) lo = mid;
+      else hi = mid - 1;
+    }
+    actualEnd = lo;
+    text = formatReadRange(rel, revLabel, lines, actualStart, actualEnd);
+  }
+
+  const truncated = actualEnd < targetEnd;
+  return {
+    status: truncated ? 'TRUNCATED' : 'OK',
+    text,
+    start: actualStart,
+    end: actualEnd,
+    total_lines: total,
+    next_start: truncated ? actualEnd + 1 : null,
+    error: null,
+    rel,
+    revLabel,
+    lines,
+    targetEnd,
+  };
+}
+
+function readRange(opts) {
+  const { status, text, start, end, total_lines, next_start, error } = readRangeCore(opts);
+  return { status, text, start, end, total_lines, next_start, error };
+}
+
 function createHandler(manifest, totals = {}) {
   const semanticLookup=manifest?.semantic_json && require('./semantic-index').reader(manifest.semantic_digest,manifest.semantic_index);
   const mode = manifest?.mcp_compaction || 'off';
@@ -208,7 +329,7 @@ function createHandler(manifest, totals = {}) {
     }
   };
 
-  function callTool(name, args = {}) {
+  function callTool(name, args = {}, ctx = {}) {
     if (manifest.semantic_json && name===semanticTool.name) {
       try {
         const {id,file,symbol,cursor}=args;
@@ -242,16 +363,213 @@ function createHandler(manifest, totals = {}) {
     if (name === 'arw_read_lines') {
       const rel = safeRelPath(args.path);
       if (!rel) return { error: `Invalid repository-relative path: ${JSON.stringify(args.path)}` };
-      const rev = args.revision === 'base' ? baseSha : headSha;
+      if (args.revision !== undefined && args.revision !== 'head' && args.revision !== 'base') {
+        return { error: `Invalid revision: ${JSON.stringify(args.revision)}` };
+      }
+      const revLabel = args.revision === 'base' ? 'base' : 'head';
+      const rev = revLabel === 'base' ? baseSha : headSha;
       const content = gitShow(rev, rel);
-      if (content == null) return { error: `File not found at ${args.revision === 'base' ? 'base' : 'head'}: ${rel}` };
-      const lines = content.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
-      const start = Math.max(1, Math.min(lines.length, Number.isInteger(args.start) ? args.start : 1));
-      const reqEnd = Number.isInteger(args.end) ? args.end : start + 40;
-      const end = Math.max(start, Math.min(lines.length, Math.min(start + 149, reqEnd)));
-      const width = String(end).length;
-      const body = lines.slice(start - 1, end).map((l, idx) => `${String(start + idx).padStart(width)}| ${l}`).join('\n');
-      return { text: clampBytes(`${rel} (${args.revision === 'base' ? 'base' : 'head'}) lines ${start}-${end} of ${lines.length}:\n${body}`, 16384) };
+      if (content == null) return { error: `File not found at ${revLabel}: ${rel}` };
+      const r = readRangeCore({
+        path: rel,
+        revision: revLabel,
+        start: args.start,
+        end: args.end,
+        content,
+        strictRange: false,
+      });
+      if (r.status === 'ERROR') return { error: `Line exceeds ${MAX_READ_ITEM_BYTES}-byte limit at ${rel}:${r.start || 1}` };
+      return { text: r.text };
+    }
+
+    if (name === 'arw_read_batch') {
+      const readCompact = mode === 'read' || mode === 'both';
+      let compactNs = 0n;
+      const runCompact = (rawText) => {
+        if (!readCompact) return { format: 'original', text: rawText, reason: 'disabled' };
+        const t0 = process.hrtime.bigint();
+        const res = compaction.transform('arw_read_lines', rawText, mode, false);
+        compactNs += process.hrtime.bigint() - t0;
+        return res;
+      };
+      const recordBatchError = (msg) => {
+        if (readCompact) {
+          compaction.record(
+            totals,
+            'arw_read_batch',
+            msg,
+            { format: 'original', text: msg, reason: 'error' },
+            compactNs,
+          );
+        }
+        return { error: msg, compactionHandled: true };
+      };
+      if (
+        !args ||
+        typeof args !== 'object' ||
+        Array.isArray(args) ||
+        !Object.keys(args).every((k) => k === 'requests') ||
+        !Array.isArray(args.requests) ||
+        args.requests.length < 1 ||
+        args.requests.length > MAX_BATCH_ITEMS
+      ) {
+        return recordBatchError('Invalid arw_read_batch arguments: expected { requests: [1..4 items] }');
+      }
+
+      const prechecked = args.requests.map((req) => {
+        if (!req || typeof req !== 'object' || Array.isArray(req) || !Object.keys(req).every((k) => BATCH_ITEM_KEYS.has(k))) {
+          return { error: 'INVALID_REQUEST' };
+        }
+        const rel = safeRelPath(req.path);
+        if (!rel) return { error: 'INVALID_PATH' };
+        if (req.revision !== undefined && req.revision !== 'head' && req.revision !== 'base') {
+          return { error: 'INVALID_REVISION' };
+        }
+        if (!Number.isInteger(req.start) || req.start < 1 || !Number.isInteger(req.end) || req.end < 1 || req.end < req.start) {
+          return { error: 'INVALID_RANGE' };
+        }
+        return { rel, revLabel: req.revision === 'base' ? 'base' : 'head', start: req.start, end: req.end };
+      });
+
+      const wireResults = prechecked.map((p, idx) =>
+        p.error
+          ? { index: idx, status: 'ERROR', error: p.error }
+          : { index: idx, status: 'TRUNCATED', text: '', next_start: Math.max(9999999, p.start) },
+      );
+      const rawResults = wireResults.map((r) => ({ ...r }));
+
+      const rpcBytes = (resArr) => Buffer.byteLength(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: ctx.id,
+          result: { content: [{ type: 'text', text: JSON.stringify({ results: resArr }) }] },
+        }),
+        'utf8',
+      );
+      if (rpcBytes(wireResults) > MAX_BATCH_RESPONSE_BYTES) {
+        return recordBatchError(`Batch response envelope exceeds ${MAX_BATCH_RESPONSE_BYTES}-byte budget`);
+      }
+
+      let anyCompacted = false;
+      let fallbackReason = null;
+
+      for (let i = 0; i < prechecked.length; i++) {
+        const p = prechecked[i];
+        if (p.error) continue;
+        const sha = p.revLabel === 'base' ? baseSha : headSha;
+        const content = gitShow(sha, p.rel);
+        const rr = readRangeCore({
+          path: p.rel,
+          revision: p.revLabel,
+          start: p.start,
+          end: p.end,
+          content,
+          strictRange: true,
+        });
+        if (rr.status === 'ERROR') {
+          const errObj = { index: i, status: 'ERROR', error: rr.error };
+          wireResults[i] = errObj;
+          rawResults[i] = errObj;
+          continue;
+        }
+
+        const buildItem = (endLine) => {
+          const rawText = formatReadRange(rr.rel, rr.revLabel, rr.lines, rr.start, endLine);
+          const trunc = endLine < rr.targetEnd;
+          const c = runCompact(rawText);
+          const meta = { index: i, status: trunc ? 'TRUNCATED' : 'OK', ...(trunc ? { next_start: endLine + 1 } : {}) };
+          return {
+            wire: { ...meta, text: c.text },
+            raw: { ...meta, text: rawText },
+            compacted: c.format !== 'original',
+            reason: c.reason,
+          };
+        };
+
+        const full = buildItem(rr.end);
+        wireResults[i] = full.wire;
+        if (rpcBytes(wireResults) <= MAX_BATCH_RESPONSE_BYTES) {
+          rawResults[i] = full.raw;
+          if (full.compacted) anyCompacted = true;
+          else if (!fallbackReason && full.reason) fallbackReason = full.reason;
+          continue;
+        }
+
+        // Binary search the largest complete-line range fitting the 32 KiB JSON-RPC envelope.
+        let lo = rr.start - 1;
+        if (rr.end > rr.start) {
+          const firstRaw = buildItem(rr.start).raw;
+          wireResults[i] = firstRaw;
+          if (rpcBytes(wireResults) <= MAX_BATCH_RESPONSE_BYTES) {
+            lo = rr.start;
+            let hi = rr.end - 1;
+            while (lo < hi) {
+              const mid = Math.ceil((lo + hi) / 2);
+              wireResults[i] = buildItem(mid).raw;
+              if (rpcBytes(wireResults) <= MAX_BATCH_RESPONSE_BYTES) lo = mid;
+              else hi = mid - 1;
+            }
+          }
+        }
+
+        let chosen = lo >= rr.start ? buildItem(lo) : null;
+        if (readCompact) {
+          const probeLimit = Math.min(rr.end - 1, Math.max(rr.start, lo) + 20);
+          for (let e = Math.max(rr.start, lo + 1); e <= probeLimit; e++) {
+            const cand = buildItem(e);
+            wireResults[i] = cand.wire;
+            if (rpcBytes(wireResults) <= MAX_BATCH_RESPONSE_BYTES) {
+              chosen = cand;
+            } else {
+              wireResults[i] = cand.raw;
+              if (rpcBytes(wireResults) > MAX_BATCH_RESPONSE_BYTES + 1024) break;
+            }
+          }
+        }
+
+        if (chosen) {
+          wireResults[i] = chosen.wire;
+          rawResults[i] = chosen.raw;
+          if (chosen.compacted) anyCompacted = true;
+          else if (!fallbackReason && chosen.reason) fallbackReason = chosen.reason;
+        } else {
+          // Verify whether line rr.start can ever fit in a standalone 1-item batch;
+          // if double-JSON escaping makes even a single line > 32 KiB, return terminal LINE_TOO_LARGE
+          // instead of an unprogressable zero-line TRUNCATED loop.
+          const solo = buildItem(rr.start);
+          const soloItem = { ...solo.wire, index: 0 };
+          if (rpcBytes([soloItem]) > MAX_BATCH_RESPONSE_BYTES) {
+            const errObj = { index: i, status: 'ERROR', error: 'LINE_TOO_LARGE' };
+            wireResults[i] = errObj;
+            rawResults[i] = errObj;
+          } else {
+            const zero = { index: i, status: 'TRUNCATED', text: '', next_start: rr.start };
+            wireResults[i] = zero;
+            rawResults[i] = zero;
+            if (!fallbackReason) fallbackReason = 'empty';
+          }
+        }
+      }
+
+      if (rpcBytes(wireResults) > MAX_BATCH_RESPONSE_BYTES) {
+        return recordBatchError(`Batch response exceeds ${MAX_BATCH_RESPONSE_BYTES}-byte budget`);
+      }
+
+      const wireJson = JSON.stringify({ results: wireResults });
+      if (readCompact) {
+        const rawJson = JSON.stringify({ results: rawResults });
+        const reason = anyCompacted
+          ? undefined
+          : (fallbackReason || (wireResults.every((r) => r.status === 'ERROR') ? 'error' : 'empty'));
+        compaction.record(
+          totals,
+          'arw_read_batch',
+          rawJson,
+          { format: anyCompacted ? 'numbered' : 'original', text: wireJson, reason },
+          compactNs,
+        );
+      }
+      return { text: wireJson, compactionHandled: true };
     }
 
     if (name === 'arw_diff_hunk') {
@@ -455,8 +773,15 @@ function createHandler(manifest, totals = {}) {
     }
     if (method === 'tools/call') {
       const name = params && params.name;
-      const out = callTool(name, (params && params.arguments) || {});
-      if (mode !== 'off' && (name === 'arw_read_lines' || name === 'arw_scoped_grep')) {
+      if (name === 'arw_read_batch' && id !== undefined && Buffer.byteLength(JSON.stringify(id), 'utf8') > MAX_BATCH_ID_BYTES) {
+        return {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: `Request id exceeds ${MAX_BATCH_ID_BYTES}-byte limit for arw_read_batch` },
+        };
+      }
+      const out = callTool(name, (params && params.arguments) || {}, { id });
+      if (mode !== 'off' && !out.compactionHandled && (name === 'arw_read_lines' || name === 'arw_scoped_grep')) {
         const start = process.hrtime.bigint();
         const original = out.error || out.text;
         const result = compaction.transform(name, original, mode, Boolean(out.error));
@@ -526,4 +851,4 @@ if (require.main === module) {
   startStdioServer(process.argv[2]);
 }
 
-module.exports = { TOOLS, READ_ONLY_ANNOTATIONS, safeRelPath, createHandler, startStdioServer };
+module.exports = { TOOLS, READ_ONLY_ANNOTATIONS, safeRelPath, readRange, createHandler, startStdioServer };

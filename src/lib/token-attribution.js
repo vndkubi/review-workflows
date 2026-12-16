@@ -63,6 +63,16 @@ function stable(v){
   if(!v||typeof v!=='object')return v;
   return Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])]));
 }
+function normRev(rev){
+  return !rev||rev==='head'?'reviewed':rev;
+}
+function normPath(p){
+  if(typeof p!=='string')return '';
+  return p.replace(/\\/g,'/').replace(/^(?:\.\/)+/,'').trim();
+}
+function mcpFailed(t){
+  return t?.status==='failed'||t?.result?.isError===true||t?.result?.is_error===true||t?.error!=null;
+}
 function eventStats(text){
   const tools=[];
   let partial=false;
@@ -72,11 +82,32 @@ function eventStats(text){
       const {type,item:t}=JSON.parse(line);
       if(type!=='item.completed'||t?.type!=='mcp_tool_call')continue;
       const name=/^arw_[a-z0-9_]{1,64}$/.test(t.tool)?t.tool:'other';
-      const args=t.arguments||{};
+      const args=t.arguments&&typeof t.arguments==='object'&&!Array.isArray(t.arguments)?t.arguments:{};
       const key=sha256(JSON.stringify([t.server,t.tool,stable(args)]));
       const bytes=t.result==null?null:Buffer.byteLength(JSON.stringify(t.result.content??t.result.structured_content??t.result));
-      const read=name==='arw_read_lines' && typeof args.path==='string' && valid(args.start)&&args.start>0&&valid(args.end)&&args.end>=args.start;
-      tools.push({name,key,bytes,...(read?{file:sha256(JSON.stringify([args.repo||'',args.revision||'reviewed',args.path])),start:args.start,end:args.end}:{})});
+      const failed=mcpFailed(t);
+      if(name==='arw_read_lines'){
+        const p=normPath(args.path);
+        const read=!failed&&p.length>0&&valid(args.start)&&args.start>0&&valid(args.end)&&args.end>=args.start;
+        const entry=read?{file:sha256(JSON.stringify([args.repo||'',normRev(args.revision),p])),start:args.start,end:args.end}:null;
+        tools.push({name,key,bytes,logical_reads:read?1:0,reads:entry?[entry]:[],...(entry||{})});
+      }else if(name==='arw_read_batch'){
+        const validEnv=!failed&&Object.keys(args).every(k=>k==='requests')&&Array.isArray(args.requests)&&args.requests.length>=1&&args.requests.length<=4;
+        const reads=[];
+        if(validEnv){
+          for(const r of args.requests){
+            if(!r||typeof r!=='object'||Array.isArray(r))continue;
+            if(!Object.keys(r).every(k=>k==='path'||k==='start'||k==='end'||k==='revision'))continue;
+            const p=normPath(r.path);
+            if(!p||!valid(r.start)||r.start<=0||!valid(r.end)||r.end<r.start)continue;
+            if(r.revision!==undefined&&r.revision!=='head'&&r.revision!=='base')continue;
+            reads.push({file:sha256(JSON.stringify(['',normRev(r.revision),p])),start:r.start,end:r.end});
+          }
+        }
+        tools.push({name,key,bytes,logical_reads:validEnv?args.requests.length:0,reads});
+      }else{
+        tools.push({name,key,bytes,logical_reads:0});
+      }
     }catch{partial=true;}
   }
   return {tools,partial};
@@ -101,22 +132,30 @@ function toolSummary(entries,quotes=[]){
   const groups=new Map(),seen=new Map(),ranges=new Map();
   let cross=0;
   for(const {stage,tools} of entries)for(const t of tools){
-    if(!groups.has(t.name))groups.set(t.name,{name:t.name,calls:0,bytes:0,unknown_bytes:0,repeated:0,overlap:0,quoted_reads:0});
+    if(!groups.has(t.name))groups.set(t.name,{name:t.name,calls:0,logical_reads:0,bytes:0,unknown_bytes:0,repeated:0,overlap:0,quoted_reads:0});
     const g=groups.get(t.name);
     g.calls++;
+    g.logical_reads+=t.logical_reads||0;
     if(t.bytes==null)g.unknown_bytes++;else g.bytes+=t.bytes;
-    const exact=t.file?JSON.stringify([t.file,t.start,t.end]):t.key;
-    const prior=seen.get(exact);
-    if(prior)g.repeated++;
-    if(t.file){
-      if(prior?.has(stage==='Technical'?'Free review':'Technical')&&['Technical','Free review'].includes(stage))cross++;
-      if(!ranges.has(t.file))ranges.set(t.file,[]);
-      const list=ranges.get(t.file);
-      if(!prior&&list.some(x=>x.start<=t.end&&t.start<=x.end))g.overlap++;
-      list.push(t);
-      if(quotes.some(q=>q.file===t.file&&q.start<=t.end&&t.start<=q.end))g.quoted_reads++;
+    const reads=Array.isArray(t.reads)?t.reads:(t.file?[t]:[]);
+    if(reads.length){
+      for(const r of reads){
+        const exact=JSON.stringify([r.file,r.start,r.end]);
+        const prior=seen.get(exact);
+        if(prior)g.repeated++;
+        if(prior?.has(stage==='Technical'?'Free review':'Technical')&&['Technical','Free review'].includes(stage))cross++;
+        if(!ranges.has(r.file))ranges.set(r.file,[]);
+        const list=ranges.get(r.file);
+        if(!prior&&list.some(x=>x.start<=r.end&&r.start<=x.end))g.overlap++;
+        list.push(r);
+        if(quotes.some(q=>q.file===r.file&&q.start<=r.end&&r.start<=q.end))g.quoted_reads++;
+        if(!prior)seen.set(exact,new Set([stage]));else prior.add(stage);
+      }
+    }else{
+      const prior=seen.get(t.key);
+      if(prior)g.repeated++;
+      if(!prior)seen.set(t.key,new Set([stage]));else prior.add(stage);
     }
-    if(!prior)seen.set(exact,new Set([stage]));else prior.add(stage);
   }
   return {tools:[...groups.values()].sort((a,b)=>b.bytes-a.bytes),cross_reads:cross};
 }
@@ -139,7 +178,7 @@ function attribution(dir,revision){
     if(!/^packets\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\.json$/.test(p.path))continue;
     const packet=readJsonIfExists(path.join(revision,p.path),{});
     for(const f of packet.findings||[])for(const e of f.evidence||[])if(e.kind==='code')
-      quotes.push({file:sha256(JSON.stringify([e.repo||'',e.revision||'reviewed',e.path])),start:e.start_line,end:e.end_line});
+      quotes.push({file:sha256(JSON.stringify([e.repo||'',normRev(e.revision),normPath(e.path)])),start:e.start_line,end:e.end_line});
   }
   return {...report,...toolSummary(entries,quotes),incomplete_logs:missing,quotes_available:!!v.artifacts};
 }

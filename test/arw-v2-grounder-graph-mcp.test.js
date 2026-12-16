@@ -322,7 +322,7 @@ test('A2.2: pr-review with ARW_GRAPH_PLANNER=auto and ARW_SKIP_SYNTHESIS=on skip
   );
 });
 
-test('A4.1: mcp-graph-server serves all 8 read-only tools over stdio, rejects path traversal, and exits cleanly on stdin EOF', async () => {
+test('A4.1: mcp-graph-server serves all 9 read-only tools over stdio, rejects path traversal, and exits cleanly on stdin EOF', async () => {
   const repo = makeRepo();
   const dir = tmpDir('arw-v2-mcp-');
   const patchFile = path.join(dir, 'review.patch');
@@ -384,6 +384,7 @@ test('A4.1: mcp-graph-server serves all 8 read-only tools over stdio, rejects pa
   send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'arw_find_callees', arguments: { query: 'discount' } } });
   send({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'arw_flow_trace', arguments: { query: 'CheckoutController' } } });
   send({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'arw_scoped_grep', arguments: { pattern: 'THRESHOLD' } } });
+  send({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'arw_read_batch', arguments: { requests: [{ path: 'src/main/java/com/acme/OrderService.java', start: 7, end: 11 }] } } });
   child.stdin.end();
 
   const exitCode = await new Promise((resolve) => child.on('close', resolve));
@@ -392,7 +393,7 @@ test('A4.1: mcp-graph-server serves all 8 read-only tools over stdio, rejects pa
 
   assert.equal(byId.get(1).result.serverInfo.name, 'arw-graph-mcp');
   const tools = byId.get(2).result.tools;
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 9);
   for (const t of tools) assert.equal(t.annotations.readOnlyHint, true);
 
   assert.match(byId.get(3).result.content[0].text, /THRESHOLD/);
@@ -403,6 +404,9 @@ test('A4.1: mcp-graph-server serves all 8 read-only tools over stdio, rejects pa
   assert.match(byId.get(7).result.content[0].text, /OrderService\.discount/);
   assert.match(byId.get(8).result.content[0].text, /Global guards/);
   assert.match(byId.get(9).result.content[0].text, /OrderService\.java/);
+  const batchReply = JSON.parse(byId.get(10).result.content[0].text);
+  assert.equal(batchReply.results[0].status, 'OK');
+  assert.strictEqual(batchReply.results[0].text, byId.get(3).result.content[0].text);
 });
 
 test('A4.2: codexArgs and codexResumeArgs wire arw_graph MCP server with approval override while keeping sandbox & isolation flags', () => {
