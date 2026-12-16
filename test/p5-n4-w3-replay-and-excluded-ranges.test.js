@@ -311,3 +311,116 @@ test('reports are exclusive and never modify input, including junctions and trav
   save();
   assert.ok(replay([run]).evidence_gaps.some(g=>g.reason.includes('outside input')));
 });
+
+test('S4-A boundaries: inclusive edges, 15 vs 16 lines, base/related, WITHDRAWN and END_SLACK bypass', () => {
+  const {validateRebuttal, canonicalizeCandidate} = require('../src/lib/validate');
+  const {sha256Value} = require('../src/lib/util');
+  const lines16 = Array.from({length: 16}, (_, i) => `const line_${i + 1} = value_${i + 1};`);
+  const lines15 = lines16.slice(0, 15);
+  const sources = {
+    context: {context_digest: 'b'.repeat(64)},
+    relatedNames: () => ['related'],
+    code: (p, rev, repo) => {
+      if (repo === 'related') return lines16;
+      if (repo) return null;
+      if (rev === 'base') return lines16;
+      if (p === 'f15.js') return lines15;
+      if (p === 'f16.js') return lines16;
+      return null;
+    },
+  };
+  const evAt = (p, s, e = s, extra = {}) => ({kind: 'code', path: p, start_line: s, end_line: e, quote: lines16.slice(s - 1, e).join('\n'), ...extra});
+  const check = (f, verdict, evidence, reason = 'verified caller path and checked surrounding guard') => {
+    const cand = {
+      schema_version: '1.0', context_digest: sources.context.context_digest,
+      role: 'red-team', finding_id: f.id, finding_sha256: sha256Value(f),
+      verdict, reason, defense_attempted: 'checked caller', evidence,
+    };
+    canonicalizeCandidate(cand, sources, 'rebuttal');
+    return validateRebuttal(cand, {sources, finding: f});
+  };
+
+  // Inclusive edges (12-15, 8-10 rejected) vs adjacent non-overlap (13-15, 7-9 accepted) on 16-line file.
+  const f16 = {...finding, id: 'F1-technical-F1', evidence: [evAt('f16.js', 10, 12)]};
+  assert.ok(check(f16, 'FINDING_STANDS', [evAt('f16.js', 12, 15)]).some((e) => /excluded range/.test(e)));
+  assert.ok(check(f16, 'FINDING_STANDS', [evAt('f16.js', 8, 10)]).some((e) => /excluded range/.test(e)));
+  assert.deepEqual(check(f16, 'FINDING_STANDS', [evAt('f16.js', 13, 15)]), []);
+  assert.deepEqual(check(f16, 'FINDING_STANDS', [evAt('f16.js', 7, 9)]), []);
+
+  // Isolated 15-line vs 16-line boundary pair.
+  const f15 = {...finding, id: 'F1-technical-F1', evidence: [evAt('f15.js', 10, 12)]};
+  assert.deepEqual(check(f15, 'FINDING_STANDS', [evAt('f15.js', 10, 12)]), []);
+  assert.ok(check(f16, 'FINDING_STANDS', [evAt('f16.js', 10, 12)]).some((e) => /excluded range/.test(e)));
+
+  // END_SLACK bypass regression: quote joined across excluded lines 10-11 declared at 9-9 MUST be rejected.
+  const slackBypass = {kind: 'code', path: 'f16.js', start_line: 9, end_line: 9, quote: `${lines16[9]} ${lines16[10]}`};
+  assert.ok(check(f16, 'FINDING_STANDS', [slackBypass]).some((e) => /excluded range/.test(e)),
+    'END_SLACK quote matching inside excluded lines 10-11 must not count as independent');
+  // Legitimate END_SLACK quote wholly outside 10-12 (declared 4-4 matching lines 4-5) stays accepted.
+  const slackLegit = {kind: 'code', path: 'f16.js', start_line: 4, end_line: 4, quote: `${lines16[3]} ${lines16[4]}`};
+  assert.deepEqual(check(f16, 'FINDING_STANDS', [slackLegit]), []);
+  // Symmetric finding-side END_SLACK bypass: finding declares 9-9 with quote spanning 10-11, rebuttal cites 10-11 -> MUST be rejected.
+  const fSlackFinding = {...finding, id: 'F1-technical-F1', evidence: [slackBypass]};
+  assert.ok(check(fSlackFinding, 'FINDING_STANDS', [evAt('f16.js', 10, 11)]).some((e) => /excluded range/.test(e)),
+    'finding-side END_SLACK span must also exclude its effective lines 10-11');
+
+  // Valid base / related-repo quotes satisfy independence; invalid related-repo quote is rejected and cannot mask overlap.
+  assert.deepEqual(check(f16, 'FINDING_STANDS', [evAt('f16.js', 10, 12), evAt('f16.js', 10, 12, {revision: 'base'})]), []);
+  assert.deepEqual(check(f16, 'FINDING_STANDS', [evAt('f16.js', 10, 12), evAt('f16.js', 10, 12, {repo: 'related'})]), []);
+  const badRepoErrs = check(f16, 'FINDING_STANDS', [evAt('f16.js', 10, 12), evAt('other-svc.js', 10, 12, {repo: 'unknown'})]);
+  assert.ok(badRepoErrs.some((e) => /not a related repository/.test(e)));
+  assert.ok(badRepoErrs.some((e) => /excluded range/.test(e)), 'invalid related-repo quote must not mask overlap');
+
+  // WITHDRAWN boundaries: 19 vs 20 non-whitespace chars, overlap without guard vs guard vs independent, invalid guard quote.
+  const f16Guard = {...f16};
+  const guardLine = {kind: 'code', path: 'f16.js', start_line: 10, end_line: 10, quote: lines16[9]};
+  assert.ok(check(f16Guard, 'FINDING_WITHDRAWN', [guardLine], 'a'.repeat(20)).some((e) => /substantive counter-evidence/.test(e)));
+  assert.ok(check(f16Guard, 'FINDING_WITHDRAWN', [evAt('f16.js', 13, 13)], '   ' + 'a'.repeat(19) + '   ').some((e) => /substantive counter-evidence/.test(e)));
+  assert.deepEqual(check(f16Guard, 'FINDING_WITHDRAWN', [evAt('f16.js', 13, 13)], ' ' + 'a'.repeat(20) + ' '), []);
+  const invalidGuard = {kind: 'code', path: 'f16.js', start_line: 10, end_line: 10, quote: 'if (fabricatedGuard) return;'};
+  assert.ok(check(f16Guard, 'FINDING_WITHDRAWN', [invalidGuard], 'a'.repeat(25)).some((e) => /substantive counter-evidence/.test(e)));
+
+  // Deterministic canonical dedup/sort for duplicate, unsorted and nested ranges.
+  const messy = {evidence: [code('b.js', 5, 9), code('a.js', 10, 15), code('a.js', 10, 12), code('a.js', 10, 15), code('a.js', 2, 4)]};
+  assert.deepEqual(
+    prompts.excludedFindingRanges(messy).map((r) => `${r.path}:${r.start_line}-${r.end_line}`),
+    ['a.js:2-4', 'a.js:10-12', 'a.js:10-15', 'b.js:5-9']
+  );
+});
+
+test('S4-A freeze detects drift on both ARW_REDTEAM_STRICT and ARW_REDTEAM_EXCLUDED_RANGES', (t) => {
+  const {verifyContext} = require('../src/lib/freeze');
+  const oldStrict = process.env.ARW_REDTEAM_STRICT;
+  const oldExcl = process.env.ARW_REDTEAM_EXCLUDED_RANGES;
+  t.after(() => {
+    if (oldStrict === undefined) delete process.env.ARW_REDTEAM_STRICT; else process.env.ARW_REDTEAM_STRICT = oldStrict;
+    if (oldExcl === undefined) delete process.env.ARW_REDTEAM_EXCLUDED_RANGES; else process.env.ARW_REDTEAM_EXCLUDED_RANGES = oldExcl;
+  });
+  const repo = makeRepo();
+  const runDir = tmpDir('arw-s4a-drift-');
+  const review = {mode: 'multi-agent', units: [], required_coverage: []};
+  write(runDir, 'run.json', JSON.stringify({schema_version: '1.0', kind: 'pr-review', review}));
+  process.env.ARW_REDTEAM_STRICT = 'on';
+  process.env.ARW_REDTEAM_EXCLUDED_RANGES = 'on';
+  const ctx = freezeContext({
+    runDir, checkout: repo.dir, base: repo.base, head: repo.head, review,
+    changed: git.changedFiles(repo.dir, repo.base, repo.head), reviewable: [order],
+    patch: git.diffPatch(repo.dir, repo.base, repo.head), inputs: [],
+  });
+  assert.deepEqual(verifyContext(runDir, ctx), []);
+
+  // Toggling ARW_REDTEAM_STRICT after freeze must trigger drift.
+  process.env.ARW_REDTEAM_STRICT = 'off';
+  assert.ok(verifyContext(runDir, ctx).some((d) => /execution/i.test(d)), 'toggling ARW_REDTEAM_STRICT must trigger drift');
+
+  // Restoring strict and toggling ARW_REDTEAM_EXCLUDED_RANGES must also trigger drift.
+  process.env.ARW_REDTEAM_STRICT = 'on';
+  process.env.ARW_REDTEAM_EXCLUDED_RANGES = 'off';
+  assert.ok(verifyContext(runDir, ctx).some((d) => /execution/i.test(d)), 'toggling ARW_REDTEAM_EXCLUDED_RANGES must trigger drift');
+
+  // Eval resume must also refuse mixed ARW_REDTEAM_STRICT modes.
+  process.env.ARW_REDTEAM_EXCLUDED_RANGES = 'off';
+  process.env.ARW_REDTEAM_STRICT = 'off';
+  write(process.env.ARW_EVAL_DIR, 'runs/prior-strict/scorecard.json', JSON.stringify({redteam_excluded_ranges: 'off', redteam_strict: 'on'}));
+  return assert.rejects(evals.resumeEval('prior-strict'), /ARW_REDTEAM_STRICT/);
+});

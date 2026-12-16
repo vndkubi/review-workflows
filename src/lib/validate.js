@@ -1053,7 +1053,12 @@ function validateRebuttal(rebuttal, env) {
       }
     }
   }
-  rebuttal.evidence.forEach((ev, i) => errors.push(...validateEvidence(ev, sources, `$.evidence[${i}]`)));
+  const validCodeEvs = new Set();
+  rebuttal.evidence.forEach((ev, i) => {
+    const evErrors = validateEvidence(ev, sources, `$.evidence[${i}]`);
+    errors.push(...evErrors);
+    if (!evErrors.length && ev && ev.kind === 'code') validCodeEvs.add(ev);
+  });
   const codeEvs = rebuttal.evidence.filter((ev) => ev.kind === 'code');
   if (!codeEvs.length) errors.push('$.evidence: needs at least one code evidence you found yourself');
   // Anti-sycophancy gate: FINDING_STANDS must quote independent context outside
@@ -1067,23 +1072,44 @@ function validateRebuttal(rebuttal, env) {
       const lines = sources.code(fr.path, 'reviewed');
       return !lines || lines.length <= 15;
     });
-    const overlapsFinding = (ev) =>
-      !ev.repo &&
-      ev.revision !== 'base' &&
-      fRanges.some((fr) => ev.path === fr.path && ev.start_line <= fr.end_line && fr.start_line <= ev.end_line);
-    if (rebuttal.verdict === 'FINDING_STANDS' && fRanges.length && !tinyOnly) {
-      const hasIndependent = codeEvs.some((ev) => !overlapsFinding(ev));
+    const effectiveEnd = (ev) => {
+      const lines = sources.code(ev.path, 'reviewed');
+      if (!lines || !Number.isInteger(ev.start_line) || !Number.isInteger(ev.end_line) || ev.start_line < 1) return null;
+      const q = String(ev.quote || '').replace(/\r\n/g, '\n');
+      const last = Math.min(ev.end_line, lines.length);
+      if (last >= ev.start_line && regionMatches(lines.slice(ev.start_line - 1, last).join('\n'), q)) {
+        return ev.end_line;
+      }
+      for (let e = last + 1; e <= Math.min(last + END_SLACK, lines.length); e += 1) {
+        if (regionMatches(lines.slice(ev.start_line - 1, e).join('\n'), q)) return e;
+      }
+      return null;
+    };
+    const fSpans = fRanges.map((fr) => ({
+      path: fr.path,
+      start_line: fr.start_line,
+      end_line: effectiveEnd(fr) ?? fr.end_line,
+    }));
+    const isIndependentEvidence = (ev) => {
+      if (!validCodeEvs.has(ev)) return false;
+      if (ev.repo || ev.revision === 'base') return true;
+      const effEnd = effectiveEnd(ev);
+      if (effEnd == null) return false;
+      return !fSpans.some((fr) => ev.path === fr.path && ev.start_line <= fr.end_line && fr.start_line <= effEnd);
+    };
+    if (rebuttal.verdict === 'FINDING_STANDS' && fSpans.length && !tinyOnly) {
+      const hasIndependent = codeEvs.some((ev) => isIndependentEvidence(ev));
       if (!hasIndependent) {
-        const excluded = fRanges.map((fr) => `${fr.path}:${fr.start_line}-${fr.end_line}`).join(', ');
+        const excluded = fSpans.map((fr) => `${fr.path}:${fr.start_line}-${fr.end_line}`).join(', ');
         errors.push(
           `$.evidence: FINDING_STANDS cannot rely solely on re-quoting the finding's own lines (excluded range(s): ${excluded}); inspect and quote non-overlapping code outside those lines (a caller, callee, guard, config, or enclosing method), or answer UNRESOLVED if you cannot verify reachability`,
         );
       }
     }
-    if (rebuttal.verdict === 'FINDING_WITHDRAWN' && fRanges.length && !tinyOnly) {
+    if (rebuttal.verdict === 'FINDING_WITHDRAWN' && fSpans.length && !tinyOnly) {
       const reasonText = String(rebuttal.reason || '').replace(/\s+/g, '');
-      const hasGuardSyntax = codeEvs.some((ev) => /\b(if|assert|require|check|validate|try|catch|null|None|Optional|instanceof|isinstance|return|throw|raise)\b|@(?:NotNull|NonNull|PreAuthorize|Secured|RolesAllowed|Valid|Entity|Column|Table|ControllerAdvice|RestControllerAdvice|ExceptionHandler|Transactional)\b/.test(ev.quote || ''));
-      const hasIndependent = codeEvs.some((ev) => !overlapsFinding(ev));
+      const hasGuardSyntax = codeEvs.some((ev) => validCodeEvs.has(ev) && /\b(if|assert|require|check|validate|try|catch|null|None|Optional|instanceof|isinstance|return|throw|raise)\b|@(?:NotNull|NonNull|PreAuthorize|Secured|RolesAllowed|Valid|Entity|Column|Table|ControllerAdvice|RestControllerAdvice|ExceptionHandler|Transactional)\b/.test(ev.quote || ''));
+      const hasIndependent = codeEvs.some((ev) => isIndependentEvidence(ev));
       if (reasonText.length < 20 || (!hasIndependent && !hasGuardSyntax)) {
         errors.push(
           '$.evidence: FINDING_WITHDRAWN requires substantive counter-evidence (a concrete explanation >= 20 chars and code evidence quoting the guard, sibling controller, entity/schema, caller, or validation that prevents or disproves the defect)',

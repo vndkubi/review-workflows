@@ -1429,7 +1429,9 @@ function resolveConfigFlags(config = null, extraFlags = null) {
 }
 
 function configDigest(configFlags, javaFeatures, cases, env = process.env) {
-  return sha256(JSON.stringify([configFlags, javaFeatures,require('./evidence-graph').contractClarityMode(env),env.ARW_QUALITY_MODE||'standard',env.ARW_QUALITY_STAGE||'full', cases.map(c=>[c.id,c.flags]),
+  return sha256(JSON.stringify([configFlags, javaFeatures,require('./evidence-graph').contractClarityMode(env),
+    require('./settings').redteamExcludedRangesMode(env), env.ARW_REDTEAM_STRICT === 'off' ? 'off' : 'on',
+    env.ARW_QUALITY_MODE||'standard',env.ARW_QUALITY_STAGE||'full', cases.map(c=>[c.id,c.flags]),
     Object.keys(env).filter(k=>/^(CODEX|ARW)_\w*(MODEL|EFFORT)$/.test(k)).sort().map(k=>[k,env[k]])]));
 }
 
@@ -1443,6 +1445,7 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
   require('./java-capabilities').features();
   const javaFeatures = require('./java-capabilities').settings();
   const excludedRanges = require('./settings').redteamExcludedRangesMode();
+  const redteamStrict = process.env.ARW_REDTEAM_STRICT === 'off' ? 'off' : 'on';
   const cases = loadCases({ only });
   if (!cases.length) throw new Error(`no eval cases in ${casesDir()}${only ? ` matching ${only.join(', ')}` : ''}`);
   const bad = cases.filter((c) => c.errors.length);
@@ -1476,10 +1479,11 @@ async function runEval({ only, label, stopOnQuota = false, config = null, extraF
     assurance_mode: process.env.ARW_ASSURANCE || 'shadow',
     evidence_contract_clarity: require('./evidence-graph').contractClarityMode(),
     redteam_excluded_ranges: excludedRanges,
+    redteam_strict: redteamStrict,
     assurance_controls: sha256(JSON.stringify(['ARW_ASSURANCE_ESCALATE','ARW_WORKERS','ARW_MAX_CALLS',
       'ARW_MAX_INPUT_TOKENS','ARW_UNIT_CHECKS','ARW_HOTSPOT_VOTE','ARW_HOTSPOT_REHUNT',
       'ARW_BEHAVIORAL_IMPACT','ARW_BEHAVIOR_READERS','ARW_BEHAVIOR_COMPARE','ARW_BEHAVIOR_NEGATIVE_PATHS','ARW_EVIDENCE_LINKS','ARW_EVIDENCE_CONTRACT_CLARITY','ARW_PROMPT_DIET'].map(k=>[k,process.env[k] ?? null])
-      .concat([['ARW_REDTEAM_EXCLUDED_RANGES', excludedRanges]]))),
+      .concat([['ARW_REDTEAM_EXCLUDED_RANGES', excludedRanges], ['ARW_REDTEAM_STRICT', redteamStrict]]))),
     config_sha256: configDigest(configFlags, javaFeatures, cases),
     ...(extraFlags && Object.keys(extraFlags).length ? { config_flags: extraFlags } : {}),
     prices: pricesNote(measure.loadPrices()),
@@ -1554,6 +1558,9 @@ async function resumeEval(runId, { only = null, log = () => {}, arw, timeoutMs =
   const originalRanges = card.redteam_excluded_ranges === undefined ? 'off' : card.redteam_excluded_ranges;
   if (originalRanges !== require('./settings').redteamExcludedRangesMode())
     throw Error('Restore original ARW_REDTEAM_EXCLUDED_RANGES before resuming');
+  const originalStrict = card.redteam_strict === undefined ? 'on' : card.redteam_strict;
+  if (originalStrict !== (process.env.ARW_REDTEAM_STRICT === 'off' ? 'off' : 'on'))
+    throw Error('Restore original ARW_REDTEAM_STRICT before resuming');
   const baseConfig = card.config && CONFIGS[card.config] ? card.config : null;
   const configFlags = resolveConfigFlags(baseConfig, card.config_flags || null);
   if (card.java_features && ['ARW_HYPOTHESIS_REVIEW','ARW_FEEDBACK_HINTS'].some(k=>(card.java_features[k]||'off')!==(process.env[k]||'off')))
