@@ -1,0 +1,35 @@
+# For ARW itself. For another project, pin the tool checkout to a trusted
+# vndkubi/review-workflows revision containing the github-summary format.
+name: ARW offline
+on: pull_request
+permissions: { contents: read }
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tool
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: target
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Inspect Git objects with the base revision of ARW
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ARW_RUFF_BIN: /nonexistent/ruff
+          ARW_SEMGREP_BIN: /nonexistent/semgrep
+          ARW_PMD_BIN: /nonexistent/pmd
+        run: |
+          status=0
+          node tool/src/cli/arw.js check --offline --local target --base "$BASE" --head "$HEAD_SHA" --format github-summary >> "$GITHUB_STEP_SUMMARY" || status=$?
+          case "$status" in
+            0|3) exit 0 ;;
+            *) exit "$status" ;;
+          esac

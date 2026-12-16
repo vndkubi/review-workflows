@@ -8,6 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { parseArgs } = require('./util');
+const { detectDeletedAssertions } = require('./deleted-assertions');
 const { parsePatch } = require('./patch');
 const staticEvidence = require('./static-evidence');
 const { scanStructuralLeads } = require('./structural-leads');
@@ -416,6 +417,7 @@ function captureSnapshot({ dir, mode = 'branch', base = null, head = null }) {
 
   // Attach authoritative status to unified-diff entries, decode any C-quoted paths,
   // and record explicit gaps if any hunk-bearing diff path fails to map back to --name-status -z.
+  const deletedDiff = [];
   const rawParsed = parsePatch(diffText);
   const unmappedDiffPaths = [];
   const parsedDiff = [];
@@ -423,6 +425,10 @@ function captureSnapshot({ dir, mode = 'branch', base = null, head = null }) {
     const hasHeaderPrefix = Boolean((f.hunks && f.hunks.length > 0) || f.added > 0 || f.removed > 0);
     const cleanPath = normalizeParsedDiffPath(f.path, hasHeaderPrefix ? /^b\// : null);
     const cleanOld = normalizeParsedDiffPath(f.old_path, hasHeaderPrefix ? /^a\// : null);
+    if (cleanOld && deletedFiles.has(cleanOld) && (!cleanPath || cleanPath === cleanOld)) {
+      deletedDiff.push({ ...f, path: cleanOld });
+      continue;
+    }
     const rec = (cleanPath && statusByPath.get(cleanPath)) || null;
     if (!rec) {
       if (cleanOld && deletedFiles.has(cleanOld)) continue;
@@ -496,6 +502,7 @@ function captureSnapshot({ dir, mode = 'branch', base = null, head = null }) {
     snapshotDigest,
     diffText,
     parsedDiff,
+    deletedDiff,
     changedFiles,
     deletedFiles: [...deletedFiles].sort(),
     nonDeletedFiles,
@@ -1013,6 +1020,26 @@ function runOfflineCheck({ dir, mode = 'branch', base = null, head = null, timeo
     if (truncated) gaps.push({ check: 'disabled-tests', reason: 'truncated', detail: `disabled-tests reached cap (${MAX_LEADS_PER_CHECK})` });
   }
 
+  // Deleted assertions point to the base side only. Keep deleted files out of head-side checks.
+  {
+    const t0 = Date.now();
+    const files = [...snapshot.parsedDiff, ...snapshot.deletedDiff].filter(f =>
+      !f.binary && !snapshot.symlinks.has(f.path) && /\.[cm]?[jt]sx?$/i.test(f.path) && staticEvidence.isTest(f.path));
+    const hits = detectDeletedAssertions(files);
+    const kept = hits.slice(0, MAX_LEADS_PER_CHECK);
+    const truncated = kept.length < hits.length;
+    for (const hit of kept) rawLeads.push({
+      category: 'deleted-assertions', rule: 'arw.test.deleted-assertion', path: hit.path,
+      line: null, on_added_line: false,
+      message: 'Assertion removed at base line ' + hit.old_line + '. Verify equivalent coverage or helper extraction.',
+    });
+    checks.push({ id: 'deleted-assertions', status: files.length ? 'EXECUTED' : 'NOT_RUN',
+      reason: truncated ? 'truncated' : files.length ? null : 'not_applicable', version: 'builtin',
+      elapsed_ms: Date.now() - t0, leads_count: kept.length, total_leads: hits.length, truncated,
+      coverage: { eligible_files: files.length, scanned_files: files.length } });
+    if (truncated) gaps.push({ check: 'deleted-assertions', reason: 'truncated', detail: 'Lead cap ' + MAX_LEADS_PER_CHECK });
+  }
+
   // 4. Test impact (changed sources with no matching / no changed tests)
   let testImpact;
   {
@@ -1125,14 +1152,39 @@ function renderSummary(res) {
   return lines.join('\n') + '\n';
 }
 
+function renderGithubSummary(res) {
+  // Encode table delimiters and active Markdown, including backslashes and links.
+  const cell = value => redactText(String(value ?? '')).replace(/[\r\n]+/g, ' ')
+    .replace(/[&<>|\\\x60*~!\[\]@]/g, c => '&#' + c.charCodeAt(0) + ';')
+    .replaceAll('&#91;REDACTED&#93;', '[REDACTED]');
+  const row = (...values) => '| ' + values.map(cell).join(' | ') + ' |';
+  const { repo, summary } = res;
+  const lines = [
+    '## arw check --offline · ' + cell(res.execution_status) + ' · leads_total=' + summary.leads_total + ' · gaps_total=' + summary.gaps_total,
+    '', 'Approval: none (advisory leads only — human verification required)', '',
+    '- Repo: ' + cell(repo.path) + ' (' + cell(repo.mode) + ')',
+    '- Base: ' + cell(repo.effective_base || 'none') + ' · Head: ' + cell(repo.head || 'staged'),
+    '- Snapshot: ' + cell(res.snapshot_digest),
+    '- Risk domains: ' + cell(summary.risk_domains.join(', ') || 'none'),
+    '', '### Leads', '', '| ID | Location | Rule | Message |', '|---|---|---|---|',
+    ...res.leads.map(l => row(l.id, l.line == null ? l.path : l.path + ':' + l.line, l.rule, l.message)),
+    '', '### Checks & Blind Spots', '', '| Check | Status | Reason | Leads |', '|---|---|---|---|',
+    ...res.checks.map(c => row(c.id, c.status, c.reason, c.leads_count)),
+    '', 'Offline checks do not establish cross-file callers, interprocedural semantics or runtime verification. Use arw review and verify behavior with tests.',
+  ];
+  if (res.gaps.length) lines.push('', '### Coverage Gaps', '', '| Check | Reason | Detail |', '|---|---|---|',
+    ...res.gaps.map(g => row(g.check, g.reason, g.detail)));
+  return lines.join('\n') + '\n';
+}
+
 function runCheckCli(argv) {
   const args = parseArgs(argv, ['offline']);
   if (!args.offline) {
-    throw new Error('`arw check` currently requires `--offline` (usage: arw check --offline --local [<repo dir>] [--base <ref>] [--head <sha>] [--mode branch|staged] [--format summary|agent-json]); for model-assisted review use `arw review`');
+    throw new Error('`arw check` currently requires `--offline` (usage: arw check --offline --local [<repo dir>] [--base <ref>] [--head <sha>] [--mode branch|staged] [--format summary|agent-json|github-summary]); for model-assisted review use `arw review`');
   }
   const format = args.format || 'summary';
-  if (!['summary', 'agent-json'].includes(format)) {
-    throw new Error(`unsupported --format "${format}" (expected summary or agent-json)`);
+  if (!['summary', 'agent-json', 'github-summary'].includes(format)) {
+    throw new Error(`unsupported --format "${format}" (expected summary, agent-json or github-summary)`);
   }
   const dir = args.local === true || args.local === undefined ? process.cwd() : String(args.local);
   const mode = args.mode ? String(args.mode) : 'branch';
@@ -1142,9 +1194,9 @@ function runCheckCli(argv) {
   if (format === 'agent-json') {
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');
   } else {
-    process.stdout.write(renderSummary(res));
+    process.stdout.write(format === 'github-summary' ? renderGithubSummary(res) : renderSummary(res));
   }
   return res.execution_status === 'PARTIAL' ? 3 : 0;
 }
 
-module.exports = { runOfflineCheck, renderSummary, runCheckCli, captureSnapshot, parseNameStatusZ, unquoteGitPath, redactText };
+module.exports = { runOfflineCheck, renderSummary, renderGithubSummary, runCheckCli, captureSnapshot, parseNameStatusZ, unquoteGitPath, redactText };

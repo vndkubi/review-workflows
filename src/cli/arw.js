@@ -49,7 +49,7 @@ Ticket pipeline (understand the requirement; stops at each human gate):
                                                linked issues, commits; never the diff), confirmed at the SPEC gate
 
 PR review (plan -> freeze -> waves -> validate -> report):
-  arw check --offline --local [<repo dir>] [--base <ref>] [--head <sha>] [--mode branch|staged] [--format summary|agent-json]
+  arw check --offline --local [<repo dir>] [--base <ref>] [--head <sha>] [--mode branch|staged] [--format summary|agent-json|github-summary]
                                                zero-model, zero-network preflight leads (secrets, structural, disabled tests, test impact)
   arw behavior show|trace|observables|gaps|verify --repo owner/name --pr N [--change ID] [--json]
   arw behavior import --repo owner/name --pr N --bundle result.json [--json]

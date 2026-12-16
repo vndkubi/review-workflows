@@ -22,8 +22,12 @@ node src/cli/arw.js review --local ../payment-api --mode staged
 ```
 
 - **Demo (`arw demo`):** Launches an isolated, read-only local dashboard on a synthetic PR (finding, verified quote, duplicate cluster, rebuttal withdrawal, coverage gap, unapproved gate) with zero model calls and zero host data; press `Ctrl+C` to stop and clean up.
-- **Offline (`arw check --offline`):** Runs zero-model, zero-network deterministic leads (secrets, structural/security rules, disabled tests, test impact, optional local linters) in `--format summary` or `--format agent-json` without mutating the repository.
+- **Offline (`arw check --offline`):** Runs zero-model, zero-network deterministic leads (secrets, structural/security rules, disabled tests, possible JS/TS assertion removals, test impact, optional local linters) in `--format summary`, `--format agent-json` or `--format github-summary` without mutating the repository.
 - **Model-assisted (`fast` or `thorough`):** `setup --check` separates offline readiness from model readiness. Use `--preset fast` (single-agent, low effort, 20-call cap) for quick local reviews, or `--preset thorough` (full multi-agent waves: units, seams, red team, synthesis, high effort, 120-call cap) as the deeper alternative. `review` sends context to your configured model and writes `report.md` (inspectable via `node src/cli/arw.js ui` at `http://127.0.0.1:8787`). Untracked files are outside the staged snapshot.
+
+To check staged changes on commit, run `node scripts/hooks/offline-pre-commit.js --install --repo ../payment-api` from ARW. Use `--uninstall` to remove it. The hook points to this ARW checkout and refuses existing user hooks or a custom `core.hooksPath`. It warns by default. Set `ARW_PRECOMMIT_STRICT=1` to block leads. Gaps alone never block.
+
+The [GitHub Actions example](docs/examples/arw-offline-check.yml) uses ARW from the trusted base revision and treats PR files as data. It disables external linters and reports coverage gaps in the job summary. For another repository, set the tool checkout's `repository` to `vndkubi/review-workflows` and its `ref` to a trusted commit containing this format.
 
 For a PR, sign in with `gh auth login`, [map the local clone](docs/setup.md#map-the-repository-before-your-first-pr)
 and run `node src/cli/arw.js review --repo your-org/payment-api --pr 123`.
