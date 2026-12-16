@@ -286,19 +286,7 @@ function isTest(f) {
 
 const TEST_IMPACT_SRC_RE = /\.(java|py|tsx?|jsx?|mjs|cjs|go|kts?|swift|rs)$/i;
 
-// Generic file basenames whose bare name appears in dozens of unrelated tests across modules.
-const GENERIC_BASENAMES = new Set([
-  'index', 'main', 'app', 'utils', 'util', 'helpers', 'helper', 'common', 'base', 'core',
-  'types', 'models', 'model', 'views', 'view', 'urls', 'tasks', 'task', 'constants', 'defaults',
-  'config', 'settings', 'schemas', 'schema', 'serializers', 'serializer', 'integration', 'integrations',
-  'client', 'server', 'service', 'services', 'handler', 'handlers', 'manager', 'managers',
-  'controller', 'controllers', 'processor', 'processors', 'worker', 'workers', 'factory',
-  'router', 'routes', 'middleware', 'errors', 'exceptions', 'mixins', 'endpoints', 'api',
-  'cli', 'db', 'store', 'state', 'hooks', 'context', 'actions', 'reducers', 'selectors',
-  'components', 'test', 'tests', 'spec',
-]);
-
-const GENERIC_DIR_SEGMENTS = new Set(['', '.', 'src', 'lib', 'app', 'main', 'java', 'kotlin', 'python', 'js', 'ts', 'test', 'tests', '__tests__', 'spec']);
+const { GENERIC_DIR_SEGMENTS, referencePatterns } = require('./test-reference');
 
 function normalizedDirSegments(p) {
   const dir = path.posix.dirname(p || '');
@@ -350,7 +338,6 @@ function testImpact({ checkout, head, changed, impact = null }) {
   const out = [];
   for (const src of sources) {
     const ext = path.posix.extname(src);
-    const name = path.posix.basename(src, ext);
     const byName = testCandidatesByName(src, tests);
     // Rust inline #[cfg(test)] inside the same file counts as self-coverage.
     if (ext === '.rs') {
@@ -358,11 +345,10 @@ function testImpact({ checkout, head, changed, impact = null }) {
       if (content && /#\[cfg\(test\)\]/.test(content) && !byName.includes(src)) byName.push(src);
     }
     const globs = testGrepGlob(src);
-    const parent = path.posix.basename(path.posix.dirname(src));
-    const useQualifiedGrep = GENERIC_BASENAMES.has(name.toLowerCase()) && parent && !GENERIC_DIR_SEGMENTS.has(parent);
-    const grepArgs = useQualifiedGrep
-      ? ['grep', '-l', '-F', '-e', `${parent}/${name}`, '-e', `${parent}.${name}`, head, '--', ...globs]
-      : ['grep', '-l', '-w', '-F', name, head, '--', ...globs];
+    const { word, patterns } = referencePatterns(src);
+    const grepArgs = word
+      ? ['grep', '-l', '-w', '-F', patterns[0], head, '--', ...globs]
+      : ['grep', '-l', '-F', '-e', patterns[0], '-e', patterns[1], head, '--', ...globs];
     const grep = globs.length
       ? String(git.git(checkout, grepArgs, { allowFail: true }) || '')
         .split('\n').filter(Boolean).map((l) => l.slice(head.length + 1)).filter((t) => isTest(t) && !byName.includes(t)).slice(0, 10)

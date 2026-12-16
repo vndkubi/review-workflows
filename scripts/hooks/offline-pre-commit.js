@@ -6,7 +6,11 @@ const { parseArgs } = require('node:util');
 const marker = '# managed-by: arw-offline-pre-commit';
 
 function hookExit(result, strict) {
-  return strict && result.summary.leads_total > 0 ? 1 : 0;
+  if (!strict) return 0;
+  const count = result.summary?.actionable_leads_total;
+  if (count != null) return count > 0 ? 1 : 0;
+  const { leadTier } = require('../../src/lib/offline-check');
+  return (result.leads || []).some(l => leadTier(l) === 'actionable') ? 1 : 0;
 }
 
 function manage(repo, install) {

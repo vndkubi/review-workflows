@@ -141,6 +141,10 @@ test('P3C-1b: --mode staged reads strictly from index (never working tree), reda
   assert.equal(j1.repo.effective_base, before.head);
   assert.ok(j1.leads.every((l) => l.kind === 'LEAD'));
 
+  assert.equal(j1.summary.leads_total, j1.summary.actionable_leads_total + j1.summary.coverage_hints_total);
+  assert.equal(j1.summary.coverage_hints_total, j1.test_impact.sources_without_matching_tests.length);
+  assert.ok(j1.leads.every(l => l.tier === (l.category === 'test-impact' && l.rule === 'arw.test.no-matching-test'
+    ? 'coverage_hint' : 'actionable')));
   const rules = j1.leads.map((l) => l.rule);
   assert.ok(rules.includes('arw.secret.github-token'), 'must detect staged secret');
   assert.ok(rules.includes('arw.sec.sql-concat'), 'must detect staged SQL concat');

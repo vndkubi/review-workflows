@@ -24,17 +24,25 @@ function buildReport({ repo: dir, count = '20' }) {
     const start = performance.now();
     const result = runOfflineCheck({ dir, mode: 'branch', base: parent, head: sha });
     return { sha, parent, ms: performance.now() - start, leads: result.summary.leads_total,
-      execution_status: result.execution_status, gaps: result.gaps, advisory_exit: hookExit(result, false) };
+      actionable: result.summary.actionable_leads_total, hints: result.summary.coverage_hints_total,
+      strict_exit: hookExit(result, true), execution_status: result.execution_status, gaps: result.gaps, advisory_exit: hookExit(result, false) };
   });
   const latency_ms = stats(rows.map(r => r.ms));
   const unintended_blocks = rows.filter(r => r.advisory_exit !== 0).length;
-  return { rows, latency_ms, unintended_blocks, verdict: latency_ms.p95 <= 2000 && !unintended_blocks ? 'GO' : 'STOP' };
+  const strict_blocks = rows.filter(r => r.strict_exit !== 0).length;
+  const unintended_strict_blocks = rows.filter(r => r.strict_exit && !r.actionable).length;
+  const missed_strict_blocks = rows.filter(r => !r.strict_exit && r.actionable).length;
+  const ok = latency_ms.p95 <= 2000 && !unintended_blocks && !unintended_strict_blocks && !missed_strict_blocks;
+  return { rows, latency_ms, unintended_blocks, strict_blocks, unintended_strict_blocks, missed_strict_blocks,
+    verdict: ok ? 'GO' : 'STOP' };
 }
 function render(r) {
   return ['# Offline replay — ' + r.verdict, '', r.rows.length + ' parent comparisons. In-process latency (ms), nearest-rank p95.',
     JSON.stringify(r.latency_ms), 'Unintended blocks (advisory policy replay): ' + r.unintended_blocks, '',
-    'Commit | Parent | ms | Leads | Status | Gaps | Advisory exit', '---|---|---|---|---|---|---',
-    ...r.rows.map(x => [x.sha, x.parent, x.ms.toFixed(2), x.leads, x.execution_status, x.gaps.length, x.advisory_exit].join(' | '))].join('\n');
+    'Strict blocks: ' + r.strict_blocks + ', unintended: ' + r.unintended_strict_blocks + ', missed: ' + r.missed_strict_blocks, '',
+    'Commit | Parent | ms | Leads | Actionable | Hints | Status | Gaps | Advisory exit | Strict exit',
+    '---|---|---|---|---|---|---|---|---|---',
+    ...r.rows.map(x => [x.sha, x.parent, x.ms.toFixed(2), x.leads, x.actionable, x.hints, x.execution_status, x.gaps.length, x.advisory_exit, x.strict_exit].join(' | '))].join('\n');
 }
 if (require.main === module) main(buildReport, render, ['repo', 'count']);
 module.exports = { stats, buildReport };

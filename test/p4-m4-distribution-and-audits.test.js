@@ -68,6 +68,13 @@ test('staged secret with partial coverage blocks only explicit strict mode', t =
   assert.equal(cli(hook, ['--run'], dir, { ARW_PRECOMMIT_STRICT: '1' }).status, 1);
   git('read-tree', 'HEAD');
   assert.equal(cli(hook, ['--run', '--strict'], dir).status, 0);
+  fs.writeFileSync(path.join(dir, 'unmatched.py'), 'value = 1\n');
+  git('add', 'unmatched.py');
+  for (const extra of [[], ['--strict']]) {
+    const hints = cli(hook, ['--run', ...extra], dir, { ARW_PRECOMMIT_STRICT: extra.length ? '0' : '1' });
+    assert.equal(hints.status, 0);
+    assert.match(hints.stdout, /0 actionable.*1 coverage hint/);
+  }
 });
 function report(t, name, args = []) {
   const json = path.join(temp(t), 'report.json');
@@ -88,6 +95,8 @@ test('dogfood excludes root, preserves index and uses nearest-rank p95', t => {
   assert.equal(r.rows.length, 3);
   assert.equal(r.rows[0].sha, git('rev-parse', 'HEAD').trim());
   assert.equal(r.unintended_blocks, 0);
+  assert.equal(r.unintended_strict_blocks, 0);
+  assert.ok(r.rows.every(x => x.leads === x.actionable + x.hints && x.strict_exit === Number(x.actionable > 0)));
   assert.equal(r.verdict, r.latency_ms.p95 <= 2000 ? 'GO' : 'STOP');
   assert.equal(git('ls-files', '-s'), index);
   const { stats } = require('../scripts/quality/dogfood-offline-check');
@@ -102,7 +111,7 @@ test('GitHub summary retains partial gaps, escapes untrusted cells and redacts',
   assert.ok(!r.stdout.includes(secret));
   const { renderGithubSummary, runOfflineCheck } = require('../src/lib/offline-check');
   const res = runOfflineCheck({ dir, mode: 'staged', env });
-  res.leads[0].message = 'bad|<tag>\n# injection ' + secret;
+  res.leads.find(l => l.tier === 'actionable').message = 'bad|<tag>\n# injection ' + secret;
   const md = renderGithubSummary(res);
   assert.doesNotMatch(md, /bad\||<tag>|\n# injection/);
   assert.ok(md.includes('[REDACTED]') && !md.includes(secret));
@@ -159,7 +168,8 @@ test('inventory counts exact tokens and assigns all settings once', t => {
 
 test('advisory and strict decisions separate coverage from leads', () => {
   const { hookExit } = require('../scripts/hooks/offline-pre-commit');
-  const partial = { execution_status: 'PARTIAL', summary: { leads_total: 1 } };
+  const partial = { execution_status: 'PARTIAL', summary: { leads_total: 1, actionable_leads_total: 1 } };
+  assert.equal(hookExit({ summary: { leads_total: 1, actionable_leads_total: 0 } }, true), 0);
   assert.equal(hookExit(partial, false), 0);
   assert.equal(hookExit(partial, true), 1);
   assert.equal(hookExit({ ...partial, summary: { leads_total: 0 } }, true), 0);

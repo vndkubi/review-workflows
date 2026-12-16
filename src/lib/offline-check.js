@@ -11,6 +11,7 @@ const { parseArgs } = require('./util');
 const { detectDeletedAssertions } = require('./deleted-assertions');
 const { parsePatch } = require('./patch');
 const staticEvidence = require('./static-evidence');
+const { referencePatterns } = require('./test-reference');
 const { scanStructuralLeads } = require('./structural-leads');
 const risk = require('./risk');
 const { scrubbedEnv } = require('./worker-env');
@@ -500,6 +501,7 @@ function captureSnapshot({ dir, mode = 'branch', base = null, head = null }) {
     effectiveBase,
     headSha,
     snapshotDigest,
+    entries,
     diffText,
     parsedDiff,
     deletedDiff,
@@ -541,35 +543,243 @@ function scanDisabledTests(parsedDiff) {
   return hits;
 }
 
-function computeOfflineTestImpact(snapshot) {
-  const allFiles = snapshot.listFiles();
-  const tests = allFiles.filter((f) => staticEvidence.isTest(f));
-  const changedSet = new Set(snapshot.changedFiles);
-  const sources = snapshot.nonDeletedFiles.filter(
-    (f) => !staticEvidence.isTest(f) && !snapshot.binaryFiles.has(f) && !snapshot.symlinks.has(f) && SOURCE_CODE_RE.test(f) && !/__init__\.py$/.test(f),
-  );
-  const testsChanged = snapshot.nonDeletedFiles.filter((f) => staticEvidence.isTest(f)).sort();
-  const adapters = require('./adapters');
+const regular = entry => entry?.mode === '100644' || entry?.mode === '100755';
+const REFERENCE_LIMITS = { reference_budget_ms: 600, pattern_batch_size: 128, arg_bytes: 16384, maxBuffer: 4 * 1024 * 1024 };
 
-  const sourcesWithoutMatching = [];
-  const sourcesWithoutChanged = [];
+// -o reports a single non-overlapping match. Separate competing literals, even
+// when they only overlap at a suffix/prefix (e.g. "a/b" and "b/c").
+function competes(a, b, word) {
+  // -w forbids a boundary within a plain identifier (Key vs KeyParser).
+  if (word && /^\w+$/.test(a) && /^\w+$/.test(b)) return false;
+  if (a.includes(b) || b.includes(a)) return true;
+  for (let i = 1; i < Math.min(a.length, b.length); i++) {
+    if (a.endsWith(b.slice(0, i)) || b.endsWith(a.slice(0, i))) return true;
+  }
+  return false;
+}
+
+function referenceBatches(sources, limits, skip, fail, expired) {
+  const groups = new Map();
+  const counts = new Map();
   for (const src of sources) {
-    const pack = adapters.packForPath(src);
-    const byName = pack && pack.testPatterns ? pack.testPatterns.matchByName(src, tests) : [];
-    const matched = [...byName];
-    if (path.posix.extname(src) === '.rs') {
-      const text = snapshot.readBlob(src);
-      if (text && /#\[cfg\(test\)\]/.test(text) && !matched.includes(src)) matched.push(src);
+    const name = path.posix.parse(src).name;
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  for (const src of sources) {
+    const globs = require('./adapters').packForPath(src)?.testPatterns?.grepGlobs;
+    const { word, patterns } = referencePatterns(src, {
+      conservative: true, ambiguous: counts.get(path.posix.parse(src).name) > 1,
+    });
+    if (!globs?.length || patterns.some(p => !p || /[\r\n]/.test(p))) {
+      skip(src, 'unsupported_pattern');
+      continue;
     }
-    if (!matched.length) sourcesWithoutMatching.push(src);
-    if (!matched.some((t) => changedSet.has(t))) sourcesWithoutChanged.push(src);
+    if (!patterns.length) { skip(src, 'ambiguous_name'); continue; }
+    const key = JSON.stringify([globs, word]);
+    if (!groups.has(key)) groups.set(key, { globs, word, owners: new Map() });
+    const { owners } = groups.get(key);
+    for (const p of patterns) {
+      if (!owners.has(p)) owners.set(p, []);
+      owners.get(p).push(src);
+    }
+  }
+  const batches = [];
+  for (const { globs, word, owners } of groups.values()) {
+    const pool = [];
+    for (const [p, paths] of owners) {
+      if (paths.length !== 1) { for (const src of paths) skip(src, 'ambiguous_name'); continue; }
+      if (expired()) { fail(paths[0], 'budget_exceeded'); continue; }
+      const bytes = Buffer.byteLength(p) + 6;
+      if (bytes > limits.arg_bytes) { fail(paths[0], 'argument_limit'); continue; }
+      let batch = pool.find(b => b.bytes + bytes <= limits.arg_bytes && b.owners.size < limits.pattern_batch_size
+        && ![...b.owners.keys()].some(other => competes(p, other, word)));
+      if (!batch) {
+        batch = { globs, word, bytes: 0, owners: new Map() };
+        pool.push(batch);
+      }
+      batch.bytes += bytes;
+      batch.owners.set(p, paths[0]);
+    }
+    batches.push(...pool);
+  }
+  return batches;
+}
+
+// -z -n --column -o emits path NUL line NUL byte-column NUL literal LF. Paths can contain LF.
+function parseReferences(raw, snapshot, owners, tests) {
+  const hits = [];
+  const prefix = snapshot.mode === 'staged' ? '' : snapshot.headSha + ':';
+  if (!raw) return null;
+  for (let i = 0; i < raw.length;) {
+    const nul = raw.indexOf('\0', i);
+    const lineEnd = raw.indexOf('\0', nul + 1);
+    const colEnd = raw.indexOf('\0', lineEnd + 1);
+    const end = raw.indexOf('\n', colEnd + 1);
+    if (nul < 0 || lineEnd < 0 || colEnd < 0 || end < 0 || !raw.startsWith(prefix, i)) return null;
+    const file = raw.slice(i + prefix.length, nul);
+    const line = raw.slice(nul + 1, lineEnd);
+    const start = Number(raw.slice(lineEnd + 1, colEnd));
+    const literal = raw.slice(colEnd + 1, end);
+    const src = owners.get(literal);
+    if (!src || !snapshot.entries.has(file) || !/^[1-9]\d*$/.test(line) || !Number.isSafeInteger(start) || start < 1) return null;
+    if (tests.has(file) && regular(snapshot.entries.get(file))) {
+      hits.push({ src, file, literal, line, start, stop: start + Buffer.byteLength(literal) });
+    }
+    i = end + 1;
+  }
+  return hits;
+}
+
+// Git's ordinary wildcard pathspecs match across directory separators.
+// Narrow Java only if every eligible snapshot test fits the pathspecs.
+function javaTestGlobs(tests) {
+  const dirs = ['test', 'tests', 'spec', '__tests__'];
+  const suffixes = ['Test.java', 'Tests.java', 'IT.java'];
+  for (const p of tests) {
+    if (p.endsWith('.java') && !suffixes.some(s => p.endsWith(s)) && !p.split('/').some(d => dirs.includes(d))) {
+      return ['*.java'];
+    }
+  }
+  return [...suffixes.map(s => '*' + s), ...dirs.flatMap(d => [d + '/*.java', '*/' + d + '/*.java'])];
+}
+
+function scanReferences(snapshot, sources, tests, options = {}) {
+  const limits = { ...REFERENCE_LIMITS, ...options };
+  const { runner = (args, opts) => spawnSync('git', args, opts), now = () => performance.now() } = options;
+  const deadline = now() + limits.reference_budget_ms;
+  const skipped = new Map(), failed = new Map(), matches = new Map();
+  const skip = (src, reason) => { if (!failed.has(src)) skipped.set(src, reason); };
+  const fail = (src, reason) => {
+    if (!skipped.has(src) && !failed.has(src)) failed.set(src, reason);
+  };
+  const batches = referenceBatches(sources, limits, skip, fail, () => now() >= deadline);
+  const failedPatterns = new Set();
+  const staged = snapshot.mode === 'staged';
+  const env = offlineGitEnv();
+  function invoke(args, input, reason) {
+    const timeout = Math.floor(deadline - now());
+    if (timeout <= 0) return { reason: 'budget_exceeded' };
+    try {
+      const r = runner(args, { cwd: snapshot.top, env, input, encoding: 'utf8', windowsHide: true,
+        timeout, maxBuffer: limits.maxBuffer, stdio: ['pipe', 'pipe', 'pipe'] });
+      if (r.error?.code === 'ETIMEDOUT' || now() > deadline) return { reason: 'budget_exceeded' };
+      if (r.error?.code === 'ENOBUFS') return { reason: 'output_limit' };
+      if (r.error || r.signal || (r.status !== 0 && !(reason === 'grep_error' && r.status === 1))) return { reason };
+      return r;
+    } catch { return { reason }; }
+  }
+  const lines = new Map();
+  let tmp;
+  try {
+    let indexError;
+    if (staged && batches.length) {
+      const scratch = fs.realpathSync(os.tmpdir());
+      const relative = path.relative(fs.realpathSync(snapshot.top), scratch);
+      if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+        throw new Error('Temporary directory inside the repository');
+      }
+      tmp = fs.mkdtempSync(path.join(scratch, 'arw-reference-'));
+      env.GIT_INDEX_FILE = path.join(tmp, 'index');
+      const records = [];
+      for (const [p, e] of snapshot.entries) {
+        if (regular(e)) records.push(e.mode + ' ' + e.oid + '\t' + p + '\0');
+      }
+      indexError = invoke(['-c', 'core.splitIndex=false', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + tmp,
+        'update-index', '-z', '--index-info'],
+        records.join(''), 'index_error').reason;
+    }
+    for (const { owners, word, globs } of batches) {
+      const paths = globs.length === 1 && globs[0] === '*.java' ? javaTestGlobs(tests) : globs;
+      const args = ['grep', ...(staged ? ['--cached'] : []), '-I', '-z', '-o', '-n', '--column', '--no-color', '--no-textconv',
+        ...(word ? ['-w'] : []), '-F', ...[...owners.keys()].flatMap(p => ['-e', p]),
+        ...(staged ? [] : [snapshot.headSha]), '--', ...paths];
+      const r = indexError ? { reason: indexError } : invoke(args, undefined, 'grep_error');
+      if (r.status === 1) continue;
+      const hits = r.reason ? null : parseReferences(r.stdout, snapshot, owners, tests);
+      if (!hits) {
+        for (const [pattern, src] of owners) {
+          failedPatterns.add(pattern);
+          fail(src, r.reason || 'invalid_output');
+        }
+        continue;
+      }
+      for (const hit of hits) {
+        const key = hit.file + '\0' + hit.line;
+        if (!lines.has(key)) lines.set(key, []);
+        lines.get(key).push(hit);
+      }
+    }
+    // A shorter token inside a longer token on the same line is not a
+    // separate reference. Independent occurrences on that line still count.
+    const unknown = [...failedPatterns];
+    for (const hits of lines.values()) {
+      let stop = 0;
+      for (const hit of hits.sort((a, b) => a.start - b.start || b.stop - a.stop)) {
+        if (hit.stop <= stop) continue;
+        stop = hit.stop;
+        // Only a failed grep batch could mask an actual shorter match.
+        if (unknown.some(pattern => pattern.length > hit.literal.length && pattern.includes(hit.literal))) {
+          fail(hit.src, 'incomplete_overlap');
+          continue;
+        }
+        if (!matches.has(hit.src)) matches.set(hit.src, new Set());
+        matches.get(hit.src).add(hit.file);
+      }
+    }
+  } catch {
+    for (const src of sources) fail(src, staged ? 'index_error' : 'grep_error');
+  } finally {
+    if (tmp) {
+      try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 2 }); }
+      catch { for (const src of sources) fail(src, 'cleanup_error'); }
+    }
+  }
+  if (batches.length && now() > deadline && !failed.size) {
+    for (const src of sources) fail(src, 'budget_exceeded');
+  }
+  // unscanned_sources tracks execution failures only. Policy skips retain their hints.
+  const unscanned = [...failed.keys()].sort(), skippedSources = [...skipped.keys()].sort();
+  for (const src of [...unscanned, ...skippedSources]) matches.delete(src);
+  return { matches, coverage: {
+    eligible_sources: sources.length, scanned_sources: sources.length - skipped.size - failed.size,
+    skipped_sources: skippedSources, skipped: skippedSources.map(source => ({ source, reason: skipped.get(source) })),
+    unscanned_sources: unscanned, budget_exceeded: [...failed.values()].includes('budget_exceeded'),
+    failures: unscanned.map(source => ({ source, reason: failed.get(source) })),
+  } };
+}
+
+function computeOfflineTestImpact(snapshot, options) {
+  const tests = snapshot.listFiles().filter(f => regular(snapshot.entries.get(f)) && staticEvidence.isTest(f));
+  const changedSet = new Set(snapshot.changedFiles);
+  const sources = snapshot.nonDeletedFiles.filter(f => regular(snapshot.entries.get(f)) && !staticEvidence.isTest(f)
+    && !snapshot.binaryFiles.has(f) && !snapshot.symlinks.has(f) && SOURCE_CODE_RE.test(f) && !/__init__\.py$/.test(f)).sort();
+  const byName = new Map();
+  for (const src of sources) {
+    const pack = require('./adapters').packForPath(src);
+    const matched = pack?.testPatterns?.matchByName(src, tests) || [];
+    if (src.endsWith('.rs') && /#\[cfg\(test\)\]/.test(snapshot.readBlob(src) || '')) matched.push(src);
+    if (matched.length) byName.set(src, matched);
+  }
+  const pending = sources.filter(src => !byName.has(src));
+  const { matches, coverage } = scanReferences(snapshot, tests.length ? pending : [], new Set(tests), options);
+  const references = [];
+  for (const src of pending) {
+    if (!matches.has(src)) continue;
+    const paths = [...matches.get(src)].sort();
+    references.push({ source: src, tests: paths.map(p => ({ path: p, how: 'reference', changed_in_pr: changedSet.has(p) })) });
+    byName.set(src, paths);
   }
   return {
-    changed_sources: sources.sort(),
-    sources_without_matching_tests: sourcesWithoutMatching.sort(),
-    sources_without_changed_tests: sourcesWithoutChanged.sort(),
-    tests_changed: testsChanged,
+    changed_sources: sources,
+    sources_without_matching_tests: sources.filter(src => !byName.has(src)),
+    sources_without_changed_tests: sources.filter(src => !byName.get(src)?.some(t => changedSet.has(t))),
+    tests_changed: snapshot.nonDeletedFiles.filter(f => staticEvidence.isTest(f)).sort(),
+    reference_matches: references, reference_coverage: coverage,
   };
+}
+
+function leadTier(lead) {
+  return lead.category === 'test-impact' && lead.rule === 'arw.test.no-matching-test' ? 'coverage_hint' : 'actionable';
 }
 
 function safeMaterialize(snapshot, files) {
@@ -876,7 +1086,7 @@ function addedLinesByFile(parsedDiff) {
   return out;
 }
 
-function runOfflineCheck({ dir, mode = 'branch', base = null, head = null, timeoutMs = DEFAULT_LINTER_TIMEOUT_MS, env = process.env } = {}) {
+function runOfflineCheck({ dir, mode = 'branch', base = null, head = null, timeoutMs = DEFAULT_LINTER_TIMEOUT_MS, env = process.env, reference = {} } = {}) {
   const { toolDigest } = require('./freeze');
   const snapshot = captureSnapshot({ dir, mode, base, head });
   const addedMap = addedLinesByFile(snapshot.parsedDiff);
@@ -1044,7 +1254,14 @@ function runOfflineCheck({ dir, mode = 'branch', base = null, head = null, timeo
   let testImpact;
   {
     const t0 = Date.now();
-    testImpact = computeOfflineTestImpact(snapshot);
+    // Reference work has its own deadline. Replay measures total latency separately.
+    testImpact = computeOfflineTestImpact(snapshot, { ...reference,
+      reference_budget_ms: reference.reference_budget_ms ?? REFERENCE_LIMITS.reference_budget_ms });
+    const coverage = testImpact.reference_coverage;
+    for (const reason of new Set(coverage.failures.map(f => f.reason))) {
+      const count = coverage.failures.filter(f => f.reason === reason).length;
+      gaps.push({ check: 'test-impact', reason, detail: count + ' source(s) without complete reference scan' });
+    }
     for (const src of testImpact.sources_without_matching_tests) {
       rawLeads.push({
         category: 'test-impact',
@@ -1056,12 +1273,12 @@ function runOfflineCheck({ dir, mode = 'branch', base = null, head = null, timeo
       });
     }
     checks.push({
-      id: 'test-impact', status: 'EXECUTED', reason: null, version: 'builtin',
+      id: 'test-impact', status: 'EXECUTED', reason: coverage.failures.length ? 'incomplete_reference_scan' : null, version: 'builtin',
       elapsed_ms: Date.now() - t0,
       leads_count: testImpact.sources_without_matching_tests.length,
       total_leads: testImpact.sources_without_matching_tests.length,
       truncated: false,
-      coverage: { eligible_files: testImpact.changed_sources.length, scanned_files: testImpact.changed_sources.length },
+      coverage: { eligible_files: testImpact.changed_sources.length, scanned_files: testImpact.changed_sources.length - coverage.unscanned_sources.length },
     });
   }
 
@@ -1086,8 +1303,10 @@ function runOfflineCheck({ dir, mode = 'branch', base = null, head = null, timeo
     id: `LEAD-${idx + 1}`,
     kind: 'LEAD',
     ...l,
+    tier: leadTier(l),
   }));
 
+  const hints = leads.filter(l => l.tier === 'coverage_hint').length;
   const byCategory = {};
   for (const l of leads) byCategory[l.category] = (byCategory[l.category] || 0) + 1;
 
@@ -1112,6 +1331,8 @@ function runOfflineCheck({ dir, mode = 'branch', base = null, head = null, timeo
     },
     summary: {
       leads_total: leads.length,
+      actionable_leads_total: leads.length - hints,
+      coverage_hints_total: hints,
       by_category: byCategory,
       risk_domains: riskDomains,
       checks_executed: checks.filter((c) => c.status === 'EXECUTED').length,
@@ -1128,19 +1349,27 @@ function runOfflineCheck({ dir, mode = 'branch', base = null, head = null, timeo
   return result;
 }
 
-function renderSummary(res) {
+function splitLeads(res) {
+  const actionable = [], hints = [];
+  for (const lead of res.leads || []) (leadTier(lead) === 'coverage_hint' ? hints : actionable).push(lead);
+  return { actionable, hints };
+}
+
+function renderSummary(res, { includeHints = false } = {}) {
+  const { actionable, hints } = splitLeads(res);
   const lines = [
-    `arw check --offline (${res.execution_status}) · ${res.summary.leads_total} lead(s) · ${res.summary.gaps_total} gap(s) · approval: none`,
+    `arw check --offline (${res.execution_status}) · ${actionable.length} actionable lead(s) · ${hints.length} coverage hint(s) · ${res.summary.gaps_total} gap(s) · approval: none`,
     `repo: ${res.repo.path} [${res.repo.mode}] base=${res.repo.effective_base ? res.repo.effective_base.slice(0, 12) : 'none'} head=${res.repo.head ? res.repo.head.slice(0, 12) : 'staged'} (${res.repo.changed_files.length} changed file(s))`,
     `snapshot: ${res.snapshot_digest.slice(0, 16)} · risk domains: ${res.summary.risk_domains.length ? res.summary.risk_domains.join(', ') : 'none'}`,
   ];
-  if (res.leads.length) {
-    lines.push('', 'Leads (verify before acting; never auto-approved findings):');
-    for (const l of res.leads) {
+  if (actionable.length) {
+    lines.push('', 'Actionable Leads (verify before acting; never auto-approved findings):');
+    for (const l of actionable) {
       const loc = l.line != null ? `${l.path}:${l.line}` : l.path;
       lines.push(`  - [${l.id}] ${loc} (${l.rule}) ${l.message}`);
     }
   }
+  if (includeHints && hints.length) lines.push('', 'Test Coverage Hints', ...hints.map(l => '  - ' + l.path));
   lines.push('', 'Checks:');
   for (const c of res.checks) {
     lines.push(`  - ${c.id}: ${c.status}${c.reason ? ` (${c.reason})` : ''} · ${c.leads_count} lead(s) · ${c.coverage.scanned_files}/${c.coverage.eligible_files} files`);
@@ -1157,22 +1386,28 @@ function renderGithubSummary(res) {
   const cell = value => redactText(String(value ?? '')).replace(/[\r\n]+/g, ' ')
     .replace(/[&<>|\\\x60*~!\[\]@]/g, c => '&#' + c.charCodeAt(0) + ';')
     .replaceAll('&#91;REDACTED&#93;', '[REDACTED]');
+  // Keep control characters reversible without introducing Markdown lines.
+  const hintPath = p => String(p ?? '').split(/([\r\n\t])/).map(part =>
+    /^[\r\n\t]$/.test(part) ? '&#' + part.charCodeAt(0) + ';' : cell(part)).join('');
   const row = (...values) => '| ' + values.map(cell).join(' | ') + ' |';
-  const { repo, summary } = res;
+  const { repo = {}, summary = {} } = res;
+  const { actionable, hints } = splitLeads(res);
   const lines = [
-    '## arw check --offline · ' + cell(res.execution_status) + ' · leads_total=' + summary.leads_total + ' · gaps_total=' + summary.gaps_total,
+    '## arw check --offline · ' + cell(res.execution_status) + ' · leads_total=' + cell(summary.leads_total ?? actionable.length + hints.length) + ' | actionable=' + actionable.length + ' | coverage_hints=' + hints.length + ' · gaps_total=' + cell(summary.gaps_total ?? res.gaps?.length ?? 0),
     '', 'Approval: none (advisory leads only — human verification required)', '',
     '- Repo: ' + cell(repo.path) + ' (' + cell(repo.mode) + ')',
     '- Base: ' + cell(repo.effective_base || 'none') + ' · Head: ' + cell(repo.head || 'staged'),
     '- Snapshot: ' + cell(res.snapshot_digest),
-    '- Risk domains: ' + cell(summary.risk_domains.join(', ') || 'none'),
-    '', '### Leads', '', '| ID | Location | Rule | Message |', '|---|---|---|---|',
-    ...res.leads.map(l => row(l.id, l.line == null ? l.path : l.path + ':' + l.line, l.rule, l.message)),
+    '- Risk domains: ' + cell((summary.risk_domains || []).join(', ') || 'none'),
+    '', '### Actionable Leads', '', '| ID | Location | Rule | Message |', '|---|---|---|---|',
+    ...actionable.map(l => row(l.id, l.line == null ? l.path : l.path + ':' + l.line, l.rule, l.message)),
+    ...(hints.length ? ['', '<details><summary>Test Coverage Hints (' + hints.length + ' files)</summary>', '',
+      ...hints.map(l => '- ' + hintPath(l.path)), '', '</details>'] : []),
     '', '### Checks & Blind Spots', '', '| Check | Status | Reason | Leads |', '|---|---|---|---|',
-    ...res.checks.map(c => row(c.id, c.status, c.reason, c.leads_count)),
+    ...(res.checks || []).map(c => row(c.id, c.status, c.reason, c.leads_count)),
     '', 'Offline checks do not establish cross-file callers, interprocedural semantics or runtime verification. Use arw review and verify behavior with tests.',
   ];
-  if (res.gaps.length) lines.push('', '### Coverage Gaps', '', '| Check | Reason | Detail |', '|---|---|---|',
+  if (res.gaps?.length) lines.push('', '### Coverage Gaps', '', '| Check | Reason | Detail |', '|---|---|---|',
     ...res.gaps.map(g => row(g.check, g.reason, g.detail)));
   return lines.join('\n') + '\n';
 }
@@ -1199,4 +1434,4 @@ function runCheckCli(argv) {
   return res.execution_status === 'PARTIAL' ? 3 : 0;
 }
 
-module.exports = { runOfflineCheck, renderSummary, renderGithubSummary, runCheckCli, captureSnapshot, parseNameStatusZ, unquoteGitPath, redactText };
+module.exports = { leadTier, computeOfflineTestImpact, runOfflineCheck, renderSummary, renderGithubSummary, runCheckCli, captureSnapshot, parseNameStatusZ, unquoteGitPath, redactText };
