@@ -1,0 +1,87 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { tmpDir } = require('./helpers');
+process.env.ARW_RUNS_DIR = tmpDir('rv-web-');
+process.env.ARW_REPOS_FILE = path.join(process.env.ARW_RUNS_DIR, 'repos.json');
+process.env.ARW_ENV_FILE = path.join(process.env.ARW_RUNS_DIR, 'none.env');
+fs.writeFileSync(process.env.ARW_REPOS_FILE, JSON.stringify({ repos: { 'acme/shop': { checkout: process.env.ARW_RUNS_DIR } } }));
+const { createServer } = require('../src/web/server');
+const { prDir } = require('../src/lib/runs');
+const { writeJsonAtomic, sha256File } = require('../src/lib/util');
+
+test('AT30–31: only explicit single Start, no automatic job and no remote mutation', async t => {
+  const jobs = [];
+  const token = 'q'.repeat(48);
+  const queue = { list: () => jobs, enqueue: job => { jobs.push(job); return job; } };
+  let mutations = 0;
+  const server = createServer({ port: 0, token, queue, githubApi: () => { mutations++; } });
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/api/';
+  const post = (route, payload) => fetch(url + route, { method:'POST', headers:{ 'x-arw-token':token, 'Content-Type':'application/json' }, body:JSON.stringify(payload) });
+  const body = { reviewer:true, repo:'acme/shop', pr:7, requestId:'b'.repeat(32), minutes:15, maxCalls:21 };
+  assert.equal((await post('reviews/batch', { ...body, prs:'7,8' })).status,400);
+  for (const invalid of [{ pr:'7,8' },{ skipSeams:true },{ refresh:true },{ maxCalls:0 },{ inputBudget:0 },{ inputBudget:1.1 },{ requestId:'../' }])
+    assert.equal((await post('reviews', { ...body, ...invalid })).status,400);
+  assert.equal(jobs.length,0);
+  assert.equal((await post('reviews', body)).status,200);
+  assert.equal((await post('reviews', body)).status,200);
+  assert.equal((await post('reviews', { ...body, minutes:20 })).status,409);
+  assert.equal(jobs.length,1);
+  assert.deepEqual(jobs[0].args, ['review','--repo','acme/shop','--pr','7','--reviewer','--request-id',body.requestId,'--workers','2','--max-calls','21','--minutes','15']);
+  const id = jobs[0].target.id;
+  for (const op of ['publish','validate','feedback','findings/one/reject'])
+    assert.equal((await post('prs/' + id + '/' + op, {})).status,409);
+  assert.equal((await fetch(url + 'prs/' + id + '/publish-preview')).status,409);
+  assert.equal(jobs.length,1);
+  assert.equal(mutations,0);
+  assert.equal((await post('reviews',{...body, inputBudget:1000})).status,409);
+  assert.equal((await post('reviews',{...body, pr:8, requestId:'d'.repeat(32), inputBudget:1000})).status,200);
+  assert.deepEqual(jobs[1].args.slice(-2),['--input-budget','1000']);
+});
+
+test('AT32: unbound historical data remains readable and cannot be approved as a new report', () => {
+  const dir = prDir('acme/shop', 42);
+  const id = 'a'.repeat(16);
+  const v = { context_id:id, context_digest:'b'.repeat(64), status:'EXECUTED_PASS', complete:true, findings:[], jobs:[], items:[], gaps:[] };
+  const file = path.join(dir,'review','revisions',id,'validation.json');
+  writeJsonAtomic(file,v);
+  writeJsonAtomic(path.join(dir,'review','context.json'), { context_id:id, context_digest:v.context_digest });
+  writeJsonAtomic(path.join(dir,'run.json'), { identity:{ repo:'acme/shop', pr:42, title:'History' }, phases:{} });
+  const before = sha256File(file);
+  const detail = require('../src/web/data').prDetail('acme__shop__42');
+  assert.equal(detail.legacyUnbound,true);
+  const { recordGate } = require('../src/lib/runs');
+  assert.throws(() => recordGate(dir,'REVIEW','approved',{ expected:detail.gate.version }), /unbound/);
+  assert.equal(fs.existsSync(path.join(dir,'gates','REVIEW.json')),false);
+  assert.equal(sha256File(file),before);
+});
+
+test('an unfinished partial session only exposes matching packet receipts as preliminary', async () => {
+  const repo='acme/shop', pr=73, requestId='e'.repeat(32);
+  const s=require('../src/lib/reviewer-session');
+  const id='acme__shop__73~'+requestId;
+  const data=require('../src/web/data');
+  const {dir}=await s.start({repo,pr,requestId},{},async (session,dir)=>{
+    const ctx={context_id:'d'.repeat(16),context_digest:'d'.repeat(64)};
+    writeJsonAtomic(path.join(dir,'review/context.json'),ctx);
+    const rev=path.join(dir,'review/revisions',ctx.context_id);
+    const packet='packets/technical/T1.json';
+    writeJsonAtomic(path.join(rev,packet),{unit_id:'T1',role:'technical',context_digest:ctx.context_digest,
+      findings:[{id:'T1-technical-F1',severity:'P3',title:'provisional'}]});
+    writeJsonAtomic(path.join(rev,'receipts.json'),{[packet]:[{output_sha256:sha256File(path.join(rev,packet))}]});
+    return {status:'partial',reason:'INPUT_BUDGET'};
+  });
+  const read=()=>data.prDetail(id,'findings');
+  const d=read();
+  assert.equal(d.validation,null);
+  assert.equal(d.reviewer.writable,false);
+  assert.equal(d.preliminary.findings[0].state,'preliminary');
+  const file=path.join(dir,'review/revisions','d'.repeat(16),'packets/technical/T1.json');
+  fs.appendFileSync(file,' ');
+  assert.equal(read().preliminary.findings.length,0);
+  assert.equal(data.prLiveFindings(id).packets,0);
+});

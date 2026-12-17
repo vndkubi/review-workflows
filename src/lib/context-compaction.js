@@ -169,4 +169,44 @@ function hybrid(facts) {
   return 'Optional supporting fields are retrievable via arw_semantic_get by id. Follow next_cursor to the end. Missing data is unknown.\n'+compact(rows);
 }
 
-module.exports={encode,decode,compact,hybrid,semanticView,restoreAliases};
+// Keep edge order and multiplicity. A list index is local to the prompt
+// and must never be used as a caller or evidence ID.
+function expandJavaLinks({targetLists,links}) {
+  return links.flatMap(({kind,from,toList,confidence}) =>
+    targetLists[toList].map(to => ({kind,from,to,confidence})));
+}
+
+function javaLinks(edges) {
+  const raw = edges.map(e => JSON.stringify(e)).join('\n');
+  if (edges.length < 2) return raw;
+  const links = [], targetLists = [], indices = new Map();
+  let targets = [], previous;
+  function finish() {
+    if (!targets.length) return;
+    const key = JSON.stringify(targets);
+    if (!indices.has(key)) {
+      indices.set(key,targetLists.length);
+      targetLists.push(targets);
+    }
+    links.at(-1).toList = indices.get(key);
+    targets = [];
+  }
+  for (const {kind,from,to,confidence} of edges) {
+    const key = JSON.stringify([kind,from,confidence]);
+    if (key !== previous) {
+      finish();
+      links.push({kind,from,toList:null,confidence});
+      previous = key;
+    }
+    targets.push(to);
+  }
+  finish();
+  const data = JSON.stringify({targetLists,links});
+  const text = 'For each link check every target in targetLists[toList] in order with the stated kind and confidence. ' +
+    'toList is a zero-based local index. Never cite it as evidence or a caller ID.\n' + data;
+  if (Buffer.byteLength(text) >= Buffer.byteLength(raw)) return raw;
+  const restored = expandJavaLinks(JSON.parse(data)).map(e => JSON.stringify(e)).join('\n');
+  return restored === raw ? text : raw;
+}
+
+module.exports={encode,decode,compact,hybrid,semanticView,restoreAliases,javaLinks,expandJavaLinks};

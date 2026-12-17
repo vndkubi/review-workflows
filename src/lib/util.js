@@ -32,15 +32,29 @@ function ensureDir(dir) {
 }
 
 // Write to a temp file then rename, so readers never see a half-written file.
-function writeFileAtomic(file, data) {
+function writeFileAtomic(file, data, {retryRename = false} = {}) {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, data);
-  fs.renameSync(tmp, file);
+  try {
+    // A Windows reader may briefly deny replacement. Retry the same temp
+    // file only, never remove the destination or repeat the operation above.
+    const waits = retryRename ? [10, 25, 50, 100, 200] : [];
+    for (let i = 0; ; ++i) {
+      try { fs.renameSync(tmp, file); return; }
+      catch (err) {
+        if (i >= waits.length || !['EPERM','EBUSY','EACCES'].includes(err.code)) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waits[i]);
+      }
+    }
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* keep the original error */ }
+    throw err;
+  }
 }
 
-function writeJsonAtomic(file, value) {
-  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
+function writeJsonAtomic(file, value, options) {
+  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, options);
 }
 
 function readJson(file) {

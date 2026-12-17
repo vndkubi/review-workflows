@@ -492,7 +492,7 @@ test('ticket pipeline -> PR review, end to end', async (t) => {
   });
 
   await t.test('human gate survives re-validation, not a changed outcome', () => {
-    recordGate(runDir, 'REVIEW', 'approved');
+    recordGate(runDir, 'REVIEW', 'approved', { expected: require('../src/lib/runs').reviewVersion(runDir) });
     revalidate(runDir);
     assert.equal(gateState(runDir, 'REVIEW').valid, true);
   });

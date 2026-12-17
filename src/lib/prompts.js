@@ -651,10 +651,10 @@ function coverageInstructions(unit) {
     'Every finding needs impact describing the concrete consequence.'].join('\n');
 }
 
-function graphPrompt(unit) {
+function graphPrompt(unit, reviewer = false) {
   const graph = require('./evidence-graph');
   const options = require('./output-policy').promptScope.getStore()?.evidenceFormat;
-  const clarity = graph.contractClarityMode();
+  const clarity = reviewer ? '2a0' : graph.contractClarityMode();
   const original = graph.prompt(unit, {clarity});
   if (!options) return original;
   const text = graph.prompt(unit, {...options, clarity});
@@ -865,8 +865,18 @@ Walk concrete input values across these 5 flow archetypes (Default verdict for e
 5. Sibling & Async Parity: sibling endpoints/entity writers and downstream async consumers apply matching guards, contracts, and validation.
 Causal citation rule: for any flow-level defect caused by a mismatch between changed code and an unchanged entrypoint/sink, include code evidence from BOTH ends (a changed line/hunk AND the entrypoint or sink).`);
   }
-  if (unit.java_review) lines.push(require('./java-business').prompt(unit, process.env, context.execution?.context_budget?.semantic_presentation ?? process.env.ARW_SEMANTIC_PRESENTATION ?? 'legacy'));
-  lines.push(graphPrompt(unit));
+  const reviewer = context.inputs?.some(i => i.id === 'reviewer-snapshot');
+  if (unit.java_review) {
+    const presentation = context.execution?.context_budget?.semantic_presentation ?? process.env.ARW_SEMANTIC_PRESENTATION ?? 'legacy';
+    lines.push(require('./java-business').promptWithView(unit, process.env, presentation, {
+      compactLinks: reviewer && context.execution?.context_compaction === 'compact',
+    }).text);
+  }
+  lines.push(graphPrompt(unit, reviewer));
+  if (reviewer) lines.push(
+    'Use only exact listed graph IDs in supports and counter_evidence. The program_id field is not a graph reference. If none match the cited locations, use empty arrays and explain the limitation in limitations. Keep all source roles and counter-evidence.',
+    'Include items (even when empty) on each finding. A compatible caller verdict needs evidence at the caller. For dispatch edges quote the call site even if another row already cites it. Address every required check.',
+    'Reuse verified excerpts, batch related reads and expand only for concrete unresolved questions. Avoid repeated bulk reads. Return the packet once the obligations are addressed.');
   const hypothesisPrompt = require('./hypotheses').prompt(unit,job.role);
   if (hypothesisPrompt) lines.push(hypothesisPrompt);
   const rawUnitFiles = unit.covers.filter((c) => c.startsWith('file:')).map((c) => c.slice(5));

@@ -6,17 +6,35 @@ const path = require('node:path');
 const { ROOT, readJsonIfExists } = require('./util');
 const { git, revParse, mergeBase } = require('./git');
 
-function gh(args, input) {
+function gh(args, input, timeout) {
   try {
-    return execFileSync('gh', args, { encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    return execFileSync('gh', args, { encoding: 'utf8', input, timeout, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   } catch (err) {
     throw new Error(`gh ${args.slice(0, 3).join(' ')} failed: ${err.stderr ? String(err.stderr).trim() : err.message}`);
   }
 }
 
-function prView(repo, pr) {
+function prView(repo, pr, timeout) {
   const fields = 'number,title,body,url,headRefName,baseRefName,headRefOid,baseRefOid,author,isDraft,state';
-  return JSON.parse(gh(['pr', 'view', String(pr), '--repo', repo, '--json', fields]));
+  return JSON.parse(gh(['pr', 'view', String(pr), '--repo', repo, '--json', fields], undefined, timeout));
+}
+
+// The PR's baseRefOid can lag the live branch by years. Read the PR and
+// its target together, then independently verify both fetched refs.
+function reviewerPrView(repo, pr, timeout, send = gh) {
+  const [owner, name] = repo.split('/');
+  const query = `query($owner:String!,$name:String!,$number:Int!){
+    repository(owner:$owner,name:$name){pullRequest(number:$number){
+      number title body url headRefName headRefOid baseRefName baseRef { name target { oid } }
+      author { login } isDraft state
+    }}
+  }`;
+  const response = JSON.parse(send(['api', 'graphql', '-f', 'query=' + query, '-f', 'owner=' + owner,
+    '-f', 'name=' + name, '-F', 'number=' + pr], undefined, timeout));
+  const info = response.data?.repository?.pullRequest;
+  if (response.errors?.length || !info?.baseRef || info.baseRef.name !== info.baseRefName ||
+      !/^[a-f0-9]{40}$/.test(info.baseRef.target?.oid || '')) throw Error('Cannot verify GitHub target ref');
+  return info;
 }
 
 function reposConfig() {
@@ -50,7 +68,8 @@ function firstCommitParent(repo, pr) {
 }
 
 // Detached worktree at the PR head, diffed against prBase.
-function preparePrWorktree({ repo, pr, info, worktree }) {
+function preparePrWorktree({ repo, pr, info, worktree, attempt }) {
+  if (attempt) return require('./reviewer-snapshot').checkout({ repo, pr, info, worktree, attempt });
   const { checkout, remote } = sourceCheckoutFor(repo);
   git(checkout, ['fetch', '--no-tags', remote, `+refs/pull/${pr}/head:refs/arw/pr-${pr}`, `+refs/heads/${info.baseRefName}:refs/arw/base-${pr}`]);
   const head = revParse(checkout, `refs/arw/pr-${pr}`);
@@ -115,4 +134,4 @@ function parsePrList(value) {
   return out;
 }
 
-module.exports = { gh, prView, prBase, reposConfig, sourceCheckoutFor, preparePrWorktree, removeWorktree, createPendingReview, currentLogin, apiGet, graphql, parsePrList };
+module.exports = { gh, prView, reviewerPrView, prBase, reposConfig, sourceCheckoutFor, preparePrWorktree, removeWorktree, createPendingReview, currentLogin, apiGet, graphql, parsePrList };

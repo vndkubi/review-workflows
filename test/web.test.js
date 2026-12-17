@@ -147,6 +147,22 @@ test('dashboard server', async (t) => {
     assert.equal(gateState(ticketDir('WEB-1'), 'SPEC').valid, true);
   });
 
+  await t.test('AT10–12: human SPEC link selects one PR and cannot be silently reused for another owner', async () => {
+    const { authority } = require('../src/lib/reviewer-snapshot');
+    const selected = { repo: 'acme/web', pr: 9, ticket: 'WEB-1' };
+    assert.throws(() => authority(selected), /human approval/);
+    const approval = await call(port, 'POST', '/api/tickets/WEB-1/gate', { body: { gate: 'SPEC', decision: 'approved', for_pr: 'acme/web#9' }, headers: auth });
+    assert.equal(approval.status, 200);
+    assert.equal(authority(selected).scope.mode, 'approved-spec');
+    assert.throws(() => authority({ ...selected, repo: 'other/web' }), /human approval/);
+    const file = path.join(ticketDir('WEB-1'), 'spec.md');
+    const saved = fs.readFileSync(file);
+    try {
+      fs.appendFileSync(file, 'changed');
+      assert.throws(() => authority(selected), /Stale/);
+    } finally { fs.writeFileSync(file, saved); }
+  });
+
   await t.test('an invalid review gate is a 409, not a 500', async () => {
     const file = path.join(fixtureRev, 'validation.json');
     const original = fs.readFileSync(file, 'utf8');

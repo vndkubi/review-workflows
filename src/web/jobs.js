@@ -85,7 +85,11 @@ class JobQueue {
     } else if (job.status === 'running' && job.pid) {
       job.cancel_requested = true;
       this.save();
-      killTree(job.pid);
+      if (job.args?.includes('--reviewer')) {
+        const { dir } = require('./data').prDirFromId(job.target.id);
+        if (fs.existsSync(dir)) fs.writeFileSync(path.join(dir, 'cancel'), nowIso());
+        else killTree(job.pid);
+      } else killTree(job.pid);
     }
     return job;
   }
@@ -113,7 +117,16 @@ class JobQueue {
     if (job.status !== 'running') return;
     // Exit 3: the review stopped at AWAITING_INTENT; a person confirms the
     // intent at its SPEC gate. That is a wait, not a failure.
-    const status = job.cancel_requested ? 'cancelled' : code === 0 ? 'succeeded' : code === 3 ? 'awaiting' : 'failed';
+    let partial = false;
+    if (job.args?.includes('--reviewer') && (code === 0 || code === 1)) {
+      try {
+        const { dir } = require('./data').prDirFromId(job.target.id);
+        const {result} = require('../lib/reviewer-proof').inspect(dir);
+        partial = result.status === 'partial' && !!result.digest;
+        if (result.status !== 'completed') code = 1;
+      } catch { code = 1; }
+    }
+    const status = job.cancel_requested ? 'cancelled' : partial ? 'partial' : code === 0 ? 'succeeded' : code === 3 && !job.args?.includes('--reviewer') ? 'awaiting' : 'failed';
     Object.assign(job, { status, exit_code: code, finished_at: nowIso() });
     this.save();
     this.pump();

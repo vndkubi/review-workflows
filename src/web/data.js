@@ -20,9 +20,13 @@ const PR_ID = /^[A-Za-z0-9._-]+__[A-Za-z0-9._-]+__\d+$/;
 const TICKET_KEY = /^[A-Z][A-Z0-9]+-\d+$/;
 
 function prDirFromId(id) {
-  if (!PR_ID.test(id)) throw httpError(400, 'bad run id');
-  const [owner, repo, pr] = id.split('__');
-  return { dir: prDir(`${owner}/${repo}`, Number(pr)), repo: `${owner}/${repo}`, pr: Number(pr) };
+  const [base, attempt, extra] = id.split('~');
+  if (!PR_ID.test(base) || extra !== undefined || attempt !== undefined && !/^[a-f0-9]{32}$/.test(attempt)) throw httpError(400, 'bad run id');
+  const last = base.lastIndexOf('__');
+  const repo = base.slice(0, last).replace('__', '/');
+  const pr = Number(base.slice(last + 2));
+  const root = prDir(repo, pr);
+  return { dir: attempt ? require('../lib/reviewer-session').attemptDir(root, attempt) : root, repo, pr, attempt };
 }
 
 function ticketDirFromKey(key) {
@@ -81,11 +85,12 @@ function ticketSummary(tdir, key) {
 }
 
 // One PR's row for the sidebar (null when it has no run.json or identity).
-function prSummary(pdir, id) {
-  const run = readJsonIfExists(path.join(pdir, id, 'run.json'));
+function prSummary(pdir, id, dir = path.join(pdir, id)) {
+  const run = readJsonIfExists(path.join(dir, 'run.json'));
   if (!run || !run.identity) return null;
-  const v = currentValidation(path.join(pdir, id));
-  const synthesis = v && readJsonIfExists(path.join(revisionDir(path.join(pdir,id),v.context_id),'synthesis.json'));
+  const receipt = id.includes('~') ? require('../lib/reviewer-proof').view(dir) : null;
+  const v = receipt && !receipt.digest ? null : currentValidation(dir);
+  const synthesis = v && readJsonIfExists(path.join(revisionDir(dir,v.context_id),'synthesis.json'));
   const verification = verificationCounts(v, synthesis);
   const aliases = v?.synthesis?.valid ? synthesis?.aliases || [] : [];
   return {
@@ -94,7 +99,7 @@ function prSummary(pdir, id) {
     pr: run.identity.pr,
     title: run.identity.title,
     ticket: run.identity.ticket || null,
-    status: v ? v.status : (run.phases && run.phases.batch && run.phases.batch.status) || 'NOT_RUN',
+    status: receipt ? (receipt.status === 'completed' ? 'EXECUTED_PASS' : receipt.status.toUpperCase()) : v ? v.status : (run.phases && run.phases.batch && run.phases.batch.status) || 'NOT_RUN',
     validated: Boolean(v),
     recommendation: v ? v.recommendation : null,
     complete: v ? v.complete : null,
@@ -102,8 +107,9 @@ function prSummary(pdir, id) {
     unverified: verification.unverified,
     cannot_determine: verification.cannot_determine,
     gaps: verification.gaps,
-    usage: v && v.usage ? { calls: v.usage.calls + ((v.usage.plan && v.usage.plan.calls) || 0), tokens_in: v.usage.input_tokens + ((v.usage.plan && v.usage.plan.input_tokens) || 0), tokens_out: v.usage.output_tokens + ((v.usage.plan && v.usage.plan.output_tokens) || 0), elapsed_ms: v.usage.elapsed_ms } : null,
-    updated_at: latest(Object.values(run.phases || {}).map((p) => p.at)) || run.created_at,
+    usage: receipt ? require('./reviewer-metrics').reviewerMetrics(dir, receipt.status === 'unconfirmed') :
+      v && v.usage ? { calls: v.usage.calls + ((v.usage.plan && v.usage.plan.calls) || 0), tokens_in: v.usage.input_tokens + ((v.usage.plan && v.usage.plan.input_tokens) || 0), tokens_out: v.usage.output_tokens + ((v.usage.plan && v.usage.plan.output_tokens) || 0), elapsed_ms: v.usage.elapsed_ms } : null,
+    updated_at: receipt?.at || latest(Object.values(run.phases || {}).map((p) => p.at)) || run.created_at,
   };
 }
 
@@ -148,6 +154,17 @@ function listRuns() {
       };
       const row = cache.cached(`runs:pr:${dir}`, signature, () => prSummary(pdir, id));
       if (row) prs.push(row);
+      const current = path.join(dir, 'reviewer', 'current.json');
+      if (fs.existsSync(current)) {
+        try {
+          const attempt = readJsonIfExists(current).id;
+          const latestId = id + '~' + attempt;
+          const summary = prSummary(pdir, latestId, prDirFromId(latestId).dir);
+          if (summary) prs.push({ ...summary, reviewer: true, title: 'Reviewer · ' + summary.title });
+        } catch {
+          prs.push({ id, title: 'Reviewer session unreadable', status: 'INTERRUPTED', validated: false, complete: false });
+        }
+      }
     }
   }
   const byDate = (a, b) => String(b.updated_at).localeCompare(String(a.updated_at));
@@ -203,7 +220,7 @@ function ticketDetail(key) {
   for (const g of Object.keys(GATES).filter((n) => GATES[n].kind === 'ticket')) {
     try {
       const s = gateState(dir, g);
-      gates[g] = { decision: s.decision, valid: s.valid, by: s.record && s.record.by, at: s.record && s.record.at, note: s.record && s.record.note };
+      gates[g] = { for_pr: s.record?.for_pr, decision: s.decision, valid: s.valid, by: s.record && s.record.by, at: s.record && s.record.at, note: s.record && s.record.note };
     } catch (err) {
       gates[g] = { decision: 'UNAVAILABLE', valid: false, error: err.message };
     }
@@ -307,10 +324,12 @@ function impactView(impact, cells, packets) {
 // current context. Each passed the packet validator; none is clustered or
 // red-teamed yet, so they are shown apart from the verdict.
 const SEV_RANK = { P1: 1, P2: 2, P3: 3, P4: 4 };
-function preliminaryFindings(dir) {
+function preliminaryFindings(dir, bound = false) {
   const pointer = readJsonIfExists(path.join(dir, 'review', 'context.json'));
   if (!pointer) return null;
-  const root = path.join(revisionDir(dir, pointer.context_id), 'packets');
+  const rev = revisionDir(dir, pointer.context_id);
+  const receipts = bound ? readJsonIfExists(path.join(rev,'receipts.json'),{}) : null;
+  const root = path.join(rev, 'packets');
   if (!fs.existsSync(root)) return null;
   const findings = [];
   let packets = 0;
@@ -318,7 +337,14 @@ function preliminaryFindings(dir) {
     const rdir = path.join(root, role);
     if (!fs.statSync(rdir).isDirectory()) continue;
     for (const file of fs.readdirSync(rdir).filter((f) => f.endsWith('.json'))) {
-      const packet = readJsonIfExists(path.join(rdir, file));
+      const full = path.join(rdir,file);
+      if (bound) {
+        const history = receipts['packets/' + role + '/' + file];
+        if (!Array.isArray(history) || !history.some(r => r.output_sha256 === require('../lib/util').sha256File(full))) continue;
+      }
+      const packet = readJsonIfExists(full);
+      if (bound && (!pointer.context_digest || packet?.context_digest !== pointer.context_digest ||
+          packet.role !== role || packet.unit_id + '.json' !== file)) continue;
       if (!packet || !Array.isArray(packet.findings)) continue;
       packets += 1;
       const unit = file.replace(/\.json$/, '');
@@ -334,7 +360,7 @@ function preliminaryFindings(dir) {
 // from clustered and red-teamed findings.
 function prLiveFindings(id) {
   const { dir } = prDirFromId(id);
-  const pre = preliminaryFindings(dir);
+  const pre = preliminaryFindings(dir, id.includes('~'));
   if (!pre) return { provisional: true, packets: 0, findings: [] };
   return {
     provisional: true,
@@ -411,10 +437,23 @@ function detailFlow(dir, view) {
 }
 
 function prDetail(id, view = null) {
-  const { dir } = prDirFromId(id);
+  const { dir: versionDir } = prDirFromId(id);
+  const { reviewVersion } = require('../lib/runs');
+  const strict = id.includes('~');
+  let receipt = strict ? require('../lib/reviewer-proof').view(versionDir, true) : null;
+  if (receipt?.status === 'interrupted' && receipt.reason.startsWith('Snapshot changed: tool source')) {
+    // A runtime upgrade leaves historical artifacts readable, never writable.
+    // Re-check the receipt and artifact hashes, without granting a version.
+    const historical = require('../lib/reviewer-proof').view(versionDir);
+    if (historical.digest) receipt = {...historical, writable:false, historical:true,
+      reason:'Historical report. Runtime changed since review. ' + historical.reason};
+  }
+  const dir = versionDir;
   const run = readJsonIfExists(path.join(dir, 'run.json'));
+  // Unbound history is read-only. Rehashing its evidence cannot grant a gate.
+  const version = (strict ? receipt.writable : run?.validation_sha256) ? reviewVersion(dir) : null;
   if (!run) throw httpError(404, 'no such PR run');
-  const validation = currentValidation(dir);
+  const validation = receipt && !receipt.digest ? null : currentValidation(dir);
   const needsImpact = !view || view === 'impact';
   const units = run.review?.units || [];
   // Validated findings use touched files for their bucket even outside Flows.
@@ -428,6 +467,9 @@ function prDetail(id, view = null) {
   const out = {
     id,
     identity: run.identity,
+    reviewer: receipt,
+    reviewUsage: strict ? require('./reviewer-metrics').reviewerMetrics(dir, receipt.status === 'unconfirmed') : null,
+    legacyUnbound: !strict && !!validation && !run.validation_sha256,
     phases: run.phases || {},
     intent: run.identity ? prIntent(run.identity) : null,
     units: !view ? units : view === 'cost' ? units.map(({ id, kind, desc }) => ({ id, kind, desc })) : undefined,
@@ -451,7 +493,12 @@ function prDetail(id, view = null) {
   out.preliminary = null;
   if (!validation) {
     if (needsImpact) out.impact = impactView(staticData?.impact, null, []);
-    out.preliminary = preliminaryFindings(dir);
+    if (!strict || (['failed','partial'].includes(receipt.status) && receipt.id === run.identity?.reviewer)) {
+      out.preliminary = preliminaryFindings(dir, strict);
+    }
+    if (receipt?.at && out.phases.batch?.status === 'RUNNING') {
+      out.phases.batch = {...out.phases.batch, status:receipt.status.toUpperCase(), at:receipt.at};
+    }
     return out;
   }
   const rdir = revisionDir(dir, validation.context_id);
@@ -555,7 +602,15 @@ function prDetail(id, view = null) {
     out.brief = { error: err.message };
   }
   const g = gateState(dir, 'REVIEW');
-  out.gate ={ decision: g.decision, valid: g.valid, by: g.record && g.record.by, at: g.record && g.record.at, note: g.record && g.record.note };
+  if (version && version !== reviewVersion(dir)) throw httpError(409, 'Review changed while loading. Reload the report.');
+  if (strict) {
+    out.publish_summary = null;
+    if (receipt.status !== 'completed') {
+      out.validation.complete = false;
+      out.validation.status = 'EXECUTED_FAIL';
+    }
+  }
+  out.gate ={ version, decision: g.decision, valid: g.valid && (!strict || !!version), by: g.record && g.record.by, at: g.record && g.record.at, note: g.record && g.record.note };
   return out;
 }
 

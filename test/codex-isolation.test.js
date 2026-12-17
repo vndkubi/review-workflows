@@ -113,3 +113,25 @@ test('runCodex spawns codex with the private home, never the user one', async ()
   assert.ok(fs.existsSync(path.join(home, 'auth.json')));
   assert.ok(!fs.existsSync(path.join(home, 'AGENTS.md')));
 });
+
+test('a fresh worker exposes only its private input count when killed before turn completion',async()=>{
+  const dir=tmpDir('arw-private-meter-'),home=path.join(dir,'worker');
+  const fake=path.join(dir,'fake.js');
+  fs.writeFileSync(fake,`
+    const fs=require('node:fs'),path=require('node:path');
+    const iso=new Date().toISOString(),thread_id=require('node:crypto').randomUUID();
+    const dir=path.join(process.env.CODEX_HOME,'sessions',...iso.slice(0,10).split('-'));
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,'rollout-fixture-'+thread_id+'.jsonl'),
+      JSON.stringify({timestamp:iso,type:'event_msg',payload:{type:'token_count',
+      info:{total_token_usage:{input_tokens:8192}}}})+'\\n');
+    console.log(JSON.stringify({type:'thread.started',thread_id}));
+    process.exitCode=1;
+  `);
+  let read;
+  const res=await withEnv({CODEX_BIN:fake,CODEX_HOME:userHome(),CODEX_ARW_HOME:home,ARW_SESSION_RESUME:'on'},()=>
+    runCodex({prompt:'probe',cwd:dir,attemptDir:path.join(dir,'attempt'),timeoutMs:15000,watchInput:fn=>{read=fn}}));
+  assert.equal(res.ok,false);
+  assert.equal(res.turns,0);
+  assert.equal(read(),8192);
+});

@@ -78,7 +78,7 @@ function behaviorSummary(b, imports = []) {
 
 function matchesRevision(context, v, identity) {
   return Boolean(context?.context_digest && context.context_digest === v.context_digest && context.context_id === v.context_id &&
-    context.source?.head_sha && context.source.head_sha === identity.head_sha && !v.drift?.length && v.status !== 'INVALIDATED');
+    context.source?.head_sha && context.source.head_sha === identity.head_sha && (!identity.base_sha || context.source.base_sha === identity.base_sha) && !v.drift?.length && v.status !== 'INVALIDATED');
 }
 
 function buildSummary({ validation: v, identity, context, metas, findings, aliased, behavior, imports = [], indexGap, security }) {

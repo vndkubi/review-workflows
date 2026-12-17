@@ -55,6 +55,7 @@ function gateBinding(runDir, gate) {
   // changing an outcome, voids it.
   const outcome = validation.findings.map((f) => [f.id, f.severity, f.state]).sort();
   return {
+    ...(require('./review-owner').isAttempt(runDir) ? { receipt: sha256File(path.join(runDir, 'result.json')) } : {}),
     context_digest: pointer.context_digest,
     recommendation: validation.recommendation,
     findings_sha256: sha256Value(outcome),
@@ -63,7 +64,29 @@ function gateBinding(runDir, gate) {
   };
 }
 
-function recordGate(runDir, gate, decision, { by = os.userInfo().username, note = '' } = {}) {
+// The version travels with the rendered view. A later write must never
+// silently choose a new pointer (or overwrite another reader's decision).
+function reviewVersion(dir, includeDecision = true) {
+  const pointer = readJsonIfExists(path.join(dir, 'review', 'context.json'));
+  if (!/^[a-f0-9]{16}$/.test(pointer?.context_id || '')) return null;
+  const rev = path.join(dir, 'review', 'revisions', pointer.context_id);
+  if (!fs.existsSync(path.join(rev, 'validation.json'))) return null;
+  if (require('./review-owner').isAttempt(dir) && !fs.existsSync(path.join(dir, 'result.json'))) return null;
+  const hash = f => fs.existsSync(f) ? sha256File(f) : null;
+  return sha256Value({
+    pointer, bound: gateBinding(dir, 'REVIEW'),
+    identity: readJsonIfExists(path.join(dir, 'run.json'))?.identity,
+    files: ['judgements.json', ...(includeDecision ? ['gates/REVIEW.json'] : []), 'result.json', 'session.json'].map(f => hash(path.join(dir, f))),
+    revision: ['context.json', 'report.md', 'validation.json', 'synthesis.json'].map(f => hash(path.join(rev, f))),
+  });
+}
+
+function recordGate(runDir, gate, decision, options = {}) {
+  const commit = () => writeGate(runDir, gate, decision, options);
+  return gate === 'REVIEW' ? require('./review-owner').withOwner(runDir, 'gate', commit) : commit();
+}
+
+function writeGate(runDir, gate, decision, { by = os.userInfo().username, note = '', expected, requestId, forPr } = {}) {
   if (!['approved', 'rejected'].includes(decision)) throw new Error('decision must be approved or rejected');
   if (gate === 'REVIEW' && decision === 'approved') {
     const pointer = readJsonIfExists(path.join(runDir, 'review', 'context.json'));
@@ -75,8 +98,44 @@ function recordGate(runDir, gate, decision, { by = os.userInfo().username, note 
             : validation.status !== 'EXECUTED_PASS' ? `the review status is ${validation.status || 'unknown'}` : null;
     if (why) throw new Error(`cannot approve REVIEW: ${why}. Reject it or run the review again.`);
   }
-  const record = { gate, decision, by, at: nowIso(), note, bound: gateBinding(runDir, gate) };
-  writeJsonAtomic(path.join(ensureDir(path.join(runDir, 'gates')), `${gate}.json`), record);
+  const file = path.join(runDir, 'gates', gate + '.json');
+  let audit = {};
+  if (gate === 'SPEC' && forPr) {
+    if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+#[1-9]\d*$/.test(forPr)) throw Error('Expected owner/repo#number');
+    audit = { for_pr: forPr };
+  }
+  if (gate === 'REVIEW') {
+    const prior = readJsonIfExists(file);
+    const history = prior ? [...(prior.history || []), { ...prior, history: undefined }] : [];
+    const payload = sha256Value({ decision, note, by, expected });
+    if (requestId != null) {
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) throw Error('Invalid decision request ID');
+      const saved = history.find(r => r.request_id === requestId);
+      if (saved) {
+        if (saved.payload !== payload) throw Error('Decision request changed');
+        return { ...saved, replayed: true };
+      }
+    }
+    const strict = require('./review-owner').isAttempt(runDir);
+    if (!strict && !readJsonIfExists(path.join(runDir, 'run.json'))?.validation_sha256) {
+      throw Error('Historical review is unbound and read-only. Start a new review.');
+    }
+    if (!expected) throw Error('Review version required. Reload the report before deciding.');
+    if (expected !== reviewVersion(runDir)) {
+      throw Error('Review changed since you opened it. Reload and read the current report before deciding.');
+    }
+    if (!strict) {
+      const run = readJsonIfExists(path.join(runDir, 'run.json'));
+      const pointer = readJsonIfExists(path.join(runDir, 'review', 'context.json'));
+      const validation = readJsonIfExists(path.join(runDir, 'review', 'revisions', pointer.context_id, 'validation.json'));
+      require('./artifacts').verifyArtifacts(runDir, validation, run);
+    }
+    const observed = strict ? require('./reviewer-proof').checkDecision(runDir, decision) : undefined;
+    if (expected !== reviewVersion(runDir)) throw Error('Review changed while deciding. Reload.');
+    audit = { history, request_id: requestId, payload, expected, observed, evidence: strict ? reviewVersion(runDir, false) : undefined };
+  }
+  const record = { gate, decision, by, at: nowIso(), note, bound: gateBinding(runDir, gate), ...audit };
+  writeJsonAtomic(file, record);
   return record;
 }
 
@@ -86,6 +145,8 @@ function gateState(runDir, gate) {
   if (!record) return { decision: 'NOT_RECORDED', valid: false };
   let current;
   try {
+    if (gate === 'REVIEW' && require('./review-owner').isAttempt(runDir)) require('./reviewer-proof').inspect(runDir);
+    if (gate === 'REVIEW' && record.evidence && record.evidence !== reviewVersion(runDir, false)) return { decision: record.decision, valid: false, record };
     current = gateBinding(runDir, gate);
   } catch {
     return { decision: record.decision, valid: false, record };
@@ -99,4 +160,4 @@ function isApproved(runDir, gate) {
   return s.decision === 'approved' && s.valid;
 }
 
-module.exports = { RUNS, ticketDir, prDir, worktreeRoot, worktreeDir, GATES, recordGate, gateState, isApproved };
+module.exports = { RUNS, ticketDir, prDir, worktreeRoot, worktreeDir, GATES, recordGate, gateState, isApproved, reviewVersion };

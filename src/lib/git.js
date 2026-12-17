@@ -8,11 +8,20 @@ const { execFileSync } = require('node:child_process');
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', LC_ALL: 'C' };
 const MAX_BUFFER = 256 * 1024 * 1024;
 
+// Only set in the isolated reviewer child, never in the dashboard.
+let deadline = Infinity;
+function setDeadline(at) { deadline = at; }
+function boundedRead(until, fn) {
+  const prior = deadline;
+  deadline = Math.min(prior, until);
+  try { return fn(); } finally { deadline = prior; }
+}
 function git(cwd, args, { allowFail = false, input } = {}) {
   try {
     return execFileSync('git', args, {
       cwd,
       env: GIT_ENV,
+      timeout: Number.isFinite(deadline) ? Math.max(1, Math.min(60000, deadline - Date.now())) : undefined,
       encoding: 'utf8',
       maxBuffer: MAX_BUFFER,
       input,
@@ -202,4 +211,4 @@ function dirtyFiles(cwd) {
   return out;
 }
 
-module.exports = { git, worktreeGit, worktreeGitDir, revParse, mergeBase, mergeBases, isClean, changedFiles, diffPatch, showFile, grepFiles, readBlobs, treeEntries, dirtyFiles };
+module.exports = { setDeadline, boundedRead, git, worktreeGit, worktreeGitDir, revParse, mergeBase, mergeBases, isClean, changedFiles, diffPatch, showFile, grepFiles, readBlobs, treeEntries, dirtyFiles };

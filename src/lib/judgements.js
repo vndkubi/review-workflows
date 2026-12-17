@@ -27,7 +27,7 @@ function list(dir) {
 }
 
 function record(dir,input,source) {
-  return locked(file(dir),()=>{
+  return require('./review-owner').withOwner(dir, 'judgement', () => locked(file(dir),()=>{
     const {run,validation,byId,contextId,source:revision}=require('./feedback').currentFindings(dir);
     const f=byId.get(input.finding_id);
     if (!f || !labels.includes(input.label) || typeof input.reason!=='string' ||
@@ -43,7 +43,7 @@ function record(dir,input,source) {
       hypotheses:(validation.hypotheses||[]).filter(o=>o.finding_ids?.includes(f.id)).map(o=>({id:o.id,rule:o.rule}))};
     writeJsonAtomic(file(dir),[...entries,row]);
     return row;
-  });
+  }));
 }
 
 // Only primary review runs are eligible. Eval directories and blind judgements are never mined.

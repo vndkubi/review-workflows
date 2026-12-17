@@ -48,7 +48,13 @@ function runId(runDir) {
   return path.basename(runDir);
 }
 
-function rejectFinding(runDir, findingId, { reason, kind, source = 'dashboard' } = {}) {
+function rejectFinding(runDir, findingId, options) {
+  const owner = require('./review-owner');
+  if (owner.isAttempt(runDir)) throw Error('Use a local judgement for a reviewer session');
+  return owner.withOwner(runDir, 'reject-finding', () => rejectLocked(runDir, findingId, options));
+}
+
+function rejectLocked(runDir, findingId, { reason, kind, source = 'dashboard' } = {}) {
   const { run, validation, byId, contextId, source: anchorSource } = currentFindings(runDir);
   const f = byId.get(findingId);
   if (!f) throw new Error(`no finding ${findingId} in the current context`);
@@ -102,7 +108,13 @@ function threadsFor({ api, graphql, repo, pr, commentIds }) {
   return out;
 }
 
-function readBack(runDir, { api, graphql = null }) {
+function readBack(runDir, options) {
+  const owner = require('./review-owner');
+  if (owner.isAttempt(runDir)) throw Error('Reviewer mode is local only');
+  return owner.withOwner(runDir, 'feedback', () => readBackLocked(runDir, options));
+}
+
+function readBackLocked(runDir, { api, graphql = null }) {
   const published = readJsonIfExists(path.join(runDir, 'published.json'));
   if (!published || published.dry_run || !published.review_id) throw new Error('nothing was published for this run (only dry runs)');
   const { run, byId, source: anchorSource } = currentFindings(runDir);

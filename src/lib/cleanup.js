@@ -191,6 +191,8 @@ function clean({ olderThanDays = 14, worktrees = true, attempts = true, runs = f
   const actions = [];
   for (const row of diskUsage()) {
     if (Date.parse(row.last) > cutoff) continue;
+    // Reviewer attempts are retained, including interrupted evidence.
+    if (fs.existsSync(path.join(row.dir, 'reviewer')) || fs.existsSync(path.join(row.dir, 'owner.lock'))) continue;
     if (runs) {
       actions.push({ action: 'remove run', target: row.dir, bytes: row.size });
       if (apply) {

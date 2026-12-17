@@ -89,6 +89,29 @@ function makeContext() {
   return context;
 }
 
+// Seen on appsmithorg/appsmith#21720. A cancelled queued job has no
+// run.json, so opening its session link used to fetch a missing report.
+test('a queued reviewer cancellation has no report, a started one still loads its evidence',async()=>{
+  const app=makeContext();
+  await new Promise(resolve=>setImmediate(resolve));
+  const id='acme__shop__7~'+'b'.repeat(32);
+  const job={id:'queued-1',title:'acme/shop#7',kind:'review',status:'cancelled',target:{type:'pr',id}};
+  const {state,renderPr}=vm.runInContext('({state,renderPr})',app);
+  app.location={hash:'#/pr/'+id};
+  app.sessionStorage={getItem:()=>null};
+  let reads=0;
+  app.fetch=async()=>{reads++;throw Error('unexpected report request')};
+  state.jobs=[job];
+  await renderPr(id,{aborted:false});
+  const main=app.document.getElementById('main');
+  assert.equal(reads,0);
+  assert.match(main.textContent,/Cancelled before review started/);
+  assert.doesNotMatch(main.textContent,/Approve|Publish|EXECUTED_PASS/);
+  job.started_at='2026-12-17T00:00:00Z';
+  await assert.rejects(renderPr(id,{aborted:false}),/unexpected report request/);
+  assert.ok(reads>0);
+});
+
 test('a stale PR response cannot overwrite a newer tab on the same route', async () => {
   const app = makeContext();
   await new Promise(resolve => setImmediate(resolve));

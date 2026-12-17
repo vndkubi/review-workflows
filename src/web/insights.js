@@ -48,7 +48,7 @@ function parseDriverLog(text) {
     if ((x = msg.match(/^start (\S+) attempt=(\d+) mode=(\w+)/))) jobs.set(x[1], { label: x[1], state: 'running', attempt: Number(x[2]), mode: x[3], at });
     else if ((x = msg.match(/^accepted (\S+)/))) jobs.set(x[1], { ...(jobs.get(x[1]) || { label: x[1] }), state: 'accepted', at });
     else if ((x = msg.match(/^rejected (\S+): (.*)$/))) jobs.set(x[1], { ...(jobs.get(x[1]) || { label: x[1] }), state: 'rejected', error: x[2], at });
-    else if ((x = msg.match(/^(?:process failure|blocked|invalid JSON) (\S+?):? ?(.*)$/))) jobs.set(x[1], { ...(jobs.get(x[1]) || { label: x[1] }), state: 'failed', error: x[2], at });
+    else if ((x = msg.match(/^(?:process failure|blocked|invalid JSON|stopped) (\S+?):? ?(.*)$/))) jobs.set(x[1], { ...(jobs.get(x[1]) || { label: x[1] }), state: 'failed', error: x[2], at });
     else if ((x = msg.match(/^(W\d) (.*)$/))) waves.push({ wave: x[1], text: x[2], at });
     else if (/^batch (start|done)/.test(msg)) waves.push({ wave: msg.split(' ')[1] === 'start' ? 'start' : 'done', text: msg, at });
   }
@@ -74,13 +74,17 @@ function reviewSteps({ run, driverLog = '', active = false, jobStatus = null, ha
   const lastBatch = text.lastIndexOf(' batch start ');
   const segment = lastBatch < 0 ? '' : text.slice(text.lastIndexOf('\n', lastBatch) + 1);
   const { jobs, waves } = parseDriverLog(segment);
-  const wave = (w) => waves.find((x) => x.wave === w);
+  if (!active && ['failed','interrupted','cancelled'].includes(jobStatus)) {
+    for (const j of jobs) if (['running','rejected'].includes(j.state) && j.label !== 'synthesis') j.state = 'failed';
+  }
+  const wave = (w) => waves.find((x) => x.wave === w && !x.text.startsWith('stream queued'));
   const batchDone = waves.some((x) => x.wave === 'done');
   const out = new Map(STEPS.map(([id, label]) => [id, { id, label, state: 'pending', detail: '' }]));
   const set = (id, st, detail = '') => Object.assign(out.get(id), { state: st, detail });
   const fromPhase = (id, p, detail = '') => {
     if (!p) return;
     if (PASS.test(p.status)) set(id, 'done', detail);
+    else if (/PARTIAL|INCONCLUSIVE|BUDGET_EXCEEDED/.test(p.status)) set(id, 'warn', detail || p.status);
     else if (FAIL.test(p.status)) set(id, 'failed', detail || p.status);
     else if (p.status === 'SKIPPED') set(id, 'skipped', detail || p.reason || '');
     else set(id, 'running', detail);
@@ -228,6 +232,7 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
     const remaining = Math.max(0, out.total_units - out.done_units);
     out.eta_ms = remaining > 0 ? Math.round((remaining * out.avg_unit_ms) / workers) : 0;
   }
+  if (id.includes('~')) Object.assign(out, require('./reviewer-metrics').reviewerMetrics(dir, active, finishedAt));
   return out;
 }
 

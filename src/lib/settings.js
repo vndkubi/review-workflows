@@ -138,7 +138,7 @@ const ENV_SETTINGS = [
   ['ARW_CONTEXT_COMPACTION','review','enum','off','Factor shared graph fields and isolate targeted evidence repairs.',['off','compact']],
   ['ARW_MCP_COMPACTION','review','enum','off','Group repeated grep paths or compact numbered read prefixes after existing limits.',['off','grep','read','both']],
   ['ARW_EVIDENCE_CONTRACT_CLARITY', 'review', 'enum', 'off', 'Clarify the three orthogonal evidence channels (code sources with counter role, graph node IDs only in supports/counter_evidence, prose in verification.detail) without changing the schema or validator.', ['off', '2a0']],
-  ['ARW_JSON_RECOVERY','review','enum','off','Recover a complete JSON object with up to eight redundant trailing closers. Shadow only measures.',['off','shadow','on']],
+  ['ARW_JSON_RECOVERY','review','enum','off','Recover up to eight trailing closers, a redundant final Reviewer citation brace, or matching extra braces in a citation and its verification copy. Shadow only measures.',['off','shadow','on']],
   ['CODEX_OUTPUT_SCHEMA', 'executor', 'bool', '0', 'Opt in to native --output-schema. With it off, ARW requests JSON in the prompt and validates the result locally.'],
   ['CODEX_USE_USER_CONFIG', 'executor', 'bool', '0', 'Load ~/.codex/*.toml (plugins, MCP servers, profiles) into the workers\' private CODEX_HOME. Off = lean workers. Never the global AGENTS.md or skills.'],
   ['CODEX_PROFILE', 'executor', 'string', '', 'codex profile (-p); only with user config.'],

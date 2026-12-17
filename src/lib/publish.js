@@ -322,7 +322,13 @@ function assembleReview(runDir, context, validation, run, minSeverity) {
   return { context, run, comments, overflow, summaryOnly, needsVerification, omitted, withdrawn, suggestions, questions, preExisting, refactorComments, refactorListed, body: header.join('\n') };
 }
 
-function publish(runDir, { minSeverity, dryRun, createPendingReview }) {
+function publish(runDir, options) {
+  const owner = require('./review-owner');
+  if (owner.isAttempt(runDir)) throw Error('Reviewer mode is local only. Publishing is disabled.');
+  return owner.withOwner(runDir, 'publish', () => publishLocked(runDir, options));
+}
+
+function publishLocked(runDir, { minSeverity, dryRun, createPendingReview }) {
   const identity = readJson(path.join(runDir, 'run.json')).identity || {};
   if (identity.local && !dryRun) throw new Error('this is a local review: there is no pull request to publish to yet (use --dry-run, or open a PR and review it)');
   const review = buildReview(runDir, { minSeverity });

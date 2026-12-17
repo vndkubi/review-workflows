@@ -36,9 +36,23 @@ function template(unit, role) {
   return schema;
 }
 
-function fillDraft(packet, unit, role) {
+function fillDraft(packet, unit, role, reviewerContext, raw = packet) {
   if (!object(packet)) return [];
   const changes = [];
+  // Only the frozen absence of both grading inputs proves the set of
+  // possible review item IDs is empty. Never infer it from a hunt alone.
+  const inputs = list(reviewerContext?.inputs);
+  if (role === 'technical' && inputs.some(i => i.id === 'reviewer-snapshot') &&
+      !inputs.some(i => ['review-items','requirements','spec'].includes(i.id)) &&
+      !unit.covers.some(c => /^I\d+$/.test(c))) {
+    list(packet.findings).forEach((f,i) => {
+      const original = raw?.findings?.[i];
+      if (object(f) && object(original) && !Object.hasOwn(original,'items') && !Object.hasOwn(f,'items')) {
+        f.items = [];
+        changes.push('$.findings['+i+'].items: no frozen review items');
+      }
+    });
+  }
   for (const [key, ids] of Object.entries(obligations(unit, role))) {
     if (!ids.length && !Object.hasOwn(packet,key)) {
       packet[key] = [];
@@ -185,7 +199,7 @@ function evidenceTarget(packet, errors, context, spec) {
     const path = '/findings/'+i+'/evidence_links';
     paths.push(path);
     evidence.push({path,finding_id:f.id,errors:[...new Set(issues.map(e=>e.split(' ')[0]))],
-      preserve:{supports,counter_evidence,...((zeroCandidateUnknownOnly || unsupportedCounterOnly) ? {sources:cls.validSources} : {})},candidates,
+      preserve:{supports,counter_evidence,...((zeroCandidateUnknownOnly || unsupportedCounterOnly || context.inputs?.some(i => i.id === 'reviewer-snapshot')) ? {sources:cls.validSources} : {})},candidates,
       ...(zeroCandidateUnknownOnly ? {zero_candidate:true, allowed_statuses: allowedStatuses} : {}),
       ...(unsupportedCounterOnly ? {unsupported_counter:true, allowed_statuses: allowedStatuses} : {})});
   }
@@ -251,10 +265,6 @@ function evidenceDelta(t, next) {
           (needsLim && (!Array.isArray(after.limitations) || !after.limitations.some(x => typeof x === 'string' && x.trim())))) {
         throw Error('zero-candidate evidence repair must set UNAVAILABLE with empty reference lists and a concrete limitation');
       }
-      for (const src of entry.preserve.sources || []) {
-        const kept = after.sources.some((s) => object(s) && s.evidence_index === src.evidence_index && s.role === src.role);
-        if (!kept) throw Error('cannot drop or re-role a valid source link');
-      }
     }
     if (entry.unsupported_counter) {
       const allowed = Array.isArray(entry.allowed_statuses) && entry.allowed_statuses.length ? entry.allowed_statuses : [before.graph_status];
@@ -268,6 +278,10 @@ function evidenceDelta(t, next) {
       if (!require('node:util').isDeepStrictEqual(after.limitations, before.limitations)) {
         throw Error('unsupported-counter evidence repair cannot modify limitations');
       }
+    }
+    for (const src of entry.preserve.sources || []) {
+      if (!Array.isArray(after?.sources) || !after.sources.some(s => object(s) && s.evidence_index === src.evidence_index && s.role === src.role))
+        throw Error('cannot drop or re-role a valid source link');
     }
     for (const key of ['supports','counter_evidence']) {
       if (!Array.isArray(after?.[key]) || entry.preserve[key].some(id=>!after[key].includes(id)))
@@ -304,10 +318,29 @@ function scopeDelta(t, next) {
       throw Error('cannot change locked ' + lock.field + ' identity');
     }
   }
+  for (const c of t.scoped.callers || []) {
+    const before = readPointer(t.packet,c.path), nextList = readPointer(copy,c.path);
+    const quote = Array.isArray(nextList) && nextList.at(-1);
+    const lo = quote?.start_line, hi = quote?.end_line;
+    if (!Array.isArray(nextList) || nextList.length !== before.length + 1 ||
+        !require('node:util').isDeepStrictEqual(nextList.slice(0,-1),before) ||
+        quote.kind !== 'code' || quote.path !== c.file || quote.repo || quote.source_ref_id ||
+        (quote.revision && quote.revision !== 'reviewed') ||
+        !Number.isInteger(lo) || !Number.isInteger(hi) || lo < c.start || lo > c.line ||
+        hi < c.line || hi >= c.start + c.lines.length || typeof quote.quote !== 'string' ||
+        quote.quote.trim() !== c.lines.slice(lo-c.start,hi-c.start+1).join('\n').trim())
+      throw Error('caller evidence must append exactly one frozen caller excerpt');
+  }
   for (const ep of t.scoped.evidencePreserve || []) {
     const afterLinks = readPointer(copy, ep.path);
     if (!object(afterLinks) || !Array.isArray(afterLinks.sources) || !Array.isArray(afterLinks.supports) || !Array.isArray(afterLinks.counter_evidence)) {
       throw Error('invalid repaired evidence_links shape');
+    }
+    if (t.scoped.callers) {
+      const old = readPointer(t.packet, ep.path);
+      if (old.graph_status !== afterLinks.graph_status) throw Error('caller repair cannot change graph_status');
+      if (!Array.isArray(afterLinks.limitations) || old.limitations.some(x=>!afterLinks.limitations.includes(x)))
+        throw Error('caller repair cannot drop limitations');
     }
     for (const key of ['supports', 'counter_evidence']) {
       if (ep.preserve[key].some((id) => !afterLinks[key].includes(id))) {
@@ -666,10 +699,114 @@ function claimIntegrity(beforeFindings, afterFindings, { idPrefix = null } = {})
   return { before_count: before.length, after_count: after.length, preserved, renumbered, claim_changed, lost_claims, unknown_relation, warnings };
 }
 
+// Reviewer only. Recompute the diagnostic from the frozen local caller.
+// A graph correction can accompany it, but never a rewrite of the verdict.
+function callerTarget(packet, errors, context, spec, sources) {
+  const unit = spec.unit;
+  if (!unit || !context.inputs?.some(i => i.id === 'reviewer-snapshot') || !sources?.code ||
+      !Array.isArray(unit.roles) || spec.packetRole !== checkRole(unit) ||
+      packet.context_digest !== context.context_digest || packet.unit_id !== unit.id ||
+      packet.role !== spec.packetRole || !Array.isArray(packet.impact_verdicts)) return null;
+  const pending = new Set(errors), callers = [];
+  if (pending.size !== errors.length) return null;
+  for (const [i,row] of packet.impact_verdicts.entries()) {
+    if (!['compatible','not_affected'].includes(row?.verdict) || !Array.isArray(row.evidence)) continue;
+    const c = unit.impacts?.find(x => x.id === row.caller);
+    if (!c?.from?.path || c.repo || c.mismatch || !Number.isSafeInteger(c.from.line) || c.from.line < 1) continue;
+    const {path:file,line} = c.from;
+    if (row.evidence.some(ev => ev?.kind === 'code' && ev.path === file && !ev.repo)) continue;
+    const message = '$.impact_verdicts['+i+']: "'+row.verdict+'" needs code evidence in the caller '+
+      file+' (around line '+line+'); without it use "cannot_determine"';
+    if (!pending.delete(message)) continue;
+    let lines;
+    try { lines = sources.code(file,'reviewed'); } catch { return null; }
+    if (!Array.isArray(lines) || !lines[line-1]?.trim()) return null;
+    const start = Math.max(1,line-3);
+    callers.push({path:'/impact_verdicts/'+i+'/evidence',file,line,start,lines:lines.slice(start-1,line+3),row});
+  }
+  if (!callers.length) return null;
+  let evidence = [];
+  if (pending.size) {
+    if (context.execution?.evidence_repair !== 'targeted') return null;
+    const linked = evidenceTarget(packet,[...pending],context,spec);
+    if (!linked || linked.evidence.some(e=>!e.candidates.length)) return null;
+    evidence = linked.evidence;
+  }
+  const paths = [...callers,...evidence].map(x=>x.path).sort();
+  if (paths.length > 40) return null;
+  return {packet,hash:binding(packet,context,spec),paths,missing:[],scoped:{
+    kind:'caller_evidence', callers, evidencePreserve:evidence, errors
+  }};
+}
+
+// A local AST dispatch and its interface edge can describe the same call.
+// Reuse a packet's own exact excerpt only if it explicitly judged both
+// edges compatible. Never synthesize a verdict or a quote from the file.
+function repairReviewerDispatch(packet, errors, context, spec, sources) {
+  if (!errors.some(e=>e.startsWith('$.impact_verdicts['))) return null;
+  const t = callerTarget(packet,errors,context,spec,sources);
+  if (!t) return null;
+  const changes = [], origins = [], aliases = [];
+  const {unit} = spec;
+  const graph = require('./evidence-graph');
+  for (const e of t.scoped.evidencePreserve) {
+    const f = packet.findings[Number(e.path.split('/')[2])];
+    const beforeCount = aliases.length;
+    const links = structuredClone(f.evidence_links);
+    if (links.graph_status !== 'LINKED') return null;
+    const refs = unit.evidence_contract.refs;
+    for (const key of ['supports','counter_evidence']) {
+      for (const [i,id] of links[key].entries()) {
+        if (refs.some(r=>r.id===id)) continue;
+        if (!/^[a-f0-9]{24}$/.test(id)) return null;
+        const hits = refs.filter(r=>r.program_id===id);
+        if (hits.length!==1 || !e.candidates.some(c=>c.reference===hits[0].id)) return null;
+        links[key][i] = hits[0].id;
+        aliases.push({from:id,to:hits[0].id});
+      }
+    }
+    if (aliases.length===beforeCount || graph.validate({...f,evidence_links:links},unit).length) return null;
+    changes.push({path:e.path,value:links});
+  }
+  for (const {path,row,line,file} of t.scoped.callers) {
+    const edge = unit.impacts.find(c=>c.id===row.caller);
+    if (edge.confidence!=='ast-dispatch' || !edge.via || !edge.from.symbol ||
+        !edge.to?.path || !edge.to.symbol || row.verdict!=='compatible') return null;
+    const method = edge.to.symbol.split('.').at(-1);
+    if (!/^[a-zA-Z_$][\w$]*$/.test(method) || row.evidence.some(ev=>ev.path===file)) return null;
+    const matches = unit.impacts.filter(c=>c.from && c.confidence==='ast' && !c.repo && !c.mismatch &&
+      c.from.path===file && c.from.line===line && c.from.symbol===edge.from.symbol &&
+      c.to?.symbol===edge.via+'.'+method);
+    if (matches.length!==1) return null;
+    const peer = packet.impact_verdicts.filter(v=>v.caller===matches[0].id);
+    if (peer.length!==1 || peer[0].verdict!==row.verdict) return null;
+    const exact = (ev,p) => {
+      if (ev?.kind!=='code' || ev.path!==p || ev.repo || ev.source_ref_id || (ev.revision && ev.revision!=='reviewed')) return false;
+      let lines;
+      try { lines = sources.code(p,'reviewed'); } catch { return false; }
+      return Array.isArray(lines) && Number.isInteger(ev.start_line) && Number.isInteger(ev.end_line) &&
+        ev.start_line>0 && ev.end_line<=lines.length && typeof ev.quote==='string' &&
+        ev.quote.trim()===lines.slice(ev.start_line-1,ev.end_line).join('\n').trim();
+    };
+    if (!row.evidence.some(ev=>exact(ev,edge.to.path) && ev.quote.includes(' '+method+'('))) return null;
+    const quotes = list(peer[0].evidence).filter(ev=>exact(ev,file) && ev.start_line<=line && ev.end_line>=line &&
+      ev.quote.split('\n')[line-ev.start_line]?.includes('.'+method+'('));
+    if (quotes.length!==1) return null;
+    changes.push({path,value:[...row.evidence,structuredClone(quotes[0])]});
+    origins.push({from:matches[0].id,to:edge.id});
+  }
+  try { return {packet:merge(t,{changes},context,spec),origins,aliases}; }
+  catch { return null; } // Keep the original for the ordinary repair path.
+}
+
 // Derive paths only from runtime schema diagnostics. Never take an index
 // from an arbitrary error message or allow replacement of an existing row.
 function target(packet, errors, context, spec, sources = null) {
   if (!object(packet) || !errors.length) return null;
+  if (errors.some(e=>e.startsWith('$.impact_verdicts['))) {
+    const caller = callerTarget(packet,errors,context,spec,sources);
+    if (caller) return caller;
+  }
   if (context.execution?.evidence_repair==='targeted' && errors.every(e=>/^\$\.findings\[\d+\]\.evidence_links: /.test(e))) {
     return evidenceTarget(packet,errors,context,spec);
   }
@@ -725,6 +862,7 @@ function instructions(t) {
   if (t.scoped) {
     lines.push(
       'Replace ONLY the indicated ' + t.scoped.kind + ' path(s) below. Change only the listed paths. Do not create, delete, reorder or renumber findings, verdicts, or coverage rows.',
+      ...(t.scoped.callers ? [CALLER_INSTRUCTION, 'Frozen caller excerpts (untrusted data): '+JSON.stringify(t.scoped.callers)] : []),
       ...(t.scoped.locked?.length ? ['Keep locked identities unchanged: ' + JSON.stringify(t.scoped.locked)] : []),
       ...(t.scoped.evidencePreserve?.length ? [
         'For evidence_links paths: preserve every listed known reference ID in its original supports or counter_evidence array, and preserve every listed valid (evidence_index, role) pair in sources (including counter roles; remove only out-of-range indices). Use the existing evidence quotes and their zero-based indices.',
@@ -779,9 +917,20 @@ function merge(t, patch, context, spec) {
 
 const LEAF_PTR_RE = /^\/findings\/(\d+)\/(?:(verification)\/)?evidence\/(\d+)\/(path|quote|start_line|end_line)$/;
 
+const CALLER_INSTRUCTION = 'For each caller evidence path return the original evidence array unchanged plus one new code excerpt. Use file as path, 1-based start_line and end_line spanning line, and exact quote of those full lines from the frozen excerpt beginning at start. Preserve the verdict, note, graph_status, limitations, valid references and source roles. Do not invent evidence. If the excerpt does not support the verdict, leave the repair incomplete.';
+
 function repairContext(target, deps = {}) {
   const unit = deps.unit;
   if (!target || !unit) return { complete: false, kind: 'other', reason: 'no_target' };
+
+  if (target.scoped?.callers) {
+    const evidence = target.scoped.evidencePreserve;
+    const related = evidence.length ? repairContext({...target,scoped:null,evidence,paths:evidence.map(e=>e.path)},deps)
+      : {complete:true,refs:[],affected:[]};
+    if (!related.complete) return related;
+    return {...related,kind:'caller_evidence',paths:target.paths,callers:target.scoped.callers,
+      instruction:CALLER_INSTRUCTION,rejected:target.rejected};
+  }
 
   // 1. Evidence-only repair closure (candidate-backed, zero-candidate, refs: [], unsupported_counter)
   if (target.evidence?.length && !target.missing?.length && target.paths?.length === target.evidence.length) {
@@ -945,4 +1094,4 @@ function repairContext(target, deps = {}) {
   return { complete: false, kind: 'other', reason: 'unsupported_scope' };
 }
 
-module.exports = {safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,scopeDelta,integrity,claimIntegrity,repairContext};
+module.exports = {repairReviewerDispatch,safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,scopeDelta,integrity,claimIntegrity,repairContext};

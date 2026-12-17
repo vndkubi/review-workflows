@@ -32,6 +32,12 @@ The [GitHub Actions example](docs/examples/arw-offline-check.yml) uses ARW from 
 For a PR, sign in with `gh auth login`, [map the local clone](docs/setup.md#map-the-repository-before-your-first-pr)
 and run `node src/cli/arw.js review --repo your-org/payment-api --pr 123`.
 
+For a local review of one open PR, choose **New review → Reviewer mode (pilot)**
+in the dashboard. Select the PR, check the limits and start the session.
+The reviewer makes the final decision locally. This mode never publishes
+comments or starts another review on a push. See the [Reviewer guide](docs/reviewer-implementation.md)
+and [verification results](docs/reviewer-results.md) in Vietnamese.
+
 ## Codex BYOK and missing packet fields
 
 ARW requests JSON in the prompt and validates it locally by default for all
@@ -127,6 +133,10 @@ Diagnostics / Calls distinguishes verified obligations from validated packets.
 `ARW_CONTEXT_COMPACTION=compact` (default `off`) factors out shared graph
 fields and sends only affected findings for isolated evidence repairs when
 smaller. The runtime checks the patch against the full protected draft.
+In Reviewer packets, this setting also shares repeated Java target lists.
+Each link retains its source, kind and confidence. ARW uses the original
+edges unless expansion matches the entire ordered list byte for byte and
+the new text including instructions is smaller.
 Receipts expose `evidence_format` with byte counts and mapping diagnostics.
 See [Evidence repair diagnostics](docs/evidence-repair.md) for the before/after
 comparison, legacy receipt limits and offline experiments.
@@ -153,10 +163,22 @@ requires a fresh context. Resume evaluations with the original mode. Strict
 rebuttal validation stays unchanged.
 
 `ARW_JSON_RECOVERY=off` (default), `shadow` or `on` controls a fallback for
-one complete object with up to eight redundant closing brackets or braces.
+one complete object with up to eight redundant trailing closing brackets or braces.
+For a targeted Reviewer first pass it also handles one extra closing brace
+immediately before the end of a finding's evidence array, after a code citation.
+It can also remove two extra braces immediately before the next object when
+both follow byte-identical code citations in a finding and its own verification.
+Recovery modes are mutually exclusive. The parser preserves strings, sources and verdicts.
 Shadow records validation only. On uses the normal validation and repair gates.
 Raw attempts stay unchanged. Changes to frozen runtime files require a refresh
 of older review contexts.
+
+Separately, a targeted first-pass technical Reviewer packet can fill a missing
+finding `items` with `[]` when the frozen context contains no grading inputs.
+A missing verification file can reuse a single primary citation in that finding
+only for a duplicated directory sequence with identical line range, quote and
+frozen source text. The complete packet must pass validation. See `filled_fields`
+and `reviewer_verification_path` in the receipt.
 
 Inspect `receipts.json` for schema and completion modes, filled fields,
 repair reasons and repair output bytes. Drafts and diagnostics stay under

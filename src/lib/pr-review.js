@@ -63,8 +63,8 @@ function recordPreflight(runDir, pf) {
 }
 
 // Phase 0. `prepared` lets tests inject a ready checkout instead of GitHub.
-function prepare({ repo, pr, prepared }) {
-  const runDir = ensureDir(prDir(repo, pr));
+function prepare({ repo, pr, prepared, session }) {
+  const runDir = ensureDir(session?.dir || prDir(repo, pr));
   let info;
   let wt;
   if (prepared) {
@@ -90,10 +90,12 @@ function prepare({ repo, pr, prepared }) {
     checkout: wt.checkout,
     source_checkout: wt.source,
     ticket: run.identity && run.identity.ticket,
+    ...(session ? { reviewer: session.id, target_sha: session.snapshot.remote.target, scope: session.snapshot.scope.mode } : {}),
     local: prepared && prepared.local ? prepared.local : null,
   };
   info.body = redactSecrets(info.body || '').text;
   writeFileAtomic(path.join(runDir, 'pr-body.txt'), info.body);
+  if (session) run.reviewer = session.snapshot;
   phase(run, runDir, 'prepare', 'EXECUTED_PASS');
   return { runDir, run, info, priorBinding:previous?.validation_sha256 };
 }
@@ -508,6 +510,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
 
 function freezePhase({ runDir, run, info, tickets, planned }) {
   const inputs = [
+    ...(run.reviewer ? [{ id:'reviewer-snapshot',kind:'evidence',content:JSON.stringify(run.reviewer) }] : []),
     { id:'evidence-graph',kind:'evidence',content:JSON.stringify(planned.evidenceGraph) },
     { id: 'static', kind: 'evidence', content: JSON.stringify(planned.staticRecord||{}) },
     { id: 'flow-graph', kind: 'evidence', content: JSON.stringify(planned.pack.flows ? {...planned.pack.flows,schema_version:'4.0'} : null) },
@@ -587,13 +590,19 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
   return context;
 }
 
-async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, log = () => {}, prepared, ciApi = null }) {
+async function reviewPr(options) {
+  if (options.session) return runReview(options);
+  return require('./review-owner').withOwner(prDir(options.repo, options.pr), 'review', () => runReview(options));
+}
+
+async function runReview({ session, repo, pr, ticket, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, log = () => {}, prepared, ciApi = null }) {
   if(require('./quality').mode()==='deep'&&(singleAgent||freeReview)) throw Error('Deep quality requires multi-agent review');
   // The single-agent baseline has no seams, red team or synthesis by definition.
   if (singleAgent) [skipSeams, skipRebuttals, skipSynthesis] = [true, true, true];
-  const { runDir, run, info, priorBinding } = prepare({ repo, pr, prepared });
+  const { runDir, run, info, priorBinding } = prepare({ repo, pr, prepared, session });
   log(`run dir ${runDir}; head ${run.identity.head_sha.slice(0, 12)} base ${run.identity.base_sha.slice(0, 12)}`);
-  let tickets = ticketInputs(run, { ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
+  if (session) run.identity.ticket = session.tickets.key;
+  let tickets = session?.tickets || ticketInputs(run, { ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
   if (tickets.key && tickets.source !== 'pr' && !tickets.approved && executor) {
     phase(run, runDir, 'ticket', 'RUNNING', { step: `building the spec of ${tickets.key}` });
     tickets = await ensureTicketSpec({ run, tickets, named: Boolean(ticket), checkout: run.identity.checkout, executor, models, specMode, log });
@@ -626,6 +635,7 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
       const drift = verifyContext(runDir, context);
       const wantMode = reviewMode({ singleAgent, freeReview });
       if (run.review && (run.review.mode || 'multi-agent') !== wantMode) drift.push(`review mode changed to ${wantMode}`);
+      if (context.source.base_sha !== run.identity.base_sha) drift.push('PR merge-base changed');
       if (drift.length || context.source.head_sha !== run.identity.head_sha) {
         log(`frozen context ${context.context_id} is stale: ${drift.join('; ') || 'PR head moved'}`);
         previous = context;
@@ -673,7 +683,7 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
   // Refactor suggestions (ARW_REFACTOR=on): after everything the review
   // decides, and beside it. A simplifier that fails leaves the review as it
   // is; only a drifted context aborts, as it does for every model job.
-  if (refactorEnabled() && validation.status !== 'INVALIDATED') {
+  if (!session && refactorEnabled() && validation.status !== 'INVALIDATED') {
     const repoCfg = prepared
       ? (prepared.local && localRepoConfig(prepared.local.dir)) || {}
       : github.reposConfig().repos[repo] || {};
@@ -691,7 +701,7 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
   }
   // Solution advisor (ARW_SOLUTION_ADVISOR=on): non-blocking post-review
   // remediation options beside the verdict; never alters recommendation.
-  if (advisorEnabled() && validation.status !== 'INVALIDATED') {
+  if (!session && advisorEnabled() && validation.status !== 'INVALIDATED') {
     let record;
     try {
       record = await runSolutionAdvisor({ runDir, validation, executor, models, log });
@@ -710,6 +720,11 @@ async function reviewPr({ repo, pr, ticket, prIntent = true, specMode = null, ex
 
 // Re-validate on disk and re-render, with no model calls.
 function revalidate(runDir) {
+  if (require('./review-owner').isAttempt(runDir)) throw Error('Sealed reviewer attempts are read-only. Start a new review.');
+  return require('./review-owner').withOwner(runDir, 'validate', () => validateLocked(runDir));
+}
+
+function validateLocked(runDir) {
   const validation = finish(runDir);
   const run = readJson(path.join(runDir, 'run.json'));
   return { validation, report: writeReport(runDir, validation, run.identity) };

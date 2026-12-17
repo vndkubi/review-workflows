@@ -255,7 +255,7 @@ function degenerateEvent(line) {
   return /max_output_tokens/.test(String(message));
 }
 
-async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, stallMs = null, ephemeral, mcpServer = null }) {
+async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, watchInput, stallMs = null, ephemeral, mcpServer = null }) {
   ensureDir(attemptDir);
   const { text: prompt, redactions } = redactSecrets(rawPrompt);
   const outFile = path.join(attemptDir, 'last-message.txt');
@@ -310,9 +310,10 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
       let liveThreadId = resumeThreadId || null;
       let liveCmds = 0;
       let liveTurns = 0;
+      const home = prepareCodexHome();
       const child = spawn(cmd, args, {
         cwd,
-        env: workerEnv({ home: prepareCodexHome(), homeKey: 'CODEX_HOME', extra: { RUST_LOG: process.env.RUST_LOG || 'warn', ...proxyExtra } }),
+        env: workerEnv({ home, homeKey: 'CODEX_HOME', extra: { RUST_LOG: process.env.RUST_LOG || 'warn', ...proxyExtra } }),
         windowsHide: true,
         detached: process.platform !== 'win32',
       });
@@ -350,6 +351,10 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
           ev = JSON.parse(line);
         } catch {
           return;
+        }
+        if (!liveThreadId && ev.type === 'thread.started' && typeof ev.thread_id === 'string' &&
+            watchInput && !resumeThreadId && !ephemeral && path.resolve(home) !== userCodexHome()) {
+          watchInput(require('./reviewer-usage').inputReader(home, ev.thread_id, started));
         }
         if (!liveThreadId && typeof ev.thread_id === 'string' && ev.thread_id) liveThreadId = ev.thread_id;
         else if (!liveThreadId && ev.thread && typeof ev.thread.id === 'string' && ev.thread.id) liveThreadId = ev.thread.id;

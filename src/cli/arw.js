@@ -62,6 +62,9 @@ PR review (plan -> freeze -> waves -> validate -> report):
              [--skip-seams] [--skip-rebuttals] [--skip-synthesis] [--refresh] [--no-pr-intent]
              [--single-agent]   baseline: one reviewer over the whole diff, no planner/seams/red team/synthesis
              [--free-review]    baseline: only the free reviews (ARW_HUNT_LENSES) and the plain review, no planned units
+  arw review --reviewer --repo owner/name --pr <n> [--ticket KEY] [--max-calls 32] [--minutes 30] [--input-budget N]
+             Input budget checks observed tokens and in-flight estimates before dispatch.
+             One manual PR. Local decision only. Use gate status --run <session-dir> --gate REVIEW.
   arw validate --repo owner/name --pr <n>      re-validate on disk, no model calls
   arw publish  --repo owner/name --pr <n> [--min-severity P3] [--dry-run]
                                                creates a PENDING GitHub review you submit yourself
@@ -87,7 +90,8 @@ Measuring the reviewer:
                     command; --yes-run does not ask), drafts profile.md and checklist.md, writes only after you approve
 
 Human gates (the runtime never approves):
-  arw gate approve|reject|status (--ticket KEY | --repo owner/name --pr <n>) --gate ${Object.keys(GATES).join('|')} [--note "..."]
+  arw gate approve|reject|status (--ticket KEY | --repo owner/name --pr <n>) --gate ${Object.keys(GATES).join('|')} [--note "..."] [--expected VERSION] [--request-id ID] [--for-pr owner/repo#number]
+  REVIEW: pass the version printed by gate status for the reviewed report.
 
 Automation:
   arw watch [--once] [--interval 300]   review new PRs and new pushes of repos with "watch": true
@@ -165,7 +169,15 @@ async function cmdTicket(argv) {
 }
 
 async function cmdReview(argv) {
-  const args = parseArgs(argv, ['singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noPrIntent', 'formalSpec']);
+  const args = parseArgs(argv, ['reviewer', 'singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noPrIntent', 'formalSpec']);
+  if (args.reviewer) {
+    const allowed = new Set(['_', 'reviewer', 'repo', 'pr', 'workers', 'ticket', 'requestId', 'maxCalls', 'minutes', 'inputBudget']);
+    if (args._.length || Object.keys(args).some(k => !allowed.has(k))) throw Error('Reviewer mode takes one PR and no review overrides');
+    const reviewer = require('../lib/reviewer-session');
+    const result = await reviewer.start({ ...args, requestId: args.requestId || reviewer.newId() }, models());
+    console.log([result.status, result.reason, result.outcome, result.calls + ' calls', result.dir].join(' · '));
+    return result.status === 'completed' ? 0 : result.status === 'no_changes' ? 2 : result.status === 'blocked' ? 3 : 1;
+  }
   let local = null;
   if (args.local) {
     const { prepareLocal } = require('../lib/local-review');
@@ -628,6 +640,10 @@ function cmdGate(argv) {
     for (const g of gate ? [gate] : Object.keys(GATES)) {
       try {
         const s = gateState(runDir, g);
+        if (g === 'REVIEW') {
+          if (require('../lib/review-owner').isAttempt(runDir)) console.log(JSON.stringify(require('../lib/reviewer-proof').view(runDir, true)));
+          console.log('Review version: ' + (require('../lib/runs').reviewVersion(runDir) || 'unavailable'));
+        }
         console.log(`${g}: ${s.decision}${s.decision !== 'NOT_RECORDED' ? (s.valid ? ' (bound to current artifact)' : ' (STALE: artifact changed)') : ''}`);
       } catch (err) {
         console.log(`${g}: ${err.message}`);
@@ -638,7 +654,7 @@ function cmdGate(argv) {
   if (!['approve', 'reject'].includes(action) || !gate) throw new Error('usage: arw gate approve|reject ... --gate NAME');
   if (!process.stdin.isTTY && !args.yes) throw new Error('gates are for people: run this in an interactive terminal (or pass --yes if you are scripting your own decision)');
   if (action === 'reject' && gate === 'SPEC' && !args.note) throw new Error('a SPEC rejection needs --note "what is wrong": it is fed back to the next spec attempt');
-  const record = recordGate(runDir, gate, action === 'approve' ? 'approved' : 'rejected', { note: args.note || '' });
+  const record = recordGate(runDir, gate, action === 'approve' ? 'approved' : 'rejected', { note: args.note || '', expected: args.expected, requestId: args.requestId, forPr: args.forPr });
   console.log(`${gate} ${record.decision} by ${record.by} at ${record.at}; bound to ${JSON.stringify(record.bound)}`);
   return 0;
 }

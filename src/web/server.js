@@ -24,6 +24,27 @@ const { atlassianConfig, checkMcp } = require('../lib/ticket-mcp');
 const settings = require('../lib/settings');
 const { RUNS } = require('../lib/runs');
 
+// A decision may wait for GitHub and hash a large report. Keep the
+// loopback HTTP thread responsive, including cancellation of other jobs.
+const { Worker, workerData, parentPort } = require('node:worker_threads');
+if (workerData?.reviewDecision) {
+  const { dir, decision, options } = workerData.reviewDecision;
+  try { parentPort.postMessage({ record: recordGate(dir, 'REVIEW', decision, options) }); }
+  catch (err) { parentPort.postMessage({ error: err.message, code: err.code }); }
+}
+
+function reviewerDecision(dir, decision, options) {
+  return new Promise((resolve, reject) => {
+    const child = new Worker(__filename, { workerData: { reviewDecision: { dir, decision, options } } });
+    child.once('message', msg => {
+      if (msg.error) reject(Object.assign(Error(msg.error), { code: msg.code }));
+      else resolve(msg.record);
+    });
+    child.once('error', reject);
+    child.once('exit', () => reject(Error('Decision not confirmed. Reload the review.')));
+  });
+}
+
 // Non-secret configuration, for the System page.
 function systemInfo() {
   const cfg = executorConfig();
@@ -130,6 +151,19 @@ function checkKey(key) {
 // The queue job for reviewing one PR with the options of a request body.
 function reviewJob(repo, pr, body) {
   const args = ['review', '--repo', repo, '--pr', String(pr)];
+  if (body.reviewer) {
+    const session = require('../lib/reviewer-session');
+    let spec;
+    try {
+      if (Object.keys(body).some(k => !['repo','pr','reviewer','requestId','ticket','workers','maxCalls','minutes','inputBudget'].includes(k)))
+        throw Error('Unsupported reviewer option');
+      spec = session.request({ ...body, repo, pr, requestId: body.requestId || session.newId() });
+    } catch (e) { throw data.httpError(400, e.message); }
+    args.push('--reviewer', '--request-id', spec.id, '--workers', String(spec.workers), '--max-calls', String(spec.maxCalls), '--minutes', String(spec.minutes));
+    if (spec.inputBudget) args.push('--input-budget', String(spec.inputBudget));
+    if (spec.ticket) args.push('--ticket', spec.ticket);
+    return { kind: 'review', title: repo + '#' + pr + ' · Reviewer', args, target: { type: 'pr', id: repo.replace('/', '__') + '__' + pr + '~' + spec.id } };
+  }
   if (body.ticket) args.push('--ticket', checkKey(body.ticket));
   if (body.workers) args.push('--workers', String(Math.max(1, Math.min(8, Number(body.workers) || 4))));
   for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh']) {
@@ -395,12 +429,22 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     }],
     ['POST', /^\/api\/reviews$/, async (m, q, body) => {
       const repo = knownRepo(String(body.repo || ''));
-      return queue.enqueue(reviewJob(repo, prNumber(body.pr), body));
+      if (body.reviewer && !/^[1-9]\d*$/.test(String(body.pr))) throw data.httpError(400, 'Choose exactly one PR');
+      const job = reviewJob(repo, prNumber(body.pr), body);
+      if (body.reviewer) {
+        const prior = queue.list().find(j => j.target?.id === job.target.id);
+        if (prior && JSON.stringify(prior.args) !== JSON.stringify(job.args)) throw data.httpError(409, 'Reviewer request changed');
+        if (prior) return prior;
+        if (queue.list().some(j => ['queued','running'].includes(j.status) && j.target?.id?.split('~')[0] === job.target.id.split('~')[0]))
+          throw data.httpError(409, 'A review of this PR is already queued or running');
+      }
+      return queue.enqueue(job);
     }],
     // Several PRs of one repository with the same options: one job each,
     // run one after another by the queue.
     ['POST', /^\/api\/reviews\/batch$/, async (m, q, body) => {
       const repo = knownRepo(String(body.repo || ''));
+      if (body.reviewer) throw data.httpError(400, 'Select one PR for reviewer mode');
       let prs;
       try {
         prs = github.parsePrList(body.prs);
@@ -432,8 +476,8 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     }],
     ['GET', /^\/api\/prs\/([^/]+)$/, async (m, q, body, res) => {
       const view = q.get('view');
-      if (!view) return data.prDetail(m[1]);
-      if (!['summary', 'findings', 'common', 'flows', 'impact', 'overview', 'plan', 'cost', 'workspace', 'viewpoints', 'behavior'].includes(view)) {
+      if (!view && !m[1].includes('~')) return data.prDetail(m[1]);
+      if (view && !['summary', 'findings', 'common', 'flows', 'impact', 'overview', 'plan', 'cost', 'workspace', 'viewpoints', 'behavior'].includes(view)) {
         throw data.httpError(400, 'Unknown PR detail view');
       }
       const controller = new AbortController();
@@ -469,25 +513,29 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     }],
     ['GET', /^\/api\/prs\/([^/]+)\/source$/, (m, q) =>
       data.sourceSnippet(m[1], q.get('path') || '', { repo:q.get('repo'),sourceRefId:q.get('source_ref_id'),contextId:q.get('context'),revision: q.get('revision') === 'base' ? 'base' : 'reviewed', start: Number(q.get('start')) || 1, end: Number(q.get('end')) || Number(q.get('start')) || 1 })],
-    ['POST', /^\/api\/prs\/([^/]+)\/gate$/, (m, q, body) => {
+    ['POST', /^\/api\/prs\/([^/]+)\/gate$/, async (m, q, body) => {
       const { dir } = data.prDirFromId(m[1]);
       const decision = decisionOf(body);
       try {
-        return recordGate(dir, 'REVIEW', decision, { by: who, note: String(body.note || '') });
+        const options = { by: who, note: String(body.note || ''), expected: body.expected, requestId: body.request_id };
+        return await reviewerDecision(dir, decision, options);
       } catch (err) {
-        throw data.httpError(409, err.message);
+        throw data.httpError(err.code === 'REMOTE_UNKNOWN' ? 503 : err.message.startsWith('Review version required') ? 428 : 409, err.message);
       }
     }],
     ['POST', /^\/api\/prs\/([^/]+)\/validate$/, (m) => {
+      if (m[1].includes('~')) throw data.httpError(409, 'Reviewer sessions are local only. Start a new review to change the input.');
       const { repo, pr } = data.prDirFromId(m[1]);
       return queue.enqueue({ kind: 'validate', title: `${repo}#${pr}`, args: ['validate', '--repo', repo, '--pr', String(pr)], target: { type: 'pr', id: m[1] } });
     }],
     ['GET', /^\/api\/prs\/([^/]+)\/publish-preview$/, (m, q) => {
+      if (m[1].includes('~')) throw data.httpError(409, 'Reviewer sessions are local only. Start a new review to change the input.');
       const { dir } = data.prDirFromId(m[1]);
       const review = buildReview(dir, { minSeverity: severity(q.get('min')) });
       return { body: review.body, comments: review.comments, summary_only: review.summaryOnly, needs_verification: review.needsVerification || [], omitted: review.omitted, refactor_comments: review.refactorComments };
     }],
     ['POST', /^\/api\/prs\/([^/]+)\/findings\/([A-Za-z0-9._-]+)\/reject$/, (m, q, body) => {
+      if (m[1].includes('~')) throw data.httpError(409, 'Reviewer sessions are local only. Start a new review to change the input.');
       const { dir } = data.prDirFromId(m[1]);
       const reason = String(body.reason || '').trim();
       if (!reason) throw data.httpError(400, 'a reason is needed: it is shown when a similar finding comes back');
@@ -516,6 +564,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       catch (err) { throw data.httpError(err.code==='EEXIST'||/^Stale/.test(err.message)?409:400,err.message); }
     }],
     ['POST', /^\/api\/prs\/([^/]+)\/feedback$/, (m) => {
+      if (m[1].includes('~')) throw data.httpError(409, 'Reviewer sessions are local only. Start a new review to change the input.');
       const { dir } = data.prDirFromId(m[1]);
       try {
         const back = feedback.readBack(dir, { api: githubApi, graphql: githubApi === github.apiGet ? github.graphql : null });
@@ -589,6 +638,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       return { forgotten: m[1] };
     }],
     ['POST', /^\/api\/prs\/([^/]+)\/publish$/, (m, q, body) => {
+      if (m[1].includes('~')) throw data.httpError(409, 'Reviewer sessions are local only. Start a new review to change the input.');
       const { repo, pr } = data.prDirFromId(m[1]);
       return queue.enqueue({ kind: 'publish', title: `${repo}#${pr}`, args: ['publish', '--repo', repo, '--pr', String(pr), '--min-severity', severity(body.minSeverity)], target: { type: 'pr', id: m[1] } });
     }],
@@ -618,7 +668,9 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       const decision = decisionOf(body);
       // A rejection note is the feedback the next spec attempt is built from.
       if (decision === 'rejected' && !String(body.note || '').trim()) throw data.httpError(400, 'say what is wrong: the note is fed back to the next spec attempt');
-      return recordGate(dir, 'SPEC', decision, { by: who, note: String(body.note || '') });
+      const forPr = decision === 'approved' ? String(body.for_pr || '').trim() : '';
+      if (forPr && !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+#[1-9]\d*$/.test(forPr)) throw data.httpError(400, 'Expected owner/repo#number');
+      return recordGate(dir, 'SPEC', decision, { by: who, note: String(body.note || ''), forPr });
     }],
     // Onboarding sessions: the engine's questions answered from the page.
     ...require('./onboard-api').routes({ executor, onboardFn }),

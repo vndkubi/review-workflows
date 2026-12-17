@@ -201,6 +201,19 @@ function jobsFor(review) {
   return jobs;
 }
 
+// Hunt packets cover viewpoints only. Keep the leading viewpoints in risk
+// order, but let one required file review start before the whole budget can
+// be consumed by hunts. No change to the set of jobs or the obligations.
+function reviewerOrder(jobs, workers) {
+  const slot = Math.max(1,workers-1);
+  const index = jobs.findIndex(({unit,required}) => required && !unit.hunt &&
+    (unit.covers || []).some(c=>c.startsWith('file:')));
+  if (index <= slot || !jobs.slice(0,slot+1).every(j=>j.unit.hunt)) return jobs;
+  const ordered = [...jobs];
+  ordered.splice(slot,0,ordered.splice(index,1)[0]);
+  return ordered;
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Dynamic worker pool bounded to at most `width` concurrent jobs. A worker may
@@ -322,7 +335,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
   };
   const coverageOnly = target?.missing.length ? target.missing : null;
   const index = context.execution?.evidence_refs === 'index';
-  const compact = context.execution?.context_compaction === 'compact';
+  const compact = env.reviewer || context.execution?.context_compaction === 'compact';
   const graphFormat = targeted && (index || compact) && spec.unit.evidence_contract?.mode !== 'off' &&
     spec.unit.evidence_contract?.refs?.length > 0;
   const repairFormat = targeted && compact && Boolean(target);
@@ -341,6 +354,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     const prepared = evidenceFormat.prepare(basePrompt, target, spec.unit, {
       index: Boolean(format?.index),
       compact,
+      ...(env.reviewer ? { clarity: '2a0' } : {}),
       ...(format?.graph ? { graph: format.graph } : {}),
       ...(closure ? { closure } : {}),
     });
@@ -467,6 +481,56 @@ async function runModelJob(env, spec) {
     if (!protectedIds.every((id) => ids.includes(id))) return null;
     return { value: clone, changes: sChanges };
   };
+  // The probe gets private metadata. It measures the same validation as
+  // a real attempt without exposing a draft or repairs to the next call.
+  function checkCandidate(candidate, raw, {targeted, target, reviewerDraft}, metadata = {}) {
+    // Values the runtime already knows (refs, hashes) are filled, not copied:
+    // models reliably garble 64-hex strings.
+    const changes = spec.fill ? spec.fill(candidate) : [];
+    if (targeted) {
+      changes.push(...completion.fillDraft(candidate,spec.unit,spec.packetRole,reviewerDraft,raw));
+      metadata.filled_fields = changes.map(s => s.split(':')[0]);
+    }
+    const malformed = targeted && validateAgainst('review', candidate, 'packet').length > 0;
+    if (!malformed) {
+      if (spec.canonicalize) changes.push(...spec.canonicalize(candidate));
+      changes.push(...canonicalizeCandidate(candidate, env.sources, spec.unit || null, { preserveEvidence: Boolean(target?.scoped), allowedPaths: target?.scoped ? target.paths : null }));
+    }
+    if (env.reviewer && spec.packetRole && !malformed && !target?.evidence && !target?.scoped) {
+      changes.push(...evidenceFormat.normalizeReviewerLinks(candidate, spec.unit));
+    }
+    let errors = malformed ? completion.diagnostics(candidate, spec.unit, spec.packetRole, env.sources) : spec.validate(candidate);
+    if (reviewerDraft && spec.packetRole === 'technical' && !malformed && errors.length) {
+      const restored = evidenceFormat.restoreVerificationPath(candidate,errors,env.sources);
+      if (restored && !spec.validate(restored.packet).length) {
+        candidate = restored.packet;
+        metadata.reviewer_verification_path = restored.origin;
+        errors = [];
+        changes.push('repeated verification directory: '+JSON.stringify(restored.origin));
+      }
+    }
+    if (env.reviewer && targeted && !malformed && errors.length && !target) {
+      const closing = evidenceFormat.extendClosingQuote(candidate,errors,env.sources);
+      if (closing && !spec.validate(closing.packet).length) {
+        candidate = closing.packet;
+        metadata.reviewer_closing_quote = closing.origin;
+        errors = [];
+        changes.push('existing trigger suffix: '+JSON.stringify(closing.origin));
+      }
+    }
+    if (env.reviewer && targeted && !malformed && errors.length && !target) {
+      const restored = completion.repairReviewerDispatch(candidate, errors, context, spec, env.sources);
+      if (restored && !spec.validate(restored.packet).length) {
+        candidate = restored.packet;
+        metadata.reviewer_evidence_reuse = {origins:restored.origins,aliases:restored.aliases};
+        errors = [];
+        changes.push('existing caller quotes: '+JSON.stringify(restored.origins),
+          'unique frozen program aliases: '+JSON.stringify(restored.aliases));
+      }
+    }
+    return {candidate, changes, malformed, errors};
+  }
+
   const acceptPacket = (value, { receipt = null, targetRef = null, salvagedFrom = null } = {}) => {
     const out = path.join(dir, spec.outRel);
     writeJsonAtomic(out, value);
@@ -641,6 +705,12 @@ async function runModelJob(env, spec) {
         if (info.blocked) return {status:STATUS.INCONCLUSIVE,context_overflow:true,errors:['context_overflow: estimated input '+info.estimated_input_tokens+' exceeds '+info.effective_limit]};
         const estimate = Math.ceil(callPrompt.length / 3); // tokens, on the high side
         // Every call, rate-limit/network/resume retries included, takes a budget slot first.
+        const localStop = executor.reviewAdmission?.(spec.label, estimate);
+        if (localStop) {
+          log(`stopped ${spec.label}: ${localStop}`);
+          return { status: localStop === 'NO_PROGRESS' ? STATUS.INCONCLUSIVE : STATUS.BUDGET,
+            errors: [localStop, ...lastErrors.slice(0, 4)] };
+        }
         const over = budgetExceeded(env, estimate);
         if (over) {
           log(`stopped ${spec.label}: ${over}`);
@@ -662,6 +732,7 @@ async function runModelJob(env, spec) {
         log(`start ${spec.label} attempt=${attempt + 1} mode=${callMode}${resumeId ? ` thread=${resumeId.slice(0, 12)}` : ''}`);
         try {
           res = await contextBudget.execute(executor,{
+            ...(executor.reviewAdmission ? { reviewLabel: spec.label, inputEstimate: estimate } : {}),
             prompt: callPrompt,
             cwd: context.source.checkout,
             attemptDir,
@@ -676,6 +747,13 @@ async function runModelJob(env, spec) {
           });
         } catch (err) {
           release();
+          // Worker counters and the clock can move during source verification.
+          // A reservation denied immediately before dispatch is still local.
+          if (executor.reviewAdmission && err.reviewAdmissionStop) {
+            log(`stopped ${spec.label} before dispatch: ${err.reviewAdmissionStop}`);
+            return {status:err.reviewAdmissionStop === 'NO_PROGRESS' ? STATUS.INCONCLUSIVE : STATUS.BUDGET,
+              errors:[err.reviewAdmissionStop,...lastErrors.slice(0,4)]};
+          }
           throw err;
         }
         if (config.context_telemetry==='observe') Object.assign(info,require('./context-experiments').telemetry(res));
@@ -849,7 +927,7 @@ async function runModelJob(env, spec) {
         else repair = null;
         continue;
       }
-      let candidate;
+      let candidate, raw;
       if (mode === 'repair') receipt.repair_output_bytes = Buffer.byteLength(res.output);
       // A prose job (the plain review): kept as text, checked by its validator.
       if (spec.text) {
@@ -871,14 +949,17 @@ async function runModelJob(env, spec) {
         log(`accepted ${spec.label}`);
         return { status: STATUS.PASS, value: candidate };
       }
+      const reviewerDraft = env.reviewer && targeted && !target && mode === 'full' ? context : null;
+      const draftOptions = {targeted, target, reviewerDraft};
       try {
-        let raw;
         try {
           raw = parseModelJson(res.output);
         } catch (parseError) {
-          const fixed = recoveryMode !== 'off' && require('./json-recovery').recover(res.output);
+          const recovery = require('./json-recovery');
+          const fixed = recoveryMode !== 'off' && (recovery.recover(res.output) ||
+            (env.reviewer && targeted && !target && mode === 'full' && recovery.reviewerEvidence(res.output)));
           if (!fixed) throw parseError;
-          const info = receipt.json_recovery = {mode:recoveryMode,strategy:'trailing_closers',
+          const info = receipt.json_recovery = {mode:recoveryMode,strategy:fixed.strategy || 'trailing_closers',
             removed_chars:fixed.removed_chars,parse_recovered:true,validation_passed:false,model_retry_avoided:false};
           if (recoveryMode === 'shadow') {
             // Never feed a shadow candidate to the real repair loop.
@@ -886,15 +967,12 @@ async function runModelJob(env, spec) {
               if (!completion.safeKeys(fixed.value)) throw Error('unsafe key');
               if (format?.index) evidenceFormat.decode(fixed.value,spec.unit,{},target);
               const probe = target ? completion.merge(target,fixed.value,context,spec) : stripNulls(fixed.value);
-              spec.fill?.(probe);
-              if (targeted) completion.fillDraft(probe,spec.unit,spec.packetRole);
-              if (!targeted || !validateAgainst('review',probe,'packet').length) {
-                spec.canonicalize?.(probe);
-                canonicalizeCandidate(probe,env.sources,spec.unit || null,{preserveEvidence:Boolean(target?.scoped),allowedPaths:target?.scoped?target.paths:null});
-                info.validation_passed = !spec.validate(probe).length &&
-                  protectedIds.every(id=>probe.findings?.some(f=>f.id===id));
-                if (target?.evidence) completion.evidenceDelta(target,probe);
-                else if (target?.scoped) completion.scopeDelta(target,probe);
+              const checked = checkCandidate(probe, fixed.value, draftOptions);
+              if (!checked.malformed) {
+                info.validation_passed = !checked.errors.length &&
+                  protectedIds.every(id=>checked.candidate.findings?.some(f=>f.id===id));
+                if (target?.evidence) completion.evidenceDelta(target,checked.candidate);
+                else if (target?.scoped) completion.scopeDelta(target,checked.candidate);
               }
             } catch { info.validation_passed=false; }
             throw parseError;
@@ -936,19 +1014,10 @@ async function runModelJob(env, spec) {
         log(duplicate ? `rejected ${spec.label}: duplicate evidence reference` : `invalid JSON ${spec.label}`);
         continue;
       }
-      // Values the runtime already knows (refs, hashes) are filled, not copied:
-      // models reliably garble 64-hex strings.
-      const changes = spec.fill ? spec.fill(candidate) : [];
-      if (targeted) {
-        changes.push(...completion.fillDraft(candidate,spec.unit,spec.packetRole));
-        receipt.filled_fields = changes.map(s => s.split(':')[0]);
-      }
-      const malformed = targeted && validateAgainst('review', candidate, 'packet').length > 0;
-      if (!malformed) {
-        if (spec.canonicalize) changes.push(...spec.canonicalize(candidate));
-        changes.push(...canonicalizeCandidate(candidate, env.sources, spec.unit || null, { preserveEvidence: Boolean(target?.scoped), allowedPaths: target?.scoped ? target.paths : null }));
-      }
-      let errors = malformed ? completion.diagnostics(candidate, spec.unit, spec.packetRole, env.sources) : spec.validate(candidate);
+      const checked = checkCandidate(candidate, raw, draftOptions, receipt);
+      candidate = checked.candidate;
+      const {changes, malformed} = checked;
+      let errors = checked.errors;
       const placeholder = targeted && errors.length && completion.isPlaceholder(candidate,receipt);
       // After at least one standard repair turn, salvage purely mechanical
       // failures (prose in fix.tobe, or unverified coverage quotes) instead of
@@ -988,6 +1057,14 @@ async function runModelJob(env, spec) {
       } else if (target?.scoped) {
         try {
           completion.scopeDelta(target, candidate);
+          // Check the patch boundary first. Only the host may relocate prose.
+          if (env.reviewer && !malformed && errors.length) {
+            const normalized = evidenceFormat.normalizeReviewerLinks(candidate, spec.unit);
+            if (normalized.length) {
+              changes.push(...normalized);
+              errors = spec.validate(candidate);
+            }
+          }
         } catch (err) {
           errors.push('invalid completion: ' + err.message);
         }
@@ -1409,6 +1486,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       log,
       receipts,
       mcpServer,
+      reviewer: Boolean(run.reviewer),
       flushReceipts: () => writeJsonAtomic(receiptsFile, receipts),
       sources: makeSources(runDir, context),
       breaker: new ProviderBreaker(),
@@ -1550,10 +1628,11 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // run rebuttals during slow W1 straggler tails.
     const parallelFlow = parallelFlowEnabled();
     const order = { viewpoint: 0, business: 1, technical: 1, flow: 1, orphan: 2 };
-    const w1 = jobsFor(review)
+    let w1 = jobsFor(review)
       .filter(({ unit, role }) => unit.kind !== 'seam' && (parallelFlow || unit.kind !== 'flow') && !jobsState[unit.id+'/'+role]?.context_overflow && !passed.has(`${unit.id}/${role}`))
       // Riskiest first inside each kind: a budget stop leaves the least risky undone.
       .sort((a, b) => order[a.unit.kind] - order[b.unit.kind] || (b.unit.risk || 0) - (a.unit.risk || 0));
+    if (env.reviewer && executor.reviewInputBudget) w1 = reviewerOrder(w1,workers);
     if (String(process.env.ARW_HOTSPOT_VOTE || 'on').trim().toLowerCase() === 'on' && (review.mode || 'multi-agent') === 'multi-agent') {
       const boosted = review.units.find((u) => u.effort_boost === true && ['business', 'technical', 'orphan'].includes(u.kind));
       if (boosted && (boosted.covers || []).filter((c) => c.startsWith('file:')).length >= 2) {
@@ -1851,7 +1930,11 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // ARW_SKIP_SYNTHESIS=on; runtime deterministic outcome/report already suffices).
     state = collectState(runDir, context, review, grading);
     let outcome = coverage.apply(computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources: env.sources, staticLinters }),coverage.ledger(review,state.packets,context.execution?.context_budget?.coverage_evidence));
-    const effectiveSkipSynthesis = Boolean(skipSynthesis || skipSynthesisEnabled());
+    if (run.reviewer) {
+      outcome.gaps.push(...require('./reviewer-snapshot').coverage(run.reviewer.files, review, state.packets, outcome).gaps);
+      coverage.apply(outcome, []);
+    }
+    const effectiveSkipSynthesis = !run.reviewer && Boolean(skipSynthesis || skipSynthesisEnabled());
     const synth = synthesisCheck(runDir, context, state, outcome);
     if (!effectiveSkipSynthesis && state.packets.length && !synth.valid) {
       const packetRefs = state.packets.map((p) => p.ref);
@@ -1932,8 +2015,14 @@ function finish(runDir, optOuts = {}) {
   const staticLinters = (readJsonIfExists(evidenceFile(runDir,context,'static'), {}) || {}).linters || null;
   const sources = makeSources(runDir, context);
   const outcome = computeOutcome({ packets: state.packets, jobs: state.jobs, clusters: state.clusters, rebuttals: state.rebuttals, items: grading.items, reviewable: context.source.reviewable, units: review.units, patch: patchText, sources, staticLinters });
+  const reviewerCoverage = run.reviewer && require('./reviewer-snapshot').coverage(run.reviewer.files, review, state.packets, outcome);
+  if (reviewerCoverage) outcome.gaps.push(...reviewerCoverage.gaps);
   coverage.apply(outcome,ledger);
   const synth = synthesisCheck(runDir, context, state, outcome);
+  if (reviewerCoverage && (!synth.present || !synth.valid)) {
+    outcome.gaps.push('Required synthesis missing or invalid');
+    coverage.apply(outcome, []);
+  }
   if(drift.length&&context.execution?.quality_mode==='deep'){
     outcome.gaps.push('quality context drift. Refresh before relying on this review');
     coverage.apply(outcome,[]);
@@ -1995,6 +2084,7 @@ function finish(runDir, optOuts = {}) {
       ?{quality:{mode:'shadow',rows:require('./quality').plan(run.review.units,
         staticEvidenceForQuality?.impact?.edges,[],context.execution.quality_stage).map(u=>({unit:u.id,origin:u.origin,proposed:u.covers}))}}:{}),
     complete: outcome.complete,
+    ...(reviewerCoverage ? { reviewer_coverage: reviewerCoverage } : {}),
     recommendation: outcome.recommendation,
     gaps: outcome.gaps,
     artifacts,
@@ -2078,4 +2168,4 @@ function modelFor(unit, models) {
   return models.review;
 }
 
-module.exports = { voteUnitFor, runBatch, finish, collectState, runModelJob, acquireLock, acquireLockFile, reclaimStale, ContextDrift, STATUS, packetRel, modelFor };
+module.exports = { reviewerOrder, voteUnitFor, runBatch, finish, collectState, runModelJob, acquireLock, acquireLockFile, reclaimStale, ContextDrift, STATUS, packetRel, modelFor };

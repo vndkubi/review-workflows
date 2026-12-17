@@ -430,6 +430,45 @@ test('A4.2: codexArgs and codexResumeArgs wire arw_graph MCP server with approva
   });
 });
 
+// Seen on appsmithorg/appsmith#42390. 149 Java edges repeated only
+// four different target lists in both the T1 and V0 first passes.
+test('only the frozen compact Reviewer packet factors repeated Java targets, preserving all other prompt bytes', () => {
+  const {runDir,context}=freezeSimpleRepo({base:{'A.java':'class A {}'},head:{'A.java':'class A { int n; }'}});
+  const links=[];
+  for (let line=1;line<=8;line++) for (const target of [1,4,2,4]) {
+    links.push({kind:'constructor',from:{file:'A.java',line,symbol:'A.λ'},
+      to:{file:'B "untrusted".java',line:target,symbol:'B.λ'},confidence:'CANDIDATE'});
+  }
+  links.splice(7,0,{...links[0],kind:'static-call'});
+  links[6]={...links[6],confidence:'RESOLVED'};
+  links[12]={...links[12],kind:'injection'};
+  const unit={id:'T1',kind:'technical',desc:'java',covers:['file:A.java'],depends_on:[],roles:['technical'],
+    checks:[],impacts:[],leads:[],java_review:{links,ids:['JV03']}};
+  const before=JSON.stringify(unit);
+  const render=(reviewer,mode)=>packetPrompt(runDir,{...context,
+    inputs:reviewer?[...context.inputs,{id:'reviewer-snapshot',kind:'reviewer'}]:context.inputs,
+    execution:{...context.execution,context_compaction:mode}},
+    {unit,role:'technical',dependencyRefs:[],packetPaths:[]});
+  const raw=links.filter(e=>e.kind!=='static-call').map(e=>JSON.stringify(e)).join('\n');
+  const grouped=render(true,'compact'),original=render(true,'off');
+  assert.ok(original.includes(raw));
+  assert.ok(render(false,'compact').includes(raw));
+  assert.ok(grouped.length<original.length);
+  const cc=require('../src/lib/context-compaction');
+  const block=cc.javaLinks(links.filter(e=>e.kind!=='static-call'));
+  assert.equal(grouped.replace(block,raw),original);
+  const restored=cc.expandJavaLinks(JSON.parse(block.split('\n').at(-1)));
+  assert.equal(restored.map(e=>JSON.stringify(e)).join('\n'),raw);
+  assert.equal(JSON.stringify(unit),before);
+});
+
+test('short Java link sets and unknown edge metadata fall back byte for byte',()=>{
+  const cc=require('../src/lib/context-compaction');
+  const edge={kind:'call',from:{file:'X',line:2},to:{file:'Y',line:3},confidence:'CANDIDATE'};
+  for (const rows of [[],[edge],Array(25).fill({...edge,extra:true})])
+    assert.equal(cc.javaLinks(rows),rows.map(r=>JSON.stringify(r)).join('\n'));
+});
+
 test('V2.5.1: packetPrompt enforces MCP-first instructions when ARW_GRAPH_MCP=on and preserves shell wording when off', () => {
   const { runDir, context } = freezeSimpleRepo({
     base: { 'src/app.ts': 'export const a = 1;\n' },

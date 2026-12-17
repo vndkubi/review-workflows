@@ -87,7 +87,7 @@ function statusText(status) {
     changes_requested:'Changes requested', no_blocking_findings:'No blocking findings',
     needs_investigation:'Investigation needed', ENVIRONMENT_BLOCKED:'Environment blocked',
     INCONCLUSIVE:'Inconclusive', NOT_RECORDED:'No decision', awaiting:'Awaiting decision',
-    succeeded:'Completed', AWAITING_INTENT:'Confirm intent',
+    partial:'Partial review', PARTIAL:'Partial review', succeeded:'Completed', AWAITING_INTENT:'Confirm intent',
   })[status] || status || 'Unavailable';
 }
 
@@ -562,6 +562,15 @@ function tabList(prefix, label, names, selected, choose) {
 }
 
 async function renderPr(id, signal) {
+  const active = id.includes('~') && activeJobFor('pr', id);
+  if (active) return put($main, h('h1', {}, active.title), livePanel(active, () => prProgressView(id)));
+  // The queue creates no reviewer directory until it starts the CLI.
+  const queued = id.includes('~') && state.jobs.find(j => j.kind === 'review' &&
+    j.target?.type === 'pr' && j.target.id === id && j.status === 'cancelled' && !j.started_at);
+  if (queued) return put($main, h('h1', {}, queued.title),
+    h('div', {class:'panel stack'}, h('strong', {}, 'Cancelled before review started'),
+      h('p', {}, 'This session left the queue before any model calls. There is no review report.'),
+      h('a', {href:'#/jobs'}, 'View jobs')));
   let d;
   let progress;
   const picked = resolvePrView(sessionStorage.getItem(`pr-tab:${id}`));
@@ -638,6 +647,7 @@ async function renderPr(id, signal) {
       : null,
     d.intent && d.intent.error ? h('div', { class: 'notice' }, `No intent: ${d.intent.error}. The review graded the code without requirement items.`) : null,
     v && awaiting ? h('div', { class: 'notice' }, 'The results below are from an earlier review that did not use a confirmed intent. They are replaced when you review again after confirming it.') : null,
+    d.reviewer ? reviewerStatus(d) : d.legacyUnbound ? h('div', { class: 'notice' }, 'Historical report without a validation binding. Read only. Start a new reviewer session to verify this PR.') : null,
     v ? prSummary(d, selectView) : job || awaiting ? null : h('div', { class: 'notice' }, 'This review has no validation yet.'),
     v && firstDetail ? h('div',{class:'row my10'},
       firstOpen ? null : h('span', {class:'muted'}, 'No open findings with details.'),
@@ -682,6 +692,14 @@ async function renderPr(id, signal) {
     }));
   }
   // Findings of accepted packets show while the run goes on.
+  if (current === 'Cost' && d.reviewUsage) {
+    add(body, sessionUsage(d.reviewUsage));
+    if (!v) return;
+    add(body, h('p', {class:'muted'}, 'Packet receipt breakdown below is included in the session total.'));
+  }
+  if (!v && d.reviewer && current === 'Brief & Decide') return add(body,
+    h('p', { class:'notice' }, 'Decision unavailable. ' + (d.preliminary?.packets || 0) +
+      ' packet(s) with matching receipts. ' + (d.preliminary?.findings?.length || 0) + ' preliminary finding(s).'));
   if (!v && current === 'Findings') return add(body, preliminaryView(d, id, Boolean(job)));
   if (!v) return add(body, h('p', { class: 'muted' }, 'Results appear here once the run is validated.'));
   if (current === 'Brief & Decide' || current === 'Findings') {
@@ -855,7 +873,7 @@ function prSummary(d, selectView) {
         (o.checks||[]).map(c=>h('p',{},c.id+' · '+c.result+' · '+c.reason)),
         (o.evidence||[]).map(e=>evidenceItem(d,e))))) : null,
     h('div', { class: 'row' },
-      h('strong', { class: 'decision-title' }, ({
+      h('strong', { class: 'decision-title' }, d.reviewer?.status === 'partial' ? 'Incomplete review · investigation needed' : ({
         changes_requested: 'Changes requested', needs_investigation: 'Investigation needed',
         no_blocking_findings: 'No blocking findings',
       })[v.recommendation] || v.recommendation || 'Recommendation unavailable'),
@@ -892,10 +910,56 @@ function prSummary(d, selectView) {
   );
 }
 
+function sessionUsage(u) {
+  if (!u) return null;
+  return h('div', {class:'stack small'},
+    h('strong', {}, 'Session total including preflight'),
+    h('div', {}, [
+      u.calls + '/' + u.maxCalls + ' calls', u.inflight + ' in flight',
+      'elapsed ' + fmtMs(u.elapsed_ms), 'reported input ' + fmtNum(u.tokens_in),
+      'cached ' + fmtNum(u.cached), 'output ' + fmtNum(u.tokens_out),
+      u.inputBudget && 'soft input budget ' + fmtNum(u.inputBudget),
+      u.reserved_input && 'pending estimate ' + fmtNum(u.reserved_input)
+    ].filter(Boolean).join(' · ')),
+    u.sampled_input ? h('div', {class:'small'},
+      'Observed input including unfinished calls ≥ ' + fmtNum(u.tokens_in + u.sampled_input) +
+      ' · temporary worker counts, already included in pending estimates while running') : null,
+    u.inputBudget && u.tokens_in > u.inputBudget ? h('div', {class:'notice'},
+      'Soft budget exceeded by ' + fmtNum(u.tokens_in - u.inputBudget) + ' input tokens. In-flight usage is reported after each call.') : null,
+    u.missing_usage ? h('div', {class:'notice'}, 'Incomplete usage for ' + u.missing_usage + ' call(s). Totals may be higher.') : null,
+    u.stop ? h('div', {class:'notice'}, 'Dispatch stopped · ' + u.stop) : null,
+    u.exhausted?.length ? h('div', {class:'notice'}, 'Repair limit reached · ' + u.exhausted.join(', ')) : null);
+}
+
+function reviewerStatus(d) {
+  const r = d.reviewer;
+  const i = d.identity;
+  const c = d.validation?.reviewer_coverage;
+  const short = oid => oid?.slice(0, 12) || '—';
+  return h('section', { class: 'panel stack' },
+    h('div', { class: 'row' }, h('strong', {}, 'Reviewer · ' + r.status.replaceAll('_', ' ')),
+      h('span', { class: 'badge' }, i.scope === 'approved-spec' ? 'Approved SPEC · ' + i.ticket : i.scope === 'diff-only' ? 'Diff only' : 'Scope unconfirmed'),
+      !d.reviewUsage && r.calls != null ? h('span', { class: 'small' }, r.calls + ' model calls') : null),
+    sessionUsage(d.reviewUsage),
+    h('div', { class: 'small mono' }, 'Head ' + short(i.head_sha) + ' · ' + (i.base_ref || 'Target') + ' ' + short(i.target_sha) + ' · Merge base ' + short(i.base_sha)),
+    h('div', { class: 'small' }, c ? c.reviewed + '/' + c.eligible + ' paths reviewed · ' + c.skipped + ' skipped · ' : '',
+      r.outcome.replaceAll('_', ' '), ' · ', r.reason),
+    c?.gaps?.length ? h('details', {}, h('summary', {}, 'Open obligations (' + c.gaps.length + ')'), c.gaps.map(x => h('p', {}, x))) : null,
+    r.observed ? h('div', { class: r.writable ? 'small' : 'notice' },
+      'GitHub · ' + r.observed.status.replaceAll('_', ' ') + ' · ' + fmtTime(r.observed.checked_at), ' ', r.observed.reason || '') : null,
+    r.writable ? h('div', { class: 'small muted' }, r.status === 'completed'
+      ? 'Approve or reject this report locally, or leave it undecided. Your PR decision on GitHub is separate.'
+      : 'Incomplete review. Approval is disabled. You can reject the local report or leave it undecided.') : null,
+    !r.writable ? h('div', { class: 'notice' }, r.at && !r.digest
+      ? 'Read only. No validated report. See the job log for errors and Findings for any preliminary results.'
+      : 'Read only. Verify the current session before deciding.') : null);
+}
+
 function prActions(d) {
   const { repo, pr } = d.identity;
   const local = d.identity.local || null;
   const gate = d.gate || { decision: 'NOT_RECORDED' };
+  const blocked = isDemoMode() || !gate.version || Boolean(d.reviewer && !d.reviewer.writable);
   const rerun = () => startJob(local
     ? api('POST', '/api/reviews/local', { dir: local.dir, base: local.base, mode: local.mode })
     : api('POST', '/api/reviews', { repo, pr, refresh: true }), 'Review');
@@ -915,21 +979,22 @@ function prActions(d) {
   const consequenceText = ps
     ? `${ps.inline} inline · ${ps.advisory_preexisting} advisory pre-existing · ${ps.summary_only} summary · ${ps.omitted} omitted (rejected)`
     : null;
-  const submitDecision = async (decision) => {
+  const submitDecision = async (decision, request_id) => {
     try {
-      await api('POST', `/api/prs/${encodeURIComponent(d.id)}/gate`, { decision, note: note.value });
-      toast(`Review ${decision}`);
+      const result = await api('POST', `/api/prs/${encodeURIComponent(d.id)}/gate`, { decision, note: note.value, expected: gate.version, request_id });
+      toast(result.replayed ? 'Earlier decision already saved. Check the current status.' : `Review ${decision}`);
       render();
     } catch (err) {
       toast(err.message);
     }
   };
   const decide = (decision) => () => {
+    const requestId = crypto.randomUUID();
     const label = decision === 'approved' ? 'Approve' : 'Reject';
     put(confirmHost, h('div', { class: 'gate-confirm row small' },
       h('strong', {}, `${label} ${repo}#${pr} for ${d.validation.context_id}? This records a local decision.`),
       consequenceText ? h('span', { class: 'muted' }, `If you publish later: ${consequenceText}`) : null,
-      h('button', { type: 'button', class: `btn ${decision === 'approved' ? 'primary' : 'danger'}`, onclick: () => submitDecision(decision) }, `Confirm ${label}`),
+      h('button', { type: 'button', class: `btn ${decision === 'approved' ? 'primary' : 'danger'}`, onclick: () => submitDecision(decision, requestId) }, `Confirm ${label}`),
       h('button', { type: 'button', class: 'btn', onclick: () => put(confirmHost) }, 'Cancel')));
   };
   return h('div', { class: 'panel' },
@@ -943,14 +1008,14 @@ function prActions(d) {
       ps.complete ? '' : ' (incomplete)',
       ` · Publish preview: ${consequenceText}`,
       h('span', { class: 'muted mono' }, ` · context ${d.validation.context_id}`)) : null,
-    d.validation ? h('div', { class: 'row mt8' },
+    d.validation && !d.legacyUnbound ? h('div', { class: 'row mt8' },
       isDemoMode() ? h('input', { type: 'text', placeholder: 'disabled in demo mode (read-only)', class: 'minw', disabled: true }) : note,
-      h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: decide('approved') }, 'Approve'),
-      h('button', { class: 'btn danger', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: decide('rejected') }, 'Reject'),
+      h('button', { class: 'btn', disabled: blocked || Boolean(d.reviewer && d.reviewer.status !== 'completed') || !d.validation.complete || d.validation.status !== 'EXECUTED_PASS', onclick: decide('approved') }, 'Approve'),
+      h('button', { class: 'btn danger', disabled: blocked, onclick: decide('rejected') }, 'Reject'),
       h('span', { class: 'spacer' }),
-      h('a', { class: 'btn', href: `#/publish/${d.id}` }, local ? 'Preview draft…' : 'Publish…'),
+      d.reviewer ? null : [h('a', { class: 'btn', href: `#/publish/${d.id}` }, local ? 'Preview draft…' : 'Publish…'),
       h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: () => startJob(api('POST', `/api/prs/${encodeURIComponent(d.id)}/validate`, {}), 'Validate') }, 'Re-validate'),
-      h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: rerun }, local ? 'Re-run (new snapshot)' : 'Re-run (refresh)')) : null,
+      h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: rerun }, local ? 'Re-run (new snapshot)' : 'Re-run (refresh)')]) : null,
     confirmHost,
     local ? h('div', { class: 'small muted mt8' }, `Local review of ${local.dir} (${local.mode}, base ${local.base}). There is no pull request yet, so it cannot be published.`) : null,
     d.published ? h('div', { class: 'small muted mt8' },
@@ -971,10 +1036,10 @@ function preliminaryView(d, id, live) {
   const draw = (pre) => {
     if (!pre || !pre.findings.length) {
       const accepted = pre ? ` (${pre.packets} packet(s) accepted)` : '';
-      return put(box, h('p', { class: 'muted' }, live ? `No findings yet${accepted}. They appear here as each reviewer's packet is accepted.` : 'Results appear here once the run is validated.'));
+      return put(box, h('p', { class: 'muted' }, live ? `No findings yet${accepted}. They appear here as each reviewer's packet is accepted.` : d.reviewer ? 'No final validation. No preliminary findings' + accepted + '.' : 'Results appear here once the run is validated.'));
     }
     return put(box,
-      h('div', { class: 'notice' }, `Preliminary: ${pre.findings.length} finding(s) from ${pre.packets} accepted packet(s). Each passed the packet validator; none is de-duplicated or red-teamed yet, so severities may change and some may be withdrawn.`),
+      h('div', { class: 'notice' }, `Preliminary: ${pre.findings.length} finding(s) from ${pre.packets} accepted packet(s). Read only. Session validation is missing. These findings may change or be withdrawn.`),
       pre.findings.map((x) => findingCard(d, x, [])));
   };
   draw(d.preliminary);
@@ -1460,6 +1525,7 @@ function judgementPanel(d,meta) {
 }
 
 function rejectPanel(d, meta) {
+  if (d.reviewer || d.legacyUnbound) return null;
   const r = meta.rejected;
   const forget = async () => {
     if (isDemoMode()) return;
@@ -1640,9 +1706,10 @@ function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null) {
         ` · P3 ${v.others.P3} · P4 ${v.others.P4} · suggestions ${v.others.suggestions}.`),
     blockingNodes,
   ];
-  if (b.decisions.length || v.undecided.length || v.unchecked.length) {
+  const decisions = d?.gate?.valid ? b.decisions.filter(item => item.source !== 'REVIEW') : b.decisions;
+  if (decisions.length || v.undecided.length || v.unchecked.length) {
     out.push(h('h2', {}, 'Needs your decision & gaps'), list([
-      ...b.decisions.map((dec) => [src(dec.source), dec.text]),
+      ...decisions.map((dec) => [src(dec.source), dec.text]),
       ...(v.undecided.length ? [[src(v.undecided.join(', ')), `${v.undecided.length} situation(s) the code does not meet or nobody decided: see the table below.`]] : []),
       ...v.unchecked.map((u) => [src(u.source), 'not checked: ', u.text]),
     ]));
@@ -2028,12 +2095,13 @@ async function renderTicket(key) {
 
 function specGate(key, t) {
   const g = t.gates.SPEC || { decision: 'NOT_RECORDED' };
+  const link = h('input', { type: 'text', placeholder: 'Optional reviewer link: owner/repo#123', value: g.for_pr || '' });
   const note = h('textarea', { class: 'wide', placeholder: 'Rejection note: what is wrong or missing. It is sent to the model to rebuild the spec.' });
   const decide = (decision) => async () => {
     if (decision === 'rejected' && !note.value.trim()) return toast('Write what is wrong first: the note drives the rebuild.');
     if (!confirm(`${decision === 'approved' ? 'Approve' : 'Reject'} the requirements for ${key}? ${decision === 'approved' ? 'Approval applies to this version.' : 'A model will rebuild them using your note.'}`)) return;
     try {
-      await api('POST', `/api/tickets/${encodeURIComponent(key)}/gate`, { gate: 'SPEC', decision, note: note.value });
+      await api('POST', `/api/tickets/${encodeURIComponent(key)}/gate`, { gate: 'SPEC', decision, note: note.value, for_pr: link.value.trim() });
       toast(`SPEC ${decision}`);
       if (decision === 'rejected') startJob(api('POST', `/api/tickets/${encodeURIComponent(key)}/advance`, {}), 'Spec rebuild');
       else render();
@@ -2045,6 +2113,7 @@ function specGate(key, t) {
     h('div', { class: 'row' }, h('span', { class: 'label' }, 'Requirements decision'), statusBadge(g.decision, !g.valid),
       g.decision !== 'NOT_RECORDED' ? h('span', { class: 'small muted' }, `${g.by || ''} ${fmtTime(g.at)}${g.valid ? '' : ' — not bound to the current spec'}`) : null),
     g.note ? h('p', { class: 'small' }, h('span', { class: 'label' }, 'Last note '), g.note) : null,
+    h('label', { class: 'field' }, 'Reviewer PR link (optional)', link),
     note,
     h('div', { class: 'row mt8' }, h('button', { class: 'btn primary', onclick: decide('approved') }, 'Approve spec'), h('button', { class: 'btn danger', onclick: decide('rejected') }, 'Reject and rebuild'),
       prReviewAfterIntent(t, g)));
@@ -2196,11 +2265,25 @@ function renderNewReview() {
     h('option', { value: 'branch' }, 'Branch: commits on the current branch since it left the base'),
     h('option', { value: 'staged' }, 'Staged: what is in the index now (git add)'),
     h('option', { value: 'worktree' }, 'Working tree: all tracked edits, committed or not'));
+  const reviewer = h('input', { type: 'checkbox' });
+  const maxCalls = h('input', { type: 'number', min: '1', max: '10000', value: '32' });
+  const minutes = h('input', { type: 'number', min: '1', max: '1440', value: '30' });
+  const inputBudget = h('input', { type: 'number', min: '1', max: '100000000', placeholder: 'Optional input tokens' });
+  const batchHelp = h('p', { class: 'small muted' }, 'Select several PRs or enter their numbers to queue one review at a time. A ticket applies to a single PR only.');
+  const limits = h('div', { class: 'panel stack', hidden: true },
+    h('strong', {}, 'One open PR · Local decision only'),
+    h('div', { class: 'small muted' }, 'No automatic re-review, comments or publishing. Leave Ticket blank for diff-only, or choose a human-approved SPEC linked to this PR.'),
+    h('div', { class: 'row' }, h('label', { class: 'field' }, 'Model call limit', maxCalls),
+      h('label', { class: 'field' }, 'Minutes including finalization', minutes),
+      h('label', { class: 'field' }, 'Input token budget', inputBudget)),
+    h('small', {}, 'Optional soft limit. New calls count reported input including cache and estimates for pending calls. Running calls can exceed the budget.'));
   const prPart = h('div', { class: 'stack' },
+    h('label', { class: 'row' }, reviewer, ' Reviewer mode (pilot)'),
+    limits,
     h('label', { class: 'field' }, 'Repository', repo),
     prList,
     h('label', { class: 'field' }, 'Pull request(s)', pr),
-    h('p', { class: 'small muted' }, 'Tick several PRs above (or type their numbers) to queue them: each gets its own review, one after another, with the options below. A ticket applies to a single PR only.'),
+    batchHelp,
     h('label', { class: 'field' }, 'Ticket', ticket));
   const localPart = h('div', { class: 'stack', hidden: true },
     h('label', { class: 'field' }, 'Directory', dir, dirList),
@@ -2212,13 +2295,31 @@ function renderNewReview() {
   function updateScope() {
     const local = source.value === 'local';
     const {numbers, batch, warn} = reviewScope(pr.value,ticket.value,local);
+    const guarded = !local && reviewer.checked;
+    limits.hidden = !guarded;
+    batchHelp.hidden = guarded;
+    inputBudget.disabled = maxCalls.disabled = minutes.disabled = !guarded;
+    maxCalls.required = minutes.required = guarded;
+    if (guarded && depth === 'quick') syncDepth('deep');
+    quickRadio.disabled = guarded;
+    for (const box of Object.values(boxes)) {
+      box.disabled = guarded;
+      if (guarded) box.checked = false;
+    }
+    ticket.placeholder = guarded ? 'Optional linked SPEC, e.g. ACME-7' : 'Optional ticket, e.g. ACME-7';
     ticket.disabled = batch || local;
     prList.querySelectorAll('input[type=checkbox]').forEach(el => { el.checked = numbers.includes(Number(el.value)); });
+    if (guarded) {
+      put(submitButton, 'Start reviewer session');
+      put(scopeInfo, batch ? 'Choose exactly one PR.' : 'One PR · ' + (ticket.value.trim() ? 'Approved SPEC' : 'Diff only') + ' · Manual decision');
+      return;
+    }
     put(submitButton, batch ? 'Start '+numbers.length+' reviews' : 'Start review');
     put(scopeInfo, local ? 'Local changes' : batch ? numbers.length+' PRs, one at a time. Tickets apply to a single PR only.' : 'Single PR',
       ' · ',depth === 'quick' ? 'Quick triage' : 'Deep audit',' · ',workers.value,' workers',
       warn ? h('strong',{class:'err'},' · Your ticket will be excluded.') : null);
   }
+  reviewer.addEventListener('change', updateScope);
   for (const field of [pr,ticket,workers]) field.addEventListener('input',updateScope);
   for (const radio of [deepRadio,quickRadio]) radio.addEventListener('change',updateScope);
   const options = h('summary', {});
@@ -2256,6 +2357,15 @@ function renderNewReview() {
     }
     const {numbers,warn} = reviewScope(pr.value,ticket.value,false);
     if (!numbers.length || numbers.some(n => !Number.isSafeInteger(n) || n < 1)) return toast('Enter positive PR numbers.');
+    if (reviewer.checked) {
+      if (!/^[1-9]\d*$/.test(pr.value.trim())) return toast('Choose one PR number.');
+      return send(() => startJob(api('POST', '/api/reviews', {
+        reviewer: true, requestId: crypto.randomUUID().replaceAll('-', ''), repo: repo.value, pr: numbers[0],
+        workers: Number(workers.value), ticket: ticket.value.trim() || undefined,
+        maxCalls: Number(maxCalls.value), minutes: Number(minutes.value),
+        ...(inputBudget.value ? {inputBudget:Number(inputBudget.value)} : {}),
+      }), 'Reviewer session'));
+    }
     if (warn && !confirm('Start '+numbers.length+' reviews without ticket '+ticket.value.trim()+'?')) return;
     const body = { repo: repo.value, workers: Number(workers.value) || undefined, freeReview: depth === 'quick' };
     for (const k of Object.keys(flags)) body[k] = boxes[k].checked;
@@ -2567,7 +2677,10 @@ async function prProgressView(id, snapshot) {
     `units ${done}/${total}${total ? ` (${pct}%)` : ''}`,
     p.elapsed_ms ? `elapsed ${fmtMs(p.elapsed_ms)}` : null,
     remaining > 0 && p.eta_ms ? `~${fmtMs(p.eta_ms)} remaining` : null,
-    `model calls ${p.calls}`,
+    `model calls ${p.calls}${p.maxCalls ? "/" + p.maxCalls + " · " + p.inflight + " in flight" : ""}`,
+    p.missing_usage ? `usage unknown for ${p.missing_usage}` : null,
+    p.sampled_input ? 'observed input ≥ ' + fmtNum(p.tokens_in + p.sampled_input) + ' incl. unfinished calls' : null,
+    p.stop || null,
     `tokens in ${fmtNum(p.tokens_in)} / out ${fmtNum(p.tokens_out)}`,
   ].filter(Boolean);
   const topLive = live && Array.isArray(live.findings)
@@ -2693,6 +2806,7 @@ async function callsView(id) {
   const events = data.stats?.context_events || [];
   const calls=callsTable(data.rows || data, base + '/file', data.stats);
   return [
+    id.includes('~') ? h('p',{class:'notice'},'These are plan and review receipts. Preflight and calls without receipts are counted separately in the session total above.') : null,
     data.stats?.forecast ? h('p',{class:'small'},'Packet forecast '+data.stats.forecast.status+
       ' / minimum remaining calls '+fmtNum(data.stats.forecast.minimum_packet_calls)+
       ' / estimated input ~'+fmtNum(data.stats.forecast.estimated_input)+' (excludes repairs and synthesis)') : null,
