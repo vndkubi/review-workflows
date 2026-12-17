@@ -1,83 +1,172 @@
-# Sửa và kiểm chứng Reviewer trên Appsmith #21720 và #42390
+# How to check a change to Reviewer mode
 
-## Phạm vi và đối chứng
+The first Appsmith runs exposed three problems. A malformed citation could
+cost a whole packet. A job that ran out of retries could stop unrelated
+work. The dashboard could show a queued rebuttal while the first review
+pass was still running.
 
-Người dùng chọn cả hai PR và yêu cầu chạy lại qua UI. Mỗi PR một lần Start, theo thứ tự #21720, #42390. Giữ gpt-6-luna, effort max, 4 worker, diff-only, 32 lượt và 30 phút mỗi phiên. Không tự ghi quyết định, không publish. Giữ nguyên các run cũ. Phân biệt số file giao, đơn vị hoàn tất, kết quả được chấp nhận và nhận định được người xác nhận.
+Use the steps below to check those fixes. The [results](reviewer-results.md)
+cover two manually selected PRs. For instructions on starting a session or
+recording a decision, see the [Reviewer guide](reviewer-implementation.md).
 
-| Bước | Việc cần làm | Điều kiện kiểm tra |
-|---|---|---|
-| 1 | Replay offline các draft với context, SHA và validator thật. Ghi lại lỗi trước khi sửa | Đủ hai PR, 13 draft và một phản hồi không có draft. Không sửa thư mục bằng chứng |
-| 2 | Phân biệt câu giải thích với ID, chỉ sửa định dạng có thể chứng minh. Giới hạn sửa đúng trường lỗi | Không thay nhận định, quote, chỉ số hay vai trò nguồn. Không gán ID từ tương đồng. Không hợp thức hóa ID sai, thiếu caller hoặc JSON hỏng |
-| 3 | Giới hạn từng job, tách giới hạn chung. Dành thời gian để kết thúc và ghi kết quả thiếu | Một job dùng hết lượt vẫn cho job độc lập tiếp tục. Không bỏ qua checks, không cho approve nếu thiếu. Ledger đếm đúng số lần gửi |
-| 4 | Đồng bộ tiến độ, chi phí và trạng thái sau khi dừng | Phân biệt đang gọi, đã trả, bị chặn. W3 xếp hàng không kết thúc W1. Hiện lý do và chi phí khi chưa có validation |
-| 5 | Replay lại, chạy test hồi quy, mở Chrome kiểm tra hai lượt cũ. Sau đó chạy lại hai PR đã chọn trên UI | Kiểm SHA, scope, model, token và kiểm tra trạng thái cuối qua UI, artifacts, log. Không tự tăng trần, chạy thêm hay thay model |
+## Reproduce the failure offline
 
-## Đo chất lượng và chi phí
+Work from copies or read the original session directories in place. Leave
+the run files unchanged. The first pair of runs included 13 drafts and one
+response with no draft. Keep that response in the accounting.
 
-Đối chiếu lại các packet hợp lệ, ID, nội dung nhận định, nguồn đối chứng và bằng chứng. Thiếu nguồn, phản chứng bị đổi vai trò hay mất nhận định chưa giải thích đều chặn kết luận chất lượng được giữ. Theo dõi số lượt theo loại, token đầu vào, cached, đầu ra, số đơn vị và thời gian thực. Dùng mức token đầu vào của mỗi lượt cũ làm mốc chặn nhận việc mới, có tính cả kết nối và sửa. Lượt đang chạy có thể sử dụng nhiều hơn dự toán. Chi phí tiền chưa xác định. Không coi kết quả từng cặp là chứng minh precision hay recall trên nhiều repo.
-
-```mermaid
-flowchart TB
- A[UI chọn một PR và ngân sách] --> B[Runtime kiểm Git và đóng băng]
- B --> C[Worker và validator theo đơn vị]
- C --> D[Ledger, packet, lý do dừng, báo cáo]
- D --> E[UI đối chiếu trạng thái và khóa khi thiếu]
- F[Git, gh, Luna, đồng hồ và khóa cục bộ] --> B
- F --> C
+```powershell
+node scripts/reviewer-replay.js "<session-a>" "<session-b>"
+node scripts/reviewer-compare.js "<baseline>" "<candidate>"
 ```
 
-Giới hạn trên từng job bảo vệ công việc độc lập nhưng có thể tăng tổng chi phí. Khi thiếu usage hoặc đạt trần thì ngừng nhận việc mới và ghi khoảng trống. Không có transaction với GitHub. Không có SLA p95/p99 từ hai PR. Thay đổi runtime làm context cũ cần refresh cho lượt chạy mới.
+The replay script checks the raw response hash against the receipt and
+hashes the draft it reads. An old draft may already contain repairs. Its
+current hash can't establish what the draft looked like before those repairs.
 
+Count every response when diagnosing retries. For first-pass acceptance,
+take only the first response for each primary job. Record a timeout with
+no response separately. Exclude votes, repairs, rebuttals and synthesis
+from that denominator. Check their results separately.
 
-## Cấu hình và đường kiểm chứng
+Compare accepted packet hashes before and after the change. For a first
+pass that used to require a repair, also compare the findings against the
+eventual accepted version. The comparison script checks the pinned sources
+for each run and lists earlier findings that didn't recur. Exit code 2 means
+`HOLD`. A shared line number can help a reader locate a finding, but the
+two claims may differ even if they have the same ID.
 
-- Đối chứng dùng thiết lập mặc định của lần trước. Khi thử trên dashboard tách riêng, bật `ARW_EVIDENCE_REPAIR=targeted`, `ARW_CONTEXT_COMPACTION=compact` và `ARW_EVIDENCE_CONTRACT_CLARITY=2a0`. Giữ MCP như cũ. Đây là thử nghiệm kết hợp, không tách riêng ảnh hưởng của từng tùy chọn. Chưa đổi mặc định toàn hệ thống cho `ARW_EVIDENCE_REPAIR`.
-- `node scripts/reviewer-replay.js <thư-mục-phiên-A> <thư-mục-phiên-B>` chỉ đọc. Đối chiếu hash phản hồi gốc với receipt và ghi hash draft đang đọc. Draft đã qua xử lý của lần trước, không có hash lịch sử độc lập cho từng draft. Đếm theo từng phản hồi, kể cả sửa lại cùng một đơn vị. Không cộng hai lần một phát hiện.
-- Dùng `node scripts/test.js test/reviewer-reliability.test.js test/reviewer-session.test.js test/web-reviewer.test.js test/web-progress.test.js` rồi `npm test`. Fixture tách riêng trường hợp không lập được kế hoạch với trường hợp một đơn vị lỗi sau khi đã lập kế hoạch. Dùng Chrome để kiểm tra lại nhãn, tiến độ, chi phí, quyền và lỗi console.
-- `--input-budget` tương ứng trường Input token budget trên UI. Nếu đặt, thời điểm kiểm tra là ngay trước lượt gửi. Dùng số input đã báo gồm cache, dự toán theo chiều dài prompt và trung bình các lượt đầu đã trả đối với job review mới hoặc đang chạy. Khi không có usage đầu vào thì dừng cấp việc mới. Không đảm bảo giới hạn cứng, nhất là lượt đầu chạy song song. Thời gian tối đa cho model được rút ngắn thêm 45 giây trên phiên từ 3 phút để dành cho xác minh và xuất báo cáo. Phần giám sát vẫn giữ dự phòng 30 giây.
-- So sánh bằng SHA head, target, merge-base và danh sách file, đối chiếu số lần gửi trong ledger với receipt và log. Kiểm tra nhận định cũ theo vị trí và nội dung vì cùng ID có thể mang ý nghĩa khác. Khi thiếu bằng chứng về chất lượng, giữ chế độ pilot và không tự chạy lượt bổ sung.
+## Check the repair boundaries
 
-| Lớp | Dữ liệu vào và kết quả | Chi phí và cách xử lý khi thiếu |
+A packet is one job's structured response. Run the full validator after
+each repair. Check that the finding, evidence roles, quoted text and source
+locations still support the same claim. A sentence explaining a check
+mustn't be mistaken for a reference ID.
+
+| Failure | Permitted recovery | When to leave the error in place |
 |---|---|---|
-| Giao diện | Một PR do người dùng nhập, scope và giới hạn → đúng một phiên | Polling cục bộ. Đọc trạng thái cuối từ receipt, chặn duyệt khi không có kết quả hoàn chỉnh |
-| Điều phối | Snapshot và nghĩa vụ đã đóng băng → packet, kiểm tra nguồn và tổng hợp | Xét sổ theo số lượt đã cấp. Lỗi cục bộ đi tiếp ở job độc lập. Hết ngân sách thì ghi phần thiếu |
-| Trạng thái | Packet, log và ledger → báo cáo, receipt có hash và số liệu | Lưu dự toán và usage tách biệt. Bằng chứng thiếu hoặc thay đổi thì không dùng để duyệt |
-| Hạ tầng | gh, Git, worktree và tiến trình model → SHA, thời gian và trạng thái thực thi | Lệ thuộc mạng, quota, I/O và tốc độ trả lời. Giữ giới hạn, lỗi xác minh thì không kết luận sạch |
+| Missing `items` on an initial technical finding | Fill `[]` and record the field path when the frozen context has no grading inputs or assigned items. | Requirements exist, the supplied value is invalid or a reference is outside the job. |
+| Repeated directory in a verification path | Copy the path from a single primary citation in the same finding. Check the line range, quote and frozen text byte for byte. | The source is ambiguous, the revision or repository differs, or the path has another kind of error. |
+| Citation contains only a closing delimiter | Extend it by up to two verbatim lines from the immediately preceding trigger citation in the same finding, file and role. | The original excerpt, index or source metadata would change. |
+| Two dispatch targets share one call site | Reuse the existing quote only when the file, line and symbol match and the declared type identifies one AST edge. Both verdicts must already be compatible. | The mapping is ambiguous or a caller verdict is missing. A `program_id` correction requires a unique contract entry at that location. |
+| Extra closing braces in JSON | With recovery enabled, remove one extra brace after a code citation at the end of a finding's evidence array, or two extra braces after identical citations in a finding and its verification. | The paired objects differ, keys repeat, the citations belong to different findings, or trailing damage would require a second recovery mode. |
 
-## Lượt bổ sung sau khi phát hiện C30
+The caller case came from C15 and C30 in Appsmith #42390. They pointed to
+different dispatch targets. Sharing the quote still requires an individual
+verdict for each target. In shadow mode, validate a separate copy and leave
+the original repair path alone. A shadow result can't authorize approval or
+establish how many calls a live run would save.
 
-Sau cặp phiên đầu và cặp chạy lại, người dùng cho phép thêm đúng một lượt mỗi PR trên UI với cùng ngưỡng mềm. Không thay quyết định ở các phiên cũ. Dùng vùng dữ liệu riêng. Phải kiểm lại head, target, merge-base, scope, danh sách file, kế hoạch, model và effort. Đánh giá chi phí từng PR so với mốc gốc, đồng thời so với cặp gần nhất. Ngưỡng đầu vào #21720 là 21.563.487, #42390 là 4.869.229, gồm cache.
+See the tests for [input repairs](../test/reviewer-input.test.js),
+[caller evidence](../test/reviewer-caller-repair.test.js) and
+[shadow isolation](../test/reviewer-shadow.test.js).
 
-1. Replay trên draft cũ và mới. C30 có cùng call site với C15, khác đích dispatch. Chỉ dùng lại trích dẫn có sẵn khi cùng file, dòng, symbol và đúng một cạnh AST khớp qua kiểu khai báo. Cả hai phải đã kết luận compatible. Chỉ đổi program_id theo ánh xạ duy nhất tới ID đúng vị trí trong contract. Kiểm lại bằng validator gốc. Khi không đủ, giữ nguyên các kết luận và giới hạn trường sửa, không tự đoán.
-2. Với ngưỡng input, khi tất cả vị trí đầu là hunt thì dành một vị trí cho đơn vị có trách nhiệm kiểm từng file. Bảo toàn số lượng, vai trò và nghĩa vụ. Bật thêm `ARW_MCP_COMPACTION=both` ở dashboard thử sau khi kiểm thử khôi phục nguyên văn các kết quả cũ. Mọi lượt thay đổi cùng lúc chỉ đo được tác động tổng hợp.
-3. Dùng `node scripts/reviewer-compare.js <baseline> <candidate>` để đối chiếu các packet chính đã lưu, xác thực SHA và kiểm tra lại với nguồn đóng băng của từng phiên. Mã thoát 2 nghĩa là HOLD. Danh sách prior giữ cả nhận định không xuất hiện lại. Trùng vị trí là gợi ý đối chiếu cho người đọc. Không chuyển nhận định giữa các lần chạy, không dùng replay cấp quyền duyệt.
-4. Không coi số lượng packet, mức tiết kiệm byte hay nhận định mới là bằng chứng duy nhất về chất lượng. Thiếu coverage, không thể ghép lại nhận định trước, mất packet, usage không đủ hoặc tăng input, uncached input hay output đều giữ thử nghiệm ở pilot. Kết luận của người đánh giá độc lập còn cần thiết ngay cả khi tất cả chỉ báo đều thuận lợi.
+## Check what happens when a worker stops
 
-## Ngưỡng mềm khi còn worker đang chạy
+Exhaust one job's two attempts while another job is ready. The second job
+should still start if the session has time and calls left. Count preflight,
+planning and transport retries in the ledger. Try a planner failure separately.
+When the planner never produced a valid plan, there may be no independent
+work to dispatch.
 
-Sau khi cả hai phiên bổ sung đều thiếu tổng hợp, người dùng cấp thêm đúng một lượt UI cho #42390, cùng mốc 4.869.229 input. #21720 dừng ở replay. Giữ cấu hình lượt gần nhất, bật thêm `ARW_JSON_RECOVERY=on` trong môi trường thử nghiệm riêng. Không tự đổi mặc định hoặc chuyển quyết định giữa các phiên.
+On the dashboard, queue a rebuttal while a first pass is active. The first
+pass should still show as running. Check the stop reason and usage even if
+validation never ran. A missing file check must appear as a gap and block
+approval. Verify that the dashboard can reopen an interrupted session
+without changing its evidence.
 
-1. Phát lại phản hồi đầu của các đơn vị chính. Đối chiếu hash đầu ra của mọi packet từng đạt. Mỗi lượt chỉ phát một phản hồi. Bỏ riêng vote, sửa lại, phản biện và tổng hợp khi tính số đơn vị. Kiểm tra riêng phản biện lỗi. Chỉ sửa một dấu ngoặc đóng thừa ở cuối mảng trích dẫn code nếu cấu trúc còn lại hợp lệ. Chỉ mở rộng trích dẫn đóng ngoặc bằng tối đa hai dòng nguyên văn của trích dẫn trigger liền trước trong cùng nhận định, cùng vai trò và cùng file. Giữ nguyên đoạn gốc, chỉ số và thông tin nguồn. Kiểm lại toàn packet.
-2. Khi có ngân sách input, đọc bộ đếm tạm của đúng thread Codex mới trong thư mục worker riêng. Giới hạn phần cuối file ở 128 KiB, đọc khi xét cấp việc, mỗi 10 giây và khi thiếu usage cuối. Không dùng số tích lũy của thread tiếp tục. Từng lượt đang chạy lấy giá trị lớn nhất giữa dự toán prompt, trung bình lượt đầu đã trả nếu áp dụng và số quan sát. Khi không có bộ đếm, giữ dự toán cũ. Khi có usage cuối, dùng số chính thức. Không cộng hai lần.
-3. Kiểm tra khả năng dừng cấp việc trên mẫu thời gian đã ghi. Phân biệt tác động dự kiến và số tiết kiệm thật. Không hủy lượt đang chạy khi vượt ngưỡng mềm. Nếu thiếu usage cuối, giữ cảnh báo và chặn cấp thêm việc. Vẫn cần tổng hợp, phản biện, đối chiếu từng lỗi cũ và đo chi phí trước khi đề xuất mở rộng.
+```powershell
+node scripts/test.js test/reviewer-reliability.test.js test/reviewer-session.test.js test/web-reviewer.test.js test/web-progress.test.js
+npm test
+```
 
-## Kiểm tra chi phí sau lượt UI cuối của #42390
+### Optional input budget
 
-Ở phiên này, preflight và hai việc T1, V0 dùng 4.852.985 trên 4.869.229 input. Năm việc chính còn lại dùng 1.203.166. Ngay trước khi cộng vote và phản biện, tổng đã cao hơn mốc 1.186.922. Hai việc lớn có cùng danh sách 149 cạnh Java trong prompt. Đo riêng phần lặp này bằng replay offline, giữ nguyên effort và mọi nghĩa vụ.
+The [supervisor](../src/lib/reviewer-session.js) checks the budget before
+dispatch. For a running call it uses the largest applicable estimate from
+the prompt length, completed first passes and observed usage. Cached input
+is already part of input. Final usage replaces the estimate.
 
-1. Chỉ áp dụng cho Reviewer khi cấu hình đóng băng có `ARW_CONTEXT_COMPACTION=compact`. Trong [context-compaction.js](../src/lib/context-compaction.js), gom các cạnh liên tiếp cùng nguồn, loại và độ tin cậy. Giữ thứ tự và đích lặp. Mỗi nhóm dùng chỉ số cục bộ để tra đủ danh sách đích. Luôn dùng cách cũ nếu giải nén không khôi phục từng byte hoặc kích thước không giảm. Chi phí thời gian và bộ nhớ tuyến tính theo kích thước phần cạnh. Chưa đo p95/p99.
-2. [Kiểm tra tích hợp](../test/arw-v2-grounder-graph-mcp.test.js) phải bảo toàn phần còn lại của prompt, cấu hình mặc định và ngữ cảnh ngoài Reviewer. So riêng mô phỏng bật cho cả mẫu với cấu hình thật của từng phiên. Đếm mỗi prompt một lần, không lấy mức giảm này trừ trực tiếp khỏi usage.
-3. Giữ ở pilot. Khôi phục dữ liệu và giữ hash đầu ra cũ chỉ kiểm được tính toàn vẹn. Model có thể bỏ qua một đích khi đọc chỉ số. Chỉ đánh giá thay đổi hành vi bằng lượt có cùng scope và điều kiện đã được người dùng cấp. Đòi hỏi đối chiếu từng nhận định cũ, caller, file, phản biện và tổng hợp trước khi quyết định. Không tự chạy tiếp hoặc nâng ngưỡng.
+For a fresh Codex thread, the [usage reader](../src/lib/reviewer-usage.js)
+checks up to 128 KiB at the end of the worker's log. It samples during
+dispatch checks, every ten seconds and when final usage is missing.
+A resumed thread may include earlier calls, so its cumulative counter
+is unsuitable. If a sample is unavailable, keep the estimate. With a
+budget set, missing final input usage blocks further calls.
 
-## Phản hồi đầu còn bị loại của #21720
+Run this check with several workers. An input threshold stops new work
+and lets active calls finish. The first parallel calls can exceed it.
+If every initial slot would go to a topic search, the budgeted run
+reserves one slot for file review. Check that the job list and each job's
+obligations stay intact.
 
-Dữ liệu từ ba phiên đã lưu cho thấy một lượt sửa phải lặp lại đúng trích dẫn đã có và một lượt khác không khôi phục được hai nhận định. Kiểm tra offline từng trường hợp bằng phản hồi thô có hash. Chỉ mô phỏng một lần trả lời cho mỗi đơn vị chính đã bắt đầu. Nếu không có phản hồi khi hết giờ, ghi thiếu dữ liệu, không lấy nội dung từ phiên khác.
+## Reproduce the Appsmith comparison
 
-| Điều kiện | Thay đổi cho phép | Phải từ chối khi |
-|---|---|---|
-| Reviewer kỹ thuật, lượt đầu, không có đầu vào chấm yêu cầu hay item giao cho đơn vị | Điền `items: []` khi thiếu. Ghi đường dẫn trường vào receipt | Có mục yêu cầu, giá trị khai báo sai hoặc tham chiếu ngoài phạm vi |
-| Một lỗi đường dẫn trong verification | Sao lại đường dẫn từ đúng một trích dẫn trong cùng finding. Các dòng nguồn phải khớp từng ký tự | Khác revision, repo, vị trí, nội dung, có nhiều nguồn hoặc đường dẫn lỗi không phải do lặp một đoạn thư mục |
-| Cặp trích dẫn code giống hệt trong finding và verification có cùng lỗi phân cách | Khi bật JSON recovery, bỏ đúng hai dấu đóng thừa, giữ các byte khác. Kiểm toàn packet | Hai đối tượng khác nhau, khác finding, có khóa trùng, trộn với lỗi cuối JSON hoặc thêm nội dung |
-| Shadow | Kiểm trên bản riêng, giữ nguyên luồng sửa của phản hồi gốc | Không nhận packet, tạo quyền duyệt hay tính lượt tránh được từ dự báo shadow |
+Start only the PRs the reviewer has selected, once each in a separate
+data directory. Check the head, target, merge base, manifest, planned units
+and required checks against the baseline. Keep `gpt-6-luna` at max effort,
+diff-only scope, four workers, 32 calls and 30 minutes per PR. A runtime
+change requires a fresh context. Never transfer decisions between runs.
 
-Kiểm [điều kiện sửa và loại trừ](../test/reviewer-input.test.js) và [khả năng cô lập của shadow](../test/reviewer-shadow.test.js). Phải đối chiếu cả hash của lần đầu đã đạt và nội dung lần sửa đã đạt sau đó. Giữ riêng số liệu so với lần đầu và so với kết quả cuối. Mỗi thay đổi trong runtime đòi hỏi context mới. Không dùng kết quả replay để thay đổi trạng thái lịch sử.
+The early trials used soft input thresholds of 21,563,487 for #21720 and
+4,869,229 for #42390. The final pair used **no input threshold**. The call
+and time limits still applied. These settings describe the experiments
+in order, so an earlier budget stop can be distinguished from the final
+deadline.
+
+| Trial | Change from the preceding setup |
+|---|---|
+| First replay and UI pair | Enable `ARW_EVIDENCE_REPAIR=targeted`, `ARW_CONTEXT_COMPACTION=compact` and `ARW_EVIDENCE_CONTRACT_CLARITY=2a0` in an isolated dashboard. Keep the existing MCP settings. |
+| Follow-up pair after C30 | Check caller recovery and exact round trips of saved MCP output, then enable `ARW_MCP_COMPACTION=both`. Keep the soft input thresholds. |
+| Single follow-up on #42390 | Enable `ARW_JSON_RECOVERY=on`. Use replay only for #21720 in this round. |
+| Final pair | Keep all five options enabled. Leave the input budget blank and use Vietnamese for both reports. |
+
+In the single follow-up on #42390, preflight, T1 and V0 used 4,852,985
+input tokens. The other five primary jobs used 1,203,166. The total was
+already 1,186,922 above the threshold before voting or rebuttal. T1 and V0
+both included the same 149 Java edges.
+
+To measure that repetition, replay each prompt once. In compact mode,
+[context-compaction.js](../src/lib/context-compaction.js) groups consecutive
+edges by source, kind and confidence. Local indices refer to ordered target
+lists, including repeated targets. Keep the original representation unless
+expansion restores every byte and the shorter prompt saves space after
+instructions. [Integration tests](../test/arw-v2-grounder-graph-mcp.test.js)
+cover unchanged surrounding text and the default and non-Reviewer paths.
+Report bytes separately from measured model usage. A smaller prompt may
+still cause the model to overlook an indexed target.
+
+## Decide whether the change is ready
+
+Compare the ledger with the receipts and logs. Record wall time and call
+counts by job type. Check usage completeness before comparing input,
+uncached input or output. Inspect the report on desktop and at 390 px.
+Check the console and confirm that only a human can record a decision.
+
+Review each missing finding against the pinned source, including evidence
+that contradicts it. Keep the pilot opt-in if a required check is missing,
+a finding disappears without explanation or the evidence changes meaning.
+The earlier cost experiments also tracked increases in token use. Token
+counts were diagnostic only for the final pair.
+
+### Independent quality test
+
+Run `node scripts/reviewer-pilot.js` to inventory local `evals/cases`.
+Pass a JSON file to the same command to evaluate independently scored
+pairs. The [script](../scripts/reviewer-pilot.js) runs offline. Use an array
+with one object per case.
+
+| Fields | What to supply |
+|---|---|
+| `id`, `repo`, `mode` | A case ID, repository and either `diff-only` or `approved-spec`. |
+| `defects`, `critical` | Unique reference defect IDs and the subset considered critical. |
+| `independent`, `heldOut`, `labelsComplete` | Whether labels are independent, held out and complete. |
+| `baseline.input` and `reviewer.input` | Identical `head`, `target`, `base`, `manifest`, `model`, `effort`, `policy` and `budget`. Include `spec` only for approved-spec cases. |
+| Each arm's results | `matched` IDs, `falsePositives`, `unknown`, `understood`, `falseApproval`, `seconds`, `tokens` and `cost`. Leave unknown costs unknown. |
+
+For each mode, use at least two repositories, two clean cases and four
+cases with defects. Keep reference labels away from the operator and
+randomize report order. Time how long a reader takes to identify the
+session, blockers and unchecked work. Compare missed defects and false
+positives, including any new critical miss. A passing data check still
+leaves the release decision to a human.

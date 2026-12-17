@@ -7,7 +7,7 @@ lines and gaps in coverage. You can inspect the same evidence in a local dashboa
 A model proposes findings. The Node.js runtime checks their evidence against a
 pinned revision. You decide which findings to submit.
 
-[Kiểm chứng nghiệp vụ, handoff và đo chi phí offline](docs/assurance.md)
+[Business checks, handoff and offline cost measurement](docs/assurance.md)
 
 ## Quickstart
 
@@ -32,11 +32,12 @@ The [GitHub Actions example](docs/examples/arw-offline-check.yml) uses ARW from 
 For a PR, sign in with `gh auth login`, [map the local clone](docs/setup.md#map-the-repository-before-your-first-pr)
 and run `node src/cli/arw.js review --repo your-org/payment-api --pr 123`.
 
-For a local review of one open PR, choose **New review → Reviewer mode (pilot)**
-in the dashboard. Select the PR, check the limits and start the session.
-The reviewer makes the final decision locally. This mode never publishes
-comments or starts another review on a push. See the [Reviewer guide](docs/reviewer-implementation.md)
-and [verification results](docs/reviewer-results.md) in Vietnamese.
+To review one PR locally, open **New review** in the dashboard and select
+**Reviewer mode (pilot)**. Enter the PR number, check the limits and start
+the session. You decide whether to approve the report. The decision stays
+on your machine. A push to the PR won't start another review.
+See the [Reviewer guide](docs/reviewer-implementation.md) and
+[results from two Appsmith PRs](docs/reviewer-results.md).
 
 ## Codex BYOK and missing packet fields
 
