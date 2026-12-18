@@ -33,6 +33,16 @@ selected. Check the plan before comparing repair behavior.
   cannot overwrite newer work. Possible duplicates in the same task remain
   visible for human review. A warning does not merge the claims.
 
+[B7.4](reviewer-b74.md) keeps the large-PR record workflow and also covers
+ordinary technical packets and rebuttals. Select **B7.4 · Targeted repair &
+grouped grep** or use `--study B7.4`. The frozen study overrides the default
+JSON recovery and MCP formatting with recovery on and grouped grep. Only
+caller explanations with isolated errors qualify for a note patch. Caller
+checks during a turn are advisory. Expand **Repair calls** for the breakdown
+by cause, including unsuccessful repairs. A transport retry is a separate
+provider event. Local recoveries count accepted responses, not measured
+savings. Missing telemetry cannot prove that a check ran.
+
 A complete run can report defects. A partial run with no findings leaves
 unanswered questions. Read the evidence before recording a local decision
 in the [Reviewer workflow](reviewer-implementation.md).

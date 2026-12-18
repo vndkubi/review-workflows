@@ -912,10 +912,24 @@ function prSummary(d, selectView) {
   );
 }
 
+function repairSummary(r) {
+  if(!r)return null;
+  const count=n=>n==null?'unknown':fmtNum(n);
+  return h('details',{class:'small'},
+    h('summary',{},'Repair calls '+r.calls+' · '+count(r.tokens)+' tokens · '+r.recovered+' local recoveries'),
+    h('div',{},r.accepted+' accepted after repair · '+r.notes+' caller note patches · '+r.failures+' rejected attempts'),
+    h('div',{},'Caller checks '+r.checks+' · '+r.issues+' flagged rows · '+r.checkErrors+' tool errors'+(r.missing?' · incomplete tool data':'')),
+    r.reasons.map(row=>h('div',{},row.reason+' · '+row.accepted+'/'+row.calls+' accepted · '+
+      count(row.tokens)+' tokens · '+count(row.fresh_input)+' uncached input · '+
+      (row.worker_ms==null?'unknown':fmtMs(row.worker_ms))+' worker time')),
+    h('div',{class:'muted'},'Recorded model repairs only. Included in the session total. Worker times may overlap. Local recovery requires an accepted output.'));
+}
+
 function sessionUsage(u) {
   if (!u) return null;
   return h('div', {class:'stack small'},
-    h('strong', {}, 'Session total including preflight'),
+    h('strong', {}, (u.study?u.study+' · ':'')+'Session total including preflight'),
+    repairSummary(u.repairs),
     h('div', {}, [
       u.calls + (u.maxCalls==null?'':'/'+u.maxCalls) + ' calls', u.inflight + ' in flight',
       u.remaining_ms!=null && fmtMs(u.remaining_ms)+' until worker cutoff',
@@ -2304,7 +2318,7 @@ function renderNewReview() {
     h('option', { value: 'worktree' }, 'Working tree: all tracked edits, committed or not'));
   const reviewer = h('input', { type: 'checkbox' });
   const study = h('select', {},h('option',{value:''},'Standard review'),
-    h('option',{value:'B7.1'},'B7.1 · Compact records'),h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7'},'B7 · Baseline'));
+    h('option',{value:'B7.1'},'B7.1 · Compact records'),h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'),h('option',{value:'B7'},'B7 · Baseline'));
   const unbounded = h('input',{type:'checkbox'});
   const unlimitedOption = h('label',{class:'row',hidden:true},unbounded,' No session limits on calls, time or input tokens');
   const studyInfo = h('div',{class:'notice',hidden:true});
@@ -2486,7 +2500,7 @@ function renderTaskBenchmark() {
       const info=await api('GET','/api/task-benchmarks?'+new URLSearchParams({repo:repoName,pr:number}));
       if(generation!==seq) return;
       const study=h('select',{},h('option',{value:'B7.1'},'B7.1 · Compact records'),
-        h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'));
+        h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'));
       const ids=h('input',{type:'text',placeholder:'T1.4, T2.27',autocomplete:'off'});
       const confirmed=h('input',{type:'checkbox'});
       const summary=h('div',{class:'small'}),list=h('div',{class:'benchmark-list'});
@@ -2549,10 +2563,11 @@ function benchmarkStatus(p,jobStatus){
       [p.head?.slice(0,12),p.workers+' workers',fmtMs(p.elapsed),'Unbounded'].filter(Boolean).join(' · ')),
     h('div',{class:'row'},h('strong',{},done+'/'+p.tasks.length+' tasks accepted'),
       [m.attempts+' calls',tokens(m)+' tokens',(m.cached==null?'–':fmtNum(m.cached))+' cached',(m.output==null?'–':fmtNum(m.output))+' output',
-        ...(['B7.2','B7.3'].includes(p.study)?[p.tasks.reduce((n,t)=>n+t.recoveries,0)+' quote repairs across submissions']:[])].join(' · ')),
-    h('div',{class:'vp-wrap benchmark-table'},table(['Task','Status','Records','Findings','Rejected findings','Calls','Tokens','Worker time'],
+        ...(['B7.2','B7.3','B7.4'].includes(p.study)?[p.tasks.reduce((n,t)=>n+t.recoveries,0)+' quote repairs across submissions']:[])].join(' · ')),
+    repairSummary(p.repairs),
+    h('div',{class:'vp-wrap benchmark-table'},table(['Task','Status','Records','Findings','Rejected findings','Calls','Repair calls','Tokens','Worker time'],
       p.tasks.map(t=>[t.id,statusBadge(interrupted&&t.status==='running'?jobStatus:t.status),
-        t.saved+'/'+t.count,t.findings.length,t.rejected,t.metrics.attempts,tokens(t.metrics),
+        t.saved+'/'+t.count,t.findings.length,t.rejected,t.metrics.attempts,t.repairs?.calls??'–',tokens(t.metrics),
         t.active?'In progress':t.metrics.worker_ms==null?'–':fmtMs(t.metrics.worker_ms)]))),
     h('div',{class:'small muted'},'Task acceptance only · no official coverage. ≥ marks incomplete token counts.'),
     p.error?h('div',{class:'notice bad'},p.error):null,

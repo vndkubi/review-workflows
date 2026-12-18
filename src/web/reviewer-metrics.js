@@ -21,6 +21,9 @@ function reviewerMetrics(dir, active = false, finishedAt) {
     elapsed_ms: Math.max(0, (end ? Date.parse(end) : active ? Date.now() : NaN) - Date.parse(session.started)) || 0};
   if(session.study) {
     metrics.study=session.study;
+    const id=read('review/context')?.context_id;
+    if(typeof id==='string' && /^[a-f0-9]+$/.test(id))
+      metrics.repairs=require('../lib/reviewer-study').repairMetrics(read('review/revisions/'+id+'/receipts'));
     metrics.runningLabels=active&&!end?calls.filter(c=>c.status==='reserved').map(c=>c.label):[];
   }
   for (const row of calls) {

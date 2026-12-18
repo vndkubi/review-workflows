@@ -63,7 +63,7 @@ PR review (plan -> freeze -> waves -> validate -> report):
              [--single-agent]   baseline: one reviewer over the whole diff, no planner/seams/red team/synthesis
              [--free-review]    baseline: only the free reviews (ARW_HUNT_LENSES) and the plain review, no planned units
   arw review --reviewer --repo owner/name --pr <n> [--ticket KEY] [--max-calls 32] [--minutes 30] [--input-budget N]
-             [--study A1|B1|B2|B3|B4|B5|B6|B7|B7.1|B7.2|B7.3] [--unbounded] (explicit separate experiment)
+             [--study A1|B1|B2|B3|B4|B5|B6|B7|B7.1|B7.2|B7.3|B7.4] [--unbounded] (explicit separate experiment)
              [--continue-from ID] requires explicit --max-calls and --minutes for a new grant
              Input budget checks observed tokens and in-flight estimates before dispatch.
              One manual PR. Local decision only. Use gate status --run <session-dir> --gate REVIEW.

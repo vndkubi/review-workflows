@@ -46,7 +46,7 @@ test('AT30–31: only explicit single Start, no automatic job and no remote muta
   assert.equal((await post('reviews',next)).status,200);
   assert.deepEqual(jobs[2].args.slice(-2),['--continue-from',body.requestId]);
   const study={reviewer:true,repo:'acme/shop',pr:9,requestId:'f'.repeat(32),study:'B7.1',workers:4};
-  for(const patch of [{study:'B7.4'},{unbounded:true,maxCalls:32},{ticket:'ABC-1'},{unbounded:true,study:undefined}])
+  for(const patch of [{study:'B7.5'},{unbounded:true,maxCalls:32},{ticket:'ABC-1'},{unbounded:true,study:undefined}])
     assert.equal((await post('reviews',{...study,...patch})).status,400);
   assert.equal((await post('reviews',{...study,unbounded:true})).status,200);
   assert.deepEqual(jobs[3].args.slice(-5),['--workers','4','--study','B7.1','--unbounded']);
@@ -57,6 +57,8 @@ test('AT30–31: only explicit single Start, no automatic job and no remote muta
   assert.deepEqual(jobs[5].args.slice(-5),['--workers','4','--study','B7.2','--unbounded']);
   assert.equal((await post('reviews',{...study,pr:12,requestId:'2'.repeat(32),study:'B7.3',unbounded:true})).status,200);
   assert.deepEqual(jobs[6].args.slice(-5),['--workers','4','--study','B7.3','--unbounded']);
+  assert.equal((await post('reviews',{...study,pr:13,requestId:'3'.repeat(32),study:'B7.4',unbounded:true})).status,200);
+  assert.deepEqual(jobs[7].args.slice(-5),['--workers','4','--study','B7.4','--unbounded']);
 });
 
 test('AT32: unbound historical data remains readable and cannot be approved as a new report', () => {
