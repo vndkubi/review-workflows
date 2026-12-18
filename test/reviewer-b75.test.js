@@ -17,7 +17,7 @@ const server=manifest=>require('../src/lib/mcp-graph-server').createHandler(mani
 const call=(h,name,args)=>h({method:'tools/call',id:1,params:{name,arguments:args}}).result;
 // Seen on apache/camel#32135. Broad searches filled the reply with unrelated catalog entries.
 test('B7.5 gives paths for a scoped first search while retaining broader searches',async()=>{
-  for(const profile of ['B7.4','B7.5']){
+  for(const profile of ['B7.4','B7.5','B7.5.1']){
     const env=setup(()=> '{}',profile);
     const unit={id:'T1',covers:['file:src/code/F.java'],impacts:[{from:{path:'other/A.java'},to:{path:'lib/B.java'}}]};
     const spec={label:'T1',unit,outRel:'a.json',buildPrompt:()=> 'review',validate:()=>[]};
@@ -25,7 +25,7 @@ test('B7.5 gives paths for a scoped first search while retaining broader searche
     assert.equal(out.status,'EXECUTED_PASS');
     const p=env.executor.calls[0].prompt;
     for(const hint of ['path_prefix','src/code/F.java','other/A.java','lib/B.java','repository-wide'])
-      assert.equal(p.includes(hint),profile==='B7.5',hint);
+      assert.equal(p.includes(hint),profile!=='B7.4',hint);
   }
 });
 

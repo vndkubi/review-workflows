@@ -61,6 +61,8 @@ test('AT30–31: only explicit single Start, no automatic job and no remote muta
   assert.deepEqual(jobs[7].args.slice(-5),['--workers','4','--study','B7.4','--unbounded']);
   assert.equal((await post('reviews',{...study,pr:14,requestId:'4'.repeat(32),study:'B7.5',unbounded:true})).status,200);
   assert.deepEqual(jobs[8].args.slice(-5),['--workers','4','--study','B7.5','--unbounded']);
+  assert.equal((await post('reviews',{...study,pr:15,requestId:'5'.repeat(32),study:'B7.5.1',unbounded:true})).status,200);
+  assert.deepEqual(jobs[9].args.slice(-5),['--workers','4','--study','B7.5.1','--unbounded']);
 });
 
 test('AT32: unbound historical data remains readable and cannot be approved as a new report', () => {
@@ -129,6 +131,7 @@ test('record study progress counts checkpoints and active labels separately from
 test('B7.5 is selectable for both workflows and unresolved checks surface before approval',()=>{
   const ui=fs.readFileSync(path.resolve(__dirname,'../src/web/public/app.js'),'utf8');
   assert.equal(ui.match(/value:'B7\.5'/g)?.length,2);
+  assert.equal(ui.match(/value:'B7\.5\.1'/g)?.length,2);
   assert.match(ui,/Unresolved checks/);
   assert.match(ui,/d\.unresolvedChecks/);
 });

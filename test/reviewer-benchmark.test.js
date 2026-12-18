@@ -71,6 +71,8 @@ test('progress separates open findings, saved obligations, unknown usage and fin
 test('B7.5 benchmarks sealed technical packets independently of prior answers',()=>{
   const source=opts.source,unit={id:'T1',roles:['technical'],kind:'technical',covers:['file:f'],checks:['CK-1'],impacts:[{id:'C1'}]};
   const spec=b.request({...opts,study:'B7.5',tasks:['T1']});
+  assert.equal(b.request({...opts,study:'B7.5.1',tasks:['T1']}).study,'B7.5.1');
+  assert.throws(()=>b.request({...opts,study:'B7.5.1',tasks:['T1','T1.1']}));
   const tasks=b.packetTasks([unit,{...unit,id:'T2',depends_on:['T1']},{...unit,id:'T3',chunks:[{}]},
     {...unit,id:'T4',vote:true},{...unit,id:'T5',hunt:true},{...unit,id:'V0',kind:'viewpoint'}]);
   assert.deepEqual(tasks,[{id:'T1',type:'packet',count:3}]);
