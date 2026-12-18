@@ -145,7 +145,7 @@ function grepFiles(cwd, rev, word, pathspecs, cap) {
 
 // Read many blobs at `rev` in one `git cat-file --batch` subprocess.
 // Returns Map<path, utf8Text> for existing blobs; missing/non-blob paths are omitted.
-function readBlobs(cwd, rev, paths) {
+function readBlobs(cwd, rev, paths, maxBuffer = 512 * 1024 * 1024) {
   const out = new Map();
   if (!paths || !paths.length) return out;
   const CHUNK = 2000;
@@ -154,7 +154,7 @@ function readBlobs(cwd, rev, paths) {
     const buf = execFileSync('git', ['cat-file', '--batch'], {
       cwd,
       input: `${slice.map((p) => `${rev}:${p}`).join('\n')}\n`,
-      maxBuffer: 512 * 1024 * 1024,
+      maxBuffer,
       windowsHide: true,
     });
     let pos = 0;
@@ -211,4 +211,20 @@ function dirtyFiles(cwd) {
   return out;
 }
 
-module.exports = { setDeadline, boundedRead, git, worktreeGit, worktreeGitDir, revParse, mergeBase, mergeBases, isClean, changedFiles, diffPatch, showFile, grepFiles, readBlobs, treeEntries, dirtyFiles };
+// Cache successful immutable reads only. A failed prefetch must never
+// turn a transient error into negative evidence.
+function warmBlobs(cwd,rev,paths) {
+  if(!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(rev)) return 0;
+  const key=p=>cwd+'\0'+rev+'\0'+p;
+  const wanted=[...new Set(paths)].filter(p=>typeof p==='string' && p &&
+    !/[\r\n\0]/.test(p) && !blobCache.has(key(p))).slice(0,2000);
+  let count=0;
+  try {
+    for(const [p,text] of readBlobs(cwd,rev,wanted,32*1024*1024)) {
+      blobCache.set(key(p),text);
+      count++;
+    }
+  } catch { /* showFile remains the authoritative fallback */ }
+  return count;
+}
+module.exports = { warmBlobs, setDeadline, boundedRead, git, worktreeGit, worktreeGitDir, revParse, mergeBase, mergeBases, isClean, changedFiles, diffPatch, showFile, grepFiles, readBlobs, treeEntries, dirtyFiles };

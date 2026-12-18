@@ -186,7 +186,7 @@ const ENV_SETTINGS = [
   ['ARW_JAVA_CLASSPATH', 'static', 'string', '', 'Extra classpath for javac (library jars), so more calls resolve.'],
   ['ARW_STATIC', 'static', 'enum', 'on', 'Run linters on the changed files before planning.', ['on', 'off']],
   ['ARW_IMPACT_MAX_FILES', 'static', 'number', '0', 'Most Java/Python files impact analysis indexes. 0 = all; files left out are named in the report as not searched.', null, [0, 1000000]],
-  ['ARW_IMPACT_MAX_EDGES', 'static', 'number', '40', 'Call sites impact lists per level, surest first (resolved calls before name-only matches). 0 = all; the sites left out are counted in the report.', null, [0, 100000]],
+  ['ARW_IMPACT_MAX_EDGES', 'static', 'number', '40', 'Graph traversal sites per level. Large Reviewer jobs also retain direct caller checks beyond the limit. 0 removes the edge cap and includes all indexed changed declarations in the direct search. Other analysis limits still apply.', null, [0, 100000]],
   ['ARW_PYTHON', 'static', 'string', '', 'Python interpreter used to inspect installed package sources for third-party dependency checks. Empty = first of python, python3, py.'],
   ['ARW_RUFF_BIN', 'static', 'string', '', 'Path to ruff when it is not on PATH (e.g. ...\\Python312\\Scripts\\ruff.exe).'],
   ['ARW_SEMGREP_BIN', 'static', 'string', '', 'Path to semgrep when it is not on PATH.'],

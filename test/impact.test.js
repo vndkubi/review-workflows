@@ -27,6 +27,26 @@ function repo(files, changes) {
   return { dir, base, head, parsed: parsePatch(git.diffPatch(dir, base, head)), changed: git.changedFiles(dir, base, head).map((f) => f.path) };
 }
 
+test('large Reviewer can search declarations beyond the graph seed cap without changing ordinary traversal',()=>{
+  const methods=n=>Array.from({length:61},(_,i)=>'  public int value'+i+'() {\n    return '+n+';\n  }\n').join('');
+  const api=n=>'package example;\npublic class Api {\n'+methods(n)+'}\n';
+  const r=repo({'Api.java':api(1),'Caller.java':'package example;\npublic class Caller {\n  Api a;\n  public int run() {\n    return a.value60();\n  }\n}\n'},{'Api.java':api(2)});
+  const prev=process.env.ARW_IMPACT_MAX_EDGES;
+  try {
+    process.env.ARW_IMPACT_MAX_EDGES='0';
+    const args={cwd:r.dir,base:r.base,parsed:r.parsed};
+    const old=analyzeImpact(args),next=analyzeImpact({...args,retainDirect:true});
+    assert.equal(old.frontier_capped,1);
+    assert.equal(old.extra_callers,undefined);
+    assert.deepEqual(old.edges,next.edges);
+    assert.equal(next.direct_seeds_complete,true);
+    assert.equal(next.extra_callers[0].from.path,'Caller.java');
+  } finally {
+    if(prev===undefined) delete process.env.ARW_IMPACT_MAX_EDGES;
+    else process.env.ARW_IMPACT_MAX_EDGES=prev;
+  }
+});
+
 const ORDER = (body) => `package com.acme;\n\nimport java.math.BigDecimal;\n\npublic class OrderService {\n    public BigDecimal discount(boolean member, BigDecimal total) {\n        ${body}\n    }\n\n    public BigDecimal unchanged() {\n        return BigDecimal.ONE;\n    }\n}\n`;
 
 test('java: direct and second-level callers, resolution, comments and strings ignored', () => {

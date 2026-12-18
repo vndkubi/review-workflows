@@ -958,7 +958,7 @@ function runJavaAttempts({ files, scoped, select, run }) {
 
 // { changed: [...], edges: [...], truncated, scanned, related, tiers }
 // related: [{ name, dir, sha?, role?, resolved_refs? }]
-function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes = null, onJava = null }) {
+function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes = null, onJava = null, retainDirect = false }) {
   const { indexes, index, max } = indexAll(cwd);
   if (typeof onIndexes === 'function') onIndexes(indexes);
   const inverted = graphIndex.buildInvertedIndex(indexes);
@@ -1069,6 +1069,12 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
   let dropped = 0;
   let droppedSure = 0;
   const edgeCap = maxEdges();
+  const extraCallers=[];
+  function retain(target,s) {
+    const edge={level:1,to:{path:target.path,symbol:label(target)},from:{path:s.file,line:s.line,
+      symbol:s.caller?label(s.caller):'(top level)'},confidence:s.confidence,...(s.via?{via:s.via}:{})};
+    if(require('./impact-checks').isAsked(edge)) extraCallers.push(edge);
+  }
   const entryHintMemo = new Map();
   const isEntryFile = (filePath) => {
     if (entryHintMemo.has(filePath)) return entryHintMemo.get(filePath);
@@ -1089,6 +1095,13 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
     };
     frontier = [...changed].sort((a, b) => scoreDecl(a) - scoreDecl(b)).slice(0, 60);
     frontierCapped = changed.length - 60;
+    // An explicit unlimited Reviewer search also checks the remaining
+    // declarations directly. Keep the ordinary transitive graph bounded.
+    if(retainDirect && !Number.isFinite(edgeCap)) {
+      const selected=new Set(frontier);
+      for(const target of changed) if(!selected.has(target))
+        for(const site of callSites(target,indexes,hierarchy,ast,graphCtx)) retain(target,site);
+    }
   }
   const visited = new Set(frontier.map((m) => `${m.path}#${label(m)}@${m.start}`));
   for (let level = 1; level <= depth && frontier.length; level += 1) {
@@ -1143,6 +1156,7 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
         truncated = true;
         dropped += 1;
         if (FOLLOW.has(s.confidence)) droppedSure += 1;
+        if(retainDirect && level===1) retain(target,s);
         continue;
       }
       const overloaded=target.index.methods.filter(m=>m.name===target.name&&m.owner===target.owner);
@@ -1255,9 +1269,11 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
     related: scannedRepos,
     changed: changed.map((m) => ({ path: m.path, symbol: label(m), lines: [m.start, m.end], ...(m.kind ? { kind: m.kind } : {}) })),
     ...(frontierCapped ? { frontier_capped: frontierCapped } : {}),
+    ...(frontierCapped && retainDirect && !Number.isFinite(edgeCap) ? {direct_seeds_complete:true} : {}),
     edges,
     mismatches,
     truncated,
+    ...(extraCallers.length?{extra_callers:extraCallers}:{}),
     ...(truncated ? { dropped_edges: dropped, dropped_resolved: droppedSure, max_edges: edgeCap } : {}),
   };
 }
@@ -1312,7 +1328,8 @@ function renderImpact(r) {
   else if (downstreamList.length) lines.push(`Other repositories searched (${downstreamList.map(named2).join(', ')}): no callers or clients found.`);
   if (!r.edges.length) lines.push('No call sites found (callers may live in repositories not configured as related).');
   if (r.coverage?.gaps.length) lines.push('Impact coverage PARTIAL: '+r.coverage.gaps.map(g=>g.reason).join(', '));
-  if (r.truncated) lines.push(r.dropped_edges != null ? `Not listed: ${r.dropped_edges} call site(s) beyond ${r.max_edges} per level (ARW_IMPACT_MAX_EDGES; 0 = all), ${r.dropped_resolved || 0} of them resolved calls: those callers are not followed or asked.` : '(truncated: some call sites per level are not listed)');
+  if (r.extra_callers?.length) lines.push('Graph traversal truncated. '+r.extra_callers.length+' additional direct calls retained beyond the graph limit.');
+  else if (r.truncated) lines.push(r.dropped_edges != null ? `Not listed: ${r.dropped_edges} call site(s) beyond ${r.max_edges} per level (ARW_IMPACT_MAX_EDGES; 0 = all), ${r.dropped_resolved || 0} of them resolved calls: those callers are not followed or asked.` : '(truncated: some call sites per level are not listed)');
   lines.push('Confidence: ast = javac resolved the call to the changed method itself; ast-dispatch = javac resolved it to a supertype method the changed one overrides (interface or base class, e.g. injected); typed = the receiver is declared as the changed type; interface = declared as its supertype (dispatch, e.g. an injected interface); resolved = import/package/module or same class; name-only = only the name matches. config/reflection/http = referenced by name, not by a call.');
   return `${lines.join('\n')}\n`;
 }
