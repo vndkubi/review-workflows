@@ -46,7 +46,7 @@ test('AT30–31: only explicit single Start, no automatic job and no remote muta
   assert.equal((await post('reviews',next)).status,200);
   assert.deepEqual(jobs[2].args.slice(-2),['--continue-from',body.requestId]);
   const study={reviewer:true,repo:'acme/shop',pr:9,requestId:'f'.repeat(32),study:'B7.1',workers:4};
-  for(const patch of [{study:'B7.5'},{unbounded:true,maxCalls:32},{ticket:'ABC-1'},{unbounded:true,study:undefined}])
+  for(const patch of [{study:'B7.6'},{unbounded:true,maxCalls:32},{ticket:'ABC-1'},{unbounded:true,study:undefined}])
     assert.equal((await post('reviews',{...study,...patch})).status,400);
   assert.equal((await post('reviews',{...study,unbounded:true})).status,200);
   assert.deepEqual(jobs[3].args.slice(-5),['--workers','4','--study','B7.1','--unbounded']);
@@ -59,6 +59,8 @@ test('AT30–31: only explicit single Start, no automatic job and no remote muta
   assert.deepEqual(jobs[6].args.slice(-5),['--workers','4','--study','B7.3','--unbounded']);
   assert.equal((await post('reviews',{...study,pr:13,requestId:'3'.repeat(32),study:'B7.4',unbounded:true})).status,200);
   assert.deepEqual(jobs[7].args.slice(-5),['--workers','4','--study','B7.4','--unbounded']);
+  assert.equal((await post('reviews',{...study,pr:14,requestId:'4'.repeat(32),study:'B7.5',unbounded:true})).status,200);
+  assert.deepEqual(jobs[8].args.slice(-5),['--workers','4','--study','B7.5','--unbounded']);
 });
 
 test('AT32: unbound historical data remains readable and cannot be approved as a new report', () => {
@@ -122,4 +124,11 @@ test('record study progress counts checkpoints and active labels separately from
   assert.deepEqual(p.recordWork,{saved:1,total:2,files:1,callers:0,checks:1,counts:{file:1}});
   assert.deepEqual(p.runningLabels,['T1-b7-2']);
   assert.equal(p.study,'B7.1');
+});
+
+test('B7.5 is selectable for both workflows and unresolved checks surface before approval',()=>{
+  const ui=fs.readFileSync(path.resolve(__dirname,'../src/web/public/app.js'),'utf8');
+  assert.equal(ui.match(/value:'B7\.5'/g)?.length,2);
+  assert.match(ui,/Unresolved checks/);
+  assert.match(ui,/d\.unresolvedChecks/);
 });

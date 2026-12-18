@@ -919,6 +919,7 @@ function repairSummary(r) {
     h('summary',{},'Repair calls '+r.calls+' · '+count(r.tokens)+' tokens · '+r.recovered+' local recoveries'),
     h('div',{},r.accepted+' accepted after repair · '+r.notes+' caller note patches · '+r.failures+' rejected attempts'),
     h('div',{},'Caller checks '+r.checks+' · '+r.issues+' flagged rows · '+r.checkErrors+' tool errors'+(r.missing?' · incomplete tool data':'')),
+    r.reusedNotes?h('div',{},r.reusedNotes+' checked notes reused in accepted submissions'):null,
     r.reasons.map(row=>h('div',{},row.reason+' · '+row.accepted+'/'+row.calls+' accepted · '+
       count(row.tokens)+' tokens · '+count(row.fresh_input)+' uncached input · '+
       (row.worker_ms==null?'unknown':fmtMs(row.worker_ms))+' worker time')),
@@ -996,6 +997,9 @@ function reviewerStatus(d) {
     h('div', { class: 'small' }, c ? c.reviewed + '/' + c.eligible + ' paths reviewed · ' + c.skipped + ' skipped · ' : '',
       r.outcome.replaceAll('_', ' '), ' · ', r.reason),
     c?.gaps?.length ? h('details', {}, h('summary', {}, 'Open obligations (' + c.gaps.length + ')'), c.gaps.map(x => h('p', {}, x))) : null,
+    d.unresolvedChecks?.length ? h('div',{class:'notice'},
+      h('strong',{},'Unresolved checks ('+d.unresolvedChecks.length+')'),
+      d.unresolvedChecks.map(x=>h('p',{},x.unit_id+' / '+x.viewpoint+' · '+x.note))) : null,
     r.observed ? h('div', { class: r.writable ? 'small' : 'notice' },
       'GitHub · ' + r.observed.status.replaceAll('_', ' ') + ' · ' + fmtTime(r.observed.checked_at), ' ', r.observed.reason || '') : null,
     r.writable ? h('div', { class: 'small muted' }, r.status === 'completed'
@@ -2318,7 +2322,7 @@ function renderNewReview() {
     h('option', { value: 'worktree' }, 'Working tree: all tracked edits, committed or not'));
   const reviewer = h('input', { type: 'checkbox' });
   const study = h('select', {},h('option',{value:''},'Standard review'),
-    h('option',{value:'B7.1'},'B7.1 · Compact records'),h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'),h('option',{value:'B7'},'B7 · Baseline'));
+    h('option',{value:'B7.1'},'B7.1 · Compact records'),h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'),h('option',{value:'B7.5'},'B7.5 · Scoped reads & checked notes'),h('option',{value:'B7'},'B7 · Baseline'));
   const unbounded = h('input',{type:'checkbox'});
   const unlimitedOption = h('label',{class:'row',hidden:true},unbounded,' No session limits on calls, time or input tokens');
   const studyInfo = h('div',{class:'notice',hidden:true});
@@ -2500,8 +2504,9 @@ function renderTaskBenchmark() {
       const info=await api('GET','/api/task-benchmarks?'+new URLSearchParams({repo:repoName,pr:number}));
       if(generation!==seq) return;
       const study=h('select',{},h('option',{value:'B7.1'},'B7.1 · Compact records'),
-        h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'));
-      const ids=h('input',{type:'text',placeholder:'T1.4, T2.27',autocomplete:'off'});
+        h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'),h('option',{value:'B7.5'},'B7.5 · Scoped reads & checked notes'));
+      if(info.packets) {study.value='B7.5';study.disabled=true;}
+      const ids=h('input',{type:'text',placeholder:info.packets?'T1, T2':'T1.4, T2.27',autocomplete:'off'});
       const confirmed=h('input',{type:'checkbox'});
       const summary=h('div',{class:'small'}),list=h('div',{class:'benchmark-list'});
       const launch=h('button',{type:'button',class:'btn primary',disabled:true},'Start benchmark');
@@ -2563,11 +2568,11 @@ function benchmarkStatus(p,jobStatus){
       [p.head?.slice(0,12),p.workers+' workers',fmtMs(p.elapsed),'Unbounded'].filter(Boolean).join(' · ')),
     h('div',{class:'row'},h('strong',{},done+'/'+p.tasks.length+' tasks accepted'),
       [m.attempts+' calls',tokens(m)+' tokens',(m.cached==null?'–':fmtNum(m.cached))+' cached',(m.output==null?'–':fmtNum(m.output))+' output',
-        ...(['B7.2','B7.3','B7.4'].includes(p.study)?[p.tasks.reduce((n,t)=>n+t.recoveries,0)+' quote repairs across submissions']:[])].join(' · ')),
+        ...(['B7.2','B7.3','B7.4','B7.5'].includes(p.study)&&!p.tasks.some(t=>t.type==='packet')?[p.tasks.reduce((n,t)=>n+t.recoveries,0)+' quote repairs across submissions']:[])].join(' · ')),
     repairSummary(p.repairs),
-    h('div',{class:'vp-wrap benchmark-table'},table(['Task','Status','Records','Findings','Rejected findings','Calls','Repair calls','Tokens','Worker time'],
+    h('div',{class:'vp-wrap benchmark-table'},table(['Task','Status','Obligations','Findings','Rejected findings','Calls','Repair calls','Tokens','Worker time'],
       p.tasks.map(t=>[t.id,statusBadge(interrupted&&t.status==='running'?jobStatus:t.status),
-        t.saved+'/'+t.count,t.findings.length,t.rejected,t.metrics.attempts,t.repairs?.calls??'–',tokens(t.metrics),
+        t.saved+'/'+t.count,t.findings.length,t.rejected??'–',t.metrics.attempts,t.repairs?.calls??'–',tokens(t.metrics),
         t.active?'In progress':t.metrics.worker_ms==null?'–':fmtMs(t.metrics.worker_ms)]))),
     h('div',{class:'small muted'},'Task acceptance only · no official coverage. ≥ marks incomplete token counts.'),
     p.error?h('div',{class:'notice bad'},p.error):null,

@@ -43,19 +43,32 @@ by cause, including unsuccessful repairs. A transport retry is a separate
 provider event. Local recoveries count accepted responses, not measured
 savings. Missing telemetry cannot prove that a check ran.
 
+[B7.5](reviewer-b75.md) is opt-in through the profile selector or
+`--study B7.5`. It adds scoped search hints, lossless grouping before a
+truncated grep tail and per-worker read history. A technical packet may reuse
+a checked caller note from the same attempt. An isolated link error can trigger
+a link-only repair. Rebuttals get their identity from the runtime. All three
+paths still require validation. Inspect unresolved checks in the summary.
+
 A complete run can report defects. A partial run with no findings leaves
 unanswered questions. Read the evidence before recording a local decision
 in the [Reviewer workflow](reviewer-implementation.md).
 
 ## Repeating selected tasks
 
-Open **Task benchmark** and select a PR whose current Reviewer attempt is
-a sealed B7.1 run with saved tasks. Check the source revision, choose the
+Open **Task benchmark** and select a PR with a sealed current Reviewer attempt.
+Use B7.1 sources for saved chunk tasks (for example `T1.1`). For independent
+technical packets (for example `T1,T2`), use a B7.4 or B7.5 diff-only source
+and run B7.5. The packet count includes files, callers and checks. Only a
+fully validated packet earns credit. This subset excludes dependent work,
+votes, rebuttals and synthesis.
+
+Check the source revision, choose the
 task IDs, profile and workers, and confirm unbounded execution. The benchmark
 runs against that historical snapshot and writes under `runs/benchmarks/`.
 It does not replace the current PR review or record a decision.
 
-For a repeat, keep the source, selected tasks, execution settings and workers
+For a chunk repeat, keep the source, selected tasks, execution settings and workers
 fixed. Save the template as UTF-8 JSON in a private directory, then replace
 each null group with a human label. Give equivalent claims the same label
 across runs. Keep the digests intact.

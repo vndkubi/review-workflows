@@ -435,7 +435,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/task-benchmarks$/, (m,q) => {
       const repo=knownRepo(q.get('repo')),pr=prNumber(q.get('pr'));
       try {return require('../lib/reviewer-benchmark').catalog(repo,pr);}
-      catch {throw data.httpError(400,'Choose a PR with a sealed B7.1 attempt and saved tasks.');}
+      catch {throw data.httpError(400,'Choose a sealed B7.1 task review or a B7.4/B7.5 review with independent technical packets.');}
     }],
     ['GET', /^\/api\/task-benchmarks\/([a-f0-9]{32})$/, m=>require('../lib/reviewer-benchmark').progress(m[1])],
     ['POST', /^\/api\/task-benchmarks$/, (m,q,body) => {
@@ -446,7 +446,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
           throw Error('Unexpected benchmark argument');
         spec=bench.request({...body,repo:knownRepo(body.repo),pr:prNumber(body.pr)});
         bench.selection(spec,bench.catalog(spec.repo,spec.pr));
-      } catch(e) {throw data.httpError(400,e.code?'No saved B7.1 attempt':e.message);}
+      } catch(e) {throw data.httpError(400,e.code?'No saved benchmark source':e.message);}
       const {id,repo,pr,source,tasks,workers}=spec;
       const args=['benchmark-tasks','--repo',repo,'--pr',String(pr),'--source',source,'--request-id',id,
         '--workers',String(workers),'--tasks',tasks.join(','),'--unbounded'];
