@@ -917,6 +917,7 @@ function repairSummary(r) {
   const count=n=>n==null?'unknown':fmtNum(n);
   return h('details',{class:'small'},
     h('summary',{},'Repair calls '+r.calls+' · '+count(r.tokens)+' tokens · '+r.recovered+' local recoveries'),
+    r.transportRetries?h('div',{},'Transport retries '+r.transportRetries+' · counted separately from content repairs'):null,
     h('div',{},r.accepted+' accepted after repair · '+r.notes+' caller note patches · '+r.failures+' rejected attempts'),
     h('div',{},'Caller checks '+r.checks+' · '+r.issues+' flagged rows · '+r.checkErrors+' tool errors'+(r.missing?' · incomplete tool data':'')),
     r.reusedNotes?h('div',{},r.reusedNotes+' checked notes reused in accepted submissions'):null,
@@ -2322,7 +2323,7 @@ function renderNewReview() {
     h('option', { value: 'worktree' }, 'Working tree: all tracked edits, committed or not'));
   const reviewer = h('input', { type: 'checkbox' });
   const study = h('select', {},h('option',{value:''},'Standard review'),
-    h('option',{value:'B7.1'},'B7.1 · Compact records'),h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'),h('option',{value:'B7.5'},'B7.5 · Scoped reads & checked notes'),h('option',{value:'B7'},'B7 · Baseline'));
+    h('option',{value:'B7.1'},'B7.1 · Compact records'),h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'),h('option',{value:'B7.5'},'B7.5 · Scoped reads & checked notes'),h('option',{value:'B7.5.1'},'B7.5.1 · Evidence paths & transport retries'),h('option',{value:'B7'},'B7 · Baseline'));
   const unbounded = h('input',{type:'checkbox'});
   const unlimitedOption = h('label',{class:'row',hidden:true},unbounded,' No session limits on calls, time or input tokens');
   const studyInfo = h('div',{class:'notice',hidden:true});
@@ -2504,8 +2505,11 @@ function renderTaskBenchmark() {
       const info=await api('GET','/api/task-benchmarks?'+new URLSearchParams({repo:repoName,pr:number}));
       if(generation!==seq) return;
       const study=h('select',{},h('option',{value:'B7.1'},'B7.1 · Compact records'),
-        h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'),h('option',{value:'B7.5'},'B7.5 · Scoped reads & checked notes'));
-      if(info.packets) {study.value='B7.5';study.disabled=true;}
+        h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7.4'},'B7.4 · Targeted repair & grouped grep'),h('option',{value:'B7.5'},'B7.5 · Scoped reads & checked notes'),h('option',{value:'B7.5.1'},'B7.5.1 · Evidence paths & transport retries'));
+      if(info.packets) {
+        for(const option of [...study.options]) if(!['B7.5','B7.5.1'].includes(option.value)) option.remove();
+        study.value='B7.5';
+      }
       const ids=h('input',{type:'text',placeholder:info.packets?'T1, T2':'T1.4, T2.27',autocomplete:'off'});
       const confirmed=h('input',{type:'checkbox'});
       const summary=h('div',{class:'small'}),list=h('div',{class:'benchmark-list'});
@@ -2568,7 +2572,7 @@ function benchmarkStatus(p,jobStatus){
       [p.head?.slice(0,12),p.workers+' workers',fmtMs(p.elapsed),'Unbounded'].filter(Boolean).join(' · ')),
     h('div',{class:'row'},h('strong',{},done+'/'+p.tasks.length+' tasks accepted'),
       [m.attempts+' calls',tokens(m)+' tokens',(m.cached==null?'–':fmtNum(m.cached))+' cached',(m.output==null?'–':fmtNum(m.output))+' output',
-        ...(['B7.2','B7.3','B7.4','B7.5'].includes(p.study)&&!p.tasks.some(t=>t.type==='packet')?[p.tasks.reduce((n,t)=>n+t.recoveries,0)+' quote repairs across submissions']:[])].join(' · ')),
+        ...(['B7.2','B7.3','B7.4','B7.5','B7.5.1'].includes(p.study)&&!p.tasks.some(t=>t.type==='packet')?[p.tasks.reduce((n,t)=>n+t.recoveries,0)+' quote repairs across submissions']:[])].join(' · ')),
     repairSummary(p.repairs),
     h('div',{class:'vp-wrap benchmark-table'},table(['Task','Status','Obligations','Findings','Rejected findings','Calls','Repair calls','Tokens','Worker time'],
       p.tasks.map(t=>[t.id,statusBadge(interrupted&&t.status==='running'?jobStatus:t.status),

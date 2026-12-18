@@ -435,7 +435,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/task-benchmarks$/, (m,q) => {
       const repo=knownRepo(q.get('repo')),pr=prNumber(q.get('pr'));
       try {return require('../lib/reviewer-benchmark').catalog(repo,pr);}
-      catch {throw data.httpError(400,'Choose a sealed B7.1 task review or a B7.4/B7.5 review with independent technical packets.');}
+      catch {throw data.httpError(400,'Choose a sealed B7.1 task review or a B7.4, B7.5 or B7.5.1 review with independent technical packets.');}
     }],
     ['GET', /^\/api\/task-benchmarks\/([a-f0-9]{32})$/, m=>require('../lib/reviewer-benchmark').progress(m[1])],
     ['POST', /^\/api\/task-benchmarks$/, (m,q,body) => {

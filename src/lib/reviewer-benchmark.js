@@ -6,7 +6,7 @@ const {RUNS,prDir}=require('./runs');
 const session=require('./reviewer-session'),freeze=require('./freeze'),work=require('./reviewer-work');
 const json=(dir,name)=>readJson(path.join(dir,name+'.json'));
 function request(opts) {
-  const packets=opts.study==='B7.5' && Array.isArray(opts.tasks) &&
+  const packets=require('./reviewer-study').enabled(opts.study,'B7.5') && Array.isArray(opts.tasks) &&
     opts.tasks.every(t=>typeof t==='string' && /^T[1-9]\d*$/.test(t));
   if(typeof opts.repo!=='string'||typeof opts.source!=='string'||!session.idPattern.test(opts.source)||
     typeof opts.requestId!=='string'||!Array.isArray(opts.tasks)||!opts.tasks.length||
@@ -34,7 +34,7 @@ function catalog(repo,pr) {
   const src=session.attemptDir(root,pointer.id),run=json(src,'run'),result=json(src,'result');
   if(!result.digest||pointer.result!==sha256Value(result)||run.identity.repo!==repo||
       run.identity.pr!==pr||result.id!==pointer.id) throw Error('A sealed review is required');
-  if(['B7.4','B7.5'].includes(run.reviewer?.study)) {
+  if(['B7.4','B7.5','B7.5.1'].includes(run.reviewer?.study)) {
     const tasks=packetTasks(run.review.units);
     if(!tasks.length) throw Error('No independent technical packets');
     return {source:pointer.id,head:run.reviewer.remote.head,packets:true,tasks};
@@ -65,7 +65,7 @@ function prepare(spec,dir) {
   const old=freeze.loadContext(src),s=old.source,rev=freeze.revisionDir(src,old.context_id);
   const drift=freeze.verifyContext(src,old).filter(e=>!e.startsWith('tool source (src/lib, src/cli) changed since freeze;'));
   const compatible=tasks.every(t=>t.type==='packet') ?
-    spec.study==='B7.5' && ['B7.4','B7.5'].includes(snapshot.study) && snapshot.scope.mode==='diff-only' :
+    require('./reviewer-study').enabled(spec.study,'B7.5') && ['B7.4','B7.5','B7.5.1'].includes(snapshot.study) && snapshot.scope.mode==='diff-only' :
     snapshot.study==='B7.1';
   if(drift.length||s.related?.length||!compatible||snapshot.remote.repo!==spec.repo||
     snapshot.remote.pr!==spec.pr||old.execution.executor!=='codex'||old.execution.model!=='gpt-6-luna'||
@@ -105,7 +105,7 @@ async function dispatch({env,dir,review,workers,models,runDynamicPool,runModelJo
     // Profile comes from the frozen experiment input. Keep the original plan intact.
     const unit={...review.units.find(u=>u.id===id.split('.')[0]),study:spec.study};
     if(!id.includes('.')) {
-      if(spec.study!=='B7.5'||packetTasks([unit])[0]?.id!==id) throw Error('Invalid packet task');
+      if(!require('./reviewer-study').enabled(spec.study,'B7.5')||packetTasks([unit])[0]?.id!==id) throw Error('Invalid packet task');
       return {unit};
     }
     const owners=work.plan(unit),owner=owners.find(o=>o.id===id);
