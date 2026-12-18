@@ -20,6 +20,92 @@ function analysisQuotes(row,evidence) {
     h('pre',{},e.quote),e.kind==='code' ? analysisSource(row,e) : e.path));
 }
 
+// Populate long lists only on first expansion. Keep every message and duplicate.
+function disclosure(title,content) {
+  const box=h('details',{class:'ra-sites'},h('summary',{},title));
+  box.addEventListener('toggle',()=>{ if(box.open && box.childElementCount===1) add(box,content()); });
+  return box;
+}
+
+function validationMessages(group) {
+  return disclosure('Original validation messages · '+group.items.length,
+    ()=>h('ul',{},group.items.map(item=>h('li',{class:'mono'},item))));
+}
+
+function reviewOverview({row,groups,attention,quality:q,assessments},attempts) {
+  const {pending,standalone,taskCount}=attention;
+  const to=tab=>'#/analysis/'+row.id+'/'+tab;
+  const count=(n,s)=>n+' '+s+(n===1?'':'s');
+  const stat=(name,value)=>h('div',{class:'ra-fact'},h('span',{},name),h('strong',{},value));
+  const action=text=>h('div',{class:'ra-action'},h('strong',{},'Next check'),h('div',{},text));
+  const labelCounts=new Map();
+  for(const e of assessments.entries) labelCounts.set(e.label,(labelCounts.get(e.label)||0)+1);
+  const previous=attempts.filter(a=>a.repo===row.repo && a.pr===row.pr && a.id!==row.id &&
+    a.head===row.head && a.started<row.started);
+  function groupCard(i,taskError) {
+    const g=groups[i];
+    return h('article',{class:'ra-check'},
+      h('div',{class:'row'},h('strong',{},g.title),
+        !g.title.includes(g.category) && h('span',{class:'badge warn'},g.category)),
+      g.note && g.note!==taskError && h('p',{},g.note),
+      action(g.action),
+      g.evidence.length ? disclosure('Source evidence · '+g.evidence.length,()=>analysisQuotes(row,g.evidence)) : null,
+      validationMessages(g));
+  }
+  function taskCard(entry) {
+    const task=row.tasks[entry.index];
+    const linked=entry.groups.map(i=>groups[i]);
+    const messages=linked.reduce((n,g)=>n+g.items.length,0);
+    return h('details',{class:'ra-check',open:pending.length===1},
+      h('summary',{},h('strong',{},task.unit_id+' / '+task.role),' ',statusBadge(task.status || 'Unknown'),
+        h('span',{class:'muted small'},' · ',messages?count(messages,'message'):'No linked gap'),
+        task.error && h('div',{class:'mono ra-error'},task.error)),
+      task.diagnostic?.length ? disclosure('Task diagnostics · '+task.diagnostic.length,
+        ()=>h('ol',{class:'mono'},task.diagnostic.map(d=>h('li',{},d)))) : null,
+      !linked.some(g=>g.action===entry.action) && action(entry.action),
+      entry.groups.map(i=>groupCard(i,task.error)));
+  }
+  const partial=row.status==='partial';
+  const decision=row.decision==='NOT_RECORDED'?'None recorded':row.decision || 'Unknown';
+  return h('section',{class:'ra-overview'},
+    h('div',{},
+      h('div',{class:'row ra-heading'},h('h2',{},'What needs attention'),
+        h('span',{class:'spacer'}),h('a',{href:to('gaps')},'All gaps · '+row.gaps.length+' ↗')),
+      h('p',{class:'muted small'},taskCount==null?'Task coverage unknown':
+        pending.length ? pending.length+' of '+taskCount+' tasks did not pass' : 'All '+taskCount+' tasks passed',
+        ' · ',count(groups.length,'gap group'),' · Suggested checks only'),
+      pending.map(taskCard),
+      standalone.map(i=>groupCard(i)),
+      !groups.length && !pending.length && h('div',{class:'panel'},
+        partial?'No task or gap explains this partial result. Check the stop reason and original report.':
+          'No issues listed here. Inspect the findings and verify the live PR before deciding.')),
+    h('aside',{'aria-label':'Session summary'},
+      h('section',{class:'panel ra-decision'},
+        h('h2',{},'Review decision'),
+        h('p',{},partial?'Approval unavailable for a partial review.':'Verify the live PR before deciding.'),
+        stat('Recorded decision',decision),
+        stat('Validation',row.validation || 'Unknown'),
+        row.reason && stat('Result reason',row.reason)),
+      h('section',{class:'panel'},
+        h('h2',{},'Local feedback'),
+        h('p',{class:'small muted'},q.assessed,' of ',q.total,' findings assessed'),
+        [...labelCounts].map(([label,n])=>stat(label,n)),
+        stat('Unassessed',q.total-q.assessed),
+        stat('Reported misses',q.missed),
+        q.assessed>0 && h('p',{class:'small muted'},'Label source unverified. Independent precision unknown.'),
+        h('a',{href:to('feedback')},'Review findings ↗')),
+      h('section',{class:'panel'},
+        h('h2',{},'Session details'),
+        stat('Wall time',row.wall==null?'Unknown':fmtMs(row.wall)),
+        stat('Calls',row.usage.calls ?? 'Unknown'),
+        row.usage.missing>0 && stat('Missing usage',row.usage.missing),
+        h('a',{href:to('quality')},'Quality & cost ↗'),
+        previous.length ? disclosure('Earlier sessions on this head · '+previous.length,()=>[
+          h('p',{class:'muted small'},'Compare base, patch and scope before drawing conclusions.'),
+          previous.map(a=>h('p',{},h('a',{href:'#/compare/'+row.id+'/'+a.id},
+            'Compare with '+a.study+' · '+fmtTime(a.started)+' ↗')))]) : null)));
+}
+
 function reviewGaps({row,groups}) {
   const cards=h('div',{}),filter=h('select',{'aria-label':'Gap type'},
     h('option',{value:''},'All gap types'),[...new Set(groups.map(g=>g.category))].map(k=>h('option',{value:k},k)));
@@ -34,11 +120,10 @@ function reviewGaps({row,groups}) {
         g.diagnostic?.length ? h('p',{class:'small mono'},g.diagnostic.join(' → ')) : null,
         h('div',{class:'ra-action'},h('strong',{},'Next check'),h('div',{},g.action)),
         analysisQuotes(row,g.evidence),
-        sites.length ? h('details',{class:'ra-sites'},h('summary',{},'Assigned callers · '+sites.length),
-          h('ul',{},sites.map(s=>h('li',{},h('strong',{},s.caller+' · '+s.verdict+' '),
+        sites.length ? disclosure('Assigned callers · '+sites.length,
+          ()=>h('ul',{},sites.map(s=>h('li',{},h('strong',{},s.caller+' · '+s.verdict+' '),
             s.from?.path && analysisSource(row,s.from),' → ',s.to?.symbol||s.to?.path)))) : null,
-        h('details',{class:'ra-sites'},h('summary',{},'Original validation messages · '+g.items.length),
-          h('ul',{},g.items.map(item=>h('li',{class:'mono'},item)))));
+        validationMessages(g));
       return body;
     }));
   }
@@ -160,10 +245,10 @@ function reviewQuality({row,quality:q}) {
       h('a',{href:'#/analysis/'+row.id+'/feedback'},'Review labels ↗')),
     h('div',{class:'ra-cards'},
       card('Confirmed',num(q.confirmed),q.assessed+' of '+q.total+' assessed'),
-      card('False positives',num(q.falsePositives),'Reviewer labels'),
-      card('Missed findings',num(q.missed),'Reported by reviewer'),
-      card('Precision',q.precision==null?unknown:percent(q.precision),q.graded+' binary labels')),
-    h('p',{class:'small muted'},'Precision uses confirmed and false-positive labels only. Unassessed findings and reported misses do not establish recall.'),
+      card('False positives',num(q.falsePositives),'Local labels'),
+      card('Missed findings',num(q.missed),'Reported locally'),
+      card('Local precision',q.precision==null?unknown:percent(q.precision),q.confirmed+' of '+q.graded+' binary labels confirmed')),
+    h('p',{class:'small muted'},'Label source unverified. Independent precision unknown. Local precision uses confirmed and false-positive labels only. Unassessed findings and reported misses do not establish recall.'),
     h('details',{class:'ra-sites'},h('summary',{},'Coverage · '+row.files.join('/')+' files · '+
       row.callers.join('/')+' callers · '+row.checks.join('/')+' check responses · '+row.gaps.length+' gaps'),
       h('p',{},'Responses include unresolved checks. ',h('a',{href:'#/analysis/'+row.id+'/gaps'},'Inspect gaps ↗'))),
@@ -189,7 +274,7 @@ function reviewQuality({row,quality:q}) {
 }
 
 return async function renderReviewAnalysis(arg,signal) {
-  const [id,view='gaps']=arg.split('/');
+  const [id,view='overview']=arg.split('/');
   const {attempts}=await api('GET','/api/review-comparisons',undefined,signal);
   if (!attempts.length) return put($main,h('h1',{},'Review analysis'),h('p',{},'No completed or partial reviews available.'));
   const chosen=id || attempts[0].id;
@@ -199,7 +284,8 @@ return async function renderReviewAnalysis(arg,signal) {
   const pick=h('select',{'aria-label':'Review session',onchange:()=>{location.hash='#/analysis/'+pick.value+'/'+view;}},
     attempts.map(a=>h('option',{selected:a.id===chosen,value:a.id},
       a.repo+' #'+a.pr+' · '+a.study+' · '+a.head.slice(0,8)+' · '+fmtTime(a.started))));
-  const tabs=[['gaps','Gaps',reviewGaps],['feedback','Feedback',reviewFeedback],['quality','Quality & cost',reviewQuality]];
+  const tabs=[['overview','Overview',reviewOverview],['gaps','Gaps',reviewGaps],
+    ['feedback','Feedback',reviewFeedback],['quality','Quality & cost',reviewQuality]];
   const current=tabs.find(t=>t[0]===view) || tabs[0];
   put($main,h('div',{class:'rc ra'},
     h('div',{class:'row'},h('h1',{},'Review analysis'),h('span',{class:'spacer'}),pick),
@@ -212,6 +298,6 @@ return async function renderReviewAnalysis(arg,signal) {
         ' · Live freshness unknown. Verify head, target and merge base before deciding.')),
     h('nav',{class:'ra-tabs','aria-label':'Review analysis'},tabs.map(([name,label])=>
       h('a',{href:'#/analysis/'+chosen+'/'+name,'aria-current':name===current[0]?'page':null},label))),
-    current[2](data)));
+    current[2](data,attempts)));
 };
 })();

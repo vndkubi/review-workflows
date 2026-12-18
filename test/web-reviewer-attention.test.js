@@ -40,3 +40,36 @@ test('unknown task coverage, completed reviews and stale snapshots never infer a
   assert.deepEqual(groups,[]);
   assert.equal(attention({...row,gaps:['stale snapshot']}).groups[0].category,'Stale snapshot');
 });
+
+test('the default view keeps task-only failures, local labels and same-head history separate',async()=>{
+  const vm=require('node:vm');
+  const current={...row,id:'a'.repeat(32),repo:'acme/shop',pr:1,head:'abc',started:'2026-01-03',
+    files:[2,2],callers:[0,0],checks:[1,1],usage:{calls:3,missing:1}};
+  const earlier={...current,id:'b'.repeat(32),started:'2026-01-02'};
+  const attempts=[current,earlier,{...earlier,id:'c'.repeat(32),head:'def'}];
+  const data={row:current,...attention(current),assessments:{entries:[{label:'Confirmed'}]},
+    quality:{assessed:1,total:1,missed:0}};
+  const ctx=vm.createContext({
+    api:async(method,url)=>{
+      assert.equal(method,'GET');
+      return url.endsWith('comparisons')?{attempts}:data;
+    },
+    $main:{},h:(tag,props,...children)=>({tag,props,children,addEventListener(){}}),
+    put:(el,...children)=>Object.assign(el,{children}),fmtTime:String,statusBadge:String
+  });
+  vm.runInContext(require('node:fs').readFileSync(require.resolve('../src/web/public/analysis.js'),'utf8'),ctx);
+  const render=async()=>{
+    await vm.runInContext('renderReviewAnalysis("")',ctx);
+    return JSON.stringify(ctx.$main);
+  };
+  const html=await render();
+  for(const term of ['T1_vote','Approval unavailable','external callers','Independent precision unknown',
+    'Earlier sessions on this head · 1','Missing usage']) assert.ok(html.includes(term),term);
+  assert.doesNotMatch(html,/Original validation messages · 0|"tag":"button"/);
+  data.row={...current,status:'completed',tasks:[],gaps:[],decision:'changes_requested'};
+  Object.assign(data,attention(data.row));
+  const completed=await render();
+  assert.match(completed,/changes_requested/);
+  assert.match(completed,/Task coverage unknown/);
+  assert.doesNotMatch(completed,/Approval unavailable|T1_vote/);
+});

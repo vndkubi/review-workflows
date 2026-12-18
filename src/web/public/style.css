@@ -2,6 +2,25 @@
 .ra-tabs { display:flex; gap:18px; border-bottom:1px solid var(--border); margin:16px 0; flex-wrap:wrap; }
 .ra-tabs a { color:var(--muted); font-weight:600; padding:7px 0; }
 .ra-tabs a[aria-current] { color:var(--accent); border-bottom:3px solid currentColor; }
+.ra-overview { display:grid; grid-template-columns:minmax(0,2fr) minmax(280px,1fr); gap:24px; }
+.ra-overview h2 { margin:0 0 6px; }
+.ra-overview .ra-heading h2 { margin:0; }
+.ra-overview .ra-heading { margin:4px 0; }
+.ra-overview aside .panel:first-child { margin-top:0; }
+.ra-overview .ra-decision { border-top:3px solid var(--accent); }
+.ra-overview .ra-fact { margin:6px 0; }
+.ra-overview .ra-fact span { flex-shrink:0; }
+.ra-overview aside a { display:inline-block; margin-top:5px; }
+.ra-check { border:1px solid var(--border); background:var(--panel); border-radius:9px; margin:12px 0; padding:14px 16px; }
+.ra-check .ra-check { padding:12px 0 0; border:0; border-top:1px solid var(--border); border-radius:0; margin-bottom:0; }
+.ra-check .row { margin-bottom:8px; }
+.ra-check .ra-action { font-size:13px; }
+.ra-check .ra-sites summary { color:var(--accent); }
+.ra-error { margin-top:6px; color:var(--muted); }
+@media(max-width:1000px) {
+  .ra-overview { grid-template-columns:minmax(0,1fr); gap:6px; }
+  .ra-tabs { gap:4px 12px; font-size:13px; }
+}
 .ra-gap > summary { font-size:15px; }
 .ra .ra-gap p,.ra .ra-head p { margin:8px 0; }
 .ra-action { border-left:3px solid var(--accent); padding:9px 12px; background:var(--panel-2); margin:10px 0; }
