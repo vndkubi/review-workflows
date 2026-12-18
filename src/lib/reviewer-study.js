@@ -1,6 +1,6 @@
 'use strict';
 // Cumulative, explicitly requested experiments. Missing counters stay unknown.
-const profiles=['A1','B1','B2','B3','B4','B5','B6','B7','B7.1','B7.2','B7.3','B7.4','B7.5'];
+const profiles=['A1','B1','B2','B3','B4','B5','B6','B7','B7.1','B7.2','B7.3','B7.4','B7.5','B7.5.1'];
 const compact=profile=>enabled(profile,'B7.1');
 const usesRecords=profile=>profile==='B7'||compact(profile);
 function enabled(profile,stage) {
@@ -62,6 +62,7 @@ function fingerprint(snapshot,units) {
 function repairMetrics(receipts,label) {
   if(!receipts) return null;
   const repairs=[],groups=new Map();
+  let transportRetries=0;
   let recovered=0,notes=0,reusedNotes=0,checks=0,issues=0,checkErrors=0,failures=0,missing=0;
   function cause(prev) {
     if(!prev) return 'unknown';
@@ -77,13 +78,14 @@ function repairMetrics(receipts,label) {
     if(!Array.isArray(rows)) continue;
     for(const r of rows) {
       if(!r || label && label!==r.label) continue;
+      if(r.transport_retry && ['resume','network_retry','rate_limited'].includes(r.transport_mode)) transportRetries++;
       if(r.caller_precheck===null) missing++;
       checks+=r.caller_precheck?.calls||0;
       issues+=r.caller_precheck?.issues||0;
       checkErrors+=r.caller_precheck?.errors||0;
       if(r.validation_errors || r.errors?.length) failures++;
       if(r.output_sha256 && !r.validation_errors) {
-        if(r.reviewer_path_recovered || (r.json_recovery?.mode==='on' && r.json_recovery.validation_passed)) recovered++;
+        if(r.reviewer_path_recovered || r.reviewer_viewpoint_path || (r.json_recovery?.mode==='on' && r.json_recovery.validation_passed)) recovered++;
         if(r.scoped_repair?.kind==='caller_notes') notes++;
         reusedNotes+=r.notes_resolved||0;
       }
@@ -101,7 +103,7 @@ function repairMetrics(receipts,label) {
     return {calls:rows.length,accepted:rows.filter(r=>r.output_sha256 && !r.validation_errors).length,
       tokens:m.total_tokens,fresh_input:m.fresh_input,worker_ms:m.worker_ms};
   }
-  return {...totals(repairs),recovered,notes,reusedNotes,checks,issues,checkErrors,missing,failures,
+  return {...totals(repairs),transportRetries,recovered,notes,reusedNotes,checks,issues,checkErrors,missing,failures,
     reasons:Array.from(groups,([reason,rows])=>({reason,...totals(rows)}))};
 }
 module.exports={repairMetrics,options,compact,usesRecords,enabled,metrics,schedule,fingerprint};

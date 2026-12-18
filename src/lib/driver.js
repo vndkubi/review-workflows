@@ -337,7 +337,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
   }
   const packetSchema = targeted ? completion.template(spec.unit,spec.packetRole) : null;
   const callerChecks=require('./reviewer-semantics').assignment(env,spec);
-  const noteRefs=env.study==='B7.5' && callerChecks.length>0 && targeted && !target && !repair && !spec.unit?.chunks;
+  const noteRefs=require('./reviewer-study').enabled(env.study,'B7.5') && callerChecks.length>0 && targeted && !target && !repair && !spec.unit?.chunks;
   if(noteRefs) packetSchema.$defs.packet.properties.checked_notes={type:'string',pattern:'^[a-f0-9]{64}$'};
   const excerpts=targeted && !target && env.reviewer && spec.packetRole==='technical' && spec.unit.chunks &&
     require('./reviewer-study').enabled(spec.unit.study,'B3') ?
@@ -400,7 +400,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
   }
   const requestOptions={config,model:spec.model, schema:nativeSchema && spec.outputSchema, images:spec.images,
     hybrid:!!env.mcpServer && context.inputs?.some(i=>i.id==='semantic-facts')};
-  if(env.reviewer && env.study==='B7.5' && env.mcpServer && !target && spec.unit)
+  if(env.reviewer && require('./reviewer-study').enabled(env.study,'B7.5') && env.mcpServer && !target && spec.unit)
     callPrompt+='\n'+require('./reviewer-repair').searchHints(spec.unit);
   if(callerChecks.length && !target) callPrompt+='\nBefore submitting callers use arw_check_caller_notes({rows:[{caller,verdict,note}]}) once for the assigned group (max 128 rows per call). Correct generic explanations using the actual source. This does not submit or prove coverage. If unavailable, still submit the complete review.';
   if(noteRefs) callPrompt+='\nIf the last check returns checked_notes, copy its full digest to the top-level checked_notes field and use note:"@checked" on each corresponding impact_verdicts row with unchanged caller and verdict. Keep all evidence. Otherwise write full notes and omit checked_notes.';
@@ -461,7 +461,7 @@ async function runModelJob(env, spec) {
   // A self-contained endpoint repair never needs the truncated draft in
   // the prompt. The complete original is still hashed and validated.
   const fitsRepair=(t,size)=>t && (!t.paths.length || size<=60000 || t.scoped?.notes ||
-    (env.study==='B7.5' && t.evidence && completion.repairContext(t,{unit:spec.unit,sources:env.sources})?.complete) ||
+    (require('./reviewer-study').enabled(env.study,'B7.5') && t.evidence && completion.repairContext(t,{unit:spec.unit,sources:env.sources})?.complete) ||
     (t.scoped?.callers?.length && t.scoped.callers.every(c=>c.endpoint) && !t.scoped.evidencePreserve.length));
   const isIdentifiableFinding = (f) => Boolean(
     f && typeof f === 'object' &&
@@ -532,6 +532,15 @@ async function runModelJob(env, spec) {
     }
     let errors = malformed ? completion.diagnostics(candidate, spec.unit, spec.packetRole, env.sources) : spec.validate(candidate);
     if (reviewerDraft && spec.packetRole === 'technical' && !malformed && errors.length) {
+      if(env.study==='B7.5.1' && !target) {
+        const fixed=require('./reviewer-repair').restoreViewpointPath(candidate,errors,env.sources);
+        if(fixed && !spec.validate(fixed.packet).length) {
+          candidate=fixed.packet;
+          metadata.reviewer_viewpoint_path=fixed.origin;
+          changes.push('repeated viewpoint directory: '+JSON.stringify(fixed.origin));
+          errors=[];
+        }
+      }
       const restored = evidenceFormat.restoreVerificationPath(candidate,errors,env.sources);
       if (restored && !spec.validate(restored.packet).length) {
         candidate = restored.packet;
@@ -758,7 +767,8 @@ async function runModelJob(env, spec) {
         // Every call, rate-limit/network/resume retries included, takes a budget slot first.
         const recordProgress=spec.recordStore?.progress();
         const rejectedKeys=spec.recordStore?.rejectedKeys?.();
-        const localStop = executor.reviewAdmission?.(spec.label, estimate, recordProgress, rejectedKeys);
+        const reviewTransport=env.study==='B7.5.1' && subCall>1 ? transportMode : undefined;
+        const localStop = executor.reviewAdmission?.(spec.label, estimate, recordProgress, rejectedKeys,reviewTransport);
         if (localStop) {
           log(`stopped ${spec.label}: ${localStop}`);
           const partial=localStop==='NO_PROGRESS' && retainPartial(localStop);
@@ -797,6 +807,7 @@ async function runModelJob(env, spec) {
           }
           res = await contextBudget.execute(executor,{
             ...(executor.reviewAdmission ? { reviewLabel: spec.label, inputEstimate: estimate } : {}),
+            ...(reviewTransport ? {reviewTransport} : {}),
             prompt: callPrompt,
             cwd: context.source.checkout,
             attemptDir,
@@ -1087,13 +1098,13 @@ async function runModelJob(env, spec) {
           raw = fixed.value;
           log('[JSON_RECOVERY] '+spec.label+' removed='+info.removed_chars+' awaiting validation');
         }
-        if(env.study==='B7.5' && spec.rebuttalIdentity && raw) {
+        if(require('./reviewer-study').enabled(env.study,'B7.5') && spec.rebuttalIdentity && raw) {
           const expected={...spec.rebuttalIdentity,finding_sha256:spec.rebuttalHash};
           if(Object.entries(expected).some(([k,v])=>Object.hasOwn(raw,k)&&raw[k]!==v))
             throw Error('Conflicting rebuttal identity. Omit identity fields.');
         }
         if (targeted && !completion.safeKeys(raw)) throw Error('unsafe JSON property');
-        if(env.study==='B7.5' && spec.packetRole && raw && (Object.hasOwn(raw,'checked_notes') ||
+        if(require('./reviewer-study').enabled(env.study,'B7.5') && spec.packetRole && raw && (Object.hasOwn(raw,'checked_notes') ||
           Array.isArray(raw.impact_verdicts) && raw.impact_verdicts.some(r=>r?.note==='@checked'))) {
           try {
             if(!request.noteRefs) throw Error('Checked notes require a fresh caller check');
@@ -1632,7 +1643,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       writeJsonAtomic(manifestPath, {
         ...(require('./reviewer-study').enabled(run.reviewer?.study,'B2')?{reviewer_diffs:true}:{}),
         mcp_compaction: require('./reviewer-study').options(study,context.execution).mcp_compaction,
-        ...(study==='B7.5'?{reviewer_study:study}:{}),
+        ...(require('./reviewer-study').enabled(study,'B7.5')?{reviewer_study:study}:{}),
         checkout: context.source.checkout,
         head_sha: context.source.head_sha,
         base_sha: context.source.base_sha,
@@ -1780,7 +1791,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
 
     const noSpecMode = !(grading && grading.items && grading.items.length) || Boolean(run && run.identity && run.identity.intent === 'unconfirmed');
     const runSingleRebuttal = async (finding) => {
-      const compactRebuttal=env.reviewer && study==='B7.5';
+      const compactRebuttal=env.reviewer && require('./reviewer-study').enabled(study,'B7.5');
       const id = finding.id;
       const findingSha256 = sha256Value(finding);
       const fCode = (finding.evidence || []).find((ev) => ev && ev.kind === 'code');

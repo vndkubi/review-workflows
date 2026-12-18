@@ -76,7 +76,10 @@ function limits(session, dir, now = Date.now) {
   }
   // A per-job limit is never a global stop. Count attempts in the same
   // event loop as dispatch, including transport retries, plan and preflight.
-  function check(label, estimate = 0, recordProgress, rejectedKeys) {
+  function transport(mode) {
+    return session.study==='B7.5.1' && ['resume','network_retry','rate_limited'].includes(mode);
+  }
+  function check(label, estimate = 0, recordProgress, rejectedKeys, reviewTransport) {
     if (ledger.stop) return ledger.stop; // persist the first stop only
     if (now() >= dispatchUntil || performance.now() >= end) ledger.stop = 'DEADLINE';
     if (!session.unbounded && ledger.calls.length >= session.maxCalls) ledger.stop ||= 'BUDGET_EXHAUSTED';
@@ -96,7 +99,11 @@ function limits(session, dir, now = Date.now) {
       if (spent + estimate > session.inputBudget || spent >= session.inputBudget) ledger.stop ||= 'INPUT_BUDGET';
     }
     if (ledger.stop) { save(); return ledger.stop; }
-    const previous=ledger.calls.filter(c=>c.label===label);
+    // Driver retries stay inside its bounded subcall loop. Only a new
+    // logical attempt consumes the per-job repair slot. Global limits above
+    // and the reservation below still charge every physical call.
+    const previous=ledger.calls.filter(c=>c.label===label && !c.transport);
+    if(transport(reviewTransport) && previous.length) return null;
     // Only host acceptance removes a retry key. New findings, replacements
     // of unresolved keys and replays of the same draft cannot buy a round.
     const prior=previous[1];
@@ -117,11 +124,12 @@ function limits(session, dir, now = Date.now) {
   }
   function reserve(label, options) {
     const estimate = options.inputEstimate ?? Math.ceil((options.prompt || '').length / 3);
-    const reason = check(label, estimate, options.recordProgress, options.rejectedKeys);
+    const reason = check(label, estimate, options.recordProgress, options.rejectedKeys,options.reviewTransport);
     if (reason) throw Object.assign(Error(reason), {reviewAdmissionStop:reason});
     const owner = readJson(path.join(rootOf(dir), 'owner.lock'));
     if (owner.nonce !== session.nonce || fs.existsSync(path.join(dir, 'cancel'))) throw Error('Attempt fenced');
     const row = { label, at: nowIso(), model: options.model, estimate, firstPass:firstPass(label), usage: null, status: 'reserved' };
+    if(transport(options.reviewTransport) && ledger.calls.some(c=>c.label===label)) row.transport=options.reviewTransport;
     if(require('./reviewer-study').usesRecords(session.study) && Number.isSafeInteger(options.recordProgress)) row.recordProgress=options.recordProgress;
     if(require('./reviewer-study').enabled(session.study,'B7.2')&&Array.isArray(options.rejectedKeys)) row.rejectedKeys=[...options.rejectedKeys];
     ledger.calls.push(row);

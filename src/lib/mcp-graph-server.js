@@ -284,7 +284,7 @@ function readRange(opts) {
 function createHandler(manifest, totals = {}) {
   const semanticLookup=manifest?.semantic_json && require('./semantic-index').reader(manifest.semantic_digest,manifest.semantic_index);
   const mode = manifest?.mcp_compaction || 'off';
-  const history=manifest?.reviewer_study==='B7.5'?new Map():null;
+  const history=require('./reviewer-study').enabled(manifest?.reviewer_study,'B7.5')?new Map():null;
   // Record the formatted range actually sent after all batch/byte limits.
   function remember(text) {
     const m=/^(.+) \((head|base)\) lines (\d+)-(\d+) of \d+:\n/.exec(text);
@@ -834,7 +834,7 @@ function createHandler(manifest, totals = {}) {
       if (mode !== 'off' && !out.compactionHandled && (name === 'arw_read_lines' || name === 'arw_scoped_grep')) {
         const start = process.hrtime.bigint();
         const original = out.error || out.text;
-        const result = compaction.transform(name, original, mode, Boolean(out.error),manifest?.reviewer_study==='B7.5');
+        const result = compaction.transform(name, original, mode, Boolean(out.error),Boolean(history));
         compaction.record(totals, name, original, result, process.hrtime.bigint() - start);
         if (!out.error) out.text = result.text;
       }

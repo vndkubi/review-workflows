@@ -149,7 +149,7 @@ const ZERO_CANDIDATE_ALLOWED = e =>
 // Recompute the allowlist from the frozen unit. Never derive a writable path
 // from an error string (unknown IDs may contain arbitrary model text).
 function linkStudy(packet,context,spec) {
-  return spec.unit?.study==='B7.5' && context.inputs?.some(i=>i.id==='reviewer-snapshot') &&
+  return require('./reviewer-study').enabled(spec.unit?.study,'B7.5') && context.inputs?.some(i=>i.id==='reviewer-snapshot') &&
     packet.context_digest===context.context_digest && packet.unit_id===spec.unit.id && packet.role===spec.packetRole;
 }
 

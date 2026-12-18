@@ -35,6 +35,36 @@ function repeatedDirectory(bad,good) {
   return b.some((part,i)=>i<b.length-1 && a[i+n]===part &&
     [...a.slice(0,i),...a.slice(i+n)].join('/')===good);
 }
+// One adjacent repeated directory block, never a basename or a fuzzy search.
+// Stop before reading any candidate if the frozen scope is ambiguous.
+function restoreViewpointPath(packet,errors,sources) {
+  if(errors.length!==1 || !sources?.code) return null;
+  const m=/^\$\.viewpoint_verdicts\[(\d+)\]\.evidence\[(\d+)\]\.path: "([^"\r\n]+)" does not exist at head$/.exec(errors[0]);
+  if(!m) return null;
+  const row=+m[1], index=+m[2], e=packet.viewpoint_verdicts?.[row]?.evidence?.[index];
+  if(e?.kind!=='code'||e.path!==m[3]||e.repo||e.source_ref_id||e.anchor||
+     (e.revision && e.revision!=='reviewed')||/[\\:\0\r\n]/.test(e.path)||
+     !Number.isSafeInteger(e.start_line)||!Number.isSafeInteger(e.end_line)||
+     e.start_line<1||e.end_line<e.start_line||typeof e.quote!=='string'||!e.quote.trim()) return null;
+  const segments=e.path.split('/');
+  if(segments.some(s=>!s||s==='.'||s==='..')||sources.code(e.path)!==null) return null;
+  const hits=new Set();
+  for(const file of sources.context?.source?.reviewable||[]) {
+    if(typeof file!=='string'||!file.endsWith('/'+segments.at(-1))) continue;
+    const parts=file.split('/'), n=segments.length-parts.length;
+    if(n<2||n>=parts.length) continue;
+    let i=0;
+    while(i<parts.length && parts[i]===segments[i]) i++;
+    if(i>=n && i<parts.length && segments.slice(i-n,i).join('/')===segments.slice(i,i+n).join('/') &&
+       segments.slice(i+n).join('/')===parts.slice(i).join('/')) hits.add(file);
+  }
+  if(hits.size!==1) return null;
+  const [to]=hits, lines=sources.code(to,'reviewed');
+  if(!lines || e.end_line>lines.length || lines.slice(e.start_line-1,e.end_line).join('\n')!==e.quote) return null;
+  const copy=structuredClone(packet);
+  copy.viewpoint_verdicts[row].evidence[index].path=to;
+  return {packet:copy,origin:{row,index,from:e.path,to}};
+}
 function restorePath(candidate,errors,sources,history) {
   if(!history || errors.length!==1) return null;
   const match=/^\$\.evidence\[(\d+)\]\.path: "([^"\r\n]+)" does not exist at head$/.exec(errors[0]);
@@ -126,4 +156,4 @@ function resolveNotes(packet,edges,binding,history) {
   delete packet.checked_notes;
   return pairs.length;
 }
-module.exports={events,restorePath,success,precheck,searchHints,resolveNotes,resolveAttemptNotes};
+module.exports={events,restorePath,restoreViewpointPath,success,precheck,searchHints,resolveNotes,resolveAttemptNotes};
