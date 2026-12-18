@@ -111,7 +111,7 @@ test('only a clean same-attempt check can supply an unchanged caller verdict and
   assert.equal(JSON.parse(s.checkNotes(edges,{rows:[{...rows[0],note:'...'}]},'here').text).checked_notes,undefined);
   assert.equal(JSON.parse(s.checkNotes(edges,args).text).checked_notes,undefined);
 });
-test('a scripted technical submission restores notes before validation and requires exact quotes',async()=>{
+function noteSubmission(){
   const base=path.join(tmpDir('arw-graph-'),'manifest.json');
   fs.writeFileSync(base,JSON.stringify({reviewer_study:'B7.5'}));
   const ctx={...context,inputs:[{id:'reviewer-snapshot'}]};
@@ -136,13 +136,49 @@ test('a scripted technical submission restores notes before validation and requi
     return JSON.stringify({...packet,checked_notes:JSON.parse(result.content[0].text).checked_notes,
       impact_verdicts:[{...rows[0],note:'@checked',evidence}]});
   });
-  const out=await runModelJob({...env,context:ctx,sources,mcpServer:{args:['script',base]}},spec);
+  return {env:{...env,context:ctx,sources,mcpServer:{args:['script',base]}},spec,packet,validate};
+}
+test('a scripted technical submission restores notes before validation and requires exact quotes',async()=>{
+  const {env,spec,packet,validate}=noteSubmission();
+  const out=await runModelJob(env,spec);
   assert.equal(out.status,'EXECUTED_PASS',JSON.stringify(out.errors));
   assert.equal(env.receipts['T2.json'][0].notes_resolved,1);
   assert.equal(require('../src/lib/reviewer-study').repairMetrics(env.receipts).reusedNotes,1);
   const bad=structuredClone(packet);
   bad.impact_verdicts[0].evidence[0].quote='invented';
   assert.ok(validate(bad).length);
+});
+
+// Camel #32135: the check was in the first transcript, the answer in its resume.
+test('only a continuous resume of the same attempt can reuse the last caller check',async()=>{
+  for(const scenario of ['same','changed','missing','newer']) {
+    const {env,spec}=noteSubmission(),initial=env.executor;
+    let first,calls=0;
+    env.executor=async opts=>{
+      calls++;
+      const file=path.join(opts.attemptDir,'events.jsonl');
+      if(!first) {
+        first=await initial(opts);
+        return {...first,ok:false,output:null,thread_id:'thread1',error_class:'timeout'};
+      }
+      assert.equal(opts.resumeThreadId,'thread1');
+      if(scenario!=='missing') fs.writeFileSync(file,JSON.stringify(scenario==='newer'?
+        {type:'item.completed',item:{tool:'arw_check_caller_notes',server:'arw_graph',status:'failed'}}:
+        {type:'turn.completed'}));
+      return {...first,thread_id:scenario==='changed'?'thread2':'thread1'};
+    };
+    env.executor.reviewAdmission=()=>calls>=2?'NO_PROGRESS':null;
+    const out=await runModelJob(env,spec);
+    const last=env.receipts['T2.json'].at(-1);
+    if(scenario==='same') {
+      assert.equal(out.status,'EXECUTED_PASS',JSON.stringify(out.errors));
+      assert.equal(last.notes_resolved,1);
+    } else {
+      assert.equal(out.status,'INCONCLUSIVE');
+      assert.equal(last.repair_reason,'caller_notes');
+      assert.doesNotMatch(last.errors[0],/not one JSON/);
+    }
+  }
 });
 
 // Seen on apache/camel#32135. An empty digest in a blind rebuttal conflicted with the trusted identity.

@@ -88,13 +88,26 @@ function searchHints(unit) {
 }
 // Resolve this wire shorthand before running the ordinary packet validator.
 // Never reuse model-provided evidence, verdicts or a different worker's history.
+function isCheck(e) {
+  return e?.type==='item.completed' && e.item?.server==='arw_graph' &&
+    e.item.tool===require('./reviewer-semantics').tool.name;
+}
+// Transport resumes split a single logical attempt across transcripts. Never
+// skip a newer failed check or a gap in the evidence to find an older success.
+function resolveAttemptNotes(packet,edges,segments) {
+  for(let i=segments.length-1;i>=0;i--) {
+    const {dir,binding}=segments[i],history=events(dir);
+    if(!history) throw Error('Missing caller check transcript');
+    if(history.some(isCheck)) return resolveNotes(packet,edges,binding,history);
+  }
+  throw Error('No successful caller check for this attempt');
+}
 function resolveNotes(packet,edges,binding,history) {
   const key=packet.checked_notes, rows=packet.impact_verdicts;
   if(!binding||typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key)||!Array.isArray(rows))
     throw Error('Invalid checked_notes binding');
   const semantics=require('./reviewer-semantics');
-  const event=history?.findLast(e=>e?.type==='item.completed' && e.item?.server==='arw_graph' &&
-    e.item.tool===semantics.tool.name);
+  const event=history?.findLast(isCheck);
   if(!success(event)) throw Error('No successful caller check for this attempt');
   const reply=semantics.checkNotes(edges,event.item.arguments,binding);
   if(!reply.text||JSON.parse(reply.text).checked_notes!==key||event.item.result.content?.[0]?.text!==reply.text)
@@ -113,4 +126,4 @@ function resolveNotes(packet,edges,binding,history) {
   delete packet.checked_notes;
   return pairs.length;
 }
-module.exports={events,restorePath,success,precheck,searchHints,resolveNotes};
+module.exports={events,restorePath,success,precheck,searchHints,resolveNotes,resolveAttemptNotes};

@@ -22,3 +22,9 @@ tokens, 141,700 output tokens, 4,967,151 total tokens and 25m43s elapsed.
 For another head report its own denominators and include the changed code
 in the interpretation. Do not apply a historical finding to a fixed defect.
 A partial result or missing usage cannot demonstrate full success.
+
+If the executor resumes a stalled thread, a check may be in an earlier
+transcript of the same attempt. The runtime verifies the latest caller check
+against its original binding. A changed thread, missing transcript or newer
+failed check prevents fallback to that earlier result. A fresh repair must
+supply its own notes. Report transport resumes separately from repairs.

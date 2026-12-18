@@ -700,6 +700,7 @@ async function runModelJob(env, spec) {
       let res;
       let attemptDir = null;
       let noteBinding;
+      const noteSegments=[];
       let candidateSha = null;
       let release = () => {};
 
@@ -856,6 +857,11 @@ async function runModelJob(env, spec) {
           release();
           writeJsonAtomic(path.join(dir, 'invalidated.json'), { at: nowIso(), job: spec.label, errors: after });
           throw new ContextDrift(`after ${spec.label}: ${after.join('; ')}`);
+        }
+        if (request.noteRefs) {
+          if (!resumeId || resumeId!==res.thread_id || resumeId!==noteSegments.at(-1)?.thread)
+            noteSegments.length=0;
+          noteSegments.push({dir:attemptDir,binding:noteBinding,thread:res.thread_id});
         }
         if (res.output != null) {
           const rawOutput = typeof res.output === 'string' ? res.output : String(res.output);
@@ -1089,9 +1095,12 @@ async function runModelJob(env, spec) {
         if (targeted && !completion.safeKeys(raw)) throw Error('unsafe JSON property');
         if(env.study==='B7.5' && spec.packetRole && raw && (Object.hasOwn(raw,'checked_notes') ||
           Array.isArray(raw.impact_verdicts) && raw.impact_verdicts.some(r=>r?.note==='@checked'))) {
-          if(!request.noteRefs) throw Error('Checked notes require a fresh caller check');
-          const helper=require('./reviewer-repair');
-          receipt.notes_resolved=helper.resolveNotes(raw,request.callerChecks,noteBinding,helper.events(attemptDir));
+          try {
+            if(!request.noteRefs) throw Error('Checked notes require a fresh caller check');
+            receipt.notes_resolved=require('./reviewer-repair').resolveAttemptNotes(raw,request.callerChecks,noteSegments);
+          } catch(err) {
+            throw Object.assign(Error('Invalid checked notes: '+err.message),{code:'CALLER_NOTES'});
+          }
         }
         if (format?.index) evidenceFormat.decode(raw,spec.unit,receipt.evidence_format,target);
         if(rowMode && !receipt.json_recovery) {
@@ -1118,16 +1127,18 @@ async function runModelJob(env, spec) {
         } else candidate = stripNulls(raw);
       } catch (err) {
         const duplicate = err.code === 'DUPLICATE_REFERENCE';
-        lastErrors = duplicate ? [err.message] : [`output is not one JSON object: ${err.message}`];
-        receipt.repair_reason = duplicate ? 'evidence' : 'syntax';
-        if (duplicate) receipt.validation_errors = 1;
+        const notes = err.code === 'CALLER_NOTES';
+        lastErrors = duplicate || notes ? [err.message] : [`output is not one JSON object: ${err.message}`];
+        receipt.repair_reason = duplicate ? 'evidence' : notes ? 'caller_notes' : 'syntax';
+        if (duplicate || notes) receipt.validation_errors = 1;
         receipt.errors = [lastErrors[0].slice(0, 300)];
         flushReceipts();
         if (isProtectedTarget(target)) target.rejected = receipt.errors;
         else if (bestDraft) repair = repairFromDraft(bestDraft, receipt.errors);
         else if (protectedDraft) repair = repairFromDraft(protectedDraft, receipt.errors);
         else repair = target ? { errors: repair.errors, previous: JSON.stringify(target.packet) } : { errors: lastErrors, previous: res.output };
-        log(duplicate ? `rejected ${spec.label}: duplicate evidence reference` : `invalid JSON ${spec.label}`);
+        log(notes ? `rejected ${spec.label}: ${lastErrors[0]}` :
+          duplicate ? `rejected ${spec.label}: duplicate evidence reference` : `invalid JSON ${spec.label}`);
         continue;
       }
       const checked = checkCandidate(candidate, raw, draftOptions, receipt);
