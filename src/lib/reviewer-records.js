@@ -204,7 +204,7 @@ function normalize(raw,owner,unit,sources,table) {
 function open(dir,owner,unit,sources) {
   if(!require('./reviewer-study').usesRecords(unit.study)||owner.unit!==unit.id||!/^[A-Za-z0-9_-]+(?:\.\d+)*$/.test(owner.id)||
      !Number.isSafeInteger(owner.slot)||owner.slot<1) throw Error('Invalid B7 task');
-  const incremental=unit.study==='B7.3';
+  const incremental=require('./reviewer-study').enabled(unit.study,'B7.3');
   const delta=incremental||unit.study==='B7.2';
   const table=tableFor(owner,unit,sources);
   const file=path.join(ensureDir(path.join(dir,'b7')),owner.id+'.json');

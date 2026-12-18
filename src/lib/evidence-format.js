@@ -165,6 +165,7 @@ function renderEvidenceLeafClosure(closure) {
 
 function renderClosure(closure, unit, index, options = {}) {
   if (!closure || !closure.complete) return null;
+  if (closure.kind === 'caller_notes') return closure.prompt;
   if (closure.kind === 'reviewer_rows') {
     const schema=require('./schema');
     const defs={...schema.prunedSchema('review','coverage').$defs,...schema.prunedSchema('review','impactVerdict').$defs};

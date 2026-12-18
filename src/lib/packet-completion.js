@@ -839,9 +839,33 @@ function repairReviewerDispatch(packet, errors, context, spec, sources) {
 
 // Derive paths only from runtime schema diagnostics. Never take an index
 // from an arbitrary error message or allow replacement of an existing row.
+function noteTarget(packet,errors,context,spec,sources) {
+  const u=spec.unit;
+  if(u?.study!=='B7.4'||!context.inputs?.some(i=>i.id==='reviewer-snapshot')||
+     !sources?.code||packet.context_digest!==context.context_digest||packet.unit_id!==u.id||
+     packet.role!==spec.packetRole||!Array.isArray(packet.impact_verdicts)||!Array.isArray(u.impacts)||
+     !Array.isArray(packet.findings)||validateAgainst('review',packet,'packet').length) return null;
+  const issues=require('./reviewer-semantics').audit(u,packet,sources);
+  const pending=new Set(errors),notes=[],paths=[];
+  for(const issue of issues) {
+    const row=packet.impact_verdicts[issue.index],edge=u.impacts.find(c=>c.id===row.caller);
+    if(!edge||!row.evidence.length||notes.some(n=>n.row.caller===row.caller)) return null;
+    for(const reason of issue.errors) {
+      if(!['repeated generic reasoning: explain this call site','placeholder or missing explanation'].includes(reason)||
+        !pending.delete('$.impact_verdicts['+issue.index+']: '+row.caller+' '+reason)) return null;
+    }
+    paths.push('/impact_verdicts/'+issue.index+'/note');
+    notes.push({row,from:edge.from,to:edge.to,errors:issue.errors});
+  }
+  if(!notes.length||pending.size||notes.length>40) return null;
+  return {packet,hash:binding(packet,context,spec),paths,missing:[],scoped:{kind:'caller_notes',notes,errors}};
+}
+
 function target(packet, errors, context, spec, sources = null) {
   if (!object(packet) || !errors.length) return null;
   if (errors.some(e=>e.startsWith('$.impact_verdicts['))) {
+    const notes=noteTarget(packet,errors,context,spec,sources);
+    if(notes) return notes;
     const caller = callerTarget(packet,errors,context,spec,sources);
     if (caller) return caller;
   }
@@ -873,6 +897,7 @@ function target(packet, errors, context, spec, sources = null) {
 }
 
 function instructions(t) {
+  if(t.scoped?.notes) return require('./prompts').callerNoteRepair(t);
   const result = {};
   const lines = ['TARGETED COMPLETION. Return only the object below. Do not repeat the packet.'];
   if (t.evidence) {
@@ -929,6 +954,16 @@ function safeKeys(value) {
 }
 function merge(t, patch, context, spec) {
   if (binding(t.packet,context,spec) !== t.hash) throw Error('stale draft');
+  if(t.scoped?.notes) {
+    if(!object(patch)||!safeKeys(patch)||patch.base_hash!==t.hash||Object.keys(patch).length!==2||
+       !Array.isArray(patch.changes)) throw Error('invalid caller note binding');
+    const byId=new Map(t.scoped.notes.map((n,i)=>[n.row.caller,t.paths[i]]));
+    patch={changes:patch.changes.map(c=>{
+      if(!object(c)||Object.keys(c).length!==2||!byId.has(c.caller)||
+          typeof c.note!=='string'||!c.note.trim()) throw Error('invalid caller note');
+      return {path:byId.get(c.caller),value:c.note};
+    })};
+  }
   if (!object(patch) || !safeKeys(patch) ||
       Object.keys(patch).some(k => k !== 'coverage' && k !== 'changes') ||
       Boolean(t.paths.length) !== Object.hasOwn(patch,'changes') ||
@@ -962,6 +997,7 @@ function repairContext(target, deps = {}) {
   const unit = deps.unit;
   if (!target || !unit) return { complete: false, kind: 'other', reason: 'no_target' };
 
+  if (target.scoped?.notes) return {kind:'caller_notes',complete:true,prompt:instructions(target)};
   if (target.scoped?.rows) return require('./reviewer-rows').repairContext(target,deps);
   if (target.scoped?.callers) {
     const evidence = target.scoped.evidencePreserve;

@@ -19,11 +19,15 @@ function qualifier(edge,sources) {
   const line=sources.code(edge.from.path,'reviewed')?.[edge.from.line-1]||'';
   return new RegExp('([\\w$]+)\\s*\\.\\s*'+escape(edge.to.symbol)+'(?![\\w$])').exec(line)?.[1];
 }
+function explanation(row) {
+  const note=row.note?.trim()||'';
+  return note.length<12 || /^(?:tbd|todo|placeholder|\.\.\.)\b/i.test(note)||note==='...' ?
+    ['placeholder or missing explanation'] : [];
+}
 function errors(edge,row,sources) {
   if(row.verdict==='cannot_determine') return [];
-  const issues=[],note=row.note?.trim()||'';
-  if(note.length<12 || /^(?:tbd|todo|placeholder|\.\.\.)\b/i.test(note)||note==='...')
-    issues.push('placeholder or missing explanation');
+  const issues=explanation(row),note=row.note?.trim()||'';
+
   const target=declaration(edge,sources);
   if(target?.added && /\b(?:unchanged|unmodified|pre[- ]?existing|not changed|did not change|remains? the same)\b/i.test(note))
     issues.push('contract contradiction: declaration absent at base');
@@ -37,14 +41,14 @@ function errors(edge,row,sources) {
   if(row.verdict==='broken'&&!row.evidence.some(e=>e.kind==='code')) issues.push('broken requires code');
   return issues;
 }
-function audit(unit,packet,sources) {
+function audit(unit,packet,sources,notesOnly=false) {
   const cs=new Map(unit.impacts.map(c=>[c.id,c])),notes=new Map(),result=[];
   const norm=r=>r.note.toLowerCase().trim().replace(/\s+/g,' ');
   for(const r of packet.impact_verdicts||[]) notes.set(norm(r),(notes.get(norm(r))||0)+1);
   for(const [index,r] of (packet.impact_verdicts||[]).entries()) {
     const edge=cs.get(r.caller);
     if(!edge||r.verdict==='cannot_determine') continue;
-    const issues=errors(edge,r,sources);
+    const issues=notesOnly?explanation(r):errors(edge,r,sources);
     if(notes.get(norm(r))>1 && ![edge.from.symbol,edge.to.symbol].some(s=>s&&s!=='(top level)'&&r.note.includes(s)))
       issues.push('repeated generic reasoning: explain this call site');
     if(r.verdict!=='broken' && packet.findings.some(f=>f.category==='defect' &&
@@ -55,4 +59,25 @@ function audit(unit,packet,sources) {
   }
   return result;
 }
-module.exports={declaration,qualifier,errors,audit};
+// Advisory only. Final validation always uses the full audit above, including
+// source binding, findings, caller evidence and contract changes.
+const verdicts=['compatible','not_affected','broken','cannot_determine'];
+const tool={name:'arw_check_caller_notes',description:'Check assigned explanations before submission. Does not submit, save or validate evidence.',
+  inputSchema:{type:'object',additionalProperties:false,required:['rows'],properties:{
+    rows:{type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,
+      required:['caller','verdict','note'],properties:{caller:{type:'string'},verdict:{type:'string',enum:verdicts},note:{type:'string',maxLength:2000}}}}
+  }}};
+function checkNotes(impacts,args) {
+  const rows=args?.rows,allowed=new Set(impacts.map(e=>e.id));
+  if(!Array.isArray(rows)||!rows.length||rows.length>128||Object.keys(args).length!==1||
+     rows.some(r=>!r||typeof r.note!=='string'||r.note.length>2000||!verdicts.includes(r.verdict)||
+       Object.keys(r).length!==3||!allowed.delete(r.caller))) return {error:'Expected unique assigned callers with verdict and note'};
+  const issues=audit({impacts},{impact_verdicts:rows,findings:[]},null,true);
+  return {text:JSON.stringify({checked:rows.length,issues})};
+}
+function assignment(env,spec) {
+  if(!env.mcpServer||env.study!=='B7.4'||!env.reviewer) return [];
+  const edges=spec.callerChecks || (spec.packetRole==='technical' && spec.unit?.impacts) || [];
+  return edges.map(c=>({id:c.id,from:{symbol:c.from.symbol},to:{symbol:c.to.symbol}}));
+}
+module.exports={declaration,qualifier,errors,audit,tool,checkNotes,assignment};

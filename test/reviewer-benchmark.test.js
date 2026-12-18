@@ -12,7 +12,8 @@ test('benchmark requires one explicit valid selection pinned to its source',()=>
   assert.equal(spec.study,'B7.1');
   assert.equal(b.request({...opts,study:'B7.2'}).study,'B7.2');
   assert.equal(b.request({...opts,study:'B7.3'}).study,'B7.3');
-  for(const study of ['A1','B7','B7.4',null]) assert.throws(()=>b.request({...opts,study}));
+  assert.equal(b.request({...opts,study:'B7.4'}).study,'B7.4');
+  for(const study of ['A1','B7','B7.5',null]) assert.throws(()=>b.request({...opts,study}));
   for(const change of [{tasks:[]},{tasks:['T1.1','T1.1']},{tasks:['../x']},{source:'../x'},{workers:9},{unbounded:false}])
     assert.throws(()=>b.request({...opts,...change}));
   assert.throws(()=>b.selection(spec,{...info,source:'c'.repeat(32)}));

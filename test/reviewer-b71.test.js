@@ -43,7 +43,8 @@ test('P1 B7.1 is an explicit diff-only study, preserving B7 and earlier profiles
   assert.equal(session.request(opts).study,'B7.1');
   assert.throws(()=>session.request({...opts,ticket:'AC-23'}),/diff-only/);
   assert.equal(session.request({...opts,study:'B7.2'}).study,'B7.2');
-  assert.throws(()=>session.request({...opts,study:'B7.4'}));
+  assert.equal(session.request({...opts,study:'B7.4'}).study,'B7.4');
+  assert.throws(()=>session.request({...opts,study:'B7.5'}));
 });
 function definitions(kinds=Object.keys(lib('reviewer-records').defs)) {
   const defs={};

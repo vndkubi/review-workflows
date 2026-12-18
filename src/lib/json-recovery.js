@@ -28,7 +28,19 @@ function citationLevel(stack) {
   return null;
 }
 
-function scan(s, evidenceOnly) {
+// Seen on apache/camel#32135. Join a complete evidence array only to
+// the exact runtime metadata suffix. Scan the joined object for duplicate
+// keys, including escaped spellings. Never discard a field or a second value.
+function rebuttal(text, known) {
+  if (!known) return null;
+  const s=String(text).trim();
+  const suffix=','+JSON.stringify(known).slice(1);
+  if (!s.endsWith(']}'+suffix)) return null;
+  const joined=s.slice(0,-suffix.length-1)+suffix;
+  return scan(joined,false,true);
+}
+
+function scan(s, evidenceOnly, joined=false) {
   if (!s.startsWith('{')) return null;
   const stack=[];
   let extra=-1, lastObject=-1;
@@ -88,6 +100,12 @@ function scan(s, evidenceOnly) {
             if (last?.kind!=='code' || typeof last.quote!=='string') return null;
             return {value,removed_chars:1,strategy:'extra_evidence_brace'};
           }
+          if (joined) {
+            if (i!==s.length-1) return null;
+            const value=JSON.parse(s);
+            if (!Array.isArray(value.evidence) || !value.evidence.length) return null;
+            return {value,removed_chars:1,strategy:'rebuttal_metadata'};
+          }
           const tail=s.slice(i+1).replace(/[ \r\n\t]/g,'');
           if (!/^[}\]]{1,8}$/.test(tail)) return null;
           return {value:JSON.parse(s.slice(0,i+1)),removed_chars:tail.length};
@@ -97,4 +115,4 @@ function scan(s, evidenceOnly) {
   } catch { return null; }
   return null;
 }
-module.exports={mode,recover,reviewerEvidence};
+module.exports={mode,recover,reviewerEvidence,rebuttal};

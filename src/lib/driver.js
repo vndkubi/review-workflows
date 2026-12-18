@@ -397,6 +397,8 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
   }
   const requestOptions={config,model:spec.model, schema:nativeSchema && spec.outputSchema, images:spec.images,
     hybrid:!!env.mcpServer && context.inputs?.some(i=>i.id==='semantic-facts')};
+  const callerChecks=require('./reviewer-semantics').assignment(env,spec);
+  if(callerChecks.length && !target) callPrompt+='\nBefore submitting callers use arw_check_caller_notes({rows:[{caller,verdict,note}]}) once for the assigned group (max 128 rows per call). Correct generic explanations using the actual source. This does not submit or prove coverage. If unavailable, still submit the complete review.';
   const original=callPrompt;
   const recovery=require('./context-recovery');
   let prepared=recovery.prepare(original,spec.unit,requestOptions,recoveries>0);
@@ -405,7 +407,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     if (!preview && before.blocked) contextBudget.event(revisionDir(env.runDir,context.context_id),spec.label,{...before,decision:'COMPACT_REQUIRED'},log);
     callPrompt=prepared.prompt;
   }
-  return {excerpts,nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery,prepared,callPrompt};
+  return {callerChecks,excerpts,nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery,prepared,callPrompt};
 }
 
 async function runModelJob(env, spec) {
@@ -447,12 +449,13 @@ async function runModelJob(env, spec) {
   const config=context.execution?.context_budget || contextBudget.settings();
   let recoveries=0;
   const rejectedPrompts=new Set();
-  const recoveryMode=context.execution?.json_recovery || 'off';
+  const b74=env.reviewer && env.study==='B7.4';
+  const recoveryMode=require('./reviewer-study').options(env.reviewer && env.study,context.execution).json_recovery;
   const idPrefix = spec.packetRole && spec.unit?.id ? `${spec.unit.id}-${spec.packetRole}-F` : null;
   const isProtectedTarget = (t) => Boolean(t && (t.evidence || t.scoped || t.missing?.length));
   // A self-contained endpoint repair never needs the truncated draft in
   // the prompt. The complete original is still hashed and validated.
-  const fitsRepair=(t,size)=>t && (!t.paths.length || size<=60000 ||
+  const fitsRepair=(t,size)=>t && (!t.paths.length || size<=60000 || t.scoped?.notes ||
     (t.scoped?.callers?.length && t.scoped.callers.every(c=>c.endpoint) && !t.scoped.evidencePreserve.length));
   const isIdentifiableFinding = (f) => Boolean(
     f && typeof f === 'object' &&
@@ -775,6 +778,13 @@ async function runModelJob(env, spec) {
         const resumeId = callMode === 'resume' ? activeThreadId : null;
         log(`start ${spec.label} attempt=${attempt + 1} mode=${callMode}${resumeId ? ` thread=${resumeId.slice(0, 12)}` : ''}`);
         try {
+          let server=env.mcpServer;
+          if(request.callerChecks.length && !target) {
+            const [script,base]=server.args;
+            const file=path.join(attemptDir,'caller-manifest.json');
+            writeJsonAtomic(file,{...readJson(base),reviewer_callers:request.callerChecks});
+            server={...server,args:[script,file]};
+          }
           res = await contextBudget.execute(executor,{
             ...(executor.reviewAdmission ? { reviewLabel: spec.label, inputEstimate: estimate } : {}),
             prompt: callPrompt,
@@ -785,7 +795,7 @@ async function runModelJob(env, spec) {
             sandbox: 'read-only',
             outputSchema: nativeSchema ? spec.outputSchema : undefined,
             images: spec.images,
-            ...(env.mcpServer ? { mcpServer: env.mcpServer } : {}),
+            ...(server ? { mcpServer: server } : {}),
             ...(resumeId ? { resumeThreadId: resumeId } : {}),
             ...(onProgress ? { onProgress } : {}),
             ...(spec.recordStore ? {
@@ -863,6 +873,8 @@ async function runModelJob(env, spec) {
             transport_mode: retryTransport || transportMode,
             transport_retry: subCall > 1,
             prompt_bytes: res.prompt_bytes,
+            ...(request.callerChecks.length && !target ?
+              {caller_precheck:require('./reviewer-repair').precheck(attemptDir)} : {}),
             output_bytes: res.output == null ? null : Buffer.byteLength(typeof res.output === 'string' ? res.output : String(res.output)),
             candidate_sha256: candidateSha,
             ...strategy,
@@ -959,6 +971,8 @@ async function runModelJob(env, spec) {
         output_bytes: res.output == null ? null : Buffer.byteLength(typeof res.output === 'string' ? res.output : String(res.output)),
         candidate_sha256: candidateSha,
         transport_retry: subCall > 1,
+        ...(request.callerChecks.length && !target ?
+          {caller_precheck:require('./reviewer-repair').precheck(attemptDir)} : {}),
         ...strategy,
         model: res.model,
         exit_code: res.exit_code,
@@ -1028,8 +1042,14 @@ async function runModelJob(env, spec) {
         } catch (parseError) {
           const recovery = require('./json-recovery');
           const fixed = recoveryMode !== 'off' && (recovery.recover(res.output) ||
+            (b74 && recovery.rebuttal(res.output,spec.rebuttalIdentity)) ||
             (env.reviewer && targeted && !target && mode === 'full' && recovery.reviewerEvidence(res.output)));
           if (!fixed) throw parseError;
+          if (b74 && spec.rebuttalIdentity) {
+            const expected={...spec.rebuttalIdentity,finding_sha256:spec.rebuttalHash};
+            if(Object.entries(expected).some(([k,v])=>Object.hasOwn(fixed.value,k)&&fixed.value[k]!==v))
+              throw parseError;
+          }
           const info = receipt.json_recovery = {mode:recoveryMode,strategy:fixed.strategy || 'trailing_closers',
             removed_chars:fixed.removed_chars,parse_recovered:true,validation_passed:false,model_retry_avoided:false};
           if (recoveryMode === 'shadow') {
@@ -1094,6 +1114,16 @@ async function runModelJob(env, spec) {
       candidate = checked.candidate;
       const {changes, malformed} = checked;
       let errors = checked.errors;
+      if (b74 && spec.rebuttalIdentity && errors.length===1 && errors[0].includes('does not exist at head')) {
+        const recovery=require('./reviewer-repair');
+        const fixed=recovery.restorePath(candidate,errors,env.sources,recovery.events(attemptDir));
+        if (fixed && !spec.validate(fixed).length) {
+          candidate=fixed;
+          errors=[];
+          changes.push('rebuttal path restored from exact lines read in this attempt');
+          receipt.reviewer_path_recovered=true;
+        }
+      }
       const placeholder = targeted && errors.length && completion.isPlaceholder(candidate,receipt);
       if(rowMode && !receipt.json_recovery && !malformed && !placeholder && (invalidRefs.length || errors.length)) {
         const plan=require('./reviewer-rows').partition(candidate,spec.unit,env.sources,spec.validate,invalidRefs);
@@ -1562,13 +1592,15 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     const receipts = readJsonIfExists(receiptsFile, {});
     const jobsFile = path.join(dir, 'jobs.json');
     const jobsState = readJsonIfExists(jobsFile, {});
+    const study=run.kind==='task-benchmark' ? JSON.parse(readInput(runDir,context,'task-benchmark')).spec.study :
+      run.reviewer?.study && JSON.parse(readInput(runDir,context,'reviewer-snapshot')).study;
     let mcpServer = null;
     let checkpointServer = null;
     if (String(process.env.ARW_GRAPH_MCP || 'on').trim().toLowerCase() !== 'off' && (process.env.ARW_EXECUTOR || 'codex').trim().toLowerCase() === 'codex') {
       const manifestPath = path.join(dir, 'mcp-manifest.json');
       writeJsonAtomic(manifestPath, {
         ...(require('./reviewer-study').enabled(run.reviewer?.study,'B2')?{reviewer_diffs:true}:{}),
-        mcp_compaction: context.execution?.mcp_compaction || 'off',
+        mcp_compaction: require('./reviewer-study').options(study,context.execution).mcp_compaction,
         checkout: context.source.checkout,
         head_sha: context.source.head_sha,
         base_sha: context.source.base_sha,
@@ -1600,6 +1632,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       mcpServer,
       checkpointServer,
       reviewer: Boolean(run.reviewer),
+      study,
       flushReceipts: () => writeJsonAtomic(receiptsFile, receipts),
       sources: makeSources(runDir, context),
       breaker: new ProviderBreaker(),
@@ -1728,6 +1761,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       }).text;
       return runModelJob(env, {
         label: `rebuttal-${id}`,
+        rebuttalHash:findingSha256,
+        rebuttalIdentity:{schema_version:'1.0',context_digest:context.context_digest,finding_id:id,role:'red-team'},
         outRel: `rebuttals/${id}.json`,
         model: models.judge,
         effort: effortFor('rebuttal', null, models.effort),

@@ -155,7 +155,7 @@ function prompt(env,unit,db,siblings,repair) {
   'B7 ASSIGNMENT: '+JSON.stringify({unit:unit.id,slot:owner.slot,type,keys}),
   mode,instructions,wrapUntrusted('review data',JSON.stringify(data)),
   compact&&env.mcpServer?
-    unit.study==='B7.3'?
+    require('./reviewer-study').enabled(unit.study,'B7.3')?
     'Use arw_submit_finding({row}) for a new finding. arw_get_finding({}) lists graph refs. Even if pending is empty inspect diagnostics. For a rejected claim call arw_get_finding({retry}) and arw_repair_finding({retry,base_hash,changes}). Send only corrections, e.g. changes={fix:{tobe:"..."}}. replace_evidence:[{index,value}] only for invalid indexes. append_evidence adds code. Re-read the draft and latest hash after each rejected patch. Valid fields may already be saved. Check possibleDuplicates before creating a new ID. Repair the existing draft for the same claim. Keep genuinely distinct defects and resolve every draft. Preserve verified sources and roles. Full {row,retry} fallback keeps claim and verified evidence. Change id only on conflict.':
     unit.study==='B7.2'?
     'arw_submit_finding takes {row:<finding value>}. arw_get_finding({}) lists graph refs. Check pending diagnostics even when pending is empty. For each rejected draft inspect arw_get_finding({retry}). Prefer arw_repair_finding({retry,base_hash,changes}) e.g. changes={fix:{tobe:"..."}}. Keep verified indexes and their roles. replace_evidence:[{index,value}] only for invalid zero-based indexes. append_evidence adds code. Each patch starts from the original draft. Include all needed edits together. Only change id on conflict. Full {row,retry} fallback must keep claim and verified evidence.':
@@ -183,6 +183,7 @@ async function runPart(env,dir,unit,owner,group,spec,runJob) {
   }
   const label=unit.id+'-b7-'+owner.slot;
   const result=await runJob(local,{
+    callerChecks:(unit.impacts||[]).filter(c=>owner.keys.includes(c.id)),
     label,key:label,outRel:'b7-responses/'+owner.id+'.json',text:true,recordStore:db,
     model:spec.model,effort:spec.effort,
     buildPrompt:repair=>prompt(local,unit,db,siblings,repair),

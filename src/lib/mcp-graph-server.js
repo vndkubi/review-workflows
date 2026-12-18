@@ -331,6 +331,8 @@ function createHandler(manifest, totals = {}) {
   };
 
   function callTool(name, args = {}, ctx = {}) {
+    if(manifest.reviewer_callers && name==='arw_check_caller_notes')
+      return require('./reviewer-semantics').checkNotes(manifest.reviewer_callers,args);
     if(manifest.reviewer_records && require('./reviewer-records').toolsFor(manifest.reviewer_records).some(t=>t.name===name))
       return require('./reviewer-records').handle(manifest.reviewer_records,name,args);
     if(manifest.reviewer_diffs && name==='arw_diff_batch') {
@@ -780,6 +782,7 @@ function createHandler(manifest, totals = {}) {
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
     if (method === 'tools/list') {
       return { jsonrpc: '2.0', id, result: { tools: [...TOOLS,
+        ...(manifest.reviewer_callers?[{...require('./reviewer-semantics').tool,annotations:READ_ONLY_ANNOTATIONS}]:[]),
         ...(manifest.reviewer_diffs?[{...require('./reviewer-diffs').tool,annotations:READ_ONLY_ANNOTATIONS}]:[]),
         ...(manifest.reviewer_checkpoints?[require('./reviewer-checkpoints').tool]:[]),
         ...(manifest.reviewer_records?require('./reviewer-records').toolsFor(manifest.reviewer_records):[]),

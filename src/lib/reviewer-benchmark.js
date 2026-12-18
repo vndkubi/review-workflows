@@ -106,18 +106,20 @@ function progress(id) {
   const rev=context&&freeze.revisionDir(dir,context);
   const jobs=rev&&readJsonIfExists(path.join(rev,'jobs.json'),{});
   const calls=readJsonIfExists(path.join(dir,'ledger.json'),{calls:[]}).calls;
+  const receipts=rev&&readJsonIfExists(path.join(rev,'receipts.json'));
+  const repairs=label=>require('./reviewer-study').repairMetrics(receipts,label);
   const metrics=rows=>require('./reviewer-study').metrics(rows,{});
   const tasks=meta.tasks.map(task=>{
     const job=jobs?.[task.id],doc=rev&&readJsonIfExists(path.join(rev,'b7',task.id+'.json'));
     const rows=calls.filter(c=>c.label===task.id.replace('.','-b7-'));
     const findings=(doc?.records||[]).filter(r=>r.kind==='finding')
       .map(({value:f})=>({id:f.id,title:f.title,severity:f.severity}));
-    return {...task,status:job?.status||(ended?'interrupted':rows.length?'running':'waiting'),
+    return {...task,repairs:repairs(task.id.replace('.','-b7-')),status:job?.status||(ended?'interrupted':rows.length?'running':'waiting'),
       saved:task.count-(doc?.pending.length??task.count),rejected:doc?.rejected.length??0,
       findings,possibleDuplicates:doc?.possibleDuplicates||[],recoveries:doc?.recoveries?.length??0,diagnostics:(doc?.diagnostics||[]).slice(0,5).map(d=>d.message),
       errors:job?.errors||[],metrics:metrics(rows),active:rows.some(c=>c.status==='reserved')};
   });
-  return {id,context,status,error,started,ended,study:spec.study,simulated:meta.simulated,executorOverride:meta.executorOverride,workers:spec.workers,head:meta.head,tasks,
+  return {id,context,status,error,started,ended,repairs:repairs(),study:spec.study,simulated:meta.simulated,executorOverride:meta.executorOverride,workers:spec.workers,head:meta.head,tasks,
     elapsed:Math.max(0,Date.parse(ended||nowIso())-Date.parse(started)),metrics:metrics(calls)};
 }
 

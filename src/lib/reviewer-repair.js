@@ -1,0 +1,82 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path');
+
+// The private attempt log records tool results, including failed reads.
+// Missing or malformed telemetry cannot be treated as evidence.
+function events(dir) {
+  try {
+    const file=path.join(dir,'events.jsonl');
+    if(fs.statSync(file).size>16*1024*1024) return null;
+    return fs.readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).map(JSON.parse);
+  } catch { return null; }
+}
+function success(event) {
+  const i=event?.item;
+  return event?.type==='item.completed' && i?.type==='mcp_tool_call' &&
+    i.server==='arw_graph' && i.status==='completed' && !i.error && i.result && !i.result.isError;
+}
+function *reads(history) {
+  for(const event of history) {
+    if(!success(event)) continue;
+    const i=event.item,text=i.result.content?.[0]?.text;
+    if(typeof text!=='string') continue;
+    if(i.tool==='arw_read_lines') yield [i.arguments,text];
+    if(i.tool==='arw_read_batch') {
+      let rows;
+      try { rows=JSON.parse(text)?.results; } catch { continue; }
+      if(Array.isArray(rows)) for(const row of rows)
+        if(row?.status==='OK') yield [i.arguments?.requests?.[row.index],row.text];
+    }
+  }
+}
+function repeatedDirectory(bad,good) {
+  const a=bad.split('/'),b=good.split('/'),n=a.length-b.length;
+  if(n<=0) return false;
+  return b.some((part,i)=>i<b.length-1 && a[i+n]===part &&
+    [...a.slice(0,i),...a.slice(i+n)].join('/')===good);
+}
+function restorePath(candidate,errors,sources,history) {
+  if(!history || errors.length!==1) return null;
+  const match=/^\$\.evidence\[(\d+)\]\.path: "([^"\r\n]+)" does not exist at head$/.exec(errors[0]);
+  const e=match && candidate.evidence?.[match[1]];
+  const local=p=>typeof p==='string' && !/[\\:\0\r\n]/.test(p) &&
+    p.split('/').every(s=>s && s!=='.' && s!=='..');
+  if(e?.kind!=='code'||e.path!==match[2]||!local(e.path)||e.repo||e.anchor||e.source_ref_id||
+    (e.revision && e.revision!=='reviewed')||!Number.isSafeInteger(e.start_line)||
+    !Number.isSafeInteger(e.end_line)||e.start_line<1||e.end_line<e.start_line||
+    typeof e.quote!=='string'||!e.quote.trim()||sources.code(e.path)!==null) return null;
+  const hits=new Set();
+  for(const [req,text] of reads(history)) {
+    const p=req?.path;
+    if(!local(p)||req.repo||req.revision==='base'||path.posix.basename(p)!==path.posix.basename(e.path)||
+       typeof text!=='string'||!text.startsWith(p+' (head) lines ')) continue;
+    const [header,...lines]=text.split('\n');
+    const m=/^ \(head\) lines (\d+)-(\d+) of \d+:$/.exec(header.slice(p.length));
+    if(!m||+m[1]>e.start_line||+m[2]<e.end_line||lines.length!==+m[2]-+m[1]+1) continue;
+    const quote=e.quote.split('\n');
+    if(quote.length!==e.end_line-e.start_line+1 || !quote.every((s,j)=>
+      lines[e.start_line+j-m[1]]?.trimStart()===(e.start_line+j)+'| '+s)) continue;
+    if(sources.code(p,'reviewed')?.slice(e.start_line-1,e.end_line).join('\n')===e.quote) hits.add(p);
+  }
+  if(hits.size!==1) return null;
+  const [p]=hits;
+  if(!repeatedDirectory(e.path,p)) return null;
+  const copy=structuredClone(candidate);
+  copy.evidence[match[1]].path=p;
+  return copy;
+}
+function precheck(dir) {
+  const history=events(dir);
+  if(!history) return null;
+  let calls=0,issues=0,errors=0;
+  for(const e of history) {
+    if(e?.type!=='item.completed'||e.item?.type!=='mcp_tool_call'||e.item.server!=='arw_graph'||
+        e.item.tool!=='arw_check_caller_notes') continue;
+    calls++;
+    if(!success(e)) {errors++;continue;}
+    try { issues+=JSON.parse(e.item.result.content[0].text).issues.length; }
+    catch { errors++; }
+  }
+  return {calls,issues,errors};
+}
+module.exports={events,restorePath,success,precheck};
