@@ -11,6 +11,8 @@ const { prunedSchema, outputSchema, loadSchema } = require('./schema');
 // the lax schema instead made a model try to omit keys and degenerate.
 function schemaFor(name, def) {
   const scope = require('./output-policy').promptScope.getStore();
+  if(scope?.compactRebuttal && name==='review' && def==='rebuttal')
+    return JSON.stringify(require('./schema').rebuttalDraft(scope.native));
   if (scope?.packetSchema && name === 'review' && def === 'packet') {
     return JSON.stringify(scope.packetSchema) + (scope.patch
       ? '\nUse this draft schema for field types. Return only the repair object shown at the end.'
@@ -1073,7 +1075,9 @@ function rebuttalPrompt(runDir, context, job) {
   lines.push(
     'INDEPENDENT EVIDENCE: for FINDING_STANDS, evidence must include at least one code quote outside the finding\'s own location lines (an upstream caller, callee definition, guard, config, test, or enclosing context) proving you checked reachability rather than re-quoting code_in_question. Use UNRESOLVED if reachability cannot be verified from the checkout. Never withdraw a finding solely because static callers are empty; withdrawal requires positive counter-evidence at an exact file:line.',
     '4-GATE FORMAT (required): begin defense_attempted with "[GATES reachable=<yes|no|unknown> pr_introduced=<yes|no|unknown> in_repo_contract=<yes|no|unknown> concrete_harm=<yes|no|unknown>] <summary>". Any "no" -> FINDING_WITHDRAWN (cite guard/sibling/schema counter_evidence); else any "unknown" -> UNRESOLVED; all "yes" -> FINDING_STANDS.',
-    'schema_version, context_digest, finding_id, finding_sha256 and role are filled in by the runtime. evidence must include at least one code evidence you found yourself.',
+    job.compactRebuttal ?
+      'Return only verdict, defense_attempted, reason and evidence. Include at least one code quote you found yourself. Omit all identity fields.' :
+      'schema_version, context_digest, finding_id, finding_sha256 and role are filled in by the runtime. evidence must include at least one code evidence you found yourself.',
   );
   const diet = process.env.ARW_PROMPT_DIET !== 'off';
   const rBlock = diet ? minimalRebuttalRunBlock(runDir, context) : runBlock(runDir, context);

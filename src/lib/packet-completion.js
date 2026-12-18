@@ -148,8 +148,14 @@ const ZERO_CANDIDATE_ALLOWED = e =>
 
 // Recompute the allowlist from the frozen unit. Never derive a writable path
 // from an error string (unknown IDs may contain arbitrary model text).
+function linkStudy(packet,context,spec) {
+  return spec.unit?.study==='B7.5' && context.inputs?.some(i=>i.id==='reviewer-snapshot') &&
+    packet.context_digest===context.context_digest && packet.unit_id===spec.unit.id && packet.role===spec.packetRole;
+}
+
 function evidenceTarget(packet, errors, context, spec) {
   const {unit} = spec;
+  const narrow=linkStudy(packet,context,spec);
   const contract = unit?.evidence_contract;
   if (!contract || contract.mode === 'off' || !Array.isArray(contract.refs) || !Array.isArray(packet.findings)) return null;
   const graph = require('./evidence-graph');
@@ -189,10 +195,13 @@ function evidenceTarget(packet, errors, context, spec) {
     } else if (unsupportedCounterOnly) {
       allowedStatuses = [links.graph_status];
     } else {
-      if (!issues.some(e=>/^(UNKNOWN_EVIDENCE_ID|UNSUPPORTED_GRAPH_CLAIM|Missing cross-service quote) /.test(e)) ||
+      const statusOnly=narrow && issues.every(e=>e==='Unexpected graph references') &&
+        supports.length+counter_evidence.length>0;
+      if (!(statusOnly || issues.some(e=>/^(UNKNOWN_EVIDENCE_ID|UNSUPPORTED_GRAPH_CLAIM|Missing cross-service quote) /.test(e))) ||
           issues.some(e=>!e.startsWith('UNKNOWN_EVIDENCE_ID ') && !e.startsWith('UNSUPPORTED_GRAPH_CLAIM ') &&
             e !== 'Unexpected graph references' && !e.startsWith('Missing cross-service quote '))) return null;
-      if (!candidates.length || cls.knownUnsupported.some(u => !candIds.has(u.id)) ||
+      if (!candidates.length || cls.knownUnsupported.some(u => !candIds.has(u.id) &&
+          !(narrow && u.role==='supports' && !cls.missingEndpoints.length)) ||
           [...supports,...counter_evidence].some(id=>!candIds.has(id))) return null;
     }
     expected.push(...issues.map(e=>'$.findings['+i+'].evidence_links: '+e));
@@ -841,7 +850,7 @@ function repairReviewerDispatch(packet, errors, context, spec, sources) {
 // from an arbitrary error message or allow replacement of an existing row.
 function noteTarget(packet,errors,context,spec,sources) {
   const u=spec.unit;
-  if(u?.study!=='B7.4'||!context.inputs?.some(i=>i.id==='reviewer-snapshot')||
+  if(!require('./reviewer-study').enabled(u?.study,'B7.4')||!context.inputs?.some(i=>i.id==='reviewer-snapshot')||
      !sources?.code||packet.context_digest!==context.context_digest||packet.unit_id!==u.id||
      packet.role!==spec.packetRole||!Array.isArray(packet.impact_verdicts)||!Array.isArray(u.impacts)||
      !Array.isArray(packet.findings)||validateAgainst('review',packet,'packet').length) return null;
@@ -869,7 +878,8 @@ function target(packet, errors, context, spec, sources = null) {
     const caller = callerTarget(packet,errors,context,spec,sources);
     if (caller) return caller;
   }
-  if (context.execution?.evidence_repair==='targeted' && errors.every(e=>/^\$\.findings\[\d+\]\.evidence_links: /.test(e))) {
+  if ((context.execution?.evidence_repair==='targeted'||linkStudy(packet,context,spec)) &&
+      errors.every(e=>/^\$\.findings\[\d+\]\.evidence_links: /.test(e))) {
     return evidenceTarget(packet,errors,context,spec);
   }
   const scoped = scopedTarget(packet, errors, context, spec, sources);

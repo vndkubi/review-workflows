@@ -1,6 +1,6 @@
 'use strict';
 // Cumulative, explicitly requested experiments. Missing counters stay unknown.
-const profiles=['A1','B1','B2','B3','B4','B5','B6','B7','B7.1','B7.2','B7.3','B7.4'];
+const profiles=['A1','B1','B2','B3','B4','B5','B6','B7','B7.1','B7.2','B7.3','B7.4','B7.5'];
 const compact=profile=>enabled(profile,'B7.1');
 const usesRecords=profile=>profile==='B7'||compact(profile);
 function enabled(profile,stage) {
@@ -10,7 +10,7 @@ function enabled(profile,stage) {
 // The selected study is frozen in reviewer-snapshot or task-benchmark.
 // Keep the shared execution manifest identical for isolated task comparisons.
 function options(profile, execution={}) {
-  return profile==='B7.4' ? {json_recovery:'on',mcp_compaction:'grep'} :
+  return enabled(profile,'B7.4') ? {json_recovery:'on',mcp_compaction:'grep'} :
     {json_recovery:execution.json_recovery||'off',mcp_compaction:execution.mcp_compaction||'off'};
 }
 
@@ -62,7 +62,7 @@ function fingerprint(snapshot,units) {
 function repairMetrics(receipts,label) {
   if(!receipts) return null;
   const repairs=[],groups=new Map();
-  let recovered=0,notes=0,checks=0,issues=0,checkErrors=0,failures=0,missing=0;
+  let recovered=0,notes=0,reusedNotes=0,checks=0,issues=0,checkErrors=0,failures=0,missing=0;
   function cause(prev) {
     if(!prev) return 'unknown';
     const r=prev.repair_reason;
@@ -85,6 +85,7 @@ function repairMetrics(receipts,label) {
       if(r.output_sha256 && !r.validation_errors) {
         if(r.reviewer_path_recovered || (r.json_recovery?.mode==='on' && r.json_recovery.validation_passed)) recovered++;
         if(r.scoped_repair?.kind==='caller_notes') notes++;
+        reusedNotes+=r.notes_resolved||0;
       }
       if((r.logical_mode||r.mode)==='repair' && !r.transport_retry) {
         const reason=cause(prev);
@@ -100,7 +101,7 @@ function repairMetrics(receipts,label) {
     return {calls:rows.length,accepted:rows.filter(r=>r.output_sha256 && !r.validation_errors).length,
       tokens:m.total_tokens,fresh_input:m.fresh_input,worker_ms:m.worker_ms};
   }
-  return {...totals(repairs),recovered,notes,checks,issues,checkErrors,missing,failures,
+  return {...totals(repairs),recovered,notes,reusedNotes,checks,issues,checkErrors,missing,failures,
     reasons:Array.from(groups,([reason,rows])=>({reason,...totals(rows)}))};
 }
 module.exports={repairMetrics,options,compact,usesRecords,enabled,metrics,schedule,fingerprint};

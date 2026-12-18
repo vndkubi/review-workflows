@@ -175,4 +175,13 @@ function stripNulls(value) {
   return out;
 }
 
-module.exports = { loadSchema, validate, validateAgainst, prunedSchema, strictSchema, outputSchema, stripNulls };
+function rebuttalDraft(native) {
+  const draft=structuredClone(prunedSchema('review','rebuttal'));
+  const root=draft.$defs.rebuttal;
+  for(const field of ['schema_version','context_digest','finding_id','finding_sha256','role'])
+    delete root.properties[field];
+  root.required=root.required.filter(k=>Object.hasOwn(root.properties,k));
+  return native ? strictSchema({...root,$defs:draft.$defs}) : draft;
+}
+
+module.exports = { loadSchema, validate, validateAgainst, prunedSchema, strictSchema, outputSchema, stripNulls, rebuttalDraft };

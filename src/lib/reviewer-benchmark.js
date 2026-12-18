@@ -6,9 +6,11 @@ const {RUNS,prDir}=require('./runs');
 const session=require('./reviewer-session'),freeze=require('./freeze'),work=require('./reviewer-work');
 const json=(dir,name)=>readJson(path.join(dir,name+'.json'));
 function request(opts) {
+  const packets=opts.study==='B7.5' && Array.isArray(opts.tasks) &&
+    opts.tasks.every(t=>typeof t==='string' && /^T[1-9]\d*$/.test(t));
   if(typeof opts.repo!=='string'||typeof opts.source!=='string'||!session.idPattern.test(opts.source)||
     typeof opts.requestId!=='string'||!Array.isArray(opts.tasks)||!opts.tasks.length||
-    opts.tasks.some(t=>typeof t!=='string'||!/^T[1-9]\d*\.[1-9]\d*$/.test(t))||
+    (!packets && opts.tasks.some(t=>typeof t!=='string'||!/^T[1-9]\d*\.[1-9]\d*$/.test(t)))||
     new Set(opts.tasks).size!==opts.tasks.length||opts.unbounded!==true)
     throw Error('Select distinct benchmark tasks and confirm unbounded execution');
   const {study='B7.1'}=opts;
@@ -20,12 +22,24 @@ function folder(id) {
   if(typeof id!=='string'||!session.idPattern.test(id)) throw Error('Invalid benchmark ID');
   return path.join(RUNS,'benchmarks',id);
 }
+function packetTasks(units) {
+  return units.filter(u=>/^T[1-9]\d*$/.test(u.id) && u.kind==='technical' &&
+    u.roles?.length===1 && u.roles[0]==='technical' && !u.depends_on?.length &&
+    !u.hunt && !u.vote && !u.chunks && !u.plain)
+    .map(u=>({id:u.id,type:'packet',count:u.covers.length+u.checks.length+u.impacts.length}));
+}
 function catalog(repo,pr) {
   const root=prDir(repo,pr);
   const pointer=json(root,'reviewer/current');
   const src=session.attemptDir(root,pointer.id),run=json(src,'run'),result=json(src,'result');
-  if(!result.digest||pointer.result!==sha256Value(result)||run.reviewer?.study!=='B7.1'||
-    run.identity.repo!==repo||run.identity.pr!==pr||result.id!==pointer.id||!result.progress)
+  if(!result.digest||pointer.result!==sha256Value(result)||run.identity.repo!==repo||
+      run.identity.pr!==pr||result.id!==pointer.id) throw Error('A sealed review is required');
+  if(['B7.4','B7.5'].includes(run.reviewer?.study)) {
+    const tasks=packetTasks(run.review.units);
+    if(!tasks.length) throw Error('No independent technical packets');
+    return {source:pointer.id,head:run.reviewer.remote.head,packets:true,tasks};
+  }
+  if(run.reviewer?.study!=='B7.1'||!result.progress)
     throw Error('A sealed B7.1 review with saved tasks is required');
   const tasks=run.review.units.filter(u=>u.chunks&&!u.hunt&&!u.vote).flatMap(work.plan)
     .map(({id,type,keys})=>({id,type,count:keys.length,pending:result.progress.pending.includes(id)}));
@@ -50,7 +64,10 @@ function prepare(spec,dir) {
   const {result,snapshot}=require('./reviewer-proof').inspect(src);
   const old=freeze.loadContext(src),s=old.source,rev=freeze.revisionDir(src,old.context_id);
   const drift=freeze.verifyContext(src,old).filter(e=>!e.startsWith('tool source (src/lib, src/cli) changed since freeze;'));
-  if(drift.length||s.related?.length||snapshot.study!=='B7.1'||snapshot.remote.repo!==spec.repo||
+  const compatible=tasks.every(t=>t.type==='packet') ?
+    spec.study==='B7.5' && ['B7.4','B7.5'].includes(snapshot.study) && snapshot.scope.mode==='diff-only' :
+    snapshot.study==='B7.1';
+  if(drift.length||s.related?.length||!compatible||snapshot.remote.repo!==spec.repo||
     snapshot.remote.pr!==spec.pr||old.execution.executor!=='codex'||old.execution.model!=='gpt-6-luna'||
     process.env.ARW_GRAPH_MCP==='off') throw Error('Incompatible benchmark snapshot: '+drift.join(', '));
   const {review}=json(src,'run'),dependencies={};
@@ -80,17 +97,26 @@ function prepare(spec,dir) {
   if(errors.length) throw Error(errors.join(', '));
   return {ctx,tasks,manifest};
 }
-async function dispatch({env,dir,review,workers,models,runDynamicPool,runModelJob,setJob}) {
+async function dispatch({env,dir,review,workers,models,runDynamicPool,runModelJob,setJob,packetJob}) {
   const {spec,dependencies}=JSON.parse(freeze.readInput(env.runDir,env.context,'task-benchmark'));
   if(workers!==spec.workers||!env.mcpServer||models.review!=='gpt-6-luna') throw Error('Benchmark execution mismatch');
   require('./reviewer-chunks').warm(review.units,env.context.source);
   const chosen=spec.tasks.map(id=>{
     // Profile comes from the frozen experiment input. Keep the original plan intact.
     const unit={...review.units.find(u=>u.id===id.split('.')[0]),study:spec.study};
+    if(!id.includes('.')) {
+      if(spec.study!=='B7.5'||packetTasks([unit])[0]?.id!==id) throw Error('Invalid packet task');
+      return {unit};
+    }
     const owners=work.plan(unit),owner=owners.find(o=>o.id===id);
     return {unit,owner,group:{owners,final:owners.at(-1),benchmarkRows:dependencies[id]}};
   });
   await runDynamicPool(chosen,workers,async({unit,owner,group})=>{
+    if(!owner) {
+      const result=await runModelJob(env,packetJob(unit,'technical'));
+      setJob(unit.id,result);
+      return;
+    }
     const job={model:models.review,effort:require('./effort').effortFor('packet',unit,models.effort)};
     const {result}=await work.runPart(env,dir,unit,owner,group,job,runModelJob);
     setJob(owner.id,result);
@@ -111,7 +137,15 @@ function progress(id) {
   const metrics=rows=>require('./reviewer-study').metrics(rows,{});
   const tasks=meta.tasks.map(task=>{
     const job=jobs?.[task.id],doc=rev&&readJsonIfExists(path.join(rev,'b7',task.id+'.json'));
-    const rows=calls.filter(c=>c.label===task.id.replace('.','-b7-'));
+    const label=task.type==='packet'?task.id+'-technical':task.id.replace('.','-b7-');
+    const rows=calls.filter(c=>c.label===label);
+    if(task.type==='packet') {
+      const packet=job?.status==='EXECUTED_PASS' && readJsonIfExists(path.join(rev,'packets','technical',task.id+'.json'));
+      return {...task,repairs:repairs(label),status:job?.status||(ended?'interrupted':rows.length?'running':'waiting'),
+        saved:packet?task.count:0,rejected:null,diagnostics:[],recoveries:0,
+        findings:(packet?.findings||[]).map(({id,title,severity})=>({id,title,severity})),
+        errors:job?.errors||[],metrics:metrics(rows),active:rows.some(c=>c.status==='reserved')};
+    }
     const findings=(doc?.records||[]).filter(r=>r.kind==='finding')
       .map(({value:f})=>({id:f.id,title:f.title,severity:f.severity}));
     return {...task,repairs:repairs(task.id.replace('.','-b7-')),status:job?.status||(ended?'interrupted':rows.length?'running':'waiting'),
@@ -160,4 +194,4 @@ async function run(opts,models,simulate) {
   console.log(JSON.stringify(report));
   return report;
 }
-module.exports={catalog,request,selection,folder,prepare,unresolved,dispatch,run,progress};
+module.exports={catalog,request,selection,folder,prepare,unresolved,dispatch,run,progress,packetTasks};

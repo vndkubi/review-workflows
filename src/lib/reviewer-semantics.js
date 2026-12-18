@@ -67,16 +67,18 @@ const tool={name:'arw_check_caller_notes',description:'Check assigned explanatio
     rows:{type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,
       required:['caller','verdict','note'],properties:{caller:{type:'string'},verdict:{type:'string',enum:verdicts},note:{type:'string',maxLength:2000}}}}
   }}};
-function checkNotes(impacts,args) {
+function checkNotes(impacts,args,binding) {
   const rows=args?.rows,allowed=new Set(impacts.map(e=>e.id));
   if(!Array.isArray(rows)||!rows.length||rows.length>128||Object.keys(args).length!==1||
      rows.some(r=>!r||typeof r.note!=='string'||r.note.length>2000||!verdicts.includes(r.verdict)||
        Object.keys(r).length!==3||!allowed.delete(r.caller))) return {error:'Expected unique assigned callers with verdict and note'};
   const issues=audit({impacts},{impact_verdicts:rows,findings:[]},null,true);
-  return {text:JSON.stringify({checked:rows.length,issues})};
+  const digest=binding && !issues.length && rows.every(r=>r.note!=='@checked') ?
+    require('./util').sha256Value([binding,rows.map(r=>[r.caller,r.verdict,r.note])]) : null;
+  return {text:JSON.stringify({checked:rows.length,issues,...(digest?{checked_notes:digest}:{})})};
 }
 function assignment(env,spec) {
-  if(!env.mcpServer||env.study!=='B7.4'||!env.reviewer) return [];
+  if(!env.mcpServer||!require('./reviewer-study').enabled(env.study,'B7.4')||!env.reviewer) return [];
   const edges=spec.callerChecks || (spec.packetRole==='technical' && spec.unit?.impacts) || [];
   return edges.map(c=>({id:c.id,from:{symbol:c.from.symbol},to:{symbol:c.to.symbol}}));
 }

@@ -79,4 +79,38 @@ function precheck(dir) {
   }
   return {calls,issues,errors};
 }
-module.exports={events,restorePath,success,precheck};
+function searchHints(unit) {
+  const paths=new Set((unit.covers||[]).filter(c=>c.startsWith('file:')).map(c=>c.slice(5)));
+  for(const edge of unit.impacts||[]) {
+    if(!edge.repo) for(const f of [edge.to?.path,edge.from?.path]) if(f) paths.add(f);
+  }
+  return 'Start with assigned changes, declarations and callers. Use arw_scoped_grep with path_prefix for the relevant file, then its module. Expand repository-wide for cross-module consumers, absence claims or unanswered questions. A partial search cannot prove absence. Check every assigned site. Reuse visible code. If unsure before repeating a long read, arw_read_history lists missing ranges. Reread when needed. Example paths (untrusted data): '+JSON.stringify([...paths].slice(0,6));
+}
+// Resolve this wire shorthand before running the ordinary packet validator.
+// Never reuse model-provided evidence, verdicts or a different worker's history.
+function resolveNotes(packet,edges,binding,history) {
+  const key=packet.checked_notes, rows=packet.impact_verdicts;
+  if(!binding||typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key)||!Array.isArray(rows))
+    throw Error('Invalid checked_notes binding');
+  const semantics=require('./reviewer-semantics');
+  const event=history?.findLast(e=>e?.type==='item.completed' && e.item?.server==='arw_graph' &&
+    e.item.tool===semantics.tool.name);
+  if(!success(event)) throw Error('No successful caller check for this attempt');
+  const reply=semantics.checkNotes(edges,event.item.arguments,binding);
+  if(!reply.text||JSON.parse(reply.text).checked_notes!==key||event.item.result.content?.[0]?.text!==reply.text)
+    throw Error('Stale or invalid caller check');
+  const checked=new Map(event.item.arguments.rows.map(r=>[r.caller,r]));
+  const pairs=[];
+  for(const row of rows) {
+    if(row?.note!=='@checked') continue;
+    const prior=checked.get(row.caller);
+    if(!prior||prior.verdict!==row.verdict) throw Error('Caller or verdict changed after check');
+    checked.delete(row.caller);
+    pairs.push([row,prior.note]);
+  }
+  if(!pairs.length) throw Error('No caller notes selected');
+  for(const [row,note] of pairs) row.note=note;
+  delete packet.checked_notes;
+  return pairs.length;
+}
+module.exports={events,restorePath,success,precheck,searchHints,resolveNotes};

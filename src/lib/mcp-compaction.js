@@ -6,6 +6,10 @@ const marker = /^([^:\r\n]+?)([:\-])(\d+)\2(.*)$/u;
 
 function decode({format, text}) {
   if (format === 'original') return text;
+  if (format === 'grouped-prefix') {
+    const end=text.lastIndexOf('\n',text.lastIndexOf('\n')-1);
+    return decode({format:'grouped',text:text.slice(0,end)})+text.slice(end);
+  }
   if (format === 'numbered') {
     const [header,...rows] = text.split('\n');
     const width = / lines \d+-(\d+) of \d+: \[N\|code\]$/.exec(header)[1].length;
@@ -76,14 +80,23 @@ function numbered(text) {
 
 // Only operate on the original, already capped response. The legacy lean
 // benchmark still uses compact() directly, preserving its historical baseline.
-function transform(tool,text,flag,error=false) {
+function transform(tool,text,flag,error=false,allowPrefix=false) {
   const raw=reason=>({format:'original',text,reason});
   const kind=tool==='arw_scoped_grep'?'grep':tool==='arw_read_lines'?'read':null;
   if (!kind || (flag!=='both' && flag!==kind)) return raw('disabled');
   if (error) return raw('error');
   if (!text || text==='(no matches)') return raw('empty');
   if (text.includes('\r') || text.includes('\0')) return raw('ambiguous');
-  if (/\n\.\.\. \(truncated at \d+ chars\)$/.test(text)) return raw('truncated');
+  if (/\n\.\.\. \(truncated at \d+ chars\)$/.test(text)) {
+    if (!allowPrefix || kind!=='grep') return raw('truncated');
+    // The last row may end inside a filename, line number or quote. Keep it literal.
+    const end=text.lastIndexOf('\n',text.lastIndexOf('\n')-1);
+    if(end<=0) return raw('truncated');
+    const prefix=transform(tool,text.slice(0,end),flag);
+    if(prefix.format!=='grouped') return raw('truncated');
+    const result={format:'grouped-prefix',text:prefix.text+text.slice(end)};
+    return decode(result)===text ? result : raw('roundtrip');
+  }
   try {
     let result;
     if (kind==='grep') {

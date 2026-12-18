@@ -336,6 +336,9 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     log('[EVIDENCE_REPAIR] '+spec.label+' finding='+e.finding_id+' errors='+e.errors.join(',')+' candidates='+e.candidates.length);
   }
   const packetSchema = targeted ? completion.template(spec.unit,spec.packetRole) : null;
+  const callerChecks=require('./reviewer-semantics').assignment(env,spec);
+  const noteRefs=env.study==='B7.5' && callerChecks.length>0 && targeted && !target && !repair && !spec.unit?.chunks;
+  if(noteRefs) packetSchema.$defs.packet.properties.checked_notes={type:'string',pattern:'^[a-f0-9]{64}$'};
   const excerpts=targeted && !target && env.reviewer && spec.packetRole==='technical' && spec.unit.chunks &&
     require('./reviewer-study').enabled(spec.unit.study,'B3') ?
     require('./reviewer-refs').prepare(env.runDir,context,spec.unit) : null;
@@ -357,7 +360,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     spec.unit.evidence_contract?.refs?.length > 0;
   const repairFormat = targeted && compact && Boolean(target);
   const format = graphFormat ? {index,compact} : null;
-  const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, excerpts, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
+  const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, compactRebuttal:spec.compactRebuttal, packetSchema, excerpts, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
     spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
     (target ? '\n'+completion.instructions(target) : '') + (followup ? '\n'+followup : '');
   let callPrompt = basePrompt;
@@ -397,8 +400,10 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
   }
   const requestOptions={config,model:spec.model, schema:nativeSchema && spec.outputSchema, images:spec.images,
     hybrid:!!env.mcpServer && context.inputs?.some(i=>i.id==='semantic-facts')};
-  const callerChecks=require('./reviewer-semantics').assignment(env,spec);
+  if(env.reviewer && env.study==='B7.5' && env.mcpServer && !target && spec.unit)
+    callPrompt+='\n'+require('./reviewer-repair').searchHints(spec.unit);
   if(callerChecks.length && !target) callPrompt+='\nBefore submitting callers use arw_check_caller_notes({rows:[{caller,verdict,note}]}) once for the assigned group (max 128 rows per call). Correct generic explanations using the actual source. This does not submit or prove coverage. If unavailable, still submit the complete review.';
+  if(noteRefs) callPrompt+='\nIf the last check returns checked_notes, copy its full digest to the top-level checked_notes field and use note:"@checked" on each corresponding impact_verdicts row with unchanged caller and verdict. Keep all evidence. Otherwise write full notes and omit checked_notes.';
   const original=callPrompt;
   const recovery=require('./context-recovery');
   let prepared=recovery.prepare(original,spec.unit,requestOptions,recoveries>0);
@@ -407,7 +412,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     if (!preview && before.blocked) contextBudget.event(revisionDir(env.runDir,context.context_id),spec.label,{...before,decision:'COMPACT_REQUIRED'},log);
     callPrompt=prepared.prompt;
   }
-  return {callerChecks,excerpts,nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery,prepared,callPrompt};
+  return {callerChecks,noteRefs,excerpts,nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery,prepared,callPrompt};
 }
 
 async function runModelJob(env, spec) {
@@ -449,13 +454,14 @@ async function runModelJob(env, spec) {
   const config=context.execution?.context_budget || contextBudget.settings();
   let recoveries=0;
   const rejectedPrompts=new Set();
-  const b74=env.reviewer && env.study==='B7.4';
+  const b74=env.reviewer && require('./reviewer-study').enabled(env.study,'B7.4');
   const recoveryMode=require('./reviewer-study').options(env.reviewer && env.study,context.execution).json_recovery;
   const idPrefix = spec.packetRole && spec.unit?.id ? `${spec.unit.id}-${spec.packetRole}-F` : null;
   const isProtectedTarget = (t) => Boolean(t && (t.evidence || t.scoped || t.missing?.length));
   // A self-contained endpoint repair never needs the truncated draft in
   // the prompt. The complete original is still hashed and validated.
   const fitsRepair=(t,size)=>t && (!t.paths.length || size<=60000 || t.scoped?.notes ||
+    (env.study==='B7.5' && t.evidence && completion.repairContext(t,{unit:spec.unit,sources:env.sources})?.complete) ||
     (t.scoped?.callers?.length && t.scoped.callers.every(c=>c.endpoint) && !t.scoped.evidencePreserve.length));
   const isIdentifiableFinding = (f) => Boolean(
     f && typeof f === 'object' &&
@@ -693,6 +699,7 @@ async function runModelJob(env, spec) {
       let subCall = 0;
       let res;
       let attemptDir = null;
+      let noteBinding;
       let candidateSha = null;
       let release = () => {};
 
@@ -782,7 +789,9 @@ async function runModelJob(env, spec) {
           if(request.callerChecks.length && !target) {
             const [script,base]=server.args;
             const file=path.join(attemptDir,'caller-manifest.json');
-            writeJsonAtomic(file,{...readJson(base),reviewer_callers:request.callerChecks});
+            noteBinding=request.noteRefs ? sha256Value([context.context_digest,spec.label,attemptDir]) : null;
+            writeJsonAtomic(file,{...readJson(base),reviewer_callers:request.callerChecks,
+              ...(noteBinding?{note_binding:noteBinding}:{})});
             server={...server,args:[script,file]};
           }
           res = await contextBudget.execute(executor,{
@@ -1072,7 +1081,18 @@ async function runModelJob(env, spec) {
           raw = fixed.value;
           log('[JSON_RECOVERY] '+spec.label+' removed='+info.removed_chars+' awaiting validation');
         }
+        if(env.study==='B7.5' && spec.rebuttalIdentity && raw) {
+          const expected={...spec.rebuttalIdentity,finding_sha256:spec.rebuttalHash};
+          if(Object.entries(expected).some(([k,v])=>Object.hasOwn(raw,k)&&raw[k]!==v))
+            throw Error('Conflicting rebuttal identity. Omit identity fields.');
+        }
         if (targeted && !completion.safeKeys(raw)) throw Error('unsafe JSON property');
+        if(env.study==='B7.5' && spec.packetRole && raw && (Object.hasOwn(raw,'checked_notes') ||
+          Array.isArray(raw.impact_verdicts) && raw.impact_verdicts.some(r=>r?.note==='@checked'))) {
+          if(!request.noteRefs) throw Error('Checked notes require a fresh caller check');
+          const helper=require('./reviewer-repair');
+          receipt.notes_resolved=helper.resolveNotes(raw,request.callerChecks,noteBinding,helper.events(attemptDir));
+        }
         if (format?.index) evidenceFormat.decode(raw,spec.unit,receipt.evidence_format,target);
         if(rowMode && !receipt.json_recovery) {
           const decoded=require('./reviewer-refs').decodeRows(raw,request.excerpts,env.sources);
@@ -1601,6 +1621,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       writeJsonAtomic(manifestPath, {
         ...(require('./reviewer-study').enabled(run.reviewer?.study,'B2')?{reviewer_diffs:true}:{}),
         mcp_compaction: require('./reviewer-study').options(study,context.execution).mcp_compaction,
+        ...(study==='B7.5'?{reviewer_study:study}:{}),
         checkout: context.source.checkout,
         head_sha: context.source.head_sha,
         base_sha: context.source.base_sha,
@@ -1646,7 +1667,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
 
     if (run.kind==='task-benchmark') {
       const bench=require('./reviewer-benchmark');
-      return await bench.dispatch({env,dir,review,workers,models,runDynamicPool,runModelJob,setJob});
+      return await bench.dispatch({env,dir,review,workers,models,runDynamicPool,runModelJob,setJob,packetJob});
     }
 
     let state = collectState(runDir, context, review, grading);
@@ -1667,7 +1688,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // A crash between receipt persistence and child scheduling resumes the same tree.
     while (advance()) {}
     const passed = new Set(state.jobs.filter((j) => j.status === STATUS.PASS).map((j) => `${j.unit_id}/${j.role}`));
-    const packetJob = (unit, role, depRefs = [], depPaths = [], extra = {}) => ({
+    function packetJob(unit, role, depRefs = [], depPaths = [], extra = {}) {
+      return {
       unit,
       packetRole: role,
       key: `${unit.id}/${role}`,
@@ -1680,7 +1702,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       buildPrompt: (repair, opts = {}) => prompts.packetPrompt(runDir, context, { unit, role, dependencyRefs: depRefs, packetPaths: depPaths, repair, ...opts, ...extra }),
       validate: (candidate) => validatePacket(candidate, { sources: env.sources, unit, role, requirements: grading.requirements, items: grading.items, expectedDependencyRefs: depRefs }),
       salvage: (candidate) => salvagePacket(candidate, env.sources),
-    });
+      };
+    }
 
     const cfg=context.execution?.context_budget;
     const estimates=new Map();
@@ -1746,6 +1769,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
 
     const noSpecMode = !(grading && grading.items && grading.items.length) || Boolean(run && run.identity && run.identity.intent === 'unconfirmed');
     const runSingleRebuttal = async (finding) => {
+      const compactRebuttal=env.reviewer && study==='B7.5';
       const id = finding.id;
       const findingSha256 = sha256Value(finding);
       const fCode = (finding.evidence || []).find((ev) => ev && ev.kind === 'code');
@@ -1766,9 +1790,10 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         outRel: `rebuttals/${id}.json`,
         model: models.judge,
         effort: effortFor('rebuttal', null, models.effort),
-        outputSchema: outputSchema('review', 'rebuttal'),
+        compactRebuttal,
+        outputSchema: compactRebuttal ? require('./schema').rebuttalDraft(true) : outputSchema('review', 'rebuttal'),
         fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, finding_id: id, finding_sha256: findingSha256, role: 'red-team' }),
-        buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { finding, findingSha256, callers, flowSpines, globalGuards, calleeCards, implicitSpecSummary, oracleCards, noSpecMode, repair, ...opts }),
+        buildPrompt: (repair, opts = {}) => prompts.rebuttalPrompt(runDir, context, { compactRebuttal, finding, findingSha256, callers, flowSpines, globalGuards, calleeCards, implicitSpecSummary, oracleCards, noSpecMode, repair, ...opts }),
         followup: process.env.ARW_JAVA_REBUTTAL_FOLLOWUP === 'on'
           ? candidate => require('./java-business').followup(finding, candidate, review.units) : null,
         validate: (candidate) => validateRebuttal(candidate, { sources: env.sources, finding }),

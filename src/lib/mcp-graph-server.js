@@ -284,6 +284,16 @@ function readRange(opts) {
 function createHandler(manifest, totals = {}) {
   const semanticLookup=manifest?.semantic_json && require('./semantic-index').reader(manifest.semantic_digest,manifest.semantic_index);
   const mode = manifest?.mcp_compaction || 'off';
+  const history=manifest?.reviewer_study==='B7.5'?new Map():null;
+  // Record the formatted range actually sent after all batch/byte limits.
+  function remember(text) {
+    const m=/^(.+) \((head|base)\) lines (\d+)-(\d+) of \d+:\n/.exec(text);
+    if(!m) return;
+    const key=m[2]+':'+m[1];
+    const spans=history.get(key)||[];
+    spans.push([+m[3],+m[4]]);
+    history.set(key,spans);
+  }
   const checkout = manifest && manifest.checkout ? String(manifest.checkout) : '';
   const headSha = manifest && manifest.head_sha ? String(manifest.head_sha) : 'HEAD';
   const baseSha = manifest && manifest.base_sha ? String(manifest.base_sha) : headSha;
@@ -331,8 +341,25 @@ function createHandler(manifest, totals = {}) {
   };
 
   function callTool(name, args = {}, ctx = {}) {
+    if(history && name==='arw_read_history') {
+      const file=safeRelPath(args.path),{start,end,revision='head'}=args;
+      if(!file||!['head','base'].includes(revision)||!Number.isSafeInteger(start)||start<1||
+         !Number.isSafeInteger(end)||end<start||end>=Number.MAX_SAFE_INTEGER) return {error:'Invalid range'};
+      const spans=history.get(revision+':'+file)||[],read=[],missing=[];
+      let next=start;
+      for(const [a,b] of spans.slice().sort((x,y)=>x[0]-y[0])) {
+        if(b<next||a>end) continue;
+        if(a>next) missing.push([next,a-1]);
+        const lo=Math.max(next,a),hi=Math.min(end,b);
+        if(read.length&&read.at(-1)[1]+1===lo) read.at(-1)[1]=hi;
+        else read.push([lo,hi]);
+        next=hi+1;
+      }
+      if(next<=end) missing.push([next,end]);
+      return {text:JSON.stringify({read,missing})};
+    }
     if(manifest.reviewer_callers && name==='arw_check_caller_notes')
-      return require('./reviewer-semantics').checkNotes(manifest.reviewer_callers,args);
+      return require('./reviewer-semantics').checkNotes(manifest.reviewer_callers,args,history && manifest.note_binding);
     if(manifest.reviewer_records && require('./reviewer-records').toolsFor(manifest.reviewer_records).some(t=>t.name===name))
       return require('./reviewer-records').handle(manifest.reviewer_records,name,args);
     if(manifest.reviewer_diffs && name==='arw_diff_batch') {
@@ -391,6 +418,7 @@ function createHandler(manifest, totals = {}) {
         strictRange: false,
       });
       if (r.status === 'ERROR') return { error: `Line exceeds ${MAX_READ_ITEM_BYTES}-byte limit at ${rel}:${r.start || 1}` };
+      if(history) remember(r.text);
       return { text: r.text };
     }
 
@@ -568,6 +596,7 @@ function createHandler(manifest, totals = {}) {
       }
 
       const wireJson = JSON.stringify({ results: wireResults });
+      if(history) for(const row of rawResults) if(row.text) remember(row.text);
       if (readCompact) {
         const rawJson = JSON.stringify({ results: rawResults });
         const reason = anyCompacted
@@ -782,6 +811,10 @@ function createHandler(manifest, totals = {}) {
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
     if (method === 'tools/list') {
       return { jsonrpc: '2.0', id, result: { tools: [...TOOLS,
+        ...(history?[{name:'arw_read_history',annotations:READ_ONLY_ANNOTATIONS,
+          description:'Check ranges delivered by read_lines/read_batch in this worker. Missing ranges may extend past EOF. History does not prove coverage.',
+          inputSchema:{type:'object',additionalProperties:false,required:['path','start','end'],properties:{
+            path:{type:'string'},revision:{type:'string',enum:['base','head']},start:{type:'integer',minimum:1},end:{type:'integer',minimum:1}}}}]:[]),
         ...(manifest.reviewer_callers?[{...require('./reviewer-semantics').tool,annotations:READ_ONLY_ANNOTATIONS}]:[]),
         ...(manifest.reviewer_diffs?[{...require('./reviewer-diffs').tool,annotations:READ_ONLY_ANNOTATIONS}]:[]),
         ...(manifest.reviewer_checkpoints?[require('./reviewer-checkpoints').tool]:[]),
@@ -801,7 +834,7 @@ function createHandler(manifest, totals = {}) {
       if (mode !== 'off' && !out.compactionHandled && (name === 'arw_read_lines' || name === 'arw_scoped_grep')) {
         const start = process.hrtime.bigint();
         const original = out.error || out.text;
-        const result = compaction.transform(name, original, mode, Boolean(out.error));
+        const result = compaction.transform(name, original, mode, Boolean(out.error),manifest?.reviewer_study==='B7.5');
         compaction.record(totals, name, original, result, process.hrtime.bigint() - start);
         if (!out.error) out.text = result.text;
       }

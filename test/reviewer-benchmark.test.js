@@ -13,7 +13,8 @@ test('benchmark requires one explicit valid selection pinned to its source',()=>
   assert.equal(b.request({...opts,study:'B7.2'}).study,'B7.2');
   assert.equal(b.request({...opts,study:'B7.3'}).study,'B7.3');
   assert.equal(b.request({...opts,study:'B7.4'}).study,'B7.4');
-  for(const study of ['A1','B7','B7.5',null]) assert.throws(()=>b.request({...opts,study}));
+  assert.equal(b.request({...opts,study:'B7.5'}).study,'B7.5');
+  for(const study of ['A1','B7','B7.6',null]) assert.throws(()=>b.request({...opts,study}));
   for(const change of [{tasks:[]},{tasks:['T1.1','T1.1']},{tasks:['../x']},{source:'../x'},{workers:9},{unbounded:false}])
     assert.throws(()=>b.request({...opts,...change}));
   assert.throws(()=>b.selection(spec,{...info,source:'c'.repeat(32)}));
@@ -65,4 +66,26 @@ test('progress separates open findings, saved obligations, unknown usage and fin
   assert.equal(final.elapsed,60000);
   assert.equal(final.tasks[0].status,'INCONCLUSIVE');
   assert.deepEqual(final.tasks[0].errors,['NO_PROGRESS']);
+});
+
+test('B7.5 benchmarks sealed technical packets independently of prior answers',()=>{
+  const source=opts.source,unit={id:'T1',roles:['technical'],kind:'technical',covers:['file:f'],checks:['CK-1'],impacts:[{id:'C1'}]};
+  const spec=b.request({...opts,study:'B7.5',tasks:['T1']});
+  const tasks=b.packetTasks([unit,{...unit,id:'T2',depends_on:['T1']},{...unit,id:'T3',chunks:[{}]},
+    {...unit,id:'T4',vote:true},{...unit,id:'T5',hunt:true},{...unit,id:'V0',kind:'viewpoint'}]);
+  assert.deepEqual(tasks,[{id:'T1',type:'packet',count:3}]);
+  assert.deepEqual(b.selection(spec,{source,tasks}),tasks);
+  assert.throws(()=>b.request({...opts,tasks:['T1']}));
+  assert.throws(()=>b.request({...opts,study:'B7.5',tasks:['T1','T2.2']}));
+  const dir=b.folder(spec.id),context='abcdef1234567890',rev=path.join(dir,'review','revisions',context);
+  const {writeJsonAtomic}=require('../src/lib/util');
+  writeJsonAtomic(path.join(dir,'benchmark.json'),{spec,context,tasks,started:'2026-12-18T01:02:00Z'});
+  writeJsonAtomic(path.join(dir,'ledger.json'),{calls:[{label:'T1-technical',status:'returned'}]});
+  writeJsonAtomic(path.join(rev,'packets/technical/T1.json'),{findings:[{id:'F',severity:'P2',title:'Check'}]});
+  assert.equal(b.progress(spec.id).tasks[0].saved,0);
+  writeJsonAtomic(path.join(rev,'jobs.json'),{T1:{status:'EXECUTED_PASS'}});
+  const t=b.progress(spec.id).tasks[0];
+  assert.equal(t.saved,3);
+  assert.equal(t.metrics.attempts,1);
+  assert.equal(t.findings[0].title,'Check');
 });
