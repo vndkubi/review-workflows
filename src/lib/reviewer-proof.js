@@ -51,16 +51,27 @@ function seal(dir, session, status, reason) {
   if (pointer.result || fs.existsSync(file(dir, 'result'))) throw Error('Attempt already sealed');
   const ledger = readJson(file(dir, 'ledger'));
   const result = { version: 1, id: session.id, at: nowIso(), calls: ledger.calls.length, status, reason, outcome: 'undetermined' };
+  const progress = require('./reviewer-continuation').progress(dir,true);
+  if (progress) result.progress = progress;
+  if (session.parent) Object.assign(result,{previousCalls:session.parent.calls,continuedFrom:session.parent.id});
   if (status === 'validated') {
     const proof = evidence(dir, session, true);
     result.digest = proof.digest;
     result.report = proof.report;
+    if(session.study) {
+      const {units}=readJson(file(dir,'run')).review;
+      result.scopeHash=require('./reviewer-study').fingerprint(proof.snapshot,units);
+      if(proof.snapshot.study!==session.study || units.some(u=>u.study!==session.study))
+        throw Error('Study profile changed');
+    }
     result.status = proof.complete && !ledger.stop ? 'completed' : 'partial';
     result.reason = ledger.stop || (proof.complete ? 'REVIEW_COMPLETE' : 'INCOMPLETE');
     if (result.status === 'completed') result.outcome = proof.outcome;
   }
   if (result.status === 'no_changes') result.outcome = 'not_applicable';
-  if (result.status === 'completed' && (Date.now() >= session.deadline || fs.existsSync(path.join(dir, 'cancel')))) {
+  if (session.study) result.measurements={study:session.study,wall_ms:Date.now()-Date.parse(session.started),
+    ...require('./reviewer-study').metrics(ledger.calls,ledger.phases||{})};
+  if (result.status === 'completed' && (Date.now() >= (session.deadline??Infinity) || fs.existsSync(path.join(dir, 'cancel')))) {
     throw Error('Review expired or was cancelled during verification. Completion not recorded.');
   }
   writeJsonAtomic(file(dir, 'result'), result);
@@ -76,6 +87,8 @@ function inspect(dir, full = false) {
   const pointer = assertCurrent(dir, session);
   const result = readJson(file(dir, 'result'));
   if (result.id !== session.id || !pointer.result || pointer.result !== sha256Value(result)) throw Error('Unsealed reviewer attempt');
+  if (result.progress && sha256Value(result.progress)!==sha256Value(require('./reviewer-continuation').progress(dir)))
+    throw Error('Saved progress changed');
   if (result.digest) {
     const proof = evidence(dir, session, full);
     if (proof.digest !== result.digest || (result.status === 'completed' && !proof.complete)) throw Error('Reviewed artifacts changed');
@@ -97,7 +110,11 @@ function view(dir, live = false) {
       status = 'unconfirmed';
       reason = 'Owner lock present. Check the running job and any child processes before recovery.';
     } else if (reason.includes('Different reviewer attempt')) status = 'superseded';
-    return { status, reason, outcome: 'undetermined', writable: false };
+    let progress;
+    if (status==='unconfirmed') {
+      try { progress=require('./reviewer-continuation').progress(dir); } catch { /* writer still preparing */ }
+    }
+    return { status, reason, outcome: 'undetermined', writable: false, ...(progress?{progress}:{}) };
   }
 }
 

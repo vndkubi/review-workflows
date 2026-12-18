@@ -219,16 +219,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Dynamic worker pool bounded to at most `width` concurrent jobs. A worker may
 // call `enqueue(task, { front })` to schedule follow-up work while idle slots
 // exist (used for streaming W1 || W3).
-async function runDynamicPool(initialItems, width, fn) {
+async function runDynamicPool(initialItems, width, fn, balance = false) {
   const queue = [...initialItems];
   const maxWorkers = Math.max(1, width || 1);
+  const lane = task => task.kind!=='w1' ? null : task.unit.chunks ? 'files' : task.unit.hunt ? 'hunt' : null;
+  const running = {files:0,hunt:0};
+  function take() {
+    if (balance && maxWorkers>1) {
+      const want = running.hunt<=running.files ? 'hunt' : 'files';
+      const i = queue.findIndex(task=>lane(task)===want);
+      if (i>=0) return queue.splice(i,1)[0];
+    }
+    return queue.shift();
+  }
   let active = 0;
   let firstErr = null;
   return new Promise((resolve, reject) => {
     const pump = () => {
       if (firstErr && active === 0) return reject(firstErr);
       while (!firstErr && active < maxWorkers && queue.length > 0) {
-        const item = queue.shift();
+        const item = take();
+        const group = balance && lane(item);
+        if (group) running[group]++;
         active += 1;
         Promise.resolve()
           .then(() => fn(item, enqueue))
@@ -236,6 +248,7 @@ async function runDynamicPool(initialItems, width, fn) {
             if (!firstErr) firstErr = err;
           })
           .finally(() => {
+            if (group) running[group]--;
             active -= 1;
             pump();
           });
@@ -323,6 +336,10 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     log('[EVIDENCE_REPAIR] '+spec.label+' finding='+e.finding_id+' errors='+e.errors.join(',')+' candidates='+e.candidates.length);
   }
   const packetSchema = targeted ? completion.template(spec.unit,spec.packetRole) : null;
+  const excerpts=targeted && !target && env.reviewer && spec.packetRole==='technical' && spec.unit.chunks &&
+    require('./reviewer-study').enabled(spec.unit.study,'B3') ?
+    require('./reviewer-refs').prepare(env.runDir,context,spec.unit) : null;
+  if(excerpts) require('./reviewer-refs').allow(packetSchema);
   const strategy = {
     schema_mode: !spec.outputSchema ? 'none' : nativeSchema ? 'native' : 'inline',
     completion_mode: target ? 'targeted' : targeted ? 'draft' : 'legacy',
@@ -340,7 +357,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     spec.unit.evidence_contract?.refs?.length > 0;
   const repairFormat = targeted && compact && Boolean(target);
   const format = graphFormat ? {index,compact} : null;
-  const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
+  const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, packetSchema, excerpts, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
     spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
     (target ? '\n'+completion.instructions(target) : '') + (followup ? '\n'+followup : '');
   let callPrompt = basePrompt;
@@ -388,7 +405,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     if (!preview && before.blocked) contextBudget.event(revisionDir(env.runDir,context.context_id),spec.label,{...before,decision:'COMPACT_REQUIRED'},log);
     callPrompt=prepared.prompt;
   }
-  return {nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery,prepared,callPrompt};
+  return {excerpts,nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery,prepared,callPrompt};
 }
 
 async function runModelJob(env, spec) {
@@ -423,6 +440,7 @@ async function runModelJob(env, spec) {
   const stopped = env.placeholderStops || (env.placeholderStops = new Map());
   let protectedIds = [];
   let bestDraft = null;
+  let retainedRows = null;
   let protectedDraft = null;
   let firstProtectedFindings = null;
   let previousFindings;
@@ -432,6 +450,10 @@ async function runModelJob(env, spec) {
   const recoveryMode=context.execution?.json_recovery || 'off';
   const idPrefix = spec.packetRole && spec.unit?.id ? `${spec.unit.id}-${spec.packetRole}-F` : null;
   const isProtectedTarget = (t) => Boolean(t && (t.evidence || t.scoped || t.missing?.length));
+  // A self-contained endpoint repair never needs the truncated draft in
+  // the prompt. The complete original is still hashed and validated.
+  const fitsRepair=(t,size)=>t && (!t.paths.length || size<=60000 ||
+    (t.scoped?.callers?.length && t.scoped.callers.every(c=>c.endpoint) && !t.scoped.evidencePreserve.length));
   const isIdentifiableFinding = (f) => Boolean(
     f && typeof f === 'object' &&
     ((typeof f.title === 'string' && f.title.trim().length > 0) ||
@@ -577,6 +599,22 @@ async function runModelJob(env, spec) {
     return { status: STATUS.PASS, value };
   };
 
+  // A packet with explicit abstentions may enter normal rebuttal and
+  // synthesis. It cannot discharge those obligations or complete a review.
+  function retainPartial(reason) {
+    if (!retainedRows) return null;
+    const {plan,receipt,hash,attempt,target}=retainedRows;
+    const drift=verify(runDir,context);
+    if(drift.length) throw new ContextDrift('before row recovery: '+drift.join('; '));
+    if(sha256Value(plan.partial)!==hash || spec.validate(plan.partial).length) return null;
+    completion.scopeDelta(target,plan.partial);
+    receipt.row_stop=reason;
+    return acceptPacket(plan.partial,{targetRef:target,salvagedFrom:{
+      receipt,attempt,draftHash:sha256(JSON.stringify(target.packet)),
+      changes:plan.pending.map(r=>'Unresolved '+r.id)
+    }});
+  }
+
   const attemptsRoot = ensureDir(path.join(dir, 'attempts'));
   const safeLabel = spec.label.replace(/[^A-Za-z0-9_-]/g, '_');
   const existingReceipts = Array.isArray(receipts[spec.outRel]) ? receipts[spec.outRel] : [];
@@ -619,6 +657,8 @@ async function runModelJob(env, spec) {
         (protectedDraft && isProtectedTarget(protectedDraft.target)),
       );
       if (mode === 'fresh' && (repair?.target?.evidence || repair?.target?.scoped || (repair?.target?.missing.length && repair.target.rejected) || hasProtectedDraft)) {
+        const partial=retainPartial('repair_limit');
+        if(partial) return partial;
         if (attempt >= 1 && bestDraft && !bestDraft.malformed && hasProtectedDraft) {
           const salvaged = tryProtectedSalvage();
           if (salvaged) {
@@ -705,9 +745,13 @@ async function runModelJob(env, spec) {
         if (info.blocked) return {status:STATUS.INCONCLUSIVE,context_overflow:true,errors:['context_overflow: estimated input '+info.estimated_input_tokens+' exceeds '+info.effective_limit]};
         const estimate = Math.ceil(callPrompt.length / 3); // tokens, on the high side
         // Every call, rate-limit/network/resume retries included, takes a budget slot first.
-        const localStop = executor.reviewAdmission?.(spec.label, estimate);
+        const recordProgress=spec.recordStore?.progress();
+        const rejectedKeys=spec.recordStore?.rejectedKeys?.();
+        const localStop = executor.reviewAdmission?.(spec.label, estimate, recordProgress, rejectedKeys);
         if (localStop) {
           log(`stopped ${spec.label}: ${localStop}`);
+          const partial=localStop==='NO_PROGRESS' && retainPartial(localStop);
+          if(partial) return partial;
           return { status: localStop === 'NO_PROGRESS' ? STATUS.INCONCLUSIVE : STATUS.BUDGET,
             errors: [localStop, ...lastErrors.slice(0, 4)] };
         }
@@ -744,6 +788,27 @@ async function runModelJob(env, spec) {
             ...(env.mcpServer ? { mcpServer: env.mcpServer } : {}),
             ...(resumeId ? { resumeThreadId: resumeId } : {}),
             ...(onProgress ? { onProgress } : {}),
+            ...(spec.recordStore ? {
+              recordProgress,rejectedKeys,
+              readScope:spec.recordStore.owner.keys.filter(k=>k.startsWith('file:')).map(k=>k.slice(5)),
+              onCheckpoint(data) {
+                if (!Array.isArray(data?.records)) return;
+                try {
+                  const batch=spec.recordStore.submit(data.records);
+                  log(spec.label+' accepted '+batch.accepted+', rejected '+batch.errors.length);
+                } catch(err) { log('Record rejected for '+spec.label+': '+err.message); }
+              }
+            } : {}),
+            ...(env.reviewer && spec.unit?.chunks && spec.packetRole==='technical' ? {
+              ...(env.checkpointServer ? {mcpServer:env.checkpointServer} : {}),
+              readScope:spec.unit.chunks.flatMap(g=>g.paths),
+              onCheckpoint(data) {
+                try {
+                  require('./reviewer-checkpoints').save(env.runDir,context.context_digest,spec.unit,env.sources,data);
+                  log('Verified checkpoint '+data.chunk);
+                } catch(err) { log('Checkpoint rejected for '+spec.label+': '+err.message); }
+              }
+            } : {}),
           });
         } catch (err) {
           release();
@@ -751,6 +816,8 @@ async function runModelJob(env, spec) {
           // A reservation denied immediately before dispatch is still local.
           if (executor.reviewAdmission && err.reviewAdmissionStop) {
             log(`stopped ${spec.label} before dispatch: ${err.reviewAdmissionStop}`);
+            const partial=err.reviewAdmissionStop==='NO_PROGRESS' && retainPartial(err.reviewAdmissionStop);
+            if(partial) return partial;
             return {status:err.reviewAdmissionStop === 'NO_PROGRESS' ? STATUS.INCONCLUSIVE : STATUS.BUDGET,
               errors:[err.reviewAdmissionStop,...lastErrors.slice(0,4)]};
           }
@@ -951,6 +1018,10 @@ async function runModelJob(env, spec) {
       }
       const reviewerDraft = env.reviewer && targeted && !target && mode === 'full' ? context : null;
       const draftOptions = {targeted, target, reviewerDraft};
+      const rowMode = reviewerDraft && request.excerpts && spec.unit.study==='B6' && !spec.unit.hunt &&
+        context.inputs.some(i=>i.id==='reviewer-snapshot') &&
+        !context.inputs.some(i=>['review-items','requirements','spec'].includes(i.id));
+      let invalidRefs=[];
       try {
         try {
           raw = parseModelJson(res.output);
@@ -983,6 +1054,11 @@ async function runModelJob(env, spec) {
         }
         if (targeted && !completion.safeKeys(raw)) throw Error('unsafe JSON property');
         if (format?.index) evidenceFormat.decode(raw,spec.unit,receipt.evidence_format,target);
+        if(rowMode && !receipt.json_recovery) {
+          const decoded=require('./reviewer-refs').decodeRows(raw,request.excerpts,env.sources);
+          invalidRefs=decoded.invalid;
+          receipt.excerpt_refs=decoded.count;
+        } else if(request.excerpts) receipt.excerpt_refs=require('./reviewer-refs').decode(raw,request.excerpts,env.sources);
         if (target) {
           receipt.candidate_hash = target.hash;
           try {
@@ -1019,6 +1095,35 @@ async function runModelJob(env, spec) {
       const {changes, malformed} = checked;
       let errors = checked.errors;
       const placeholder = targeted && errors.length && completion.isPlaceholder(candidate,receipt);
+      if(rowMode && !receipt.json_recovery && !malformed && !placeholder && (invalidRefs.length || errors.length)) {
+        const plan=require('./reviewer-rows').partition(candidate,spec.unit,env.sources,spec.validate,invalidRefs);
+        if(plan) {
+          const next=completion.rowTarget(candidate,plan,context,spec);
+          lastErrors=next.scoped.errors;
+          receipt.repair_reason='reviewer_rows';
+          receipt.row_gaps=plan.pending.map(r=>r.id);
+          receipt.validation_errors=lastErrors.length;
+          receipt.errors=lastErrors.slice(0,5).map(e=>e.slice(0,300));
+          writeJsonAtomic(path.join(attemptDir,'diagnostics.json'),lastErrors);
+          writeJsonAtomic(path.join(attemptDir,'draft.json'),candidate);
+          firstProtectedFindings=structuredClone(candidate.findings);
+          protectedIds=findingIdsOf(candidate);
+          retainedRows={plan,receipt,hash:sha256Value(plan.partial),attempt:attempt+1,target:next};
+          repair={target:next,errors:lastErrors};
+          flushReceipts();
+          log('protected '+spec.label+': '+plan.pending.length+' unresolved rows');
+          continue;
+        }
+      }
+      // A probe with a bad reference is never eligible for ordinary adoption
+      // or mechanical salvage, even when its other evidence would suffice.
+      if(invalidRefs.length) {
+        lastErrors=['Invalid excerpt references in an unpartitionable draft',...errors];
+        receipt.repair_reason='evidence';
+        receipt.errors=lastErrors.slice(0,5).map(e=>e.slice(0,300));
+        flushReceipts();
+        return {status:STATUS.INCONCLUSIVE,errors:lastErrors};
+      }
       // After at least one standard repair turn, salvage purely mechanical
       // failures (prose in fix.tobe, or unverified coverage quotes) instead of
       // burning extra retries, while keeping attempt 0 strictly repairable.
@@ -1142,7 +1247,7 @@ async function runModelJob(env, spec) {
             const pStr = JSON.stringify(pSnap, null, 1);
             if (targeted) {
               const candTarget = completion.target(pSnap, errors, context, spec, env.sources);
-              if (candTarget && (!candTarget.paths.length || pStr.length <= 60000) && !(malformed && candTarget.evidence)) {
+              if (fitsRepair(candTarget,pStr.length) && !(malformed && candTarget.evidence)) {
                 pTarget = candTarget;
               }
             }
@@ -1172,7 +1277,7 @@ async function runModelJob(env, spec) {
           const prevStr = JSON.stringify(snap, null, 1);
           if (targeted) {
             const candidateTarget = completion.target(snap, errors, context, spec, env.sources);
-            if (candidateTarget && (!candidateTarget.paths.length || prevStr.length <= 60000) && !(malformed && candidateTarget.evidence)) {
+            if (fitsRepair(candidateTarget,prevStr.length) && !(malformed && candidateTarget.evidence)) {
               nextTarget = candidateTarget;
             }
           }
@@ -1207,7 +1312,7 @@ async function runModelJob(env, spec) {
           repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
           if (targeted && !placeholder) {
             const next = completion.target(candidate,errors,context,spec,env.sources);
-            if (next && (!next.paths.length || repair.previous.length <= 60000) && !(malformed && next.evidence)) {
+            if (fitsRepair(next,repair.previous.length) && !(malformed && next.evidence)) {
               repair.target = next;
               if (protectedDraft && protectedDraft.attempt === attempt + 1 && !protectedDraft.target) {
                 protectedDraft.target = next;
@@ -1458,9 +1563,11 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     const jobsFile = path.join(dir, 'jobs.json');
     const jobsState = readJsonIfExists(jobsFile, {});
     let mcpServer = null;
+    let checkpointServer = null;
     if (String(process.env.ARW_GRAPH_MCP || 'on').trim().toLowerCase() !== 'off' && (process.env.ARW_EXECUTOR || 'codex').trim().toLowerCase() === 'codex') {
       const manifestPath = path.join(dir, 'mcp-manifest.json');
       writeJsonAtomic(manifestPath, {
+        ...(require('./reviewer-study').enabled(run.reviewer?.study,'B2')?{reviewer_diffs:true}:{}),
         mcp_compaction: context.execution?.mcp_compaction || 'off',
         checkout: context.source.checkout,
         head_sha: context.source.head_sha,
@@ -1478,6 +1585,11 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         reviewable: context.source.reviewable || [],
       });
       mcpServer = { name: 'arw_graph', command: process.execPath, args: [path.join(__dirname, 'mcp-graph-server.js'), manifestPath] };
+      if (run.reviewer && review.units.some(u=>u.chunks)) {
+        const relay = path.join(dir,'mcp-checkpoints.json');
+        writeJsonAtomic(relay,{...readJson(manifestPath),reviewer_checkpoints:true});
+        checkpointServer = {...mcpServer,args:[mcpServer.args[0],relay]};
+      }
     }
     const env = {
       runDir,
@@ -1486,6 +1598,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       log,
       receipts,
       mcpServer,
+      checkpointServer,
       reviewer: Boolean(run.reviewer),
       flushReceipts: () => writeJsonAtomic(receiptsFile, receipts),
       sources: makeSources(runDir, context),
@@ -1497,6 +1610,11 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       writeJsonAtomic(jobsFile, jobsState);
     };
     log(`batch start context=${context.context_id} workers=${workers}`);
+
+    if (run.kind==='task-benchmark') {
+      const bench=require('./reviewer-benchmark');
+      return await bench.dispatch({env,dir,review,workers,models,runDynamicPool,runModelJob,setJob});
+    }
 
     let state = collectState(runDir, context, review, grading);
     if (review.context_data) env.canSplit=u=>u?.context_parent && u.kind!=='seam' && u.roles.length===1 &&
@@ -1632,7 +1750,10 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       .filter(({ unit, role }) => unit.kind !== 'seam' && (parallelFlow || unit.kind !== 'flow') && !jobsState[unit.id+'/'+role]?.context_overflow && !passed.has(`${unit.id}/${role}`))
       // Riskiest first inside each kind: a budget stop leaves the least risky undone.
       .sort((a, b) => order[a.unit.kind] - order[b.unit.kind] || (b.unit.risk || 0) - (a.unit.risk || 0));
-    if (env.reviewer && executor.reviewInputBudget) w1 = reviewerOrder(w1,workers);
+    const balance = env.reviewer && review.units.some(u=>u.chunks);
+    if (balance && require('./reviewer-study').enabled(run.reviewer.study,'B6'))
+      w1=require('./reviewer-study').schedule(w1);
+    if (!balance && env.reviewer && executor.reviewInputBudget) w1 = reviewerOrder(w1,workers);
     if (String(process.env.ARW_HOTSPOT_VOTE || 'on').trim().toLowerCase() === 'on' && (review.mode || 'multi-agent') === 'multi-agent') {
       const boosted = review.units.find((u) => u.effort_boost === true && ['business', 'technical', 'orphan'].includes(u.kind));
       if (boosted && (boosted.covers || []).filter((c) => c.startsWith('file:')).length >= 2) {
@@ -1706,7 +1827,10 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       }
     };
 
-    const runW1Job = async ({ unit, role, reverseOrder }, enqueue) => {
+    const queuedAt=performance.now();
+    const work=require('./reviewer-work');
+    const runW1Job = async ({ unit, role, reverseOrder, group }, enqueue) => {
+      executor.measure?.('queue/'+unit.id+'/'+role,performance.now()-queuedAt);
       try {
         // The plain review writes its prose first; the packet then converts it.
         if (unit.plain) {
@@ -1731,7 +1855,22 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
           }
         }
         const spec = packetJob(unit, role, [], [], { reverseOrder: Boolean(reverseOrder) });
-        const res = await runModelJob(env, spec);
+        let res;
+        if (group) {
+          const {result,records}=await work.runPart(env,dir,unit,group.final,group,spec,runModelJob);
+          const drift=verifyContext(runDir,context);
+          if (drift.length) throw new ContextDrift(drift.join('; '));
+          const {packet,errors,missing}=require('./reviewer-assemble').assemble(unit,env.sources,records);
+          if (!errors.length) errors.push(...spec.validate(packet));
+          if (result.status!==STATUS.PASS) group.failed.push(group.final.id);
+          if (group.failed.length) errors.push('Unfinished B7 tasks '+group.failed.join(','));
+          if (missing.length) errors.push('Missing B7 records '+missing.join(','));
+          if (errors.length) res={status:STATUS.INCONCLUSIVE,errors};
+          else {
+            writeJsonAtomic(path.join(dir,spec.outRel),packet);
+            res={status:STATUS.PASS,value:packet};
+          }
+        } else res=await runModelJob(env, spec);
         setJob(spec.key, res);
         if (res.status === STATUS.PASS && res.value) {
           streamedPackets.push({ unit_id: unit.id, role, packet: res.value });
@@ -1747,6 +1886,13 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         await runSingleRebuttal(task.finding);
         return;
       }
+      if (task.part) {
+        const {unit,part,group}=task;
+        const {result}=await work.runPart(env,dir,unit,part,group,packetJob(unit,task.role),runModelJob);
+        if (result.status!==STATUS.PASS) group.failed.push(part.id);
+        work.settle(task,enqueue);
+        return;
+      }
       await runW1Job(task, enqueue);
     };
     // Seed any ready W3 rebuttals from already-accepted packets (e.g. on a
@@ -1760,7 +1906,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // non-hunt job first before fanning out the rest of W1. Off by default
     // (measured on Luna: staggering V0 added +439s wall time and lowered cache
     // hit rate because a slow max-effort job exceeds cache TTL).
-    if (w1.length > 1 && workers > 1 && process.env.ARW_CACHE_WARM === 'on') {
+    if (!require('./reviewer-study').usesRecords(run.reviewer?.study) && w1.length > 1 && workers > 1 && process.env.ARW_CACHE_WARM === 'on') {
       const idx = w1.findIndex(({ unit }) => !unit.hunt && !unit.plain);
       const leadIdx = idx >= 0 ? idx : 0;
       const lead = w1[leadIdx];
@@ -1768,9 +1914,11 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       log(`W1 warming prefix cache with ${lead.unit.id}/${lead.role}`);
       const postWarm = [...initialStreamW3];
       await runW1Job(lead, (t) => postWarm.push(t));
-      await runDynamicPool([...rest, ...postWarm], workers, runUnifiedTask);
+      await runDynamicPool([...rest, ...postWarm], workers, runUnifiedTask, balance);
     } else {
-      await runDynamicPool([...w1.map((j) => ({ kind: 'w1', ...j })), ...initialStreamW3], workers, runUnifiedTask);
+      const tasks=w1.map(j=>({kind:'w1',...j}));
+      const initial=require('./reviewer-study').usesRecords(run.reviewer?.study)?work.expand(tasks):tasks;
+      await runDynamicPool([...initial, ...initialStreamW3], workers, runUnifiedTask, balance);
     }
 
     // Wait for all roles before replacing a failed node, then run newly
@@ -2168,4 +2316,4 @@ function modelFor(unit, models) {
   return models.review;
 }
 
-module.exports = { reviewerOrder, voteUnitFor, runBatch, finish, collectState, runModelJob, acquireLock, acquireLockFile, reclaimStale, ContextDrift, STATUS, packetRel, modelFor };
+module.exports = { runDynamicPool, reviewerOrder, voteUnitFor, runBatch, finish, collectState, runModelJob, acquireLock, acquireLockFile, reclaimStale, ContextDrift, STATUS, packetRel, modelFor };

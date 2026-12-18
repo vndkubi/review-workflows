@@ -81,7 +81,8 @@ function manifest(cwd, base, head) {
     const unsupported = status === 'D' ? 'deleted' : binary.has(file) ? 'binary'
       : ![oldMode, mode].every(x => ['000000','100644','100755'].includes(x)) ? 'unsupported mode'
       : !['A','M','R'].includes(status) ? 'unsupported change' : null;
-    rows.push({ path: file, old_path, status, oldMode, mode, before, after, unsupported });
+    rows.push({ path: file, old_path, status, oldMode, mode, before, after, unsupported,
+      ...(status === 'D' && binary.has(file) ? {binary:true} : {}) });
   }
   return rows;
 }
@@ -121,12 +122,28 @@ function coverage(files, review, packets, outcome) {
   const jobs = new Set();
   for (const { unit_id, role, packet } of packets) {
     jobs.add(unit_id + '/' + role);
-    for (const c of packet.coverage || []) if (c.id.startsWith('file:') && c.disposition === 'reviewed') covered.add(c.id.slice(5));
+    const unit = review.units.find(u=>u.id===unit_id);
+    for (const c of packet.coverage || []) {
+      if (!c.id.startsWith('file:') || c.disposition !== 'reviewed' || unit?.hunt) continue;
+      const file = c.id.slice(5);
+      const paired = review.units.some(u=>u.special_files?.some(x=>x.path===file));
+      if (paired && !require('./reviewer-scope').proven(unit,c)) continue;
+      if (files.some(f=>f.path===file && f.unsupported==='deleted') && !paired) continue;
+      covered.add(file);
+    }
   }
+  const audit=review.units.some(u=>u.chunks && (u.study==='B6'||require('./reviewer-study').usesRecords(u.study))) ? {
+    blockers:new Map(), counts:{fileRows:covered.size,held:0,assigned:0,decided:0,abstained:0,missing:0}
+  } : null;
+  const boundaries=review.units.some(u=>u.chunks) ?
+    require('./reviewer-boundaries').reconcile(review,outcome,covered,jobs,gaps,audit) : null;
+  if(audit) audit.counts.held=audit.counts.fileRows-covered.size;
   const rows = files.map(file => {
-    const gap = file.unsupported || (!covered.has(file.path) ? 'missing explicit reviewed coverage' : null);
+    const gap = covered.has(file.path) && file.unsupported==='deleted' ? null :
+      file.unsupported || (!covered.has(file.path) ? 'missing explicit reviewed coverage' : null);
     if (gap) gaps.push(file.path + ': ' + gap);
-    return { path: file.path, gap };
+    const blockers=audit?.blockers.get(file.path);
+    return {path:file.path,gap,...(blockers?{blocked_by:[...blockers]}:{})};
   });
   for (const u of review.units) for (const role of u.roles) {
     if (!jobs.has(u.id + '/' + role)) gaps.push('Missing job ' + u.id + '/' + role);
@@ -136,7 +153,8 @@ function coverage(files, review, packets, outcome) {
       gaps.push('Unresolved obligation: ' + [c.unit_id, c.caller || c.viewpoint || c.id || c.item, c.verdict || c.result].filter(Boolean).join('/'));
   }
   const reviewed = rows.filter(x => !x.gap).length;
-  return { eligible: rows.length, reviewed, skipped: rows.length - reviewed, rows, gaps };
+  return { eligible: rows.length, reviewed, skipped: rows.length - reviewed, rows, gaps,
+    ...(boundaries?{boundaries}:{}),...(audit?{accounting:audit.counts}:{}) };
 }
 
 module.exports = { observe, freshness, checkRemote, checkout, manifest, authority, coverage };

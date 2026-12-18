@@ -451,3 +451,7 @@ function effectiveAliases(synthesis, metas) {
 }
 
 module.exports = { computeOutcome, redteamAction, unresolvedBlocks, smartW3Enabled, singlePassBlocks, testPathNonBlocking, isClassIDeterministic, effectiveRebuttalVerdict, trustTierOf, staticCorroborates, effectiveAliases, changedLinesByPath, addedLinesByPath, isPreExisting, isTestOnlyFinding, bucketOf, BLOCKING, SUGGESTION };
+// Replay uses the same allocation and verdict rules as live reconciliation.
+module.exports.reviewMatrices=(units,packets)=>({
+  checks:viewpointMatrix(units,packets),impacts:impactMatrix(units,packets),leads:leadMatrix(units,packets)
+});

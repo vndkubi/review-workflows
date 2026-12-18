@@ -290,6 +290,7 @@ function createHandler(manifest, totals = {}) {
   let staticCache;
   let flowCache;
   let patchCache;
+  let diffIndex;
   let treeFilesCache;
 
   const getStatic = () => {
@@ -330,6 +331,15 @@ function createHandler(manifest, totals = {}) {
   };
 
   function callTool(name, args = {}, ctx = {}) {
+    if(manifest.reviewer_records && require('./reviewer-records').toolsFor(manifest.reviewer_records).some(t=>t.name===name))
+      return require('./reviewer-records').handle(manifest.reviewer_records,name,args);
+    if(manifest.reviewer_diffs && name==='arw_diff_batch') {
+      const diffs=require('./reviewer-diffs');
+      diffIndex ||= diffs.index(getPatch());
+      return diffs.batch(diffIndex,args.items,ctx.id,safeRelPath);
+    }
+    if (manifest.reviewer_checkpoints && name === 'arw_checkpoint')
+      return { text: 'Relayed for separate host validation. Return the entire final packet.' };
     if (manifest.semantic_json && name===semanticTool.name) {
       try {
         const {id,file,symbol,cursor}=args;
@@ -769,15 +779,19 @@ function createHandler(manifest, totals = {}) {
     if (method === 'notifications/initialized') return null;
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
     if (method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: { tools: [...TOOLS,...(manifest.semantic_json?[semanticTool]:[]),...(getFlows().graph_v4?graphTools:[]),...(manifest.evidence_graph_json?evidenceTools:[])] } };
+      return { jsonrpc: '2.0', id, result: { tools: [...TOOLS,
+        ...(manifest.reviewer_diffs?[{...require('./reviewer-diffs').tool,annotations:READ_ONLY_ANNOTATIONS}]:[]),
+        ...(manifest.reviewer_checkpoints?[require('./reviewer-checkpoints').tool]:[]),
+        ...(manifest.reviewer_records?require('./reviewer-records').toolsFor(manifest.reviewer_records):[]),
+        ...(manifest.semantic_json?[semanticTool]:[]),...(getFlows().graph_v4?graphTools:[]),...(manifest.evidence_graph_json?evidenceTools:[])] } };
     }
     if (method === 'tools/call') {
       const name = params && params.name;
-      if (name === 'arw_read_batch' && id !== undefined && Buffer.byteLength(JSON.stringify(id), 'utf8') > MAX_BATCH_ID_BYTES) {
+      if (['arw_read_batch','arw_diff_batch'].includes(name) && id !== undefined && Buffer.byteLength(JSON.stringify(id), 'utf8') > MAX_BATCH_ID_BYTES) {
         return {
           jsonrpc: '2.0',
           id: null,
-          error: { code: -32600, message: `Request id exceeds ${MAX_BATCH_ID_BYTES}-byte limit for arw_read_batch` },
+          error: { code: -32600, message: `Request id exceeds ${MAX_BATCH_ID_BYTES}-byte limit for ${name}` },
         };
       }
       const out = callTool(name, (params && params.arguments) || {}, { id });

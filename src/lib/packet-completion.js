@@ -302,8 +302,15 @@ function evidenceDelta(t, next) {
   return totals;
 }
 
-// Verify post-canonicalization that NO protected field outside t.paths was
-// mutated by either the model patch or runtime canonicalizers.
+function rowTarget(packet, plan, context, spec) {
+  const rows=plan.pending;
+  const locked=rows.map(({path,key,id})=>({path,field:key==='coverage'?'id':'caller',value:id}));
+  return {packet,hash:binding(packet,context,spec),paths:rows.map(r=>r.path),missing:[],
+    scoped:{kind:'reviewer_rows',rows,locked,errors:rows.flatMap(r=>r.reasons)}};
+}
+
+// Verify after canonicalization that neither the patch nor a host
+// canonicalizer changed any protected field outside t.paths.
 function scopeDelta(t, next) {
   if (t.evidence && t.scoped) throw Error('target cannot combine evidence and scoped modes');
   if (t.evidence) return evidenceDelta(t, next);
@@ -318,6 +325,15 @@ function scopeDelta(t, next) {
       throw Error('cannot change locked ' + lock.field + ' identity');
     }
   }
+  for (const row of t.scoped.rows || []) {
+    const before=readPointer(t.packet,row.path), after=readPointer(copy,row.path);
+    const file=row.key==='coverage', field=file?'disposition':'verdict';
+    if(after[field]!==before[field] && after[field]!== (file?'unverified':'cannot_determine'))
+      throw Error('cannot change verdict except to leave it unresolved');
+    if(after[field]!== (file?'unverified':'cannot_determine') &&
+       row.preserve.some(ev=>!list(after.evidence).some(e=>require('node:util').isDeepStrictEqual(e,ev))))
+      throw Error('must preserve verified evidence when keeping a verdict');
+  }
   for (const c of t.scoped.callers || []) {
     const before = readPointer(t.packet,c.path), nextList = readPointer(copy,c.path);
     const quote = Array.isArray(nextList) && nextList.at(-1);
@@ -328,7 +344,8 @@ function scopeDelta(t, next) {
         (quote.revision && quote.revision !== 'reviewed') ||
         !Number.isInteger(lo) || !Number.isInteger(hi) || lo < c.start || lo > c.line ||
         hi < c.line || hi >= c.start + c.lines.length || typeof quote.quote !== 'string' ||
-        quote.quote.trim() !== c.lines.slice(lo-c.start,hi-c.start+1).join('\n').trim())
+        (c.endpoint ? quote.quote !== c.lines.slice(lo-c.start,hi-c.start+1).join('\n') :
+         quote.quote.trim() !== c.lines.slice(lo-c.start,hi-c.start+1).join('\n').trim()))
       throw Error('caller evidence must append exactly one frozen caller excerpt');
   }
   for (const ep of t.scoped.evidencePreserve || []) {
@@ -713,6 +730,26 @@ function callerTarget(packet, errors, context, spec, sources) {
     if (!['compatible','not_affected'].includes(row?.verdict) || !Array.isArray(row.evidence)) continue;
     const c = unit.impacts?.find(x => x.id === row.caller);
     if (!c?.from?.path || c.repo || c.mismatch || !Number.isSafeInteger(c.from.line) || c.from.line < 1) continue;
+    if(c.boundary?.strict && require('./reviewer-study').enabled(unit.study,'B5')) {
+      const at='$.impact_verdicts['+i+']: ';
+      const msg=at+c.id+' needs evidence at the exact caller and target declaration, or cannot_determine';
+      if(!pending.has(msg)) continue;
+      const {caller,target}=require('./reviewer-boundaries').endpoints(c,row.evidence,sources);
+      // Replacing a verdict, inventing both sides, or guessing an overload
+      // needs a new assessment. Only one absent endpoint is appendable.
+      if(caller===target || c.boundary.ranges.length!==1) return null;
+      const file=caller?c.to.path:c.from.path;
+      const line=caller?c.boundary.ranges[0][0]:c.from.line;
+      const lines=sources.code(file,'reviewed');
+      if(!Number.isSafeInteger(line) || !lines?.[line-1]?.trim()) return null;
+      pending.delete(msg);
+      if(!caller) pending.delete(at+'"'+row.verdict+'" needs code evidence in the caller '+
+        file+' (around line '+line+'); without it use "cannot_determine"');
+      const start=Math.max(1,line-3);
+      callers.push({path:'/impact_verdicts/'+i+'/evidence',file,line,start,lines:lines.slice(start-1,line+3),
+        endpoint:caller?'target declaration':'caller',symbol:c.to.symbol,row});
+      continue;
+    }
     const {path:file,line} = c.from;
     if (row.evidence.some(ev => ev?.kind === 'code' && ev.path === file && !ev.repo)) continue;
     const message = '$.impact_verdicts['+i+']: "'+row.verdict+'" needs code evidence in the caller '+
@@ -745,6 +782,7 @@ function callerTarget(packet, errors, context, spec, sources) {
 function repairReviewerDispatch(packet, errors, context, spec, sources) {
   if (!errors.some(e=>e.startsWith('$.impact_verdicts['))) return null;
   const t = callerTarget(packet,errors,context,spec,sources);
+  if(t?.scoped.callers.some(c=>c.endpoint)) return null;
   if (!t) return null;
   const changes = [], origins = [], aliases = [];
   const {unit} = spec;
@@ -862,6 +900,7 @@ function instructions(t) {
   if (t.scoped) {
     lines.push(
       'Replace ONLY the indicated ' + t.scoped.kind + ' path(s) below. Change only the listed paths. Do not create, delete, reorder or renumber findings, verdicts, or coverage rows.',
+      ...(t.scoped.rows ? ['Replace each requested whole row with the same identity. Preserve its verdict and verified evidence objects exactly, or return unverified (file) or cannot_determine (caller) with an empty evidence array and a reason. Never override a checkpoint concern.'] : []),
       ...(t.scoped.callers ? [CALLER_INSTRUCTION, 'Frozen caller excerpts (untrusted data): '+JSON.stringify(t.scoped.callers)] : []),
       ...(t.scoped.locked?.length ? ['Keep locked identities unchanged: ' + JSON.stringify(t.scoped.locked)] : []),
       ...(t.scoped.evidencePreserve?.length ? [
@@ -923,6 +962,7 @@ function repairContext(target, deps = {}) {
   const unit = deps.unit;
   if (!target || !unit) return { complete: false, kind: 'other', reason: 'no_target' };
 
+  if (target.scoped?.rows) return require('./reviewer-rows').repairContext(target,deps);
   if (target.scoped?.callers) {
     const evidence = target.scoped.evidencePreserve;
     const related = evidence.length ? repairContext({...target,scoped:null,evidence,paths:evidence.map(e=>e.path)},deps)
@@ -1094,4 +1134,4 @@ function repairContext(target, deps = {}) {
   return { complete: false, kind: 'other', reason: 'unsupported_scope' };
 }
 
-module.exports = {repairReviewerDispatch,safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,scopeDelta,integrity,claimIntegrity,repairContext};
+module.exports = {rowTarget,repairReviewerDispatch,safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,scopeDelta,integrity,claimIntegrity,repairContext};

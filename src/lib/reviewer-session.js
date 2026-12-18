@@ -17,12 +17,22 @@ function positive(v, max, label) {
 
 function request(opts) {
   if (!/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(opts.repo) || !idPattern.test(opts.requestId)) throw Error('Invalid reviewer request');
+  if (require('./reviewer-study').usesRecords(opts.study) && opts.ticket) throw Error(opts.study+' requires diff-only review');
   if (opts.ticket && !/^[A-Z][A-Z0-9]+-\d+$/.test(opts.ticket)) throw Error('Invalid SPEC key');
+  if (opts.study!=null && (!require('./reviewer-study').enabled(opts.study,'A1') || opts.continueFrom!=null))
+    throw Error('Study requires a known profile and a fresh attempt');
+  if (opts.unbounded!=null && (opts.unbounded!==true || !opts.study ||
+      [opts.maxCalls,opts.minutes,opts.inputBudget].some(v=>v!=null))) throw Error('Conflicting study limits');
   if (opts.maxTokens != null) throw Error('Hard token limits are not supported by this executor');
+  if (opts.continueFrom!=null && (!idPattern.test(opts.continueFrom) || opts.continueFrom===opts.requestId ||
+      opts.maxCalls==null || opts.minutes==null)) throw Error('Continuation needs a prior attempt and explicit new limits');
   return { id: opts.requestId, repo: opts.repo, pr: positive(opts.pr, Number.MAX_SAFE_INTEGER, 'PR'),
+    ...(opts.continueFrom ? {continueFrom:opts.continueFrom} : {}),
     ...(opts.inputBudget != null ? {inputBudget: positive(opts.inputBudget, 100000000, 'input budget')} : {}),
-    ticket: opts.ticket || null, workers: positive(opts.workers ?? 2, 8, 'workers'),
-    maxCalls: positive(opts.maxCalls ?? 32, 10000, 'call limit'), minutes: positive(opts.minutes ?? 30, 1440, 'deadline') };
+    ...(opts.study ? {study:opts.study} : {}),
+    ticket: opts.ticket || null, workers: positive(opts.workers ?? (opts.study?4:2), 8, 'workers'),
+    ...(opts.unbounded ? {unbounded:true,maxCalls:null,minutes:null} : {
+      maxCalls:positive(opts.maxCalls??32,10000,'call limit'),minutes:positive(opts.minutes??30,1440,'deadline')}) };
 }
 
 function attemptDir(root, id) {
@@ -51,7 +61,7 @@ function limits(session, dir, now = Date.now) {
   };
   // Leave time for validation and writing a partial report before the
   // supervisor's hard cutoff. Short test sessions retain the same cutoff.
-  const dispatchUntil = session.workUntil - (session.minutes >= 3 ? 45000 : 0);
+  const dispatchUntil = session.unbounded ? Infinity : session.workUntil - (session.minutes >= 3 ? 45000 : 0);
   const end = performance.now() + dispatchUntil - now();
   const readers = new Map();
   function refresh(row) {
@@ -66,10 +76,10 @@ function limits(session, dir, now = Date.now) {
   }
   // A per-job limit is never a global stop. Count attempts in the same
   // event loop as dispatch, including transport retries, plan and preflight.
-  function check(label, estimate = 0) {
+  function check(label, estimate = 0, recordProgress, rejectedKeys) {
     if (ledger.stop) return ledger.stop; // persist the first stop only
     if (now() >= dispatchUntil || performance.now() >= end) ledger.stop = 'DEADLINE';
-    if (ledger.calls.length >= session.maxCalls) ledger.stop ||= 'BUDGET_EXHAUSTED';
+    if (!session.unbounded && ledger.calls.length >= session.maxCalls) ledger.stop ||= 'BUDGET_EXHAUSTED';
     if (session.inputBudget) {
       // Fresh review jobs can span many tool calls. Use the observed mean
       // of completed first passes as a floor for open and new first passes.
@@ -86,7 +96,16 @@ function limits(session, dir, now = Date.now) {
       if (spent + estimate > session.inputBudget || spent >= session.inputBudget) ledger.stop ||= 'INPUT_BUDGET';
     }
     if (ledger.stop) { save(); return ledger.stop; }
-    if (ledger.calls.filter(c => c.label === label).length >= 2) {
+    const previous=ledger.calls.filter(c=>c.label===label);
+    // Only host acceptance removes a retry key. New findings, replacements
+    // of unresolved keys and replays of the same draft cannot buy a round.
+    const prior=previous[1];
+    const resolved=require('./reviewer-study').enabled(session.study,'B7.2') && recordProgress===prior?.recordProgress &&
+      Array.isArray(prior?.rejectedKeys) && Array.isArray(rejectedKeys) &&
+      rejectedKeys.length<prior.rejectedKeys.length && rejectedKeys.every(k=>prior.rejectedKeys.includes(k));
+    const progress=require('./reviewer-study').usesRecords(session.study) && /-b7-\d+$/.test(label) && previous.length===2 &&
+      Number.isSafeInteger(recordProgress) && (recordProgress>prior.recordProgress||resolved);
+    if (previous.length>=2 && !progress) {
       ledger.exhausted ||= [];
       if (!ledger.exhausted.includes(label)) { ledger.exhausted.push(label); save(); }
       return 'NO_PROGRESS';
@@ -98,17 +117,20 @@ function limits(session, dir, now = Date.now) {
   }
   function reserve(label, options) {
     const estimate = options.inputEstimate ?? Math.ceil((options.prompt || '').length / 3);
-    const reason = check(label, estimate);
+    const reason = check(label, estimate, options.recordProgress, options.rejectedKeys);
     if (reason) throw Object.assign(Error(reason), {reviewAdmissionStop:reason});
     const owner = readJson(path.join(rootOf(dir), 'owner.lock'));
     if (owner.nonce !== session.nonce || fs.existsSync(path.join(dir, 'cancel'))) throw Error('Attempt fenced');
     const row = { label, at: nowIso(), model: options.model, estimate, firstPass:firstPass(label), usage: null, status: 'reserved' };
+    if(require('./reviewer-study').usesRecords(session.study) && Number.isSafeInteger(options.recordProgress)) row.recordProgress=options.recordProgress;
+    if(require('./reviewer-study').enabled(session.study,'B7.2')&&Array.isArray(options.rejectedKeys)) row.rejectedKeys=[...options.rejectedKeys];
     ledger.calls.push(row);
     try { save(); } catch (err) { ledger.calls.pop(); throw err; }
     return row;
   }
   async function invoke(label, call, options) {
     const row = reserve(label, options);
+    const started=performance.now();
     let poll;
     const watchInput = read => {
       if (row.status !== 'reserved' || readers.has(row) || typeof read !== 'function') return;
@@ -121,10 +143,21 @@ function limits(session, dir, now = Date.now) {
     };
     try {
       const res = await call({ ...options,
+        ...(options.readScope ? {onRead(file) {
+          if (row.status!=='reserved' || !options.readScope.includes(file)) return;
+          const paths = row.readPaths ||= [];
+          if (!paths.includes(file)) paths.push(file);
+        }} : {}),
+        ...(options.onCheckpoint ? {onCheckpoint(data) {
+          if (row.status==='reserved' && (session.unbounded || now()<session.workUntil) && performance.now()<end &&
+            !fs.existsSync(path.join(dir,'cancel')) && readJsonIfExists(path.join(rootOf(dir),'owner.lock'))?.nonce===session.nonce)
+            options.onCheckpoint(data);
+        }} : {}),
         ...(session.inputBudget && !options.resumeThreadId ? {watchInput} : {}),
         timeoutMs: Math.max(1, Math.min(dispatchUntil - now(), end - performance.now(), options.timeoutMs || 1800000)) });
       row.status = res.ok ? 'returned' : res.error_class || 'failed';
       row.usage = res.usage || null;
+      if (session.study) row.mcp_calls=res.mcp_calls??null;
       if (res.turns === 0 || res.missing_usage?.includes('input_tokens')) row.missingInput = true;
       if (res.missing_usage?.length) row.missing_usage = res.missing_usage;
       return res;
@@ -133,6 +166,7 @@ function limits(session, dir, now = Date.now) {
       if (!row.usage || row.missingInput) refresh(row);
       readers.delete(row);
       if (row.status === 'reserved') row.status = 'failed';
+      if (session.study) row.elapsed_ms=Math.round(performance.now()-started);
       row.finished = nowIso();
       save();
     }
@@ -143,17 +177,26 @@ function limits(session, dir, now = Date.now) {
       return invoke(label, call, opts);
     };
     execute.reviewAdmission = check;
+    if(session.study) execute.measure=phase;
     execute.reviewInputBudget = session.inputBudget;
     return execute;
   }
-  return { ledger, invoke, check, wrap };
+  function phase(name,ms) {
+    if(session.study) { (ledger.phases ||= {})[name]=Math.round(ms); save(); }
+  }
+  return { ledger, invoke, check, wrap, phase };
 }
 
 async function worker(dir, models) {
   const session = readJson(path.join(dir, 'session.json'));
   const { repo, pr, id, workers } = session;
   const { git, setDeadline } = require('./git');
-  setDeadline(session.workUntil);
+  setDeadline(session.unbounded ? Infinity : session.workUntil);
+  const started=performance.now();
+  if(session.study) {
+    process.env.ARW_IMPACT_MAX_EDGES='0';
+    if(session.unbounded) process.env.ARW_MAX_CALLS=process.env.ARW_MAX_INPUT_TOKENS='0';
+  }
   const github = require('./github');
   const snap = require('./reviewer-snapshot');
   const { reviewPr } = require('./pr-review');
@@ -170,12 +213,19 @@ async function worker(dir, models) {
   const wt = require('./review-owner').withOwner(lock, 'checkout', () =>
     github.preparePrWorktree({ repo, pr, info, worktree: path.join(worktreeRoot(), 'r-' + id), attempt: id }));
   const files = snap.manifest(wt.checkout, wt.base, wt.head);
-  const snapshot = { remote: wt.remote, base: wt.base, files, scope: tickets.scope, checked_at: nowIso() };
+  const snapshot = { ...(session.study?{study:session.study}:{}), remote: wt.remote, base: wt.base, files, scope: tickets.scope, checked_at: nowIso() };
+  budget.phase('prepare',performance.now()-started);
   writeJsonAtomic(path.join(dir, 'snapshot.json'), snapshot);
   if (!files.length) return { status: 'no_changes', reason: 'NO_CHANGES' };
-  if (files.every(f => f.unsupported)) return { status: 'partial', reason: 'No supported paths. See snapshot.json' };
+  const regular = files.filter(f=>!f.unsupported && !require('./evidence-pack').isSkipped(f.path));
+  if (!regular.length) return { status: 'partial', reason: 'No supported paths. See snapshot.json' };
+  if (regular.length !== files.length) {
+    const parsed = require('./patch').parsePatch(require('./git').diffPatch(wt.checkout,wt.base,wt.head));
+    const missing = require('./reviewer-scope').attach({units:[{kind:'technical',covers:regular.map(f=>'file:'+f.path)}]},files,parsed);
+    console.log('Reviewer manifest before preflight: '+(files.length-missing.length)+'/'+files.length+' assignable. Gaps: '+JSON.stringify(missing));
+  }
   const res = await reviewPr({
-    session: { dir, id, snapshot, tickets: tickets.tickets }, repo, pr, ticket: session.ticket,
+    session: { dir, id, snapshot, tickets: tickets.tickets, parent:session.parent, measure:budget.phase }, repo, pr, ticket: session.ticket,
     prepared: { ...wt, info }, prIntent: false, refresh: true, workers, models,
     executor: budget.wrap(executor), log: msg => console.log(msg),
     preflight: custom ? undefined : () => budget.invoke('preflight', engine.preflight, {
@@ -200,7 +250,7 @@ function supervise(session, dir, models) {
     const cancel = path.join(dir, 'cancel');
     let message, killed, settled = false;
     const started = performance.now();
-    const remaining = session.workUntil - Date.now();
+    const remaining = session.unbounded ? Infinity : session.workUntil - Date.now();
     function stop(reason) {
       if (settled || killed) return;
       killed = reason;
@@ -212,7 +262,7 @@ function supervise(session, dir, models) {
     process.on('SIGINT', abort);
     const timer = setInterval(() => {
       if (fs.existsSync(cancel)) abort();
-      else if (Date.now() >= session.workUntil || performance.now() - started >= remaining) stop('DEADLINE');
+      else if (Date.now() >= (session.workUntil??Infinity) || performance.now() - started >= remaining) stop('DEADLINE');
     }, 150);
     function finish(value) {
       if (settled) return;
@@ -248,10 +298,13 @@ async function start(opts, models, launch = supervise) {
       if (previous.payload !== sha256Value(spec)) throw Error('Reviewer request ID already used with different input');
       return { dir, ...proof.view(dir), replayed: true };
     }
+    const parent = spec.continueFrom ? require('./reviewer-continuation').authorize(attemptDir(root,spec.continueFrom),spec,models) : null;
     ensureDir(path.dirname(dir));
     fs.mkdirSync(dir);
-    const deadline = Date.now() + spec.minutes * 60000;
-    const session = { version: 1, ...spec, payload: sha256Value(spec), started: nowIso(), deadline, workUntil: deadline - 30000, nonce: lease.owner.nonce };
+    const deadline = spec.unbounded ? null : Date.now() + spec.minutes * 60000;
+    const session = { version: 1, ...spec, payload: sha256Value(spec), started: nowIso(), deadline, workUntil: spec.unbounded?null:deadline-30000, nonce: lease.owner.nonce };
+    session.modelsHash = sha256Value(models||{});
+    if (parent) session.parent=parent;
     writeJsonAtomic(file, session);
     writeJsonAtomic(path.join(dir, 'ledger.json'), { calls: [], stop: null });
     writeJsonAtomic(path.join(dir, 'run.json'), { kind: 'pr-review', created_at: session.started, phases: {},
@@ -263,7 +316,7 @@ async function start(opts, models, launch = supervise) {
     quarantine = Boolean(outcome.quarantine);
     lease.check();
     if (fs.existsSync(path.join(dir, 'cancel')) && !quarantine) return { dir, ...proof.seal(dir, session, 'cancelled', 'USER_CANCELLED') };
-    if (Date.now() >= deadline) return { dir, ...proof.seal(dir, session, 'failed', 'DEADLINE') };
+    if (deadline!=null && Date.now() >= deadline) return { dir, ...proof.seal(dir, session, 'failed', 'DEADLINE') };
     return { dir, ...proof.seal(dir, session, outcome.status, outcome.reason) };
   } finally { if (!quarantine) lease.release(); }
 }

@@ -63,6 +63,8 @@ PR review (plan -> freeze -> waves -> validate -> report):
              [--single-agent]   baseline: one reviewer over the whole diff, no planner/seams/red team/synthesis
              [--free-review]    baseline: only the free reviews (ARW_HUNT_LENSES) and the plain review, no planned units
   arw review --reviewer --repo owner/name --pr <n> [--ticket KEY] [--max-calls 32] [--minutes 30] [--input-budget N]
+             [--study A1|B1|B2|B3|B4|B5|B6|B7|B7.1|B7.2|B7.3] [--unbounded] (explicit separate experiment)
+             [--continue-from ID] requires explicit --max-calls and --minutes for a new grant
              Input budget checks observed tokens and in-flight estimates before dispatch.
              One manual PR. Local decision only. Use gate status --run <session-dir> --gate REVIEW.
   arw validate --repo owner/name --pr <n>      re-validate on disk, no model calls
@@ -169,9 +171,10 @@ async function cmdTicket(argv) {
 }
 
 async function cmdReview(argv) {
-  const args = parseArgs(argv, ['reviewer', 'singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noPrIntent', 'formalSpec']);
+  const args = parseArgs(argv, ['reviewer', 'unbounded', 'singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noPrIntent', 'formalSpec']);
+  if (!args.reviewer && (args.unbounded || args.study)) throw Error('Study requires --reviewer');
   if (args.reviewer) {
-    const allowed = new Set(['_', 'reviewer', 'repo', 'pr', 'workers', 'ticket', 'requestId', 'maxCalls', 'minutes', 'inputBudget']);
+    const allowed = new Set(['_', 'reviewer', 'repo', 'pr', 'workers', 'ticket', 'requestId', 'maxCalls', 'minutes', 'inputBudget', 'continueFrom', 'study', 'unbounded']);
     if (args._.length || Object.keys(args).some(k => !allowed.has(k))) throw Error('Reviewer mode takes one PR and no review overrides');
     const reviewer = require('../lib/reviewer-session');
     const result = await reviewer.start({ ...args, requestId: args.requestId || reviewer.newId() }, models());
@@ -850,6 +853,14 @@ async function main(argv) {
     }
     case 'ticket':
       return cmdTicket(rest);
+    case 'benchmark-tasks': {
+      process.env.ARW_MAX_CALLS=process.env.ARW_MAX_INPUT_TOKENS='0';
+      const opts=parseArgs(rest,['unbounded']);
+      if(opts._.length||Object.keys(opts).some(k=>!['_','repo','pr','source','requestId','workers','tasks','unbounded','study'].includes(k)))
+        throw Error('Invalid task benchmark arguments');
+      const result=await require('../lib/reviewer-benchmark').run({...opts,tasks:String(opts.tasks).split(',')},models());
+      return result.status==='finished'?0:1;
+    }
     case 'review':
       return cmdReview(rest);
     case 'validate':

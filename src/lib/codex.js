@@ -255,7 +255,7 @@ function degenerateEvent(line) {
   return /max_output_tokens/.test(String(message));
 }
 
-async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, watchInput, stallMs = null, ephemeral, mcpServer = null }) {
+async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, onCheckpoint, onRead, watchInput, stallMs = null, ephemeral, mcpServer = null }) {
   ensureDir(attemptDir);
   const { text: prompt, redactions } = redactSecrets(rawPrompt);
   const outFile = path.join(attemptDir, 'last-message.txt');
@@ -317,7 +317,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
         windowsHide: true,
         detached: process.platform !== 'win32',
       });
-      const timer = setTimeout(() => {
+      const timer = limit === Infinity ? null : setTimeout(() => {
         timedOut = true;
         killTree(child);
       }, limit);
@@ -351,6 +351,15 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
           ev = JSON.parse(line);
         } catch {
           return;
+        }
+        if (onRead && ev.type==='item.completed' && ev.item?.type==='mcp_tool_call' &&
+            ev.item.server==='arw_graph' && ev.item.tool==='arw_read_lines' &&
+            ev.item.status==='completed' && !ev.item.error) onRead(ev.item.arguments?.path);
+        if (onCheckpoint) {
+          const data = require('./reviewer-checkpoints').event(ev);
+          if (data) onCheckpoint(data);
+          const batch=require('./reviewer-records').event(ev);
+          if(batch) onCheckpoint({records:batch});
         }
         if (!liveThreadId && ev.type === 'thread.started' && typeof ev.thread_id === 'string' &&
             watchInput && !resumeThreadId && !ephemeral && path.resolve(home) !== userCodexHome()) {
@@ -468,11 +477,13 @@ async function preflight({ cwd, attemptDir, model }) {
     timeoutMs: 180000,
     ephemeral: true,
   });
-  if (!res.ok) return { ok: false, error_class: res.error_class, error_message: res.error_message };
+  const counters={turns:res.turns,missing_usage:res.missing_usage,usage:res.usage,
+    elapsed_ms:res.elapsed_ms,commands:res.commands,mcp_calls:res.mcp_calls,prompt_bytes:Buffer.byteLength(prompt)};
+  if (!res.ok) return { ...counters,ok: false, error_class: res.error_class, error_message: res.error_message };
   if (!res.output.includes(token)) {
-    return { ok: false, error_class: 'tools', error_message: `the worker could not read a file with a shell command (replied: ${res.output.trim().slice(0, 160)}); check the codex sandbox (CODEX_WINDOWS_SANDBOX) or approval settings` };
+    return { ...counters,ok: false, error_class: 'tools', error_message: `the worker could not read a file with a shell command (replied: ${res.output.trim().slice(0, 160)}); check the codex sandbox (CODEX_WINDOWS_SANDBOX) or approval settings` };
   }
-  return { ok: true, turns: res.turns, missing_usage: res.missing_usage, prompt_bytes: Buffer.byteLength(prompt), usage: res.usage, elapsed_ms: res.elapsed_ms, commands: res.commands };
+  return { ...counters,ok:true };
 }
 
 const DEFAULT_MODEL = 'gpt-6-luna';

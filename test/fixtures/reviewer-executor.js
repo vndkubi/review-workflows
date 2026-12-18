@@ -5,6 +5,38 @@ module.exports = async opts => {
   if (process.env.ARW_TEST_REPLY === 'hang') return new Promise(() => setInterval(() => {}, 1000));
   if (process.env.ARW_TEST_REPLY === 'invalid' ||
       (process.env.ARW_TEST_REPLY === 'mixed' && opts.reviewLabel === 'V0-technical')) return { ok: true, output: '{', elapsed_ms: 1 };
+  if (['b7','b71-repair'].includes(process.env.ARW_TEST_REPLY) && opts.recordProgress!=null) {
+    const {keys}=JSON.parse(p.match(/^B7 ASSIGNMENT: (.+)$/m)[1]);
+    const evidence=[{kind:'code',revision:'reviewed',path:'price.js',start_line:1,end_line:1,quote:'export const price = 2;'}];
+    const note='The price constant is now 2. Verified consumers of the changed export.';
+    const records=keys.map(k=>k==='flow'?{kind:'flow',value:{summary:note,evidence}}:
+      k.startsWith('file:')?{kind:'file',value:{id:k,disposition:'reviewed',note,evidence}}:
+      {kind:'check',value:{viewpoint:k,verdict:'pass',note,evidence}});
+    if (process.env.ARW_TEST_REPLY==='b71-repair') {
+      const api=require('../../src/lib/reviewer-records');
+      const manifest=require('../../src/lib/util').readJson(opts.mcpServer.args[1]);
+      const handler=require('../../src/lib/mcp-graph-server').createHandler(manifest);
+      const invoke=(name,args)=>handler({id:1,method:'tools/call',params:{name,arguments:args}}).result;
+      const file=records.some(r=>r.kind==='file');
+      if(!p.includes('arw_submit_records')||!manifest.reviewer_records.batch) throw Error('Missing B7.1 relay');
+      const wrong=file&&!p.includes('R2: Recheck');
+      if(wrong) evidence[0].quote='unverified quote';
+      for(const kind of ['file','check','flow']) {
+        const rows=records.filter(r=>r.kind===kind);
+        if(!rows.length) continue;
+        const tool=kind==='flow'?'arw_complete_unit':'arw_submit_records';
+        const args=kind==='flow'?{row:rows[0].value}:{records:rows};
+        const result=invoke(tool,args);
+        if(result.isError) throw Error(result.content[0].text);
+        const batch=api.event({type:'item.completed',item:{type:'mcp_tool_call',server:'arw_graph',
+          tool,status:'completed',arguments:args,result}});
+        opts.onCheckpoint({records:batch});
+      }
+      const pending=JSON.parse(invoke('arw_get_pending',{}).content[0].text).pending;
+      if(Boolean(pending.length)!==wrong) throw Error('Host pending mismatch');
+    } else opts.onCheckpoint({records});
+    return {ok:true,output:'{"done":true}',elapsed_ms:1};
+  }
   if (!p.includes('JOB: coordinator synthesis')) {
     const res = await fake(opts);
     if (!res.ok || process.env.ARW_TEST_REPLY === 'unresolved') return res;
@@ -24,6 +56,21 @@ module.exports = async opts => {
       };
     }
     const packet = JSON.parse(res.output);
+    if (process.env.ARW_TEST_REPLY==='study-ref' && opts.onCheckpoint) {
+      const group=JSON.parse(p.match(/^<<<UNTRUSTED group data .*\n(.+)$/m)[1]);
+      const ref=group.starts.find(s=>s.revision==='reviewed').ref;
+      if(!ref || !p.includes('arw_diff_batch')) throw Error('Study transport unavailable');
+      packet.coverage.find(r=>r.id==='file:price.js').evidence=[ref];
+    }
+    if (process.env.ARW_TEST_REPLY?.startsWith('checkpoint') && opts.onCheckpoint) {
+      if (process.env.ARW_TEST_REPLY==='checkpoint-resume' && !p.includes('"saved":[{"chunk"'))
+        throw Error('Missing accepted draft');
+      opts.onRead('price.js');
+      opts.onRead('price.js');
+      opts.onRead('not-assigned');
+      opts.onCheckpoint({chunk:packet.unit_id+'.1',coverage:packet.coverage.filter(r=>r.id.startsWith('file:')),concerns:[]});
+      if (process.env.ARW_TEST_REPLY==='checkpoint-cut') return {ok:true,output:'{',elapsed_ms:1};
+    }
     for (const row of packet.viewpoint_verdicts || []) {
       row.verdict = 'pass';
       row.note = 'Checked the fixture constant against the expected price of 2';

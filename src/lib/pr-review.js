@@ -234,7 +234,8 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     log,
   );
   let analysis,indexed,jdkHome;
-  const pack = buildEvidencePack({ onAnalysis:(value,files,home)=>{analysis=value;indexed=files;jdkHome=home;},cwd: checkout, base, head, changed, parsed, related, profile, cochange });
+  const largeReviewer = Boolean(run.reviewer && prSize(parsed,run.reviewer.files.map(f=>f.path)).large);
+  const pack = buildEvidencePack({ reviewer:largeReviewer, onAnalysis:(value,files,home)=>{analysis=value;indexed=files;jdkHome=home;},cwd: checkout, base, head, changed, parsed, related, profile, cochange });
   // CI results, linter hits and test impact: frozen with the pack as leads.
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, flows: pack.flows, dbSchema: pack.db_schema, implicitSpec: pack.implicit_spec, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
@@ -479,6 +480,11 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   require('./hypotheses').attach(built.units,run.identity);
   if (experiment.hints_sha256 && experiment.hints_sha256!==require('./hypotheses').settings(process.env).hints_sha256)
     throw Error('Approved hints changed during planning');
+  if (run.reviewer) {
+    const missing = require('./reviewer-scope').attach(built,run.reviewer.files,parsed);
+    for (const u of built.units) for (const f of u.special_files || []) reviewable.push(f.path);
+    if (missing.length) log('Reviewer manifest gaps: '+JSON.stringify(missing));
+  }
   const size = prSize(parsed, reviewable);
   // The riskiest unit reasons at a higher effort (effort.js).
   markBoost(built.units);
@@ -502,7 +508,9 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     built.required_coverage=[...new Set(built.units.flatMap(u=>u.covers))].sort();
   }
   run.review = { plan_path: 'pr-review-plan.md', mode: reviewMode({ singleAgent, freeReview }), required_coverage: built.required_coverage, units: built.units, single_role: Boolean(singleRole), size, split: size.large ? suggestSplit(built.units, parsed) : null, ...(preprocessingGaps.length ? { preprocessing_gaps: preprocessingGaps } : {}) };
-  const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path) });
+  if (run.reviewer?.study) for(const unit of built.units) unit.study=run.reviewer.study;
+  if (run.reviewer && size.large) require('./reviewer-boundaries').plan(run.review,parsed,pack.impact);
+  const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path).filter(file=>!reviewable.includes(file)) });
   writeFileAtomic(path.join(runDir, 'pr-review-plan.md'), planMd);
   phase(run, runDir, 'plan', 'EXECUTED_PASS', { units: built.units.length });
   return { behavior,evidenceGraph, changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment };
@@ -511,6 +519,8 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
 function freezePhase({ runDir, run, info, tickets, planned }) {
   const inputs = [
     ...(run.reviewer ? [{ id:'reviewer-snapshot',kind:'evidence',content:JSON.stringify(run.reviewer) }] : []),
+    ...(run.reviewer && run.review.units.some(u=>u.chunks) ? [{id:'reviewer-excerpts',kind:'orientation',
+      content:JSON.stringify(require('./reviewer-chunks').index(run.review.units,planned.patch,run.identity,run.reviewer.study))}] : []),
     { id:'evidence-graph',kind:'evidence',content:JSON.stringify(planned.evidenceGraph) },
     { id: 'static', kind: 'evidence', content: JSON.stringify(planned.staticRecord||{}) },
     { id: 'flow-graph', kind: 'evidence', content: JSON.stringify(planned.pack.flows ? {...planned.pack.flows,schema_version:'4.0'} : null) },
@@ -629,6 +639,11 @@ async function runReview({ session, repo, pr, ticket, prIntent = true, specMode 
   // Reuse the frozen context when it still holds.
   let context = null;
   let previous = null; // the stale context, for an incremental review
+  if (session?.parent) {
+    context=require('./reviewer-continuation').restore(session.parent,runDir,run);
+    phase(run,runDir,'freeze','EXECUTED_PASS',{context_id:context.context_id});
+    log('Revalidated '+run.continuation.accepted.length+' primary packets from '+session.parent.id);
+  }
   if (!refresh) {
     try {
       context = loadContext(runDir);
@@ -653,8 +668,12 @@ async function runReview({ session, repo, pr, ticket, prIntent = true, specMode 
       if (!pf.ok) throw new Error(`executor preflight failed (${pf.error_class}): ${pf.error_message}`);
       recordPreflight(runDir, pf);
     }
+    let tick=performance.now();
     const planned = await planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent, freeReview, tickets, incremental: Boolean(previous), ciApi: prepared ? ciApi : github.apiGet });
+    session?.measure?.('plan',performance.now()-tick);
+    tick=performance.now();
     context = freezePhase({ runDir, run, info, tickets, planned });
+    session?.measure?.('freeze',performance.now()-tick);
     log(`froze context ${context.context_id} (${run.review.units.length} units)`);
     if (context.execution.context_budget?.split_reuse==='shadow' && context.inputs.some(i=>i.id==='context-plan')) {
       const dir=require('./freeze').revisionDir(runDir,context.context_id);
@@ -676,7 +695,9 @@ async function runReview({ session, repo, pr, ticket, prIntent = true, specMode 
   }
 
   phase(run, runDir, 'batch', 'RUNNING');
+  const batchStart=performance.now();
   const validation = await runBatch({ runDir, executor, workers, skipSeams, skipRebuttals, skipSynthesis, models });
+  session?.measure?.('batch',performance.now()-batchStart);
   let fresh = readJson(path.join(runDir, 'run.json'));
   fresh.phases.batch = { status: validation.status, at: nowIso() };
   writeJsonAtomic(path.join(runDir, 'run.json'), fresh);

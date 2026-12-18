@@ -48,8 +48,10 @@ function makeSources(runDir, context) {
     return lineCache.get(key);
   };
   const dir = revisionDir(runDir, context.context_id);
+  const checkpoints = unit=>require('./reviewer-checkpoints').own(runDir,context,unit);
   return {
     context,
+    checkpoints,
     code(file, revision = 'reviewed', repo = null, sourceRefId = null) {
       if (repo) {
         const r = (context.source.related || []).find((x) => x.name === repo);
@@ -760,7 +762,7 @@ function itemKinds(sources) {
 
 function validateEvidence(ev, sources, at) {
   const errors = [];
-  if(ev.kind==='input' && ['system-knowledge','knowledge-bank','rejection-hints'].includes(ev.path)) return [at+': orientation is not citable'];
+  if(ev.kind==='input' && ['reviewer-excerpts','system-knowledge','knowledge-bank','rejection-hints'].includes(ev.path)) return [at+': orientation is not citable'];
   if (ev.source_ref_id !== undefined && (!ev.repo || ev.kind !== 'code')) return [at + '.source_ref_id requires related code'];
   if (ev.repo && sources.context?.source?.related) {
     const r = sources.context.source.related.find(x=>x.name===ev.repo);
@@ -836,6 +838,8 @@ function validatePacket(packet, env) {
   const { sources, unit, role } = env;
   const digest = sources.context.context_digest;
   if (packet.context_digest !== digest) errors.push(`$.context_digest: must be ${digest}`);
+  if (unit.chunks && role==='technical' && sources.checkpoints)
+    errors.push(...require('./reviewer-checkpoints').omissions(sources.checkpoints(unit),packet));
   if (packet.unit_id !== unit.id) errors.push(`$.unit_id: must be "${unit.id}"`);
   if (packet.role !== role) errors.push(`$.role: must be "${role}"`);
 
@@ -865,6 +869,8 @@ function validatePacket(packet, env) {
         errors.push(`${at}: a reviewed "${row.id}" row needs at least one code evidence with path "${row.id.slice(5)}"`);
       }
     }
+    if (row.disposition==='reviewed' && unit.special_files?.some(f=>'file:'+f.path===row.id) &&
+        !require('./reviewer-scope').proven(unit,row)) errors.push(at+': special file needs matching base/head or dependency pair and note');
     row.evidence.forEach((ev, j) => errors.push(...validateEvidence(ev, sources, `${at}.evidence[${j}]`)));
   });
   for (const id of coverIds) {
@@ -946,6 +952,10 @@ function validatePacket(packet, env) {
   const callers = unit.impacts || [];
   const impactRole = callers.length && unit.roles ? checkRole(unit) : role;
   const impVerdicts = packet.impact_verdicts || [];
+  if(require('./reviewer-study').usesRecords(unit.study) && callers.length) {
+    for(const issue of require('./reviewer-semantics').audit(unit,packet,sources))
+      for(const reason of issue.errors) errors.push('$.impact_verdicts['+issue.index+']: '+issue.caller+' '+reason);
+  }
   if (role !== impactRole && impVerdicts.length) {
     errors.push(`$.impact_verdicts: must be []; the ${impactRole} reviewer of ${unit.id} answers them`);
   } else {
@@ -957,6 +967,8 @@ function validatePacket(packet, env) {
       const at = `$.impact_verdicts[${i}]`;
       seenImp.set(v.caller, (seenImp.get(v.caller) || 0) + 1);
       const c = callers.find((x) => x.id === v.caller);
+      if(c?.boundary && v.verdict!=='cannot_determine' && !require('./reviewer-boundaries').both(c,v.evidence,sources))
+        errors.push(at+': '+v.caller+' needs evidence at the exact caller and target declaration, or cannot_determine');
       if (!c) {
         errors.push(`${at}.caller: ${v.caller} is not a caller assigned to unit ${unit.id} (${callers.map((x) => x.id).join(', ') || 'none'})`);
       } else if (c.mismatch && ['compatible', 'not_affected'].includes(v.verdict)) {
@@ -999,12 +1011,27 @@ function validatePacket(packet, env) {
     if (role === leadRole) for (const l of leads) if (!seenLead.has(l.id)) errors.push(`$.lead_verdicts: missing a verdict for ${l.id} (${l.tool} at ${l.path}:${l.line})`);
   }
 
-  // Findings.
+  errors.push(...findingErrors(packet.findings,env,itemById));
+  if (packet.findings.length && packet.recommendation !== 'findings') errors.push('$.recommendation: must be "findings" when findings are reported');
+  if (!packet.findings.length && packet.recommendation === 'findings') errors.push('$.recommendation: "findings" with an empty findings list');
+  return errors;
+}
+
+// Records arrive before coverage exists. Validate the actual shape being submitted.
+function validateFinding(finding,env) {
+  const errors=validateAgainst('review',finding,'finding');
+  if(errors.length) return errors;
+  return findingErrors([finding],env,new Map((env.items||[]).map(item=>[item.id,item])));
+}
+
+function findingErrors(findings,env,itemById) {
+  const {unit,role,sources}=env;
+  const errors=[];
   // Requirement authority: a review item (I*) or a requirement item (AC*).
   const reqIds = new Set([...itemById.keys(), ...((env.requirements && env.requirements.items) || []).map((i) => i.id)]);
   const idPattern = new RegExp(`^${unit.id}-${role}-F[1-9][0-9]*$`);
   const ids = new Set();
-  packet.findings.forEach((f, i) => {
+  findings.forEach((f, i) => {
     const at = `$.findings[${i}]`;
     if (!idPattern.test(f.id)) errors.push(`${at}.id: must look like "${unit.id}-${role}-F${i + 1}"`);
     if (ids.has(f.id)) errors.push(`${at}.id: duplicate id ${f.id}`);
@@ -1045,9 +1072,6 @@ function validatePacket(packet, env) {
     }
     f.verification.evidence.forEach((ev, j) => errors.push(...validateEvidence(ev, sources, `${at}.verification.evidence[${j}]`)));
   });
-
-  if (packet.findings.length && packet.recommendation !== 'findings') errors.push('$.recommendation: must be "findings" when findings are reported');
-  if (!packet.findings.length && packet.recommendation === 'findings') errors.push('$.recommendation: "findings" with an empty findings list');
   return errors;
 }
 
@@ -1257,6 +1281,7 @@ module.exports = {
   salvagePacket,
   validateEvidence,
   validatePacket,
+  validateFinding,
   validateRebuttal,
   parseRebuttalGates,
   validateSynthesis,

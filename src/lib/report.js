@@ -285,6 +285,17 @@ function renderReport(runDir, validation, identity) {
     out.push('', `## Large PR: ${size.files} files, ${size.lines} changed lines`, '', `Above the review limits (${size.limits.files} files / ${size.limits.lines} lines): the review is spread thin and a person cannot check it well. Units ran riskiest first. Consider splitting along the planned units (riskiest first; units that share files stay together):`, '');
     for (const p of validation.split || []) out.push(`- **${p.units.join(' + ')}** (${p.files.length} file(s), ${p.lines} lines, risk ${p.risk}) — ${p.desc}`);
   }
+  const rc=validation.reviewer_coverage;
+  if (rc?.boundaries) out.push('', '## Reviewer coverage', '',
+    rc.reviewed+'/'+rc.eligible+' paths with completed file obligations. '+rc.skipped+' still open.',
+    rc.boundaries.cross+' cross-group callers and '+rc.boundaries.external+' external callers assigned. '+
+    rc.boundaries.expanded+' additional direct calls retained beyond the graph limit.');
+  if(rc?.accounting) {
+    const a=rc.accounting;
+    out.push('',a.fileRows+' reviewed file rows in validated packets, '+a.held+' still held by dependencies.',
+      a.decided+'/'+a.assigned+' caller verdicts decided, '+a.abstained+' cannot determine, '+a.missing+' missing.',
+      ...rc.rows.filter(r=>r.blocked_by).map(r=>'- '+r.path+' remains open due to '+r.blocked_by.join(', ')));
+  }
   if (validation.context_coverage?.length) out.push('', '## Split review coverage', '',
     ...validation.context_coverage.map(r=>'- '+r.id+': '+r.validated+'/'+r.required+' obligations validated, '+(r.mode?r.verified+' evidence verified, '+r.unresolved+' unresolved, ':'')+r.missing+' missing. '+
       r.children.map(c=>c.id+' ('+(c.validated?'validated':'incomplete')+')').join(', ')));

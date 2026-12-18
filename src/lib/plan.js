@@ -309,6 +309,12 @@ function renderPlanMarkdown({ identity, plan, units, items, reviewable, skipped 
     out.push(`- \`${f}\` → ${owners.join(', ')}`);
   }
   if (skipped.length) out.push('', '## Not reviewable', '', ...skipped.map((f) => `- \`${f}\``));
+  const groups=units.flatMap(u=>u.chunks||[]);
+  if (groups.length) {
+    out.push('', '## Reviewer checkpoints', '',
+      ...groups.map(g=>'- '+g.id+' · '+g.paths.length+' paths · '+g.lines+' changed lines · '+g.callers.length+' callers · '+g.sites.length+' checklist sites'),
+      ...units.flatMap(u=>u.caller_gaps||[]).map(g=>'- Open obligation · '+g));
+  }
   out.push('', '## Gaps called out by the planner', '');
   out.push(...(plan.gaps.length ? plan.gaps.map((g) => `- ${g}`) : ['(none)']));
   if (plan.notes) out.push('', '## Notes', '', plan.notes);

@@ -118,7 +118,7 @@ function globalRules() {
   return `${base}\n\n${languageRule()}`;
 }
 
-const packetRules = () => `FINDINGS
+const findingRules = () => `FINDINGS
 - Report only actionable defects: wrong behaviour, data loss or corruption, security, concurrency, error handling, compatibility, missing tests for changed behaviour. No style preferences.
 - severity per the rubric: P1 (data loss, wrong money, security, outage; reachable), P2 (wrong observable business behaviour on a reachable path), P3 (edge case, degraded behaviour, missing test), P4 (minor).
 - confidence: "LIKELY" when code evidence shows the failure path; "HYPOTHESIS" when it depends on unknowns. A HYPOTHESIS cannot be P1 or P2.
@@ -128,7 +128,9 @@ const packetRules = () => `FINDINGS
 - trigger: concrete given/when/then with real values.
 - asis/tobe: one or two sentences each — current versus expected behaviour.
 - fix: {"kind":"code_change","asis":<the exact current lines, copied verbatim from one of this finding's code evidence ranges>,"tobe":<complete replacement code for exactly those lines>,"reason":<why>} — prose in asis/tobe is rejected. Use {"kind":"not_code","asis":"","tobe":"","reason":<decision needed>} only for design or process decisions.
-- verification: {"method":"inspected","detail":<what you read>,"evidence":[...]} — never "executed"; you cannot run anything.
+- verification: {"method":"inspected","detail":<what you read>,"evidence":[...]} — never "executed"; you cannot run anything.`;
+
+const packetRules = () => `${findingRules()}
 - ids: exactly <unit id>-<role>-F<n>, numbered from 1 (the job block names them).
 - The evidence pack's "Impact" section lists call sites of the changed declarations up to three levels, from an index that ignores comments and strings. [resolved] callers import or share the package of the declaring type; [name-only] ones may call a different method of the same name. The direct callers you must answer are listed under IMPACT CHECKS; deeper levels tell you how far a defect reaches.
 - The evidence pack's "Machine evidence" section (CI results, linter hits, test impact) gives leads, not findings: check each relevant lead in the code yourself and cite the code. A failing CI check or a linter hit on an added line in your unit deserves a look; a changed source whose tests were not changed supports a "missing tests for changed behaviour" finding only when the changed behaviour is real.
@@ -670,6 +672,8 @@ function packetPrompt(runDir, context, job) {
     `JOB: ${unit.kind === 'seam' ? 'seam packet' : unit.kind === 'flow' ? 'full-flow packet' : 'first-pass packet'} for unit ${unit.id}, role ${job.role}.`,
     `UNIT: ${JSON.stringify({ id: unit.id, kind: unit.kind, desc: unit.desc, covers: unit.covers, depends_on: unit.depends_on, checks: unit.checks || [] })}`,
   ];
+  if(require('./reviewer-study').enabled(unit.study,'B2'))
+    lines.push('If available, batch independent diffs via arw_diff_batch({items:[{path},...]}) up to four. Follow each partial next offset separately. Resolve errors via source reads or record a gap.');
   if(unit.quality) lines.push(require('./quality').instructions(unit));
   if (unit.context_pairs) lines.push(
     'INTERACTION ASSIGNMENTS (untrusted locations): '+JSON.stringify(unit.context_pairs),
@@ -782,16 +786,20 @@ The lines above are the reviewed head, numbered with their real line numbers (ne
   } else {
     lines.push('viewpoint_verdicts: [] (no viewpoint checks for this unit and role).');
   }
-  const callers = unit.impacts || [];
+  const excerpts=require('./output-policy').promptScope.getStore()?.excerpts;
+  if(excerpts) lines.push('Only in caller and group metadata P1, P2, ... refer to these paths in order (1-based). Use real paths in tools and output. '+wrapUntrusted('paths',JSON.stringify(excerpts.paths)));
+  const callers = excerpts?.callers || unit.impacts || [];
   if (callers.length && job.role === checkRole(unit)) {
+    const contracts=callers.every(c=>c.boundary?.strict);
     lines.push(`IMPACT CHECKS (required): the impact index found these call sites of declarations this unit changes. Give exactly one impact_verdicts entry per caller id. Open each caller and judge whether it still works with the changed behaviour (arguments, return values, exceptions, nulls, side effects, transactions).
-${renderImpactChecks(callers)}
+${contracts?require('./reviewer-boundaries').contracts(callers):renderImpactChecks(callers)}
 - "compatible": the caller still gets what it relies on; evidence quotes the caller (its file, near that line).
 - "not_affected": the caller does not reach the changed behaviour; evidence quotes the caller.
 - "broken": it no longer works; record a finding whose code evidence includes the caller. A caller marked SIGNATURE MISMATCH most likely does not compile: it is "broken" unless an overload elsewhere accepts the call ("cannot_determine").
 - "cannot_determine": the answer depends on code you cannot see (dispatch, configuration); say what is missing.`);
     // Callers in related repositories are not in this checkout: their lines
     // come here, read at the revision frozen with the context.
+    if (!contracts && callers.some(c=>c.boundary)) lines.push(require('./reviewer-boundaries').instructions(callers));
     const elsewhere = callers.filter((c) => c.repo);
     if (elsewhere.length) {
       const related = (context.source && context.source.related) || [];
@@ -884,6 +892,9 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   const anchorText = anchors.length ? renderAnchors(anchors, orderedFiles) : '';
   if (anchorText) lines.push(`DIFF ANCHORS (hunks of this unit's files at the reviewed head):\n${anchorText}`);
   lines.push(coverageInstructions(unit));
+  if (unit.special_files) lines.push(require('./reviewer-scope').instructions(unit));
+  if (reviewer && unit.chunks && job.role==='technical')
+    lines.push(require('./reviewer-checkpoints').instructions(runDir,context,unit,excerpts));
   lines.push(`FINDING IDS: ${unit.id}-${job.role}-F1, ${unit.id}-${job.role}-F2, ...`);
   lines.push('schema_version, context_digest, unit_id, role and dependency_refs are filled in by the runtime; any value is accepted there.');
   if (process.env.ARW_PROMPT_DIET !== 'off' && !unit.plain) {
@@ -1277,4 +1288,4 @@ Do NOT modify files or run builds/tests. Give one clusters[] entry per listed cl
     .join('\n\n');
 }
 
-module.exports = { excludedFindingRanges, repairBlock, packetPrompt, rehuntPrompt, plainPrompt, rebuttalPrompt, synthesisPrompt, refactorPrompt, advisorPrompt, planPrompt, researchPrompt, requirementsPrompt, auditPrompt, analysisPrompt, specPrompt, wrapUntrusted, globalRules, numbered, codeAtHead, buildUnitDossier, dependencyCheck, compactEvidenceOverview, scopedUnitEvidence, minimalRebuttalRunBlock };
+module.exports = { findingRules, packetRules, excludedFindingRanges, repairBlock, packetPrompt, rehuntPrompt, plainPrompt, rebuttalPrompt, synthesisPrompt, refactorPrompt, advisorPrompt, planPrompt, researchPrompt, requirementsPrompt, auditPrompt, analysisPrompt, specPrompt, wrapUntrusted, globalRules, numbered, codeAtHead, buildUnitDossier, dependencyCheck, compactEvidenceOverview, scopedUnitEvidence, minimalRebuttalRunBlock };
