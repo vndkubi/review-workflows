@@ -1654,14 +1654,14 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       checkpointServer,
       reviewer: Boolean(run.reviewer),
       study,
-      flushReceipts: () => writeJsonAtomic(receiptsFile, receipts),
+      flushReceipts: () => writeJsonAtomic(receiptsFile, receipts, {retryRename:true}),
       sources: makeSources(runDir, context),
       breaker: new ProviderBreaker(),
     };
     const setJob = (key, result) => {
       jobsState[key] = { status: result.status, ...(result.context_overflow ? {context_overflow:true} : {}), errors: (result.errors || []).slice(0, 20), at: nowIso(),
         ...(result.assurance_reason ? {assurance_reason:result.assurance_reason} : {}) };
-      writeJsonAtomic(jobsFile, jobsState);
+      writeJsonAtomic(jobsFile, jobsState, {retryRename:true});
     };
     log(`batch start context=${context.context_id} workers=${workers}`);
 

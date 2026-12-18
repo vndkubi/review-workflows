@@ -242,6 +242,20 @@ test('one malformed reviewer packet leaves the independent unit available and bl
   assert.match(check.stderr,/Error: Cannot decide on this result/);
 });
 
+test('progress sharing violations retry the same receipts and jobs without repeating a model call', () => {
+  const f=fixture();
+  f.env.ARW_TEST_REPLY='progress-busy';
+  const r=f.start('--workers','1');
+  assert.equal(r.status,0,r.stderr);
+  assert.match(r.stderr,/Retried receipts\.json/);
+  assert.match(r.stderr,/Retried jobs\.json/);
+  assert.equal(json(f.attempt,'ledger').calls.filter(c=>c.label==='V0-technical').length,1);
+  const dir=path.join(f.attempt,'review/revisions',json(f.attempt,'review/context').context_id);
+  assert.equal(json(dir,'jobs')['V0/technical'].status,'EXECUTED_PASS');
+  assert.equal(json(dir,'receipts')['packets/technical/V0.json'].length,1);
+  assert.ok(json(f.attempt,'result').digest);
+});
+
 test('budget stop survives a ledger sharing violation and seals the available report', () => {
   const f=fixture();
   f.env.ARW_TEST_REPLY='ledger-busy';

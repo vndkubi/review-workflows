@@ -40,6 +40,25 @@ module.exports = async opts => {
   if (!p.includes('JOB: coordinator synthesis')) {
     const res = await fake(opts);
     if (!res.ok || process.env.ARW_TEST_REPLY === 'unresolved') return res;
+    if (process.env.ARW_TEST_REPLY === 'progress-busy' && opts.reviewLabel === 'V0-technical') {
+      const fs = require('node:fs'), rename = fs.renameSync;
+      const blocked = new Map();
+      fs.renameSync = (from, to) => {
+        if (/[\\/](receipts|jobs)\.json$/.test(to)) {
+          if (!blocked.has(to)) {
+            blocked.set(to, from);
+            throw Object.assign(Error('fixture progress EPERM'), {code:'EPERM'});
+          }
+          if (blocked.get(to)) {
+            if (blocked.get(to) !== from) throw Error('Expected the same temp file');
+            console.error('Retried ' + require('node:path').basename(to));
+            blocked.set(to, null);
+          }
+          if (blocked.size === 2 && ![...blocked.values()].some(Boolean)) fs.renameSync = rename;
+        }
+        return rename(from, to);
+      };
+    }
     if (process.env.ARW_TEST_REPLY === 'ledger-busy' && opts.reviewLabel === 'V0-technical') {
       // Simulate a long call returning over the soft cap, then a Windows
       // sharing violation just as the next job records the budget stop.
