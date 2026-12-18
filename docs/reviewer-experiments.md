@@ -95,3 +95,62 @@ before drawing conclusions. Token totals include cached input and reasoning
 tokens within input and output respectively. Compare elapsed time separately
 from summed worker time. Repeated claims measure agreement. Precision and
 recall require independent labels.
+
+### Compare reviews on the dashboard
+
+Open **Quality → Compare reviews** or follow **Compare reviews** on a
+Reviewer report. Pick two attempts for the same PR. The page reads completed
+and partial attempts under the configured runs directory. This is a local,
+read-only diagnostic. It never runs a model or records a decision.
+
+For attempts in separate runs directories, create an offline archive.
+Use a new file named `review-comparisons.json` at the root of the dashboard's
+runs directory. For example, in PowerShell from the repository root,
+
+```powershell
+$env:ARW_RUNS_DIR = Join-Path $PWD '_study/compare'
+node scripts/reviewer-corpus.js "$env:ARW_RUNS_DIR/review-comparisons.json" ATTEMPT_A ATTEMPT_B
+node src/cli/arw.js ui --no-open
+```
+
+Replace the placeholders with attempt directories. The exporter checks
+frozen inputs, patch, validation, packet hashes, reports and ledger against
+the recorded result. It refuses duplicate attempts and existing output
+files. Keep the archive private because it includes source quotes.
+The checksum detects edits after export. Live checkout freshness and
+current approval eligibility are outside this historical view.
+
+Matching requires identical head, merge base and patch. The dashboard
+suggests pairs using overlapping evidence on the same revision, claim
+terms, identifiers and triggers. Inspect the original quotes before
+accepting a suggestion. Changed means the proposed pair differs in
+severity, state or category. Missing and New describe the two reports.
+An unsuccessful counterpart task produces a coverage gap. Ambiguous
+overlaps stay separate. Other members of a cluster remain available in
+its details. Review costs with missing usage are lower bounds.
+The strict study comparison above remains the benchmark gate.
+
+### Review analysis
+
+Open **Quality → Review analysis** and select a session. The same view
+is linked from each side of Compare reviews and from Reviewer reports.
+Re-export older archives to include check evidence, caller locations
+and task-level costs.
+
+- **Gaps** groups the original validation messages by task and likely
+  cause. Expand the evidence and assigned callers. Source links use the
+  recorded revision. Suggestions never change check results. Verify the
+  current PR separately before making a decision.
+- **Feedback** saves local labels, notes and missed findings under
+  `review-assessments/` in the configured runs root. Entries bind to the
+  repository, PR, head, attempt, report digest and finding hash. Reload
+  before saving if another tab changed the assessment. These files are
+  private. They cannot approve a review, publish a comment or update
+  rejection memory.
+- **Quality & cost** shows precision among explicitly confirmed and
+  false-positive labels. A missed finding is a reviewer report, not an
+  independently labeled recall denominator. Decision time requires a
+  bound REVIEW record at capture. Failed dispatches with zero placeholders
+  leave totals incomplete. Task costs include their repairs. The final
+  wait shows how long the last call ran alone before synthesis, not a
+  forecast of savings.

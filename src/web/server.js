@@ -77,7 +77,7 @@ const { JobQueue } = require('./jobs');
 
 const PUBLIC = path.join(__dirname, 'public');
 const MAX_BODY = 1024 * 1024;
-const STATIC = { '/app.js': 'application/javascript', '/flow-view.js': 'application/javascript', '/style.css': 'text/css' };
+const STATIC = { '/app.js': 'application/javascript', '/flow-view.js': 'application/javascript', '/compare.js': 'application/javascript', '/analysis.js':'application/javascript', '/style.css': 'text/css' };
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
@@ -296,6 +296,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     })],
     ['/api/jobs', () => []],
     ['/api/evals', () => ({ demo_mode: true, cases: [], runs: [], dir: 'isolated-demo/evals' })],
+    ['/api/review-comparisons', () => ({attempts:[],unavailable:0})],
     ['/api/memory', () => []],
     ['/api/watch', () => ({ enabled: false, demo_mode: true, interval_s: 300, repos: [], state: { prs: {}, polls: [] } })],
     ['/api/acceptance', () => ({ total: { kept: 0, edited: 0, dropped: 0, rate: null }, runs: [], groups: {} })],
@@ -431,6 +432,17 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['POST', /^\/api\/setup\/preset$/, (m, q, body) => {
       cache.invalidate('setup:env');
       return require('../lib/setup').applyPreset(String(body.id || ''), { force: Boolean(body.force) });
+    }],
+    ['GET', /^\/api\/review-comparisons$/, (m,q) => require('./reviewer-comparisons').comparisons(RUNS,q)],
+    ['GET', /^\/api\/review-analysis\/([a-f0-9]{32})$/, m => {
+      const row=require('./reviewer-comparisons').attempt(RUNS,m[1]);
+      const assessments=require('./reviewer-assessments').read(RUNS,row);
+      return {row,groups:require('./reviewer-gaps').explain(row),assessments,
+        quality:require('./reviewer-analysis').quality(row,assessments)};
+    }],
+    ['POST', /^\/api\/review-analysis\/([a-f0-9]{32})\/assessments$/, (m,q,body) => {
+      const row=require('./reviewer-comparisons').attempt(RUNS,m[1]);
+      return require('./reviewer-assessments').save(RUNS,row,body);
     }],
     ['GET', /^\/api\/task-benchmarks$/, (m,q) => {
       const repo=knownRepo(q.get('repo')),pr=prNumber(q.get('pr'));

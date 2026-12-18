@@ -1,0 +1,60 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const { tmpDir } = require('./helpers');
+const root = process.env.ARW_RUNS_DIR = tmpDir('review-compare-');
+process.env.ARW_ENV_FILE = path.join(root,'none.env');
+process.env.ARW_REPOS_FILE = path.join(root,'repos.json');
+const { bundle } = require('../src/web/reviewer-archive');
+const { createServer } = require('../src/web/server');
+
+test('compare endpoints expose read-only archived reviews and never enqueue work',async t=>{
+  const jobs=[];
+  const server=createServer({port:0,queue:{list:()=>jobs,enqueue:j=>jobs.push(j)}});
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
+  t.after(()=>server.close());
+  const origin='http://127.0.0.1:'+server.address().port;
+  const uri=origin+'/api/review-comparisons';
+  const file=path.join(root,'review-comparisons.json');
+  const make=(id,pr)=>({id:id.repeat(32),repo:'acme/shop',pr,head:'head',base:'base',patch:'p',
+    digest:'sealed-'+id,findings:[{id:'F1',title:'A claim',evidence:[]}],gaps:[],tasks:[],
+    usage:{tokens:null},started:'2026-01-01',status:'partial',study:'A1'});
+  const a=make('a',7),b=make('b',7),c=make('c',8);
+  assert.deepEqual((await (await fetch(uri)).json()).attempts,[]);
+  fs.writeFileSync(file,JSON.stringify(bundle([a,b,c])));
+  const get=(l,r)=>fetch(uri+'?before='+l+'&after='+r);
+  const listing=await (await fetch(uri)).json();
+  assert.equal(listing.attempts.length,3);
+  assert.equal(listing.attempts[0].findings,undefined);
+  const pair=await (await get(a.id,b.id)).json();
+  assert.equal(pair.incompleteUsage,true);
+  assert.equal(pair.before.id,a.id);
+  assert.equal((await get(a.id,a.id)).status,400);
+  assert.equal((await get(a.id,c.id)).status,400);
+  assert.equal((await get('../file',b.id)).status,400);
+  assert.equal((await get(a.id,'d'.repeat(32))).status,404);
+  assert.equal((await fetch(uri,{method:'POST'})).status,403);
+  assert.equal((await fetch(origin+'/compare.js')).status,200);
+  assert.equal((await fetch(origin+'/analysis.js')).status,200);
+  const analysis=origin+'/api/review-analysis/';
+  const read=async id=>(await fetch(analysis+id)).json();
+  const first=await read(a.id);
+  const payload={action:'assess',attempt:a.id,head:a.head,digest:a.digest,version:first.assessments.version,
+    id:'F1',hash:first.assessments.hashes.F1,label:'Confirmed',note:'Verified in the fixture'};
+  const save=(id,headers={})=>fetch(analysis+id+'/assessments',{method:'POST',headers,body:JSON.stringify(payload)});
+  assert.equal((await save(a.id)).status,403);
+  const html=await (await fetch(origin)).text();
+  const auth={'x-arw-token':html.match(/name="arw-token" content="([^"]+)"/)[1],'Content-Type':'application/json'};
+  assert.equal((await save(a.id,{...auth,origin:'https://example.net'})).status,403);
+  assert.equal((await save(b.id,auth)).status,409);
+  assert.equal((await save(a.id,auth)).status,200);
+  assert.equal((await save(a.id,auth)).status,409);
+  assert.equal((await read(a.id)).quality.precision,1);
+  assert.equal((await read(b.id)).quality.precision,null);
+  assert.deepEqual((await read(a.id)).row,first.row);
+  fs.writeFileSync(file,JSON.stringify({...bundle([a,b]),attempts:[b,a]}));
+  assert.equal((await get(a.id,b.id)).status,409);
+  assert.equal(jobs.length,0);
+});

@@ -370,6 +370,8 @@ async function render() {
     else if(view==='kb') put($main,h('p',{},'Knowledge Bank has been retired. ',h('a',{href:'#/'},'Back to reviews')));
     else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
     else if (view === 'pr') await renderPr(decodeURIComponent(arg), signal);
+    else if (view === 'compare') await renderReviewComparison(arg,signal);
+    else if (view === 'analysis') await renderReviewAnalysis(arg,signal);
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
     else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}?view=common`, undefined, signal));
     else if (view === 'benchmark') renderTaskBenchmark();
@@ -633,6 +635,8 @@ async function renderPr(id, signal) {
     h('a', { href: '#/', class: 'small' }, '← Review inbox'),
     h('h1', {}, idn.title || `${idn.repo}#${idn.pr}`),
     h('div', { class: 'row muted small' },
+      d.reviewer && id.includes('~') ? h('a',{href:'#/compare/'+id.split('~')[1]},'Compare reviews') : null,
+      d.reviewer && id.includes('~') ? h('a',{href:'#/analysis/'+id.split('~')[1]},'Review analysis') : null,
       idn.url ? h('a', { href: idn.url, target: '_blank', rel: 'noopener noreferrer' }, `${idn.repo}#${idn.pr}`) : h('span', {}, `${idn.repo}#${idn.pr}`),
       h('span', { class: 'mono' }, `head ${String(idn.head_sha || '').slice(0, 12)}`),
       h('span', { class: 'mono' }, `base ${String(idn.base_sha || '').slice(0, 12)}`),
@@ -4397,12 +4401,18 @@ function hasPreferenceDraft() {
   return Boolean(document.querySelector('.pref-actions:not([hidden])'));
 }
 window.addEventListener('beforeunload', e => {
-  if (hasPreferenceDraft()) {
+  if (hasPreferenceDraft() || document.querySelector('.ra-form[data-unsaved]')) {
     e.preventDefault();
     e.returnValue = true;
   }
 });
 window.addEventListener('hashchange', () => {
+  if (document.querySelector('.ra-form[data-unsaved]') && !confirm('Discard unsaved review feedback?')) {
+    history.replaceState(null, '', state.route);
+    const picker=document.querySelector('.ra select[aria-label="Review session"]');
+    if (picker) picker.value=state.route.split('/')[2] || picker.options[0].value;
+    return;
+  }
   if (hasPreferenceDraft() && !confirm('Leave Settings and discard unsaved changes?')) {
     history.replaceState(null, '', state.route);
     return;
