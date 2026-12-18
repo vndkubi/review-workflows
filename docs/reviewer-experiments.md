@@ -1,0 +1,69 @@
+# Reviewer experiments
+
+For a full review, select a PR in the dashboard, open **Reviewer profile**
+and choose **B7.3 · Incremental repair**. Check the worker count and limits
+before starting. Standard review remains the default. Studies always start
+a fresh diff-only attempt. They cannot take a ticket or continue a prior run.
+
+The equivalent CLI command for a bounded study is
+
+```sh
+node src/cli/arw.js review --repo OWNER/REPO --pr NUMBER --reviewer --study B7.3 --workers 4 --max-calls 32 --minutes 30
+```
+
+The last two options are the defaults. Use `--input-budget` for a soft input
+limit. To remove all three session limits, replace all limit options with
+`--unbounded`. In the dashboard this requires an explicit checkbox. Provider
+limits, tool timeouts, analysis bounds and validation rules still apply.
+
+## Reading a result
+
+The record workflow below applies when ARW classifies a PR as large and
+plans chunks. Smaller PRs use the regular technical packets even with B7.3
+selected. Check the plan before comparing repair behavior.
+
+* **B7** splits large technical reviews into tasks. The runtime tracks file and
+  caller records separately. Check the eligible and skipped files, unresolved
+  callers, analysis scope and outstanding tasks alongside the findings.
+* **B7.1** shortens repeated instructions and schemas. The runtime resolves
+  local references against the task and checks evidence against frozen sources.
+* **B7.2** retains rejected finding drafts for targeted repair. A draft
+  stays outside the accepted findings until validation succeeds.
+* **B7.3** saves valid field repairs between attempts. A stale draft hash
+  cannot overwrite newer work. Possible duplicates in the same task remain
+  visible for human review. A warning does not merge the claims.
+
+A complete run can report defects. A partial run with no findings leaves
+unanswered questions. Read the evidence before recording a local decision
+in the [Reviewer workflow](reviewer-implementation.md).
+
+## Repeating selected tasks
+
+Open **Task benchmark** and select a PR whose current Reviewer attempt is
+a sealed B7.1 run with saved tasks. Check the source revision, choose the
+task IDs, profile and workers, and confirm unbounded execution. The benchmark
+runs against that historical snapshot and writes under `runs/benchmarks/`.
+It does not replace the current PR review or record a decision.
+
+For a repeat, keep the source, selected tasks, execution settings and workers
+fixed. Save the template as UTF-8 JSON in a private directory, then replace
+each null group with a human label. Give equivalent claims the same label
+across runs. Keep the digests intact.
+
+```sh
+node scripts/reviewer-stability.js --template DIR_A DIR_B
+node scripts/reviewer-stability.js LABELS.json DIR_A DIR_B
+```
+
+For two **full study attempts**, use their attempt directories instead.
+
+```sh
+node scripts/reviewer-study.js ATTEMPT_A ATTEMPT_B
+```
+
+The comparison checks compatibility and flags unmatched findings by hash.
+Exit code 2 means `HOLD`. Inspect the unmatched claims and incomplete work
+before drawing conclusions. Token totals include cached input and reasoning
+tokens within input and output respectively. Compare elapsed time separately
+from summed worker time. Repeated claims measure agreement. Precision and
+recall require independent labels.

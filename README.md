@@ -36,7 +36,8 @@ To review one PR locally, open **New review** in the dashboard and select
 **Reviewer mode (pilot)**. Enter the PR number, check the limits and start
 the session. You decide whether to approve the report. The decision stays
 on your machine. A push to the PR won't start another review.
-See the [Reviewer guide](docs/reviewer-implementation.md) and
+See the [Reviewer guide](docs/reviewer-implementation.md),
+[experimental profiles and task benchmarks](docs/reviewer-experiments.md) and
 [results from two Appsmith PRs](docs/reviewer-results.md).
 
 ## Codex BYOK and missing packet fields
