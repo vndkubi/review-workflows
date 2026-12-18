@@ -22,6 +22,7 @@ test('compare endpoints expose read-only archived reviews and never enqueue work
     digest:'sealed-'+id,findings:[{id:'F1',title:'A claim',evidence:[]}],gaps:[],tasks:[],
     usage:{tokens:null},started:'2026-01-01',status:'partial',study:'A1'});
   const a=make('a',7),b=make('b',7),c=make('c',8);
+  a.tasks=[{unit_id:'T1_vote',role:'technical',status:'INCONCLUSIVE',error:'NO_PROGRESS'}];
   assert.deepEqual((await (await fetch(uri)).json()).attempts,[]);
   fs.writeFileSync(file,JSON.stringify(bundle([a,b,c])));
   const get=(l,r)=>fetch(uri+'?before='+l+'&after='+r);
@@ -41,6 +42,9 @@ test('compare endpoints expose read-only archived reviews and never enqueue work
   const analysis=origin+'/api/review-analysis/';
   const read=async id=>(await fetch(analysis+id)).json();
   const first=await read(a.id);
+  assert.equal(first.attention.pending.length,1);
+  assert.equal(first.row.tasks[first.attention.pending[0].index].unit_id,'T1_vote');
+  assert.equal(first.groups.length,0);
   const payload={action:'assess',attempt:a.id,head:a.head,digest:a.digest,version:first.assessments.version,
     id:'F1',hash:first.assessments.hashes.F1,label:'Confirmed',note:'Verified in the fixture'};
   const save=(id,headers={})=>fetch(analysis+id+'/assessments',{method:'POST',headers,body:JSON.stringify(payload)});

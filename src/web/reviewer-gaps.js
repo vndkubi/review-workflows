@@ -22,21 +22,29 @@ function classify(text) {
 
 function explain(row) {
   const groups = new Map();
+  // A check names a unit, whereas a job also names its role. Never guess
+  // which task owns an ambiguous check in a multi-role unit.
+  const tasks=row.tasks || [], owners=new Map();
+  tasks.forEach((t,i)=>{
+    for (const key of [t.unit_id,t.unit_id+'/'+t.role])
+      owners.set(key,owners.has(key)?undefined:i);
+  });
   for (const raw of row.gaps) {
     const check = /^Unresolved obligation: ([^/]+)\/([^/]+)\/(.+)$/.exec(raw);
     const job = /^(?:Missing job )?([\w.-]+)\/([\w.-]+)(?: is \S+)?$/.exec(raw);
     const unit = check?.[1] || job?.[1];
-    const task = row.tasks.find(t=>t.unit_id===unit && (!job || job[2]===t.role));
+    const index=owners.get(job ? unit+'/'+job[2] : unit);
+    const task=tasks[index];
     const key = check?.[2];
     const detail = row.unresolved?.find(c=>c.unit_id===unit && c.viewpoint===key);
     const cause = task && task.status!=='EXECUTED_PASS' ? task : null;
     const note = detail?.note || cause?.error || raw;
     const category = classify([note,cause?.status,raw].filter(Boolean).join(' '));
-    const group = [unit,detail?.viewpoint,category].join('/');
+    const group = [unit,detail?.viewpoint,category,cause ? index : job?.[2]].join('/');
     if (!groups.has(group)) {
       const binder = category==='External dependency' && /binder|coercion|deserializ/i.test(note);
       const title = detail ? unit+' / '+key : [unit,category].filter(Boolean).join(' · ');
-      groups.set(group,{title,unit,category,note:detail?.note || cause?.error,
+      groups.set(group,{title,unit,category,taskIndex:cause ? index : undefined,note:detail?.note || cause?.error,
         action:binder ? 'Inspect the binder contract. Test a legacy string value and the new typed value against the same dependency version.' : actions[category],
         evidence:detail?.evidence || [],items:[],diagnostic:cause?.diagnostic});
     }
@@ -44,4 +52,22 @@ function explain(row) {
   }
   return [...groups.values()];
 }
-module.exports = {explain,classify};
+// Indexes refer to this response only. Keep task diagnostics even when
+// validation did not emit a corresponding gap (for example a vote).
+function attention(row) {
+  const groups=explain(row), pending=[], standalone=[], byTask=new Map();
+  (row.tasks||[]).forEach((task,index)=>{
+    if (task.status==='EXECUTED_PASS') return;
+    const kind=classify([task.error,task.status].join(' '));
+    const action=actions[kind==='Missing evidence'?'Task failure':kind];
+    const entry={index,groups:[],action};
+    pending.push(entry);
+    byTask.set(index,entry);
+  });
+  groups.forEach((group,i)=>{
+    const owner=byTask.get(group.taskIndex);
+    (owner ? owner.groups : standalone).push(i);
+  });
+  return {groups,attention:{taskCount:row.tasks?.length || null,pending,standalone}};
+}
+module.exports = {explain,classify,attention};

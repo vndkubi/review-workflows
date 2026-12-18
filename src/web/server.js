@@ -437,7 +437,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/review-analysis\/([a-f0-9]{32})$/, m => {
       const row=require('./reviewer-comparisons').attempt(RUNS,m[1]);
       const assessments=require('./reviewer-assessments').read(RUNS,row);
-      return {row,groups:require('./reviewer-gaps').explain(row),assessments,
+      return {row,...require('./reviewer-gaps').attention(row),assessments,
         quality:require('./reviewer-analysis').quality(row,assessments)};
     }],
     ['POST', /^\/api\/review-analysis\/([a-f0-9]{32})\/assessments$/, (m,q,body) => {
