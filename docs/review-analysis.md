@@ -4,7 +4,23 @@ Open **Quality → Review analysis**. Select a repository, PR and session
 by its profile, commit and start time. You can open a partial review.
 The page reads saved results and makes no model calls.
 
-## Start with the gaps
+## Start with Overview
+
+**Overview** lists tasks that did not pass and the evidence still needed.
+Expand a task to read its diagnostics and related messages. A vote can
+stop even when every file and caller has a response. A task with no
+linked gap is still worth checking. Some tasks are optional, so use the
+recorded validation and result reason to interpret a partial review.
+
+Open **Source evidence** to inspect a quote and its pinned revision.
+Expand **Original validation messages** for the full list. **Earlier
+sessions on this head** opens individual comparisons. Labels stay with
+the session where you recorded them.
+
+The decision shown here belongs to the saved snapshot. A partial review
+cannot be approved. Check freshness in the live review before deciding.
+
+## Investigate the gaps
 
 A check can have an answer of `cannot_determine`. In that case the
 response counts towards coverage, but the question remains open. For
@@ -29,6 +45,10 @@ Groups help you triage the messages. Only a new validation can change
 what the report says about coverage.
 
 ## Record feedback
+
+**Local precision** uses the labels saved for this session. Their source
+is unverified. A score of 4/4 could come entirely from AI assessments.
+Independent precision remains unknown without a separate evaluation.
 
 In **Feedback**, expand a finding and read **Original evidence**.
 Select a label, explain the trigger or counterexample and choose
