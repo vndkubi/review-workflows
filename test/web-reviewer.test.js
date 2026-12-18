@@ -41,6 +41,22 @@ test('AT30–31: only explicit single Start, no automatic job and no remote muta
   assert.equal((await post('reviews',{...body, inputBudget:1000})).status,409);
   assert.equal((await post('reviews',{...body, pr:8, requestId:'d'.repeat(32), inputBudget:1000})).status,200);
   assert.deepEqual(jobs[1].args.slice(-2),['--input-budget','1000']);
+  const next={...body,requestId:'e'.repeat(32),continueFrom:body.requestId};
+  assert.equal((await post('reviews',{...next,minutes:undefined})).status,400);
+  assert.equal((await post('reviews',next)).status,200);
+  assert.deepEqual(jobs[2].args.slice(-2),['--continue-from',body.requestId]);
+  const study={reviewer:true,repo:'acme/shop',pr:9,requestId:'f'.repeat(32),study:'B7.1',workers:4};
+  for(const patch of [{study:'B7.4'},{unbounded:true,maxCalls:32},{ticket:'ABC-1'},{unbounded:true,study:undefined}])
+    assert.equal((await post('reviews',{...study,...patch})).status,400);
+  assert.equal((await post('reviews',{...study,unbounded:true})).status,200);
+  assert.deepEqual(jobs[3].args.slice(-5),['--workers','4','--study','B7.1','--unbounded']);
+  assert.ok(!jobs[3].args.includes('--minutes'));
+  assert.equal((await post('reviews',{...study,pr:10,requestId:'c'.repeat(32)})).status,200);
+  assert.deepEqual(jobs[4].args.slice(-6),['--study','B7.1','--max-calls','32','--minutes','30']);
+  assert.equal((await post('reviews',{...study,pr:11,requestId:'1'.repeat(32),study:'B7.2',unbounded:true})).status,200);
+  assert.deepEqual(jobs[5].args.slice(-5),['--workers','4','--study','B7.2','--unbounded']);
+  assert.equal((await post('reviews',{...study,pr:12,requestId:'2'.repeat(32),study:'B7.3',unbounded:true})).status,200);
+  assert.deepEqual(jobs[6].args.slice(-5),['--workers','4','--study','B7.3','--unbounded']);
 });
 
 test('AT32: unbound historical data remains readable and cannot be approved as a new report', () => {
@@ -84,4 +100,24 @@ test('an unfinished partial session only exposes matching packet receipts as pre
   fs.appendFileSync(file,' ');
   assert.equal(read().preliminary.findings.length,0);
   assert.equal(data.prLiveFindings(id).packets,0);
+});
+test('record study progress counts checkpoints and active labels separately from validated jobs',()=>{
+  const id='acme__shop__815~'+'c'.repeat(32);
+  const {dir}=require('../src/web/data').prDirFromId(id);
+  const ctx={context_id:'d'.repeat(16),context_digest:require('../src/lib/util').sha256Value({})};
+  const rev=path.join(dir,'review/revisions',ctx.context_id);
+  const write=(name,body)=>writeJsonAtomic(path.join(dir,name+'.json'),body);
+  const unit={id:'T1',kind:'technical',roles:['technical'],study:'B7.1',chunks:[{paths:['a.ts'],lines:1}],
+    covers:['file:a.ts'],checks:['CK-TS-1'],impacts:[]};
+  write('run',{reviewer:{study:'B7.1'},review:{units:[unit]}});
+  write('session',{study:'B7.1',unbounded:true,maxCalls:null,workers:4,started:new Date().toISOString()});
+  write('ledger',{calls:[{label:'T1-b7-2',status:'reserved'}]});
+  write('review/context',ctx);
+  writeJsonAtomic(path.join(rev,'context.json'),ctx);
+  writeJsonAtomic(path.join(rev,'b7/T1.1.json'),{records:[{kind:'file',value:{id:'file:a.ts',disposition:'unverified'}}],pending:[],rejected:[]});
+  const p=require('../src/web/insights').prProgress(id,{active:true});
+  assert.equal(p.done_units,0);
+  assert.deepEqual(p.recordWork,{saved:1,total:2,files:1,callers:0,checks:1,counts:{file:1}});
+  assert.deepEqual(p.runningLabels,['T1-b7-2']);
+  assert.equal(p.study,'B7.1');
 });

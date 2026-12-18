@@ -279,9 +279,50 @@ test('dashboard server', async (t) => {
     await call(port, 'PUT', '/api/settings/env', { body: { changes: { ARW_PRESET: null, CODEX_EFFORT: null, ARW_REVIEW_MODE: null, ARW_MAX_CALLS: null } }, headers: auth });
   });
 
+  await t.test('a B7.1 benchmark queues just the selected tasks, fenced by the current attempt',async()=>{
+    fs.writeFileSync(process.env.ARW_REPOS_FILE,JSON.stringify({repos:{'acme/shop':{checkout:tmpDir()}}}));
+    const root=prDir('acme/shop',38),id='d'.repeat(32),dir=path.join(root,'reviewer','attempts',id);
+    const {writeJsonAtomic,sha256Value}=require('../src/lib/util');
+    const result={id,digest:'abc',progress:{pending:['T1.1']}};
+    const run={identity:{repo:'acme/shop',pr:38},reviewer:{study:'B7.1',remote:{head:'abc'}},
+      review:{units:[{id:'T1',covers:['file:a.ts'],chunks:[{paths:['a.ts'],lines:2}]}]}};
+    writeJsonAtomic(path.join(dir,'run.json'),run);
+    writeJsonAtomic(path.join(dir,'result.json'),result);
+    writeJsonAtomic(path.join(root,'reviewer/current.json'),{id,result:sha256Value(result)});
+    const url='/api/task-benchmarks';
+    try {
+      const info=await call(port,'GET',url+'?repo=acme%2Fshop&pr=38');
+      assert.deepEqual(info.json.tasks.map(t=>[t.id,t.type,t.pending]),[['T1.1','file',true],['T1.2','integration',false]]);
+      const body={repo:'acme/shop',pr:38,source:id,requestId:'f'.repeat(32),workers:4,tasks:['T1.2'],unbounded:true};
+      const queued=await call(port,'POST',url,{body,headers:auth});
+      assert.equal(queued.status,200);
+      assert.deepEqual(queued.json.args,['benchmark-tasks','--repo','acme/shop','--pr','38','--source',id,
+        '--request-id',body.requestId,'--workers','4','--tasks','T1.2','--unbounded']);
+      assert.equal(queued.json.target.benchmark,body.requestId);
+      const next={...body,study:'B7.2'};
+      const updated=await call(port,'POST',url,{body:next,headers:auth});
+      assert.deepEqual(updated.json.args,[...queued.json.args,'--study','B7.2']);
+      const incremental=await call(port,'POST',url,{body:{...body,study:'B7.3'},headers:auth});
+      assert.deepEqual(incremental.json.args,[...queued.json.args,'--study','B7.3']);
+      const list=fakeQueue.list;
+      fakeQueue.list=()=>[queued.json];
+      try {assert.equal((await call(port,'POST',url,{body:next,headers:auth})).status,409);}
+      finally {fakeQueue.list=list;}
+      assert.equal((await call(port,'POST',url,{body:{...body,study:'B6'},headers:auth})).status,400);
+      for(const change of [{source:'c'.repeat(32)},{tasks:['T2.1']},{tasks:['T1.1','T1.1']}])
+        assert.equal((await call(port,'POST',url,{body:{...body,...change},headers:auth})).status,400);
+    } finally { fs.unlinkSync(process.env.ARW_REPOS_FILE); }
+  });
+
   await t.test('several PRs of a repository are queued in one request, one review job each', async () => {
     fs.writeFileSync(process.env.ARW_REPOS_FILE, JSON.stringify({ repos: { 'acme/shop': { checkout: tmpDir() } } }));
     try {
+      const endpoint='/api/task-benchmarks';
+      const bench={repo:'acme/shop',pr:8,requestId:'b'.repeat(32),source:'a'.repeat(32),workers:4,unbounded:true,tasks:['T1.1']};
+      assert.equal((await call(port,'POST',endpoint,{body:bench})).status,403);
+      for(const change of [{},{tasks:['../x']},{unbounded:false},{model:'changed'},{tasks:[]}])
+        assert.equal((await call(port,'POST',endpoint,{body:{...bench,...change},headers:auth})).status,400);
+      assert.equal((await call(port,'GET',endpoint+'/'+bench.requestId)).json.status,'waiting');
       const r = await call(port, 'POST', '/api/reviews/batch', { body: { repo: 'acme/shop', prs: [3, '5', 7, 3], workers: 2 }, headers: auth });
       assert.equal(r.status, 200);
       assert.deepEqual(r.json.jobs.map((j) => j.title), ['acme/shop#3', 'acme/shop#5', 'acme/shop#7'], 'in order, each PR once');

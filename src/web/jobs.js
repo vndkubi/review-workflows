@@ -118,6 +118,10 @@ class JobQueue {
     // Exit 3: the review stopped at AWAITING_INTENT; a person confirms the
     // intent at its SPEC gate. That is a wait, not a failure.
     let partial = false;
+    if(job.kind==='benchmark' && code===1 && job.target?.benchmark) {
+      try { partial=require('../lib/reviewer-benchmark').progress(job.target.benchmark).status==='incomplete'; }
+      catch { /* retain failed status for missing or invalid data */ }
+    }
     if (job.args?.includes('--reviewer') && (code === 0 || code === 1)) {
       try {
         const { dir } = require('./data').prDirFromId(job.target.id);

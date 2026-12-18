@@ -155,11 +155,16 @@ function reviewJob(repo, pr, body) {
     const session = require('../lib/reviewer-session');
     let spec;
     try {
-      if (Object.keys(body).some(k => !['repo','pr','reviewer','requestId','ticket','workers','maxCalls','minutes','inputBudget'].includes(k)))
+      if (Object.keys(body).some(k => !['repo','pr','reviewer','requestId','ticket','workers','maxCalls','minutes','inputBudget','continueFrom','study','unbounded'].includes(k)) ||
+          (body.study!=null && !require('../lib/reviewer-study').usesRecords(body.study)))
         throw Error('Unsupported reviewer option');
       spec = session.request({ ...body, repo, pr, requestId: body.requestId || session.newId() });
     } catch (e) { throw data.httpError(400, e.message); }
-    args.push('--reviewer', '--request-id', spec.id, '--workers', String(spec.workers), '--max-calls', String(spec.maxCalls), '--minutes', String(spec.minutes));
+    args.push('--reviewer', '--request-id', spec.id, '--workers', String(spec.workers));
+    if (spec.study) args.push('--study',spec.study);
+    if (spec.unbounded) args.push('--unbounded');
+    else args.push('--max-calls', String(spec.maxCalls), '--minutes', String(spec.minutes));
+    if (spec.continueFrom) args.push('--continue-from', spec.continueFrom);
     if (spec.inputBudget) args.push('--input-budget', String(spec.inputBudget));
     if (spec.ticket) args.push('--ticket', spec.ticket);
     return { kind: 'review', title: repo + '#' + pr + ' · Reviewer', args, target: { type: 'pr', id: repo.replace('/', '__') + '__' + pr + '~' + spec.id } };
@@ -426,6 +431,34 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['POST', /^\/api\/setup\/preset$/, (m, q, body) => {
       cache.invalidate('setup:env');
       return require('../lib/setup').applyPreset(String(body.id || ''), { force: Boolean(body.force) });
+    }],
+    ['GET', /^\/api\/task-benchmarks$/, (m,q) => {
+      const repo=knownRepo(q.get('repo')),pr=prNumber(q.get('pr'));
+      try {return require('../lib/reviewer-benchmark').catalog(repo,pr);}
+      catch {throw data.httpError(400,'Choose a PR with a sealed B7.1 attempt and saved tasks.');}
+    }],
+    ['GET', /^\/api\/task-benchmarks\/([a-f0-9]{32})$/, m=>require('../lib/reviewer-benchmark').progress(m[1])],
+    ['POST', /^\/api\/task-benchmarks$/, (m,q,body) => {
+      const bench=require('../lib/reviewer-benchmark');
+      let spec;
+      try {
+        if(Object.keys(body).some(k=>!['repo','pr','requestId','source','tasks','workers','unbounded','study'].includes(k)))
+          throw Error('Unexpected benchmark argument');
+        spec=bench.request({...body,repo:knownRepo(body.repo),pr:prNumber(body.pr)});
+        bench.selection(spec,bench.catalog(spec.repo,spec.pr));
+      } catch(e) {throw data.httpError(400,e.code?'No saved B7.1 attempt':e.message);}
+      const {id,repo,pr,source,tasks,workers}=spec;
+      const args=['benchmark-tasks','--repo',repo,'--pr',String(pr),'--source',source,'--request-id',id,
+        '--workers',String(workers),'--tasks',tasks.join(','),'--unbounded'];
+      if(spec.study!=='B7.1') args.push('--study',spec.study);
+      const previous=queue.list().find(j=>j.target?.benchmark===id);
+      if(previous) {
+        if(JSON.stringify(previous.args)!==JSON.stringify(args)) throw data.httpError(409,'Benchmark request changed');
+        return previous;
+      }
+      if(queue.list().some(j=>j.kind==='benchmark'&&['running','queued'].includes(j.status)&&j.args.includes(source)))
+        throw data.httpError(409,'A benchmark of this snapshot is already active');
+      return queue.enqueue({kind:'benchmark',args,title:repo+'#'+pr+' · '+tasks.join(', '),target:{type:'system',benchmark:id}});
     }],
     ['POST', /^\/api\/reviews$/, async (m, q, body) => {
       const repo = knownRepo(String(body.repo || ''));

@@ -372,6 +372,7 @@ async function render() {
     else if (view === 'pr') await renderPr(decodeURIComponent(arg), signal);
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
     else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}?view=common`, undefined, signal));
+    else if (view === 'benchmark') renderTaskBenchmark();
     else if (view === 'new-review') renderNewReview();
     else if (view === 'new-ticket') renderNewTicket();
     else if (view === 'insights') await renderInsights();
@@ -435,7 +436,8 @@ function renderHome() {
   put($main,
     h('div', { class: 'row' }, h('h1', {}, 'Review inbox'), totals, h('span', { class: 'spacer' }),
       summary),
-    h('div',{class:'row my10'},h('a',{class:'btn',href:'#/new-ticket'},'+ New ticket'),h('a',{href:'#/setup'},'Set up a repository')),
+    h('div',{class:'row my10'},h('a',{class:'btn',href:'#/new-ticket'},'+ New ticket'),
+      isDemoMode()?null:h('a',{class:'btn',href:'#/benchmark'},'Task benchmark'),h('a',{href:'#/setup'},'Set up a repository')),
     !state.config.repos.length ? h('div', { class: 'notice' }, 'No repositories configured. ', h('a', { href: '#/setup' }, 'Open setup')) : null,
     h('div', { class: 'filters' }, search, buttons,
       h('button',{class:'linkbtn',onclick:()=>{ prefs.mode='all'; prefs.query=search.value=''; update(); search.focus(); }},'Clear filters')),
@@ -915,7 +917,8 @@ function sessionUsage(u) {
   return h('div', {class:'stack small'},
     h('strong', {}, 'Session total including preflight'),
     h('div', {}, [
-      u.calls + '/' + u.maxCalls + ' calls', u.inflight + ' in flight',
+      u.calls + (u.maxCalls==null?'':'/'+u.maxCalls) + ' calls', u.inflight + ' in flight',
+      u.remaining_ms!=null && fmtMs(u.remaining_ms)+' until worker cutoff',
       'elapsed ' + fmtMs(u.elapsed_ms), 'reported input ' + fmtNum(u.tokens_in),
       'cached ' + fmtNum(u.cached), 'output ' + fmtNum(u.tokens_out),
       u.inputBudget && 'soft input budget ' + fmtNum(u.inputBudget),
@@ -931,6 +934,34 @@ function sessionUsage(u) {
     u.exhausted?.length ? h('div', {class:'notice'}, 'Repair limit reached · ' + u.exhausted.join(', ')) : null);
 }
 
+function continuationForm(d) {
+  const r = d.reviewer;
+  if (isDemoMode() || r.measurements?.study || !r.progress || r.historical || !r.at ||
+      !['partial','cancelled','failed','interrupted'].includes(r.status) ||
+      (r.observed && r.observed.status !== 'current_at_check')) return null;
+  const limit = (label,max) => h('input',{type:'number',min:1,max,required:true,'aria-label':label});
+  const calls = limit('New call limit',10000);
+  const minutes = limit('New minutes',1440);
+  const i = d.identity;
+  const button = h('button',{class:'btn',type:'submit'},'Start continuation');
+  const onsubmit = async e => {
+    e.preventDefault();
+    if (button.disabled || !confirm('Grant '+calls.value+' new calls and '+minutes.value+' minutes to continue '+i.repo+'#'+i.pr+'?')) return;
+    button.disabled=true;
+    try {
+      await startJob(api('POST','/api/reviews',{
+        reviewer:true,requestId:crypto.randomUUID().replaceAll('-',''),continueFrom:r.id,
+        repo:i.repo,pr:i.pr,ticket:i.ticket||undefined,workers:d.reviewUsage?.workers,
+        maxCalls:Number(calls.value),minutes:Number(minutes.value),inputBudget:d.reviewUsage?.inputBudget
+      }),'Reviewer continuation');
+    } finally { button.disabled=false; }
+  };
+  return h('details',{},h('summary',{},'Continue with a new budget'),
+    h('p',{},'Recheck this revision and reuse verified work. Earlier calls remain recorded. The previous input setting still applies.'),
+    h('form',{class:'stack',onsubmit},h('label',{},'New call limit ',calls),
+      h('label',{},'New minutes ',minutes),h('div',{},button)));
+}
+
 function reviewerStatus(d) {
   const r = d.reviewer;
   const i = d.identity;
@@ -941,6 +972,12 @@ function reviewerStatus(d) {
       h('span', { class: 'badge' }, i.scope === 'approved-spec' ? 'Approved SPEC · ' + i.ticket : i.scope === 'diff-only' ? 'Diff only' : 'Scope unconfirmed'),
       !d.reviewUsage && r.calls != null ? h('span', { class: 'small' }, r.calls + ' model calls') : null),
     sessionUsage(d.reviewUsage),
+    r.progress ? h('div',{class:'small'},'Assigned paths '+r.progress.assigned+' · Paths requested via read_lines this attempt '+r.progress.readRequests+
+      ' · Paths with checkpoint evidence '+r.progress.verified+
+      ' · Groups saved '+r.progress.saved+'/'+r.progress.groups+'. File verdicts require a validated packet.',
+      r.progress.pending.length ? h('div',{},'Without checkpoints · '+r.progress.pending.join(', ')) : null) : null,
+    r.previousCalls!=null ? h('div',{class:'small'},r.previousCalls+' prior calls · '+(r.previousCalls+r.calls)+' total across attempts') : null,
+    continuationForm(d),
     h('div', { class: 'small mono' }, 'Head ' + short(i.head_sha) + ' · ' + (i.base_ref || 'Target') + ' ' + short(i.target_sha) + ' · Merge base ' + short(i.base_sha)),
     h('div', { class: 'small' }, c ? c.reviewed + '/' + c.eligible + ' paths reviewed · ' + c.skipped + ' skipped · ' : '',
       r.outcome.replaceAll('_', ' '), ' · ', r.reason),
@@ -2266,12 +2303,18 @@ function renderNewReview() {
     h('option', { value: 'staged' }, 'Staged: what is in the index now (git add)'),
     h('option', { value: 'worktree' }, 'Working tree: all tracked edits, committed or not'));
   const reviewer = h('input', { type: 'checkbox' });
+  const study = h('select', {},h('option',{value:''},'Standard review'),
+    h('option',{value:'B7.1'},'B7.1 · Compact records'),h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'),h('option',{value:'B7'},'B7 · Baseline'));
+  const unbounded = h('input',{type:'checkbox'});
+  const unlimitedOption = h('label',{class:'row',hidden:true},unbounded,' No session limits on calls, time or input tokens');
+  const studyInfo = h('div',{class:'notice',hidden:true});
   const maxCalls = h('input', { type: 'number', min: '1', max: '10000', value: '32' });
   const minutes = h('input', { type: 'number', min: '1', max: '1440', value: '30' });
   const inputBudget = h('input', { type: 'number', min: '1', max: '100000000', placeholder: 'Optional input tokens' });
   const batchHelp = h('p', { class: 'small muted' }, 'Select several PRs or enter their numbers to queue one review at a time. A ticket applies to a single PR only.');
   const limits = h('div', { class: 'panel stack', hidden: true },
     h('strong', {}, 'One open PR · Local decision only'),
+    h('label',{class:'field'},'Reviewer profile',study),unlimitedOption,studyInfo,
     h('div', { class: 'small muted' }, 'No automatic re-review, comments or publishing. Leave Ticket blank for diff-only, or choose a human-approved SPEC linked to this PR.'),
     h('div', { class: 'row' }, h('label', { class: 'field' }, 'Model call limit', maxCalls),
       h('label', { class: 'field' }, 'Minutes including finalization', minutes),
@@ -2298,8 +2341,14 @@ function renderNewReview() {
     const guarded = !local && reviewer.checked;
     limits.hidden = !guarded;
     batchHelp.hidden = guarded;
-    inputBudget.disabled = maxCalls.disabled = minutes.disabled = !guarded;
-    maxCalls.required = minutes.required = guarded;
+    const experiment=guarded && Boolean(study.value);
+    if(!experiment) unbounded.checked=false;
+    unlimitedOption.hidden=studyInfo.hidden=!experiment;
+    if(experiment) put(studyInfo,study.value+' · Fresh diff-only review. '+(unbounded.checked?
+      'This can take hours and incur substantial model usage. Each worker still has its watchdog.':
+      'Large PRs may require more calls than the current limit.'));
+    inputBudget.disabled = maxCalls.disabled = minutes.disabled = !guarded || unbounded.checked;
+    maxCalls.required = minutes.required = guarded && !unbounded.checked;
     if (guarded && depth === 'quick') syncDepth('deep');
     quickRadio.disabled = guarded;
     for (const box of Object.values(boxes)) {
@@ -2307,11 +2356,11 @@ function renderNewReview() {
       if (guarded) box.checked = false;
     }
     ticket.placeholder = guarded ? 'Optional linked SPEC, e.g. ACME-7' : 'Optional ticket, e.g. ACME-7';
-    ticket.disabled = batch || local;
+    ticket.disabled = batch || local || experiment;
     prList.querySelectorAll('input[type=checkbox]').forEach(el => { el.checked = numbers.includes(Number(el.value)); });
     if (guarded) {
       put(submitButton, 'Start reviewer session');
-      put(scopeInfo, batch ? 'Choose exactly one PR.' : 'One PR · ' + (ticket.value.trim() ? 'Approved SPEC' : 'Diff only') + ' · Manual decision');
+      put(scopeInfo, batch ? 'Choose exactly one PR.' : 'One PR · ' + (!experiment&&ticket.value.trim() ? 'Approved SPEC' : 'Diff only') + ' · Manual decision');
       return;
     }
     put(submitButton, batch ? 'Start '+numbers.length+' reviews' : 'Start review');
@@ -2320,6 +2369,8 @@ function renderNewReview() {
       warn ? h('strong',{class:'err'},' · Your ticket will be excluded.') : null);
   }
   reviewer.addEventListener('change', updateScope);
+  study.addEventListener('change',()=>{unbounded.checked=false;updateScope();});
+  unbounded.addEventListener('change',updateScope);
   for (const field of [pr,ticket,workers]) field.addEventListener('input',updateScope);
   for (const radio of [deepRadio,quickRadio]) radio.addEventListener('change',updateScope);
   const options = h('summary', {});
@@ -2361,9 +2412,11 @@ function renderNewReview() {
       if (!/^[1-9]\d*$/.test(pr.value.trim())) return toast('Choose one PR number.');
       return send(() => startJob(api('POST', '/api/reviews', {
         reviewer: true, requestId: crypto.randomUUID().replaceAll('-', ''), repo: repo.value, pr: numbers[0],
-        workers: Number(workers.value), ticket: ticket.value.trim() || undefined,
-        maxCalls: Number(maxCalls.value), minutes: Number(minutes.value),
-        ...(inputBudget.value ? {inputBudget:Number(inputBudget.value)} : {}),
+        workers: Number(workers.value), ...(study.value?{study:study.value}:{ticket:ticket.value.trim()||undefined}),
+        ...(study.value&&unbounded.checked?{unbounded:true}:{
+          maxCalls:Number(maxCalls.value),minutes:Number(minutes.value),
+          ...(inputBudget.value?{inputBudget:Number(inputBudget.value)}:{}),
+        }),
       }), 'Reviewer session'));
     }
     if (warn && !confirm('Start '+numbers.length+' reviews without ticket '+ticket.value.trim()+'?')) return;
@@ -2416,6 +2469,101 @@ function renderNewTicket() {
 }
 
 // ---------- jobs ----------
+function renderTaskBenchmark() {
+  const repo=repoSelect(false),pr=h('input',{type:'number',min:1,required:true,placeholder:'PR number'});
+  const workers=h('input',{type:'number',min:1,max:8,value:4,required:true});
+  const content=h('div',{class:'stack'});
+  const load=h('button',{class:'btn',type:'submit'},'Load tasks');
+  let generation=0;
+  const reset=()=>{generation++;put(content);};
+  repo.onchange=pr.oninput=reset;
+  async function lookup(event) {
+    event.preventDefault();
+    reset();
+    const seq=generation,repoName=repo.value,number=Number(pr.value);
+    load.disabled=true;
+    try {
+      const info=await api('GET','/api/task-benchmarks?'+new URLSearchParams({repo:repoName,pr:number}));
+      if(generation!==seq) return;
+      const study=h('select',{},h('option',{value:'B7.1'},'B7.1 · Compact records'),
+        h('option',{value:'B7.2'},'B7.2 · Finding repair'),h('option',{value:'B7.3'},'B7.3 · Incremental repair'));
+      const ids=h('input',{type:'text',placeholder:'T1.4, T2.27',autocomplete:'off'});
+      const confirmed=h('input',{type:'checkbox'});
+      const summary=h('div',{class:'small'}),list=h('div',{class:'benchmark-list'});
+      const launch=h('button',{type:'button',class:'btn primary',disabled:true},'Start benchmark');
+      const boxes=new Map();
+      const selected=()=>ids.value.split(/[\s,]+/).filter(Boolean);
+      function update(){
+        const values=selected(),unknown=values.filter(id=>!boxes.has(id));
+        const duplicate=new Set(values).size!==values.length;
+        for(const [id,box] of boxes) box.checked=values.includes(id);
+        launch.disabled=!confirmed.checked||!values.length||unknown.length>0||duplicate||!workers.checkValidity()||isDemoMode();
+        put(summary,unknown.length?'Unknown tasks · '+unknown.join(', '):duplicate?'Remove duplicate IDs':
+          values.length+' selected · '+info.tasks.filter(t=>values.includes(t.id)).reduce((s,t)=>s+t.count,0)+' obligations');
+      }
+      for(const t of info.tasks){
+        const box=h('input',{type:'checkbox',onchange:()=>{
+          const set=new Set(selected());
+          if(box.checked) set.add(t.id);else set.delete(t.id);
+          ids.value=[...set].join(', ');update();
+        }});
+        boxes.set(t.id,box);
+        add(list,h('label',{class:'row'},box,h('strong',{},t.id),t.type+' · '+t.count,t.pending?h('span',{class:'small'},'Open'):null));
+      }
+      confirmed.onchange=workers.oninput=ids.oninput=update;
+      const requestId=crypto.randomUUID().replaceAll('-','');
+      launch.onclick=async()=>{
+        if(launch.disabled||generation!==seq)return;
+        launch.disabled=true;
+        try{
+          const job=await api('POST','/api/task-benchmarks',{repo:repoName,pr:number,workers:Number(workers.value),
+            tasks:selected(),study:study.value,source:info.source,requestId,unbounded:confirmed.checked});
+          await refreshJobs();
+          location.hash='#/job/'+job.id;
+        }catch(err){toast(err.message);update();}
+      };
+      put(content,h('div',{class:'panel stack'},
+        h('strong',{},repoName+' #'+number+' · '+info.head.slice(0,12)+' · '+info.tasks.length+' tasks'),
+        h('label',{class:'field'},'Benchmark profile',study),
+        h('label',{class:'field'},'Task IDs',ids),summary,
+        h('label',{class:'row'},confirmed,' Run Luna without token or time limits'),
+        h('div',{class:'row'},launch,h('span',{class:'small muted'},'No change to PR coverage or decisions.')),
+        h('details',{},h('summary',{},'Choose from the saved plan'),list)));
+      update();
+    }catch(err){put(content,h('div',{class:'notice bad'},err.message));}
+    finally{load.disabled=false;}
+  }
+  put($main,h('h1',{},'Task benchmark'),h('p',{},'gpt-6-luna · Historical snapshot'),
+    h('p',{class:'muted'},'Start from a sealed review. Integration tasks use the saved dependency gaps without prior findings.'),
+    h('form',{class:'row panel',onsubmit:lookup},h('label',{class:'field'},'Repository',repo),
+      h('label',{class:'field'},'PR',pr),h('label',{class:'field'},'Workers',workers),load),content);
+}
+
+function benchmarkStatus(p,jobStatus){
+  if(!p.tasks.length)return h('p',{},'Waiting for benchmark data · '+jobStatus);
+  const m=p.metrics,done=p.tasks.filter(t=>t.status==='EXECUTED_PASS').length;
+  const interrupted=['failed','cancelled'].includes(jobStatus)&&!p.ended;
+  const tokens=t=>t.total_tokens==null?'≥ '+fmtNum(t.known_tokens):fmtNum(t.total_tokens);
+  return h('section',{class:'panel stack'},
+    h('div',{class:'row'},h('strong',{},p.study+' · '+(p.simulated?'Simulation':p.executorOverride?'Custom CODEX_BIN · model unverified':'gpt-6-luna')),statusBadge(interrupted?jobStatus:p.status),
+      [p.head?.slice(0,12),p.workers+' workers',fmtMs(p.elapsed),'Unbounded'].filter(Boolean).join(' · ')),
+    h('div',{class:'row'},h('strong',{},done+'/'+p.tasks.length+' tasks accepted'),
+      [m.attempts+' calls',tokens(m)+' tokens',(m.cached==null?'–':fmtNum(m.cached))+' cached',(m.output==null?'–':fmtNum(m.output))+' output',
+        ...(['B7.2','B7.3'].includes(p.study)?[p.tasks.reduce((n,t)=>n+t.recoveries,0)+' quote repairs across submissions']:[])].join(' · ')),
+    h('div',{class:'vp-wrap benchmark-table'},table(['Task','Status','Records','Findings','Rejected findings','Calls','Tokens','Worker time'],
+      p.tasks.map(t=>[t.id,statusBadge(interrupted&&t.status==='running'?jobStatus:t.status),
+        t.saved+'/'+t.count,t.findings.length,t.rejected,t.metrics.attempts,tokens(t.metrics),
+        t.active?'In progress':t.metrics.worker_ms==null?'–':fmtMs(t.metrics.worker_ms)]))),
+    h('div',{class:'small muted'},'Task acceptance only · no official coverage. ≥ marks incomplete token counts.'),
+    p.error?h('div',{class:'notice bad'},p.error):null,
+    p.tasks.filter(t=>t.findings.length||t.errors.length||t.diagnostics.length).map(t=>
+      h('div',{class:'small'},h('strong',{},t.id),
+        (t.possibleDuplicates||[]).map(pair=>h('div',{class:'notice'},'Possible duplicate · '+pair.ids.join(' / ')+
+          (pair.draft?' · unresolved draft':' · both retained'))),
+        t.findings.map(f=>h('div',{},f.severity+' · '+f.id+' · '+f.title)),
+        [...new Set([...t.diagnostics,...t.errors])].map(message=>h('div',{class:'notice bad'},message)))));
+}
+
 function renderJobs() {
   // The queue runs oldest first; position 1 runs next.
   const waiting = state.jobs.filter((j) => j.status === 'queued').sort((a, b) => String(a.queued_at).localeCompare(String(b.queued_at)));
@@ -2473,6 +2621,17 @@ function renderJob(id) {
       j.target && j.target.type !== 'system' && !['queued', 'running'].includes(j.status) ? h('a', { class: 'btn primary', href: targetHash(j.target) }, 'Open result') : null));
   drawHead(job, !['queued', 'running'].includes(job.status));
   put($main, head, progress, logTools([log], `${job.kind}-${job.id}`), log);
+  async function refreshBenchmark(){
+    if(!job.target?.benchmark)return;
+    try{
+      const p=await api('GET','/api/task-benchmarks/'+job.target.benchmark,undefined,signal);
+      put(progress,benchmarkStatus(p,state.jobs.find(j=>j.id===id)?.status||job.status));
+    }catch(err){if(!signal?.aborted)put(progress,h('p',{class:'notice bad'},err.message));}
+  }
+  if(job.target?.benchmark){
+    refreshBenchmark();
+    if(['running','queued'].includes(job.status))state.timers.push(pollVisible(refreshBenchmark,2500));
+  }
   if (job.target && job.target.type === 'pr' && ['queued', 'running'].includes(job.status)) {
     const refresh = async () => {
       try {
@@ -2490,6 +2649,7 @@ function renderJob(id) {
       await refreshJobs();
       if (signal?.aborted) return;
       drawHead(state.jobs.find((j) => j.id === id) || job, true);
+      await refreshBenchmark();
       for (const stop of state.timers) stop();
     },
   });
@@ -2677,7 +2837,8 @@ async function prProgressView(id, snapshot) {
     `units ${done}/${total}${total ? ` (${pct}%)` : ''}`,
     p.elapsed_ms ? `elapsed ${fmtMs(p.elapsed_ms)}` : null,
     remaining > 0 && p.eta_ms ? `~${fmtMs(p.eta_ms)} remaining` : null,
-    `model calls ${p.calls}${p.maxCalls ? "/" + p.maxCalls + " · " + p.inflight + " in flight" : ""}`,
+    `model calls ${p.calls}${p.maxCalls ? "/" + p.maxCalls : ""}`,
+    p.inflight!=null ? p.inflight+' in flight' : null,
     p.missing_usage ? `usage unknown for ${p.missing_usage}` : null,
     p.sampled_input ? 'observed input ≥ ' + fmtNum(p.tokens_in + p.sampled_input) + ' incl. unfinished calls' : null,
     p.stop || null,
@@ -2704,8 +2865,19 @@ async function prProgressView(id, snapshot) {
           preview ? preview.holder : null);
       })))
     : null;
+  const w=p.recordWork;
+  const records=p.study?h('div',{class:'panel stack mt8'},
+    h('div',{class:'row'},h('strong',{},p.study+' · Technical review'),
+      h('span',{class:'badge'},p.workers+' workers'),
+      w?h('strong',{},w.saved+'/'+w.total+' tasks checkpointed'):null),
+    w?h('progress',{class:'prog-bar',max:w.total,value:w.saved,'aria-label':'Technical tasks checkpointed'}):null,
+    w?h('div',{class:'row'},...['file','caller','check'].map(k=>h('span',{class:'badge'},
+      (w.counts[k]||0)+'/'+w[k+'s']+' '+k+' records')),
+      h('span',{class:'small muted'},'Includes unresolved records. Coverage is validated separately.')):
+      h('span',{class:'muted small'},p.recordWorkUnavailable?'Checkpoint counters unavailable.':'Waiting for task assignments.'),
+    p.runningLabels?.length?h('div',{class:'row small'},'In flight',p.runningLabels.map(label=>h('span',{class:'mono'},label))):null):null;
   return [
-    stepsView(p.steps),
+    stepsView(p.steps),records,
     total ? h('progress', { class: 'prog-bar', value: pct, max: 100, 'aria-label': 'Review progress' }) : null,
     h('div', { class: 'row small' }, h('span', { class: 'muted' }, etaParts.join(' · '))),
     earlyPanel,

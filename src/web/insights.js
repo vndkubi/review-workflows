@@ -232,7 +232,20 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
     const remaining = Math.max(0, out.total_units - out.done_units);
     out.eta_ms = remaining > 0 ? Math.round((remaining * out.avg_unit_ms) / workers) : 0;
   }
-  if (id.includes('~')) Object.assign(out, require('./reviewer-metrics').reviewerMetrics(dir, active, finishedAt));
+  if (id.includes('~')) {
+    Object.assign(out, require('./reviewer-metrics').reviewerMetrics(dir, active, finishedAt));
+    if(rev && require('../lib/reviewer-study').usesRecords(out.study)) {
+      try {
+        const draft=require('../lib/reviewer-continuation').progress(dir);
+        if(draft?.tasks) {
+          const units=run.review.units.filter(u=>u.chunks&&!u.vote&&!u.hunt);
+          out.recordWork={saved:draft.saved,total:draft.tasks,files:draft.assigned,
+            callers:units.reduce((n,u)=>n+(u.impacts?.length||0),0),
+            checks:units.reduce((n,u)=>n+(u.checks?.length||0),0),counts:draft.counts};
+        }
+      } catch {out.recordWorkUnavailable=true;}
+    }
+  }
   return out;
 }
 

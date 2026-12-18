@@ -14,10 +14,15 @@ function reviewerMetrics(dir, active = false, finishedAt) {
   const calls = ledger?.calls || [];
   const {inputFloor,reservation} = require('../lib/reviewer-session');
   const floor = session.inputBudget ? inputFloor(calls) : 0;
-  const metrics = {calls:calls.length, maxCalls:session.maxCalls, inputBudget:session.inputBudget,
+  const metrics = {workers:session.workers,calls:calls.length, maxCalls:session.maxCalls, inputBudget:session.inputBudget,
+    remaining_ms:active && !end && session.workUntil ? Math.max(0,session.workUntil-Date.now()) : null,
     inflight:0, missing_usage:0, tokens_in:0, tokens_out:0, cached:0, reserved_input:0, sampled_input:0,
     exhausted:ledger?.exhausted || [], stop:ledger?.stop, eta_ms:null,
     elapsed_ms: Math.max(0, (end ? Date.parse(end) : active ? Date.now() : NaN) - Date.parse(session.started)) || 0};
+  if(session.study) {
+    metrics.study=session.study;
+    metrics.runningLabels=active&&!end?calls.filter(c=>c.status==='reserved').map(c=>c.label):[];
+  }
   for (const row of calls) {
     // This is only the unreported portion. Never add a sample to a
     // completed turn, or count it twice with the pending estimate.
