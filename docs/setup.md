@@ -1,51 +1,63 @@
 # Install ARW and connect a repository
 
-Run commands from the ARW checkout. In these guides, `arw` stands for `node src/cli/arw.js`.
-Start with `arw setup --check`. This inspects the machine offline. Use the
-[assistant runbook](../AI-SETUP.md) if someone else is walking you through setup.
+Clone the project and run the remaining commands from its root. In these
+guides, `arw` stands for `node src/cli/arw.js`.
+
+```bash
+git clone https://github.com/vndkubi/review-workflows.git
+cd review-workflows
+node src/cli/arw.js setup --check
+```
+
+Look for **Offline checks** and **Model review** in the output. If only
+offline checks are ready, you can already run `node src/cli/arw.js demo`
+or [inspect staged changes](offline-checks.md). A missing provider
+login only matters when you need a model.
 
 ## Choose an installer
 
-Run the script for your operating system. It asks before installing missing tools.
-Use `-CheckOnly` or `--check-only` for an inventory without installation.
+If you already have Node.js 20 or later and Git, you can skip installation
+for the offline workflow. For a guided setup, use the script for your OS.
+These commands skip the live diagnostic while you configure the provider.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 [-WithJava] [-Byok]
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -SkipDoctor
 ```
+
 ```bash
-scripts/setup.sh [--with-java] [--byok]
+scripts/setup.sh --skip-doctor
 ```
 
-Square brackets mark optional switches. Omit the brackets when running a command.
-On Windows, the script can use a per-user installation or a portable Node distribution.
-Use the Java switch for compiler analysis. The BYOK switch skips the Codex login offer.
-
-## Set a review budget
-
-Use `arw setup --preset fast` or the dashboard setup wizard to create missing
-configuration files. Applying a preset writes the settings listed below.
-
-| Preset | Review mode | Effort | Model call limit |
-| --- | --- | --- | --- |
-| `fast` | Single agent | Low | 20 |
-| `thorough` | Multi-agent | High | 120 |
-
-**Settings → Overview** shows the model, effort, language, workers, review mode, ticketless PR
-handling and both budget limits. Search across categories by name or key, or select **Customized**
-to see saved .env values that differ from defaults. Review pending edits across categories before
-saving. **Workspace & diagnostics** contains repositories, the MCP server, doctor and storage tools.
+Use `-CheckOnly` or `--check-only` for an inventory. Add `-WithJava`
+or `--with-java` for compiler analysis. For a provider key, add `-Byok`
+or `--byok` to skip the Codex login offer. Follow the
+[assistant runbook](../AI-SETUP.md) for authentication and troubleshooting.
 
 ## Connect your tools
 
-The default Codex model is `gpt-6-luna`. Check provider access before a live run.
+| Task | Requirements |
+| --- | --- |
+| Demo or offline diff | Node.js 20 or later and Git |
+| Model review | Codex CLI and `codex login` or a [configured provider key](../AI-SETUP.md#step-3b-codex-with-your-own-provider-key-byok) |
+| GitHub PR review | GitHub CLI, `gh auth login` and a mapped clone |
+| Java compiler analysis | JDK 11 or later. Without it ARW can use the structural index. |
 
-| Needed | For |
-|---|---|
-| Node ≥ 20 (npm comes with it), git, codex CLI + `codex login` (or a BYOK provider: [AI-SETUP.md](../AI-SETUP.md) Step 3b) | Default review workflow |
-| GitHub CLI + `gh auth login` | GitHub PR reviews and publishing (not local reviews or tickets from a file) |
-| JDK 11+ (optional) | precise Java impact analysis; without it a structural index is used (`ARW_JAVA_AST=off`) |
+The default model is `gpt-6-luna`. Check that your provider offers the
+configured model. Set `CODEX_BIN` if you use a standalone executable.
 
-`CODEX_BIN` may point at a standalone codex binary instead of the npm package.
+## Set a review budget
+
+Choose one preset. To create missing configuration files and apply the
+fast preset, run `node src/cli/arw.js setup --preset fast`.
+
+| Standard review preset | Mode | Effort | Model call limit |
+| --- | --- | --- | ---: |
+| `fast` | One reviewer over the diff | Low | 20 |
+| `thorough` | Multiple review stages | High | 120 |
+
+Inspect the effective values in **Settings**. For a manually selected
+PR in Reviewer mode, check the [session limits](reviewer-implementation.md#start-a-session)
+before starting. A call limit alone cannot tell you the price of a run.
 
 ## Map the repository before your first PR
 
@@ -61,7 +73,7 @@ Check that `git -C D:/src/payment-api remote -v` identifies the expected project
 Use `arw review --local D:/src/payment-api --mode staged` to skip GitHub entirely.
 Both review paths use a model. Keep credentials in local settings and out of Git.
 
-## Supply ticket evidence
+## Supply ticket evidence (optional)
 
 - **MCP** (when Jira/Confluence are not reachable from this machine): copy `config/mcp.example.json` to
   `config/mcp.json` and point it at a stdio command (for example `docker run ... mcp-atlassian`) or an HTTP
@@ -72,7 +84,9 @@ Both review paths use a model. Keep credentials in local settings and out of Git
   `CONFLUENCE_URL`.
 - **File**: `arw ticket KEY --from-file ticket.md --extra page.md`.
 
-Run `npm run doctor` once you are ready for a live model call.
+Run `npm run doctor` only when you are ready for a live model call.
+Then choose [one PR with a local decision](reviewer-implementation.md)
+or a [standard review](review.md).
 For authentication errors, see [setup troubleshooting](../AI-SETUP.md).
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

@@ -8,8 +8,8 @@ If you already have a coding assistant, open this checkout and ask it to
 
 1. Run `git clone https://github.com/vndkubi/review-workflows.git` or download
    the ZIP from GitHub if Git is missing. Open the extracted directory.
-2. Run `powershell -ExecutionPolicy Bypass -File scripts\setup.ps1` on Windows
-   or `scripts/setup.sh` on macOS or Linux. Review each installation prompt.
+2. Run `powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -SkipDoctor` on Windows
+   or `scripts/setup.sh --skip-doctor` on macOS or Linux. Review each installation prompt.
    Use `-Byok` or `--byok` for a provider key.
 3. Complete sign-in yourself. Choose a subscription or follow Step 3b to use
    your own provider. Keep credentials out of the assistant conversation.
@@ -66,14 +66,14 @@ short table: item, found or missing, needed for what.
 ## Step 2. Install what is missing
 
 With the user's consent, run the setup script without the check flag. It installs only what is missing,
-asks before each install, and then runs `arw setup` and `arw doctor`:
+asks before each install, and can run a live diagnostic. Skip that call until Step 6.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -WithJava
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -WithJava -SkipDoctor
 ```
 
 ```bash
-scripts/setup.sh --with-java
+scripts/setup.sh --with-java --skip-doctor
 ```
 
 Leave out `-WithJava` / `--with-java` when the user does not review Java. Add `-Byok` / `--byok` when the
@@ -126,22 +126,18 @@ A plain OpenAI API key works the same way without the config file: the user runs
 through these with the user:
 
 - `CODEX_MODEL`: default `gpt-6-luna`. It must be available to the user's codex login or provider.
-- `CODEX_EFFORT`: `max` gives the most findings; `high` costs less; `managed` for providers that fix it.
+- `CODEX_EFFORT` controls reasoning effort. Use `managed` if the provider chooses it.
 - `ARW_OUTPUT_LANGUAGE`: language of finding titles and explanations (quotes stay verbatim).
 - Jira / Confluence: only if the user reviews against tickets; the user fills the tokens.
 
-Settings that found the most defects when measured on 17 open PRs:
+`ARW_PLAIN_REVIEW` defaults to `off`. Enabling it adds a prose review
+of the diff and a conversion step in the multi-agent pipeline. The runtime
+still checks the resulting quotes. Account for the extra calls before
+enabling it.
 
-```
-CODEX_EFFORT=max
-ARW_SMALL_PR=off
-ARW_PLAIN_REVIEW=on
-```
-
-`ARW_PLAIN_REVIEW=on` is the default: a plain senior-engineer review of the whole PR runs inside the
-pipeline, and its findings are quote-checked and red-teamed like the rest.
-
-A preset sets the cost-related settings in one step:
+Choose a preset with the user. The fast preset sets a 20-call limit for
+standard reviews. Thorough sets 120. Reviewer sessions have
+[separate limits](docs/reviewer-implementation.md#start-a-session).
 
 ```bash
 node src/cli/arw.js setup --preset thorough     # or fast
@@ -201,4 +197,4 @@ including a live review or Java resolution when applicable.
 | a provider rejects structured output | set `CODEX_OUTPUT_SCHEMA=0` |
 | winget is missing, or an install asks for admin rights | run the script again without admin: it installs per user, or a portable Node; for git and gh it prints the portable download |
 
-[Documentation index](README.md#documentation)
+[Documentation index](docs/README.md)

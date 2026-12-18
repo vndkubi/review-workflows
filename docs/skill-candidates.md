@@ -174,4 +174,4 @@ test/web.test.js`, and a browser pass on real run data.
 - Sandbox bootstrap (ffd34f0, 23a0c15, 31078b5, 85a2065): built once in October 2026, not a recurring
   task yet.
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

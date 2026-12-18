@@ -24,9 +24,14 @@ node src/cli/arw.js review --reviewer --repo owner/repo --pr 123 --minutes 30 --
 ```
 
 The defaults allow 32 model calls across the session and 30 minutes of wall
-time. A job can use at most two calls. The supervisor reserves the last
-30 seconds to finish the session. For sessions of at least three minutes,
-model work stops another 45 seconds earlier to leave time for verification.
+time. A standard job gets an initial attempt and one repair. Each provider
+call counts towards the session limit, including transport retries.
+Some [experimental profiles](reviewer-experiments.md) allow another
+attempt on a chunk when the validator confirms progress.
+
+The supervisor reserves the last 30 seconds to finish the session.
+For sessions of at least three minutes, it stops dispatching new work
+another 45 seconds earlier to leave time for verification.
 
 Leave **Input token budget** blank to use just the call and time limits.
 If you set it (`--input-budget` on the CLI), ARW estimates how much input
@@ -70,6 +75,14 @@ A CLI error can also return 2. An interrupted process may leave no exit
 code. In that case, check the session receipt. Treat `zero_findings` as a
 statement about the scope that ARW checked. An incomplete review can't
 establish that a PR is clean.
+
+## Investigate a finding
+
+Open **Review analysis** from the report. Check the original validation
+messages in **Gaps**. In **Feedback**, record the evidence for each label.
+Use **Compare reviews** if you have another session on the same revision.
+The [analysis guide](review-analysis.md) explains the labels and task costs.
+These pages work on saved snapshots. Recheck the current PR before deciding.
 
 ## Record a decision
 
@@ -144,3 +157,5 @@ context after a runtime change.
 
 See the [test plan](reviewer-reliability-plan.md) for replay commands and
 the [verification results](reviewer-results.md) for the release decision.
+
+[Documentation index](README.md)

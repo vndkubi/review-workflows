@@ -92,3 +92,5 @@ Stop on lost expected findings, worse semantic precision, lost linked counter
 evidence or increased total tokens. Missing labels, incomplete pairs and zero
 baseline errors leave the corresponding quality or reduction claims unresolved.
 A live pilot needs an explicit model budget. No replay command starts one.
+
+[Documentation index](README.md)

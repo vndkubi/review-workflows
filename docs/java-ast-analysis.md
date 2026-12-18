@@ -119,4 +119,4 @@ number of unresolved calls. A legacy zero may mean the fact was never extracted.
    [Java pilots](java-execution-review.md) used pinned settings and cannot
    establish the effect of today's defaults.
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

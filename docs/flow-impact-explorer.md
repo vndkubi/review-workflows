@@ -116,4 +116,4 @@ stored Impact and the cited files at the old SHA. This checks consistency in
 a limited scope. Measuring path precision, impact recall or reviewer accuracy
 requires independent labels.
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

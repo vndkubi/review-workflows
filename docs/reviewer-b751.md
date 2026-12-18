@@ -14,3 +14,5 @@ Existing frozen contexts need a refresh after the runtime change.
 A single selected task can occupy one worker. Empty slots do not create
 independent replicates. A partial review or a missing provider usage record
 cannot establish a quality or cost win.
+
+[Documentation index](README.md)

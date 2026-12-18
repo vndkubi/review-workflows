@@ -294,4 +294,4 @@ Older runs without these fields still load. Preserve original scorecards
 before rescoring. Blind exports include the selected commit for base and
 reviewed evidence. Never use quote validity alone as a correctness label.
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

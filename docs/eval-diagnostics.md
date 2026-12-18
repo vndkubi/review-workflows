@@ -65,4 +65,4 @@ previously matched findings separately. Preserve the original scores and
 labels before importing decisions or rescoring, since those operations change
 local data.
 
-[Evaluation guide](evaluation.md) · [Documentation index](../README.md#documentation)
+[Evaluation guide](evaluation.md) · [Documentation index](README.md)

@@ -4,6 +4,10 @@ Use Settings to inspect effective options. The [settings registry](../src/lib/se
 defines supported keys. Keep local credentials, repository maps and private policies
 out of Git. Start with a [preset](setup.md) and change one setting at a time.
 
+For Codex output schemas, missing fields, JSON recovery and context limits,
+see [Model output and repair](model-settings.md). For session limits,
+see [Reviewer mode](reviewer-implementation.md#start-a-session).
+
 ## Shared and repository-specific policy
 
 - `config/policies/checklist.md`: your team's viewpoints. Findings cite ids such as `CK-TX-1`.
@@ -103,4 +107,4 @@ Every refs entry is resolved to a sha; impact analysis reads the first one.
 - `ARW_BRAIN_BACKEND=auto|sqlite|pack` (default `auto`), `ARW_JAVA_AST_SCOPE=auto|scoped|all` (default `auto`), `ARW_JAVA_AST_SCOPE_MAX` (default `1500`): incremental persistent Repo Brain (`node:sqlite` on Node 22+ or compact pack on Node 20) keyed by `blob_sha` without storing source text, plus PR-scoped content-addressed `javac` AST caching for mega-repos.
 - `ARW_SCHEMA_READER=on|off` (default `on`), `ARW_ORACLE_CARDS=on|off` (default `on`): zero-token Liquibase XML / SQL DDL / Prisma constraint reader and asymmetric positive-evidence oracle cards in `W3` blind red-team prompts (absence of static callers never auto-dismisses findings).
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

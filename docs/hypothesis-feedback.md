@@ -122,3 +122,5 @@ Inspect matched and lost labels, root recall, grouped and raw precision, clean
 false positives, evidence gaps, input and elapsed time including repairs. A pilot
 is exploratory. Holdout support requires a positive lower bound for the paired
 recall difference and improved root recall. No command enables a feature by default.
+
+[Documentation index](README.md)

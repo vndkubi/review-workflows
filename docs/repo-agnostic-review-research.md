@@ -1,4 +1,11 @@
-# A repo-agnostic, cost-aware, high-precision review harness: research and roadmap for ARW
+# Design options for reviewing changes across repositories
+
+This research note compares ways to choose context and verify findings
+across languages. It records the evidence available in November 2026.
+For current behavior, see [Architecture](architecture.md). For measured
+results, start with the [study index](README.md#evaluate-a-change-to-arw).
+Section numbers in the discussion refer to the
+[original improvement plan](https://github.com/vndkubi/review-workflows/blob/32af87c94285084b6e1867ac2e09fee3a918f5ef/docs/review-improvement-plan.md).
 
 > Research of 2026-11-29. Grounded in ARW at `main` (read: `AGENTS.md`, `src/lib/AGENTS.md`,
 > `docs/review-improvement-plan.md` of 2026-11-24, headers of `effort.js`, `static-evidence.js`, `discovery.js`,
@@ -539,3 +546,5 @@ already in the plan.
 - Judge bias: https://arxiv.org/abs/2505.16222 , https://arxiv.org/abs/2604.16790 , https://arxiv.org/abs/2603.08091 [A]
 - Routing: https://arxiv.org/abs/2305.05176 (FrugalGPT), https://lmsys.org/blog/2024-07-01-routellm/ [A]
 - Event-schema compatibility pattern (practitioner posts): https://theburningmonk.com/2025/04/how-to-detect-and-prevent-breaking-changes-in-event-schemas/ [A]
+
+[Documentation index](README.md)

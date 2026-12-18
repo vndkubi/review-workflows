@@ -1,6 +1,11 @@
-# ARW enterprise-readiness audit: BFF + 100-module Java 8 lib + mobile clients
+# Historical audit of a multi-module Java service and mobile clients
 
-2026-11-28. Read-only audit of `main` at `2ecbbdd`. Nothing was changed in `src/`, nothing committed.
+This November 28, 2026 audit describes ARW at `2ecbbdd`. It used synthetic
+changes to explore a backend for frontend (BFF), a 100-module Java 8
+library and mobile consumers. The target application was unavailable.
+Paths, proposed switches and commands below refer to that study.
+For the current system, see [Architecture](architecture.md) and
+[Configuration](configuration.md).
 
 **How to read this.** Every gap is labelled:
 - **[FACT]**: seen in the code (file:line) or reproduced by running ARW code with no model call.
@@ -29,7 +34,9 @@ waves → **validate** → repro → report → pending GitHub review (a person 
 check on every evidence entry); bootstrapped sandboxes build a Java 8 lib and a Java 11 consumer in separate
 containers with fingerprint reuse (`bootstrap.js`, README "Sandbox discovery"); related repositories are read
 at a frozen sha and their resolvable callers are asked (`impact-checks.js:16-21`).
-Note: `docs/review-improvement-plan.md` §10.1 still says cross-repo callers are not asked; since `1c80613` they are.
+Cross-repository caller checks changed in `1c80613`. Section 10.1 of the
+[original plan](https://github.com/vndkubi/review-workflows/blob/32af87c94285084b6e1867ac2e09fee3a918f5ef/docs/review-improvement-plan.md)
+describes the earlier behavior.
 
 ---
 
@@ -369,3 +376,5 @@ READY; mount the worktree root) and `allowTestFailures` for producers not on the
 content-keyed caller checks (no global `C<n>`, no `risk`/`effort_boost` in `unitKey`), plan patching when files
 are added or removed, and an intent evidence that ignores new commits unless their text changed what the PR
 claims. Add `eval.js` support for `--ticket`, `ARW_REPOS_FILE` and push sequences before the benchmark.
+
+[Documentation index](README.md)

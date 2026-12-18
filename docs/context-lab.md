@@ -124,3 +124,5 @@ microbenchmark, the structural rerun with the 1M check and three paired reviews.
 The runtime under test was `09bd766`. No stored prompts or reviewed code are included.
 Keep these switches experimental until separately approved paired Luna runs
 measure missed findings, false positives, retries and actual token usage.
+
+[Documentation index](README.md)

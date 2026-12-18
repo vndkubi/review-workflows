@@ -190,3 +190,5 @@ reuse or disk and rename failures at every write. A GitHub update can still
 race the last local check. If verification fails, keep the report read-only
 and inspect the job log. Runtime changes in `ff6a644` require a fresh
 context to continue with that version. Keep the original evidence intact.
+
+[Documentation index](README.md)

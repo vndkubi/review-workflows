@@ -42,7 +42,10 @@ flowchart TD
   CLI --> Spec
   T --> Spec
   G --> R
-  Report --> Preview["Optional publish preview"]
+  Report --> Session["Reviewer session receipt"]
+  Session --> Decision["Local REVIEW decision"]
+  Session --> Analysis["Compare sessions and record feedback"]
+  Report --> Preview["Standard PR only: publish preview"]
   Preview --> Draft["Pending GitHub review"]
   Draft --> Human["Human submission"]
 ```
@@ -139,6 +142,19 @@ This is a representative layout. Optional files depend on the workflow and
 completed stages. The top-level report is convenient for the latest run.
 For an investigation, use the revision whose context ID matches validation.
 
+### Reviewer sessions
+
+The [session supervisor](../src/lib/reviewer-session.js) owns the attempt
+under `runs/prs/<id>/reviewer/attempts/<attempt>/`. Start with `snapshot.json`
+for Git identity, `ledger.json` for call history and `result.json` for the
+outcome. Each attempt has its own review artifacts. The dashboard can also
+read a [local comparison archive](review-analysis.md#compare-sessions-from-different-runs-directories).
+
+The [feedback store](../src/web/reviewer-assessments.js) writes annotations
+outside that attempt. It checks the report digest, finding hash and previous
+feedback version before saving. The report and the decision remain separate
+from these annotations.
+
 ## Investigate an unexpected report
 
 1. Inspect `run.json` for the selected repository, revision and stage status.
@@ -161,4 +177,4 @@ Broader traversal increases graph work and may increase prompt size. Review
 receipts expose model usage and timing. Compare equivalent runs before setting
 latency targets. This guide makes no p95 or p99 guarantee.
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

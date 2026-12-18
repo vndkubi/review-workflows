@@ -1,38 +1,70 @@
-# Review a change from requirement to draft
+# Review a local change or prepare a GitHub draft
 
-A ticket is optional. For a local change, start with the local commands below.
-For a GitHub PR, first [map its checkout](setup.md). Choose one intake method
-and one gate decision. The examples show alternatives.
+This guide covers the standard review workflow. For one manually selected
+PR with a local decision, use [Reviewer mode](reviewer-implementation.md).
+That mode cannot publish to GitHub. Both workflows use a model.
+For a check without one, see [Offline checks](offline-checks.md).
+
+## Review local changes
+
+Run one command from the ARW checkout. Replace `../payment-api` with the
+path to your repository.
 
 ```bash
-# 1. Understand the requirement (stops at the SPEC gate)
-node src/cli/arw.js ticket ACME-7 --repo your-org/payment-api        # from Jira (+ Confluence)
-node src/cli/arw.js ticket ACME-7 --from-file ACME-7.md --repo-dir D:/src/payment-api
-#    read runs/tickets/ACME-7/spec.md (tables, open questions, review items), then either:
-node src/cli/arw.js gate approve --ticket ACME-7 --gate SPEC
-node src/cli/arw.js gate reject  --ticket ACME-7 --gate SPEC --note "rule for refunds is missing"
-node src/cli/arw.js ticket ACME-7 --repo your-org/payment-api        # rebuild (after reject) or analyse (after approve)
+# Commits on the current branch since it diverged from main
+node src/cli/arw.js review --local ../payment-api --base main --mode branch
 
-# 2. Review a PR (ticket key is taken from the title/branch, or --ticket)
-node src/cli/arw.js review --repo your-org/payment-api --pr 123
-#    read runs/prs/your-org__payment-api__123/report.md
+# Changes in the index
+node src/cli/arw.js review --local ../payment-api --mode staged
 
-# 3. Publish as a pending review, then open it on GitHub, edit, and submit yourself
-node src/cli/arw.js publish --repo your-org/payment-api --pr 123 --dry-run
-node src/cli/arw.js publish --repo your-org/payment-api --pr 123
-
-# Self-review before opening a PR (no GitHub needed)
-node src/cli/arw.js review --local D:/src/payment-api --base main --mode branch    # commits since leaving main
-node src/cli/arw.js review --local D:/src/payment-api --mode staged                # what `git add` has staged
-node src/cli/arw.js review --local D:/src/payment-api --mode worktree              # all tracked edits
+# Tracked changes, including edits outside the index
+node src/cli/arw.js review --local ../payment-api --mode worktree
 ```
 
-A local review needs an immutable commit like any other: staged and working-tree modes write a dangling
-snapshot commit (`git write-tree` / `git stash create` + `commit-tree`), so your branch, index, stash and files
-are not touched. Untracked files are not included. The run lives at `runs/prs/local__<dir name>__<n>/`, with
-one run per (repository, branch, mode) so re-running refreshes it. It can be previewed but not published.
+Staged and working-tree reviews create a temporary Git commit for a stable
+snapshot. They leave your branch, index, stash and working files in place.
+Untracked files are excluded. The report under `runs/prs/local__<dir name>__<n>/`
+is refreshed when you repeat the review for that repository, branch and mode.
+
+## Start with a ticket (optional)
+
+Choose one source. The first example reads Jira. The second uses a local
+file and a checkout.
+
+```bash
+node src/cli/arw.js ticket ACME-7 --repo your-org/payment-api
+node src/cli/arw.js ticket ACME-7 --from-file ACME-7.md --repo-dir ../payment-api
+```
+
+Read `runs/tickets/ACME-7/spec.md` and check the rules, open questions and
+review items. Record one decision. To approve a specification you have read,
+run `node src/cli/arw.js gate approve --ticket ACME-7 --gate SPEC`.
+If the refund rule is missing, for example, you can reject it instead.
+
+```bash
+node src/cli/arw.js gate reject --ticket ACME-7 --gate SPEC --note "The refund rule is missing"
+```
+
+Repeat the ticket command to rebuild the specification after rejection
+or continue analysis after approval.
+
+## Review a GitHub PR
+
+[Map the checkout](setup.md#map-the-repository-before-your-first-pr)
+and replace the repository and PR number. To supply an approved ticket
+explicitly, append `--ticket ACME-7`.
+
+```bash
+node src/cli/arw.js review --repo your-org/payment-api --pr 123
+```
+
+Read `runs/prs/your-org__payment-api__123/report.md`. If the command
+stops at `AWAITING_INTENT`, inspect the ticket key printed in the log
+and [check its specification](#how-arw-turns-a-ticket-into-checks).
 
 ## Exit codes
+
+These codes describe the standard workflow. [Reviewer sessions](reviewer-implementation.md#read-the-report) and [offline checks](offline-checks.md) have their own status codes.
 
 | Code | Meaning |
 |---|---|
@@ -83,6 +115,16 @@ investigation, but it cannot establish what the product owner approved.
    a caller. Read the rebuttal and any unresolved assumptions.
 4. Inspect the dry run for inline placement and overflow. Publishing sends a
    pending review to GitHub. Open it there to edit and submit it yourself.
+
+Preview the standard PR review locally.
+
+```bash
+node src/cli/arw.js publish --repo your-org/payment-api --pr 123 --dry-run
+```
+
+The preview writes `published.json` locally. To create a pending review
+on GitHub, run the same command without `--dry-run`. Review and submit
+the draft yourself on GitHub.
 
 ### Read security coverage
 
@@ -318,4 +360,4 @@ with no checklist item behind it), **avoid** (look-alike findings rejected in tw
 under "## Learned from reviews" with the next free `CK-<CAT>-<n>` id; the new policy hash refreshes later
 reviews. The dashboard's **Insights** page shows both, with one-click accept.
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

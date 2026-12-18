@@ -170,3 +170,5 @@ randomize report order. Time how long a reader takes to identify the
 session, blockers and unchecked work. Compare missed defects and false
 positives, including any new critical miss. A passing data check still
 leaves the release decision to a human.
+
+[Documentation index](README.md)

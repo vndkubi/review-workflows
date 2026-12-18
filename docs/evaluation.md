@@ -175,12 +175,12 @@ produced a score; a `NO_RESULT` case is a gap and is excluded from the denominat
 **Precision** = true / (true + known false) among the findings a reader would see (not withdrawn by the red
 team, not folded as duplicates); with no `not_expected` labels it is **N/A**, not 100%. Everything else is
 listed as unlabelled for you to label. The scorecard also records repeat count and per-case spread, a defect
-the red team wrongly withdrew, the cost of every case, the tool hash, the arw commit and the model. Comparisons
-re-score both runs on the current labels. The dashboard's **Evals** page runs cases as a job, labels findings
+the red team wrongly withdrew, the cost of every case, the tool hash, the ARW commit and the model. Comparisons
+re-score both runs on the current labels. The dashboard's **Evaluations** page runs cases as a job, labels findings
 with one click and compares runs. `ARW_EXECUTOR_MODULE` replaces codex with a module (tests use
 `test/fixtures/fake-review-executor.js`).
 
 Follow [the offline audit guide](eval-diagnostics.md) before attributing a score
 change to a particular stage.
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

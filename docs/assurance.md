@@ -1,45 +1,93 @@
-# Kiểm chứng nghiệp vụ và chi phí trong ARW
+# Trace a requirement through a review
 
-## Cách đọc kết quả
+Start with one acceptance criterion (AC). Find the exact words that define
+the expected behavior, then follow the criterion to a review item, a unit
+of work and a changed path. A file and a requirement may share a unit
+without the file implementing that requirement.
 
-Mỗi acceptance criterion có thể liên quan tới nhiều nhóm rủi ro. Trường `risk` cũ vẫn dùng cho các consumer cũ. Runtime trích `risk_dimensions` từ trích dẫn đã kiểm tra. Một từ khóa kích hoạt câu hỏi cần xác minh. Ví dụ, cụm “refund invoice” không quy định quy tắc làm tròn. Ghi chú TODO hoặc câu trả lời của một AC khác không đóng câu hỏi đó.
+## Read a specification
 
-`spec.json` có `dimensions` theo AC. `ABSENT` là chưa thấy đề cập, `MENTIONED` là có tín hiệu, `SPECIFIED` là khớp mẫu hành vi cụ thể, `CONFLICT` là mâu thuẫn trong bảng quy tắc và `UNKNOWN` là chưa xác định. Các mẫu nhận diện hữu hạn có thể bỏ sót cách diễn đạt khác, đặc biệt với văn bản đa ngôn ngữ. Luôn đọc lại nguồn trước khi duyệt SPEC. `SPECIFIED` không xác nhận implementation. Strict mode tiếp tục yêu cầu xử lý thiếu sót về tiền và bảo mật trước khi áp dụng chính sách tự duyệt SPEC.
+A criterion can carry several risk dimensions. ARW derives `risk_dimensions`
+from checked quotes and retains `risk` for older readers. For example,
+“refund the invoice” raises a question about rounding. It does not specify
+whether to round each line or the total. An unrelated answer elsewhere in
+the ticket leaves that question open.
 
-### Luồng ticket
+Inspect `dimensions` in `spec.json` before approving the SPEC.
 
-```text
-Ticket → AC có nguồn → SPEC / lightweight → analysis nếu đủ điều kiện
-       → handoff.md + implementation-handoff.json → consumer chỉ đọc
+| Value | Interpretation |
+| --- | --- |
+| `ABSENT` | The text contains no recognized reference to the dimension. |
+| `MENTIONED` | A phrase suggests a question worth checking. |
+| `SPECIFIED` | A pattern matched a concrete rule. Verify the interpretation against the source. |
+| `CONFLICT` | Rules in the table contradict each other. |
+| `UNKNOWN` | There is too little evidence to classify the dimension. |
+
+Patterns can miss unfamiliar phrasing, especially across languages. A
+specified rule says nothing about whether the implementation follows it.
+In strict mode, unresolved money and security questions prevent automatic
+SPEC approval.
+
+## Inspect a handoff
+
+Follow the ticket from its source quotes through the SPEC or lightweight
+path to analysis. Read `handoff.md` beside `implementation-handoff.json`.
+The handoff includes digests of the requirements, SPEC, analysis and
+oracle, plus the source revision when the checkout was clean.
+
+`READY_FOR_PLANNING` allows a consumer to plan work. It grants no
+permission to implement it. Proposed tests have not run. Supply trusted
+inputs and the current SPEC decision separately to `consumeHandoff`.
+A missing checkout or missing evidence remains a gap.
+
+## Check a rule against observations
+
+ARW can extract candidate rules about bounds, uniqueness, ownership,
+state changes, idempotence, rollback, conservation and consistency. Each
+candidate in `oracle.invariants` points back to a criterion and a quote.
+
+For `refund <= paid`, supply both amounts as safe integers in the same
+unit. Each entry in `observations` needs the candidate `id` and values
+for `base` and `head`. The enclosing file must identify the base
+`source_revision`, the full head SHA and the matching `oracle_digest`.
+
+```bash
+node scripts/invariant-compare.js implementation-handoff.json observations.json
 ```
 
-Handoff chứa digest của requirements, SPEC, analysis và oracle, cùng revision nếu checkout sạch. `READY_FOR_PLANNING` chỉ thể hiện đủ đầu vào để lập kế hoạch. Quyền implement luôn là false. Khi đọc, cung cấp các input đáng tin cậy và quyết định SPEC hiện tại cho `consumeHandoff`. Nếu thiếu checkout hoặc bằng chứng thì giữ gap. Không lấy dữ liệu trong JSON làm nguồn tự chứng thực. Các test trong handoff là đề xuất chưa chạy.
+Missing or unsafe numbers return `UNKNOWN`. The script compares supplied
+observations. It runs no application tests and authenticates no signatures.
+Treat `UNVERIFIED` as a lead.
 
-### Kiểm tra invariant bằng quan sát do người dùng cung cấp
+## Choose the scope of assurance
 
-Những dòng yêu cầu có cú pháp rõ ràng có thể tạo candidate trong oracle.invariants. Các dạng hỗ trợ gồm giới hạn số nguyên, duy nhất, quyền sở hữu, chuyển trạng thái, tính lặp an toàn, rollback, bảo toàn tổng và nhất quán. Phần còn lại cần con người đọc. Mọi candidate đều giữ trích đoạn gốc và AC. Không thực thi biểu thức tùy ý.
+| `ARW_ASSURANCE` | Effect |
+| --- | --- |
+| `off` | Skip the extra traceability analysis. |
+| `shadow` (default) | Write diagnostics to `validation.json` without scheduling additional model jobs. |
+| `review` | Give reviewers and advisors extra instructions and include a summary in `report.md`. |
 
-Chạy `node scripts/invariant-compare.js <implementation-handoff.json> <observations.json>`. Dữ liệu quan sát cần base bằng source_revision, head là SHA đầy đủ, oracle_digest khớp và mảng observations. Mỗi phần tử gồm id candidate, base và head chứa các trường quan sát. Ví dụ với quy tắc `refund <= paid`, mỗi quan sát gồm hai số nguyên refund và paid theo cùng đơn vị. Thiếu giá trị hoặc số không an toàn trả về UNKNOWN. Kết quả UNVERIFIED chỉ hỗ trợ điều tra. Công cụ không tự chạy test hoặc xác thực chữ ký của dữ liệu quan sát.
+Read `validation.assurance` for links in both directions, unanswered
+checks, structural hotspots and available graph evidence. Keep inferred
+intent separate from approved requirements on PRs without a SPEC.
 
-Trong chế độ review, SPEC mới có thể bổ sung các tổ hợp ba chiều cho rule thuộc nhóm rủi ro có ít nhất ba biến bị ràng buộc. Dùng một tổ hợp đã khớp rule cho các biến còn lại. Tối đa 128 hàng bổ sung và 10.000 lần thử mỗi feature. Khi không thể hoàn tất, đánh dấu incomplete và ngăn tự duyệt SPEC. Cơ chế này bổ sung cho pairwise và các hàng bắt buộc của từng rule.
+In review mode, new specifications can add three-way combinations for
+risk rules with at least three constrained variables. The other variables
+use a combination that already matched. The limits are 128 extra rows
+and 10,000 attempts per feature. An incomplete table blocks automatic
+SPEC approval. Pairwise and mandatory cases still apply.
 
-### Luồng PR
+With `ARW_ASSURANCE_ESCALATE=on` in review mode, a multi-agent review
+can request one additional vote for an eligible unit with an unresolved
+SC, BZ, TX or CC check and no previous vote. Both `ARW_MAX_CALLS` and
+`ARW_MAX_INPUT_TOKENS` must be positive. Repairs and retries consume
+the same budgets. An empty vote leaves the original question open.
 
-| ARW_ASSURANCE | Hành vi |
-|---|---|
-| off | Bỏ phép chiếu traceability bổ sung |
-| shadow | Mặc định. Lưu chẩn đoán trong validation.json, không yêu cầu thêm model job |
-| review | Thêm hướng dẫn kiểm chứng vào reviewer và advisor, hiển thị tóm tắt trong report.md |
+## Reproduce an offline assessment
 
-`validation.assurance` cho biết quan hệ AC → item → unit → path và chiều ngược lại, checks chưa trả lời, các hotspot cấu trúc và bằng chứng có sẵn trong graph. Một file và một item cùng unit chỉ là ứng viên liên quan. Khi không có SPEC, ý định nghiệp vụ không được tự nâng thành quy tắc đã duyệt. Mặc định chỉ ghi lại đề xuất kiểm tra bổ sung. Khi ARW_ASSURANCE=review và ARW_ASSURANCE_ESCALATE=on, multi-agent có thể chạy thêm tối đa một job vote cho unit có câu trả lời cannot_determine ở nhóm SC, BZ, TX hoặc CC chưa có vote. Cần đặt cả ARW_MAX_CALLS và ARW_MAX_INPUT_TOKENS lớn hơn 0. Job vẫn chịu repair và retry theo trần chung. Giữ lại gap ban đầu ngay cả khi lượt bổ sung không tìm thấy lỗi.
+Run from the repository root. Replace paths and IDs with your own inputs.
 
-Thay đổi runtime hoặc schema khiến frozen context cũ cần refresh. Không sửa run lịch sử. Dùng checkout có cùng revision để so sánh, không trộn lẫn revision của ứng dụng với phiên bản ARW.
-
-## Đánh giá offline
-
-Từ thư mục gốc, các lệnh sau chỉ đọc dữ liệu và ghi kết quả ra stdout.
-
-```powershell
+```text
 node scripts/requirement-benchmark.js
 node scripts/requirement-benchmark.js --manifest
 node scripts/assurance-matrix.js high 1
@@ -49,36 +97,62 @@ node scripts/advisor-benchmark.js <blind-scores.json>
 node scripts/assessment-evidence.js <scope.json> <evidence.json>
 ```
 
-Bộ fixture ban đầu đo độ chính xác của tập nhãn risk và khả năng giữ lại các gap được chỉ định. Nó chưa đánh giá toàn bộ khả năng hiểu mâu thuẫn, state machine hay correctness của model. Hai nhóm dev và held đều đã được người triển khai nhìn thấy. Cần bổ sung một tập đánh giá độc lập trước khi quyết định rollout.
+The original fixture study compared exact risk sets and specified gaps.
+Developers saw both groups. The results measure fixture behavior only.
 
-| Chỉ số fixture | Trước | Sau |
-|---|---:|---:|
-| Khớp tập risk dev | 17/30 | 30/30 |
-| Khớp tập risk held | 13/20 | 20/20 |
-| Giữ đúng gap dev | 14/23 | 23/23 |
-| Giữ đúng gap held | 10/14 | 14/14 |
+| Fixture check | Before | After |
+| --- | ---: | ---: |
+| Risk set, development | 17/30 | 30/30 |
+| Risk set, held group | 13/20 | 20/20 |
+| Preserved gaps, development | 14/23 | 23/23 |
+| Preserved gaps, held group | 10/14 | 14/14 |
 
-Baseline được chạy trên checkout có HEAD `e593934`, tool digest `16699a864c8e860d4d02d8e46b70427369bf9b7851ed829168061156ed69a92f`. Cả hai dùng fixture digest `84916b3ca407a552b3d1f1555a906433eed5432852d0068c82476d67146f426d`. Không suy ra chất lượng Luna từ bảng này.
+Baseline `e593934` used tool digest `16699a864c8e860d4d02d8e46b70427369bf9b7851ed829168061156ed69a92f`.
+Both used fixture digest `84916b3ca407a552b3d1f1555a906433eed5432852d0068c82476d67146f426d`.
 
-### Cách đọc usage và giới hạn
+### Compare cost
 
-- `ARW_TICKET_MAX_CALLS` và `ARW_TICKET_MAX_INPUT_TOKENS` áp dụng cho các stage dùng chung work/receipts.json trong thư mục ticket, kể cả retry và chạy lại. Giá trị 0 tắt giới hạn. Các stage ticket chạy tuần tự. Không mở hai tiến trình ghi cùng ticket.
-- PR sử dụng `ARW_MAX_CALLS` và `ARW_MAX_INPUT_TOKENS`. Input prompt là ước lượng. Có thể phát sinh thêm token ở tool hoặc provider.
-- `arw eval matrix` nhận thêm `--budget-input-tokens` và `--budget-output-tokens`, số nguyên dương. Kiểm tra giữa các case trong cùng một lần gọi. Một case đang chạy có thể vượt ngưỡng. Nhiều lần chạy matrix có ngân sách riêng. Không dùng giới hạn mềm này như cam kết chi phí cứng.
-- Số input đã gồm cached input. Tổng model milliseconds có thể lớn hơn wall time vì các job chồng lấp. Thiếu usage thì công cụ đối soát hiển thị null. Không gán giá tiền khi thiếu đơn giá được xác nhận.
-- Kế hoạch A/B xuất danh sách block, mỗi block có một case và hai cells. Dùng đúng mảng cells của block với `eval matrix --case <id>` sau khi chốt trần. Theo dõi phần ngân sách còn lại giữa các block. Không đưa cả file kế hoạch vào `--file`. Với benchmark toàn tập có thể dùng cùng một cặp cells cho tất cả case nhưng phải ghi nhận thứ tự cố định.
-- Kiểm tra cùng tool, corpus, config, model, effort, executor, số lượt và tập case. Xem cả log quota và trạng thái chưa hoàn tất. So sánh tự động không thay thế phân xử mù. Exit code 2 của công cụ so sánh yêu cầu đọc lý do trước khi diễn giải. `PAIRED` không phê duyệt rollout.
+- Ticket limits (`ARW_TICKET_MAX_CALLS` and `ARW_TICKET_MAX_INPUT_TOKENS`)
+  span the stages sharing `work/receipts.json`, including retries and
+  reruns. Zero disables the limit. Use one writer per ticket.
+- Standard PR limits use `ARW_MAX_CALLS` and `ARW_MAX_INPUT_TOKENS`.
+  Tool and provider overhead can exceed prompt estimates. Reviewer mode
+  has [separate session limits](reviewer-implementation.md#start-a-session).
+- `arw eval matrix` checks positive `--budget-input-tokens` and
+  `--budget-output-tokens` between cases in one invocation. A running
+  case can overshoot. For a blocked A/B plan, give `--file` the two
+  `cells` for one block with `--case` and track the budget across invocations.
+- Cached tokens are already in input. Worker time can overlap. Keep
+  missing usage as `null`. Compare the same tool, corpus, model, effort,
+  executor and repeats. Inspect quota failures and exit code 2 before
+  interpreting a comparison. `PAIRED` means the inputs matched.
 
-### Rubric cho advisor
+### Score advisor proposals
 
-Dữ liệu vào là mảng có id ẩn danh duy nhất, năm điểm nguyên từ 0 đến 2 gồm correctness, preservation, simplicity, fit, verifiability và số input_tokens, output_tokens được phân bổ không trùng lặp. Loại khi correctness hoặc preservation bằng 0. Ngưỡng thử nghiệm cho đề xuất hữu ích là 8/10. Dưới 20 ví dụ báo thiếu mẫu. Số token trên một đề xuất hữu ích tính cả chi phí trường hợp bị loại.
+Supply unique blind IDs, non-overlapping `input_tokens` and `output_tokens`
+and scores from 0 to 2 for correctness, preservation, simplicity, fit and
+verifiability. A zero in correctness or preservation disqualifies a proposal.
+The study threshold is 8/10. Count rejected proposals in the cost and
+report fewer than 20 examples as an insufficient sample.
 
-### Evidence bảo mật độc lập
+### Import external assessment evidence
 
-Công cụ chỉ nhận file local và không chạy scanner hay kiểm thử xâm nhập. Scope gồm profile generic hoặc web, revision Git đầy đủ và dữ liệu xác định phạm vi. Chạy với mảng rỗng để lấy scope_digest và danh sách control nội bộ. Các profile này chưa tương đương với chứng nhận ASVS.
+The script accepts local records for a `generic` or `web` profile, scoped
+to a full Git revision. Pass an empty array to obtain the `scope_digest`
+and control list. Supply references only. Keep report contents and secrets
+outside the input.
 
-Mỗi bản ghi gồm id, scope_digest, revision, control, kind, result, tool, version, report, owner và configuration_digest. Chỉ dùng mã tham chiếu, không truyền secrets hoặc nội dung báo cáo. Kind nhận static, test, assessment hoặc retest. Hai loại cuối cần authorization, retest cần thêm remediation. Result nhận reported_pass, reported_fail, unavailable, failed hoặc not_run. Một kết quả báo đạt chỉ đóng góp PARTIAL. Sai revision hoặc scope sẽ không đóng gap hiện tại. Báo cáo bên ngoài cần được con người xác nhận.
+Each record needs `id`, `scope_digest`, `revision`, `control`, `kind`,
+`result`, `tool`, `version`, `report`, `owner` and `configuration_digest`.
+Kinds are `static`, `test`, `assessment` and `retest`. The last two need
+`authorization`. A retest also needs `remediation`. Results are
+`reported_pass`, `reported_fail`, `unavailable`, `failed` or `not_run`.
 
-## Điều kiện rollout
+A reported pass contributes at most `PARTIAL`. A different revision or
+scope cannot close a current gap. Review the external report independently.
 
-Đối chiếu ít nhất một nhóm có SPEC và một nhóm PR-only riêng biệt. Giữ shadow khi chưa phân xử hết findings quan trọng, thiếu usage hoặc chưa kiểm chứng trên repository độc lập. Chưa có bằng chứng rằng các thay đổi này làm tăng recall thực tế hay giảm token trong production.
+Before enabling more checks, compare PR-only and approved-SPEC workloads
+separately. Keep shadow mode while significant findings lack independent
+labels, usage is incomplete or the change has only been tested on one repository.
+
+[Documentation index](README.md)

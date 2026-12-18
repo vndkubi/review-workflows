@@ -1,47 +1,92 @@
-# Benchmark offline cho Lean Review
+# Measure the cost of repeated context
 
-Chạy từ thư mục gốc ARW với các scorecard Java local đã hoàn tất. Mặc định chọn hai run pilot E3/E3plus và hai run H01v1 A/B. Có thể chỉ định --root và --runs id1,id2. Chỉ sử dụng checkout tin cậy.
+This offline study compares two ways of shortening grep responses in
+archived Java evaluations. It uses completed scorecards, frozen contexts,
+receipts, tool events and packets. A fresh ARW clone has no private study
+runs. To evaluate a new review, start with [Review analysis](review-analysis.md).
 
-~~~powershell
-node scripts/lean-benchmark.js
-~~~
+## Replay the archived runs
 
-Lệnh trên chỉ đo byte và đọc lịch sử. Để đo token ước tính, cài một lần vào thư mục riêng khi có mạng hoặc dùng npm cache. Khi đã có dependency, benchmark chạy offline. Đổi đường dẫn repo-root thành thư mục cha của các clone đã khai báo trong cases.
+From the ARW root, run `node scripts/lean-benchmark.js` to measure bytes.
+The default selection expects E3, E3plus and both H01v1 runs. Use `--root`
+and `--runs ID_A,ID_B` to select local data.
 
-~~~powershell
+For token estimates, the following PowerShell example installs an optional
+tokenizer outside the repository. Installation needs network access unless
+the package is cached. Replace the repository root with the directory
+containing your trusted clones.
+
+```powershell
 $lab = Join-Path $env:TEMP 'arw-lean-tools'
 npm install --prefix $lab --ignore-scripts --no-audit --no-fund js-tiktoken@1.0.21
 $env:NODE_PATH = Join-Path $lab 'node_modules'
 node scripts/lean-benchmark.js --tokens --repo-root ..\arw-real-repos
-~~~
+```
 
-~~~text
-1. Đầu vào     scorecard + context + receipts + events + packet
-2. Xử lý       đối soát → timeline → đóng góp và trùng lặp → thử định dạng
-3. Dữ liệu     evals/lean-review/<lần chạy>/{manifest,profiles,experiments}.json và report.md
-4. Kiểm chứng  hash + giải mã + git local + kiểm tra trích dẫn → quyết định offline
-~~~
+Each run creates a new directory with `manifest.json`, `profiles.json`,
+`experiments.json` and `report.md` beside the study. Keep the outputs
+private. The replay reads logs as data and leaves the original scorecards
+and review settings unchanged.
 
-Mỗi lần tạo thư mục mới bên cạnh thư mục study. Giữ kết quả local vì có định danh repo, case và job. Không chạy lệnh shell ghi trong log. Không gọi model, thay đổi cấu hình review hay ghi lại scorecard. Digest mô tả đầu vào đã đọc, không chứng thực nguồn gốc log.
+## Interpret the measurements
 
-## Cách đọc
+1. Reconcile token and call totals with the scorecard. `cost.elapsed_ms`
+   starts after planning. The union of call intervals counts concurrent
+   work once. The rest of wall time includes setup, waits and writes.
+   Shortening the longest call in a simulation holds other start times
+   fixed. A real scheduler could behave differently.
+2. Inspect unique matches by stage and root cause. A vote may depend on
+   an earlier technical review. A repeated line requires the same revision,
+   path, number and contents. `within` counts repeats in a job and `cross`
+   counts the first reuse in a different job.
+3. Compare `dictionary`, which replaces file names with indices, and
+   `grouped`, which writes a name when the file changes. Both operate
+   after existing grep limits. Keep the original text if parsing fails
+   or size increases. Check the decoded text byte for byte.
+4. Report `o200k_base` and `cl100k_base` separately. These estimates
+   exclude prompts, envelopes, decoding instructions and cache effects.
+   The `once`, `two_groups` and `retained` scenarios assume different
+   reuse windows. They cannot reconstruct the model's internal turns.
 
-1. Trong profiles, so tổng token và số cuộc gọi với scorecard. Theo src/lib/eval.js, cost.elapsed_ms chỉ gồm phần sau lập kế hoạch. Mỗi khoảng thời gian được ước lượng từ at trừ elapsed_ms. Hợp các khoảng loại thời gian song song. Phần còn lại của wall_ms có thể gồm chuẩn bị, chờ và ghi dữ liệu. Rút ngắn job lâu nhất 10/20/30% với giờ bắt đầu job khác cố định chỉ là mô phỏng độ nhạy của hợp khoảng. Không dự báo được thời gian hoàn tất.
-2. Dùng findingStage của eval-yield để nhóm finding khớp theo nhãn và root trong từng case. Một root riêng nghĩa là chỉ một bước trực tiếp khớp. Bước vote có thể phụ thuộc T1. Không dùng phép đếm này để bỏ bước. Dòng đọc trùng tính trên revision, đường dẫn, số dòng và nội dung của read_lines. Mỗi dòng lặp lại trong cùng job tính vào within, lần đầu tại job khác tính vào cross. Jaccard symbol chỉ phản ánh tham số truy vấn. Không suy ra độ phủ phương thức hay khả năng chia sẻ context giữa worker.
-3. Trong experiments, hai định dạng chỉ xử lý text grep sau giới hạn sẵn có. dictionary thay tên file bằng chỉ số, grouped ghi tên file khi đổi file. Giữ nguyên nếu không phân tích được toàn bộ hoặc byte không giảm. Kiểm tra khôi phục nguyên văn. Đếm riêng mỗi text, bỏ qua envelope, hướng dẫn giải mã, prompt và cache. Hai encoding chỉ là proxy. once, two_groups và retained giả sử nội dung được tính một lần, tối đa hai nhóm hoặc đến hết job. Các nhóm MCP bắt đầu liên tiếp không xác định lượt suy luận thật.
-4. Đo sau 20 lượt làm nóng và 100 lượt đảo thứ tự có seed. Với repo-root, gọi handler git cho tối đa sáu grep đầu mỗi case duy nhất, ba lần mỗi grep. So text với log và kiểm tra quote bằng eval-measure. Thời gian ứng viên bằng thời gian handler gốc cộng thời gian định dạng trên cùng kết quả. Lần đầu có thể đã có cache. p95/p99 mẫu nhỏ không phải SLA. Đọc tuần tự JSONL nhưng giữ text MCP và cache token trong RAM. Chia nhỏ theo run nếu thiếu bộ nhớ.
+The local study used 20 warmups and 100 seeded trials. With `--repo-root`
+it replayed up to six grep requests per unique case three times each,
+compared the text with the log and checked quotes. Candidate time adds
+formatting to the original handler time. Even the first request can hit
+a cache. Split large runs if retained response text exceeds memory.
 
-## Quy tắc quyết định thử nghiệm
+## Decide whether to run a pilot
 
-- Chia nhóm theo hash tool và corpus. Thiếu một encoding, mẫu dưới bốn repo, thiếu kiểm tra git, lệch text, trích dẫn sai hoặc chưa xác minh, lỗi đối soát dẫn đến INCONCLUSIVE hoặc dừng với lỗi.
-- OFFLINE_CANDIDATE đòi hỏi mỗi encoding giảm ít nhất 35% token grep và 10% token text MCP trên toàn nhóm và ít nhất 75% repo. p95 định dạng tối đa 2 ms, p95 handler cộng định dạng tăng tối đa 5% ở cả lần đầu và lần lặp. Nếu đủ dữ liệu nhưng trượt ngưỡng thì NO_GO. Đây là ngưỡng sàng lọc đề xuất.
-- Không tự động chuyển sang Luna. Chỉ đánh giá chất lượng bằng thử nghiệm ghép cặp cùng SHA, model và effort, có case sạch, chấm mù finding chưa có nhãn, kiểm tra lỗi bị mất, root, precision, gap, repair, token thực và wall. Giới hạn thử đầu tiên ở hai PR × hai cấu hình và báo kết quả trước khi mở rộng. Hai PR chỉ phát hiện tín hiệu, chưa đủ chứng minh không giảm chất lượng.
+Group runs by tool and corpus hash. Require both encodings, at least
+four repositories, matching Git output, verified quotes and reconciled
+usage. Missing evidence makes the result inconclusive.
 
-## Phân tích riêng T1
+The study required at least 35% fewer grep tokens and 10% fewer MCP text
+tokens per encoding, both overall and on at least 75% of repositories.
+Formatting p95 had to stay within 2 ms. Total handler p95 could rise by
+at most 5% on first and repeated requests. A measured miss gives
+`NO_GO`. `OFFLINE_CANDIDATE` only qualifies the format for further tests.
 
-Dùng cùng NODE_PATH như trên rồi chạy `node scripts/t1-audit.js`. Có thể truyền đường dẫn thư mục runs của study làm đối số đầu tiên. Script yêu cầu đúng một scorecard cho từng hậu tố E3, E3plus, h01v1-target-A và h01v1-target-B. Mỗi lần chạy tạo report.md và audit.json riêng.
+For a separately budgeted pilot, compare the same SHA, model and effort.
+Include clean controls and blind assessment. Track lost findings, required
+checks, evidence, retries, usage and elapsed time. Two PRs can surface a
+regression but cannot establish quality across repositories.
 
-- Chỉ tính packets/technical/T1.json bao gồm lần chạy tiếp và lần sửa. Tách bộ nhớ mỗi attempt. Đọc trùng đòi hỏi cùng file, revision, số dòng và nội dung. Giữ nguyên phản hồi không phân tích được.
-- P1 dùng impact.changed từ static.json khớp SHA. Thử giữ khoảng thay đổi duy nhất nằm trọn trong lượt đọc head từ 100 dòng và 5 dòng mỗi phía. Khoảng này có thể khác ranh giới method. So vị trí trích dẫn sau khi chọn vùng. Thiếu vị trí trong read_lines có thể do evidence đến từ tool khác.
-- P2 mô phỏng thay các dòng đã đọc bằng tham chiếu đến lần đọc trước trong cùng attempt. Chưa tính chi phí đánh số phản hồi hoặc truy xuất lại. Mỗi phương án chạy độc lập. So sánh cả kịch bản bỏ hẳn các phản hồi rộng và bỏ dòng lặp không tốn phí tham chiếu để ước lượng giới hạn.
-- Dừng nếu mức giảm text MCP dưới 25%. Mức giảm input mô phỏng 15% là điều kiện bổ sung. Ngay cả khi vượt cả hai, vẫn cần đo kiểm tra bắt buộc, evidence, overhead, chất lượng và thời gian thực. p95 local dùng 10 vòng làm nóng và 50 vòng đo hai phép biến đổi cùng nhau theo attempt có MCP.
+## Inspect T1 separately
+
+With the same `NODE_PATH`, run `node scripts/t1-audit.js`. The optional
+first argument is the study runs directory. It needs one scorecard for
+each suffix `E3`, `E3plus`, `h01v1-target-A` and `h01v1-target-B`.
+Read `audit.json` and `report.md`.
+
+The audit includes continuations and repairs for `packets/technical/T1.json`.
+It resets history per attempt and keeps unparsed responses. P1 simulates
+retaining a unique changed span with five lines on each side in head reads
+of at least 100 lines. Check citation positions afterwards. P2 replaces
+previously seen lines with references within the same attempt. Its estimate
+omits the cost of numbering and retrieval.
+
+The proposed thresholds were 25% less MCP text and 15% less simulated
+input. Local p95 used 10 warmups and 50 measurements of both transforms
+per attempt with MCP activity. Neither threshold measures live savings.
+
+[Documentation index](README.md)

@@ -73,4 +73,4 @@ Try staging invalid JavaScript, repairing only the working copy and then
 restaging. The first two states should fail and the last should pass. Never
 use actual credentials or private review artifacts as test inputs.
 
-[Documentation index](../README.md#documentation)
+[Documentation index](README.md)

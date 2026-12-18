@@ -413,4 +413,4 @@ recall, independently adjudicated precision, lost serious findings, token use
 and wall time. Test the evidence contract separately from behavioral context.
 Follow the [evaluation guide](evaluation.md) and preserve unresolved cases.
 
-[Architecture](architecture.md) · [Documentation index](../README.md#documentation)
+[Architecture](architecture.md) · [Documentation index](README.md)

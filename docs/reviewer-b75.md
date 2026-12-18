@@ -28,3 +28,5 @@ transcript of the same attempt. The runtime verifies the latest caller check
 against its original binding. A changed thread, missing transcript or newer
 failed check prevents fallback to that earlier result. A fresh repair must
 supply its own notes. Report transport resumes separately from repairs.
+
+[Documentation index](README.md)

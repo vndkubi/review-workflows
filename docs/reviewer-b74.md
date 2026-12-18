@@ -40,3 +40,5 @@ and abstentions, and reject ungrounded evidence. Compare by claim and source,
 not raw finding count. Flag differences in the target, diff, plan, model,
 execution or tool version. A single pair cannot establish precision or recall.
 Keep the feature opt-in if evidence is incomplete or a target is missed.
+
+[Documentation index](README.md)
