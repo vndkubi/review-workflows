@@ -302,6 +302,9 @@ function renderReport(runDir, validation, identity) {
       r.children.map(c=>c.id+' ('+(c.validated?'validated':'incomplete')+')').join(', ')));
   out.push('', '## Analysis capabilities', '', ...require('./capabilities').markdown(validation));
   if (validation.gaps.length) out.push('', '## Not verified', '', ...validation.gaps.map((g) => `- ${g}`));
+  if (validation.repair_history?.length) out.push('', '## Draft repair history', '',
+    'These entries describe attempts, including rejected answers. Retention tracks claim identity only. See receipts.json for full hashes.',
+    '', ...validation.repair_history.map(row=>'- '+row));
   const withdrawn = metas.filter((m) => m.state === 'withdrawn' && !aliased.has(m.id));
   if (withdrawn.length) {
     out.push('', '## Withdrawn / not proven', '');

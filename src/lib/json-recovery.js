@@ -150,7 +150,7 @@ function findingBoundary(raw,expand=null){
 // A complete object followed by a bare "kind":"code" in an evidence
 // array. Only insert the omitted opener. A separate parse identifies the
 // exact affected slots without interpreting text inside quotes.
-function citationOpeners(raw,expand=null){
+function citationOpeners(raw,expand=null,allowVerdicts=false){
   const s=String(raw||'').trim();
   if(!s.startsWith('{')||!s.endsWith('}')||s.length>500000)return null;
   try{JSON.parse(s);return null;}catch{/* syntax errors only */}
@@ -168,7 +168,26 @@ function citationOpeners(raw,expand=null){
     }
     if(!uniqueKeys(text))return null;
     const value=JSON.parse(text),check=JSON.parse(probe);
-    if(!Array.isArray(value.findings))return null;
+    if(!Array.isArray(value.findings) || s.includes('"__arw_open"'))return null;
+    if(allowVerdicts){
+      for(const [section,def] of Object.entries({viewpoint_verdicts:'viewpointVerdict',
+        impact_verdicts:'impactVerdict',item_verdicts:'itemVerdict',lead_verdicts:'leadVerdict'})){
+        if(!Array.isArray(value[section]))continue;
+        for(const [i,row] of value[section].entries()){
+          const xs=row?.evidence,ys=check[section][i]?.evidence;
+          if(!Array.isArray(xs)||xs.length!==ys?.length)continue;
+          const indices=ys.flatMap((e,j)=>e?.__arw_open===true?[j]:[]);
+          if(!indices.length)continue;
+          if(indices.length!==offsets.length||indices[0]<1||
+            indices.some((j,n)=>j!==indices[0]+n||xs[j]?.kind!=='code'||
+              require('./schema').validateAgainst('review',xs[j],'evidence').length))return null;
+          const candidate=expand?structuredClone(value):value;
+          if(expand)expand(candidate);
+          if(require('./schema').validateAgainst('review',candidate[section][i],def).length)return null;
+          return {value,strategy:'open_verdict_citation',inserted_chars:offsets.length,offsets,removed_chars:0};
+        }
+      }
+    }
     for(const [i,f] of value.findings.entries()){
       for(const [xs,ys] of [[f.evidence,check.findings[i].evidence],
         [f.verification?.evidence,check.findings[i].verification?.evidence]]){

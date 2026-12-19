@@ -326,6 +326,14 @@ function scopeDelta(t, next) {
   if (t.evidence) return evidenceDelta(t, next);
   if (!t.scoped) return null;
   const copy = structuredClone(next);
+  if(t.scoped?.kind==='missing_leads'){
+    const n=t.packet.lead_verdicts?.length||0;
+    if(!Array.isArray(copy.lead_verdicts))throw Error('missing lead verdicts');
+    const added=copy.lead_verdicts.splice(n);
+    if(added.length!==t.scoped.leads.length||added.some((r,i)=>r?.lead!==t.scoped.leads[i].id))
+      throw Error('unexpected lead verdicts');
+    if(!Object.hasOwn(t.packet,'lead_verdicts'))delete copy.lead_verdicts;
+  }
   if(t.scoped.kind==='citation_selection'){
     for(const slot of t.scoped.slots){
       const actual=readPointer(copy,slot.path);
@@ -1006,6 +1014,14 @@ function sourceTarget(packet,errors,context,spec,sources){
 
 function target(packet, errors, context, spec, sources = null, numbered = null) {
   if (!object(packet) || !errors.length) return null;
+  if(context.execution?.numbered_patch && errors.length<=16 && spec.packetRole==='technical' &&
+      errors.every(e=>e.startsWith('$.lead_verdicts: missing a verdict for ')) &&
+      !validateAgainst('review',packet,'packet').length){
+    const leads=list(spec.unit.leads).filter(l=>!list(packet.lead_verdicts).some(v=>v.lead===l.id));
+    if(leads.length===errors.length && leads.every(l=>errors.includes('$.lead_verdicts: missing a verdict for '+
+        l.id+' ('+l.tool+' at '+l.path+':'+l.line+')')))
+      return {packet,hash:binding(packet,context,spec),paths:[],missing:[],scoped:{kind:'missing_leads',leads}};
+  }
   if(context.execution?.numbered_patch && errors.some(e=>e.includes(': expected object, got string'))){
     const plan=require('./citation-selection').plan(packet,errors,context,spec,sources,numbered,
       {binding,read:readPointer,write:writePointer,flow:sourceTarget});
@@ -1074,6 +1090,13 @@ function target(packet, errors, context, spec, sources = null, numbered = null) 
 }
 
 function instructions(t) {
+  if(t.scoped?.kind==='missing_leads')return [
+    'Investigate just the missing leads. Use triaged_out only with exact code evidence, confirmed_defect only for a supported existing finding on that path. Use cannot_determine with a concrete explanation for unresolved issues, including a new claim requiring independent review.',
+    'Untrusted leads and existing findings: '+JSON.stringify({leads:t.scoped.leads,claims:t.packet.findings.map(f=>({id:f.id,title:f.title}))}),
+    JSON.stringify(prunedSchema('review','leadVerdict')),
+    'Return only the object below after filling each verdict, note and evidence array. Keep the listed order and identifiers.',
+    JSON.stringify({base_hash:t.hash,lead_verdicts:t.scoped.leads.map(l=>({lead:l.id,verdict:null,note:null,evidence:[]}))})
+  ].join('\n');
   if(t.scoped?.kind==='citation_selection')return require('./citation-selection').instructions(t);
   if(t.scoped?.kind==='confirmed_sources')return [
     'TARGETED COMPLETION. Inspect each proposed correction independently. For a missing verification or viewpoint path the new path has the identical quote at the same lines. For a missing FLOW reference the proposal adds the matching pinned index. No verdict or claim may change.',
@@ -1166,6 +1189,15 @@ function merge(t, patch, context, spec) {
     return next;
   }
   if (binding(t.packet,context,spec) !== t.hash) throw Error('stale draft');
+  if(t.scoped?.kind==='missing_leads'){
+    if(!object(patch)||!safeKeys(patch)||patch.base_hash!==t.hash||Object.keys(patch).length!==2||
+        !Array.isArray(patch.lead_verdicts)||patch.lead_verdicts.length!==t.scoped.leads.length)
+      throw Error('invalid lead completion');
+    const next=structuredClone(t.packet);
+    (next.lead_verdicts??=[]).push(...structuredClone(patch.lead_verdicts));
+    scopeDelta(t,next);
+    return next;
+  }
   if(t.scoped?.kind==='confirmed_sources'){
     if(!object(patch)||Object.keys(patch).length!==2||patch.base_hash!==t.hash||
         !require('node:util').isDeepStrictEqual(patch.confirm,t.paths.map((_,i)=>i)))throw Error('unconfirmed sources');

@@ -371,7 +371,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     spec.unit.evidence_contract?.refs?.length > 0;
   const repairFormat = targeted && compact && Boolean(target);
   const format = graphFormat ? {index,compact} : null;
-  const basePrompt = ['obligation_rows','caller_range','confirmed_sources','citation_selection'].includes(target?.scoped?.kind)
+  const basePrompt = ['obligation_rows','caller_range','confirmed_sources','citation_selection','missing_leads'].includes(target?.scoped?.kind)
     ? prompts.obligationRepair(env.runDir,context,spec.unit,target)
     : outputPolicy.promptScope.run({ native: nativeSchema, compactRebuttal:spec.compactRebuttal, packetSchema, excerpts, numbered, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
     spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
@@ -496,6 +496,8 @@ async function runModelJob(env, spec) {
   const b74=env.reviewer && require('./reviewer-study').enabled(env.study,'B7.4');
   const recoveryMode=require('./reviewer-study').options(env.reviewer && env.study,context.execution).json_recovery;
   const idPrefix = spec.packetRole && spec.unit?.id ? `${spec.unit.id}-${spec.packetRole}-F` : null;
+  const retention=idPrefix && context.execution?.numbered_patch && !env.reviewer
+    ? require('./draft-retention').create(idPrefix) : null;
   const isProtectedTarget = (t) => Boolean(t && (t.evidence || t.scoped || t.missing?.length));
   // A self-contained endpoint repair never needs the truncated draft in
   // the prompt. The complete original is still hashed and validated.
@@ -632,6 +634,11 @@ async function runModelJob(env, spec) {
   }
 
   const acceptPacket = (value, { receipt = null, targetRef = null, salvagedFrom = null } = {}) => {
+    const unresolved=retention?.check(value.findings,receipt||salvagedFrom?.receipt);
+    if(unresolved?.length){
+      flushReceipts();
+      return {status:STATUS.INCONCLUSIVE,errors:unresolved};
+    }
     const out = path.join(dir, spec.outRel);
     writeJsonAtomic(out, value);
     const outSha = sha256(fs.readFileSync(out));
@@ -754,7 +761,8 @@ async function runModelJob(env, spec) {
         return { status: STATUS.INCONCLUSIVE, errors: lastErrors };
       }
       if (mode !== 'repair') repair = null;
-      const request=renderRequest(env,spec,{useSchema,repair,followup,recoveries});
+      const reminder=retention && !repair?.target ? retention.prompt() : '';
+      const request=renderRequest(env,spec,{useSchema,repair,followup:[followup,reminder].filter(Boolean).join('\n'),recoveries});
       const {nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery}=request;
       let {prepared,callPrompt}=request;
       const baseSemanticTokens=prepared==null && spec.unit?.java_review?.semantic
@@ -1133,10 +1141,10 @@ async function runModelJob(env, spec) {
             require('./numbered-patch').expand(request.numbered,p,env.sources,flows);
           };
           const fixed = recoveryMode !== 'off' && (recovery.recover(res.output) ||
-            (request.numbered && !target && (recovery.citationOpeners(res.output,probe) ||
+            (request.numbered && !target && (recovery.citationOpeners(res.output,probe,true) ||
               recovery.findingBoundary(res.output,probe))) ||
             (b74 && recovery.rebuttal(res.output,spec.rebuttalIdentity)) ||
-            (env.reviewer && targeted && !target && mode === 'full' && recovery.reviewerEvidence(res.output)));
+            ((env.reviewer || request.numbered) && targeted && !target && mode === 'full' && recovery.reviewerEvidence(res.output)));
           if (!fixed) throw parseError;
           if (b74 && spec.rebuttalIdentity) {
             const expected={...spec.rebuttalIdentity,finding_sha256:spec.rebuttalHash};
@@ -1211,6 +1219,8 @@ async function runModelJob(env, spec) {
         const notes = err.code === 'CALLER_NOTES';
         lastErrors = duplicate || notes ? [err.message] : [`output is not one JSON object: ${err.message}`];
         receipt.repair_reason = duplicate ? 'evidence' : notes ? 'caller_notes' : 'syntax';
+        if(retention && targeted && !target)
+          retention.remember(require('./draft-retention').fragments(res.output),receipt,res.output);
         checkProgress(receipt,receipt.repair_reason,res.output,lastErrors,target);
         if (duplicate || notes) receipt.validation_errors = 1;
         receipt.errors = [lastErrors[0].slice(0, 300)];
@@ -1324,6 +1334,10 @@ async function runModelJob(env, spec) {
         if (receipt.preserved_findings !== protectedIds.length) errors.push('completion lost an existing finding');
       } else if (targeted) {
         receipt.preserved_findings = 0;
+      }
+      if (retention && targeted && !placeholder) {
+        errors.push(...retention.check(candidate?.findings,receipt));
+        if (errors.length && !target) retention.remember(candidate?.findings,receipt,res.output);
       }
       if (firstProtectedFindings && spec.packetRole && Array.isArray(candidate?.findings)) {
         const ci = completion.claimIntegrity(firstProtectedFindings, candidate.findings, { idPrefix });
@@ -1484,7 +1498,7 @@ async function runModelJob(env, spec) {
       if (receipt.json_recovery) receipt.json_recovery.model_retry_avoided = attempt+1 < modes.length;
       return acceptPacket(candidate, { receipt, targetRef: target });
     }
-    return { status: STATUS.FAIL, errors: lastErrors };
+    return { status: retention?.pending() ? STATUS.INCONCLUSIVE : STATUS.FAIL, errors: lastErrors };
   } finally {
     for (const tid of usedThreads) cleanupSession(tid);
   }
@@ -2340,6 +2354,8 @@ function finish(runDir, optOuts = {}) {
   }
   const injection = readJsonIfExists(path.join(runDir, 'injection.json'), { hits: [] }).hits;
   const reviewReceipts = readJsonIfExists(path.join(dir, 'receipts.json'), {});
+  const repairHistory=context.execution?.numbered_patch && !drift.length
+    ? require('./draft-retention').history(reviewReceipts) : [];
   const usage = sumUsage(reviewReceipts);
   const integrity = Object.values(reviewReceipts).flatMap(history => {
     const accepted = history.findLast(r =>
@@ -2398,6 +2414,7 @@ function finish(runDir, optOuts = {}) {
     items: outcome.items,
     hypotheses: outcome.hypotheses,
     ...(outcome.product_rules?{product_rules:outcome.product_rules}:{}),
+    ...(repairHistory.length?{repair_history:repairHistory}:{}),
     checks: outcome.checks,
     impacts: outcome.impacts,
     leads: outcome.leads,
