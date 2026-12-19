@@ -1,0 +1,21 @@
+'use strict';
+const test=require('node:test'), assert=require('node:assert/strict');
+const git=require('../src/lib/git'), brain=require('../src/lib/repo-brain'), impact=require('../src/lib/impact');
+for (const name of ['callSites','referenceSites']) test(name+' keeps exhaustive fallback order and batches lazy git reads',t=>{
+  const raw='class X { void foo() { computeX(); int x = Z.limitX; } }';
+  const data=Array.from({length:203},(_,i)=>({lang:'java',pkg:'test',path:'X'+i+'.java',text:raw,methods:[],imports:[],types:[]}));
+  const make=()=>data.map(d=>brain.hydrateIndex(d,d.path,{cwd:'fixture',rev:'HEAD',rel:d.path}));
+  const target={index:data[0],name:name==='callSites'?'computeX':'limitX',path:'Z.java',owner:'Z'};
+  const expected=impact[name](target,data);
+  assert.equal(expected.length,203);
+  const batch=t.mock.method(git,'readBlobs',(_dir,_rev,files)=>new Map(files.map(p=>[p,raw])));
+  const single=t.mock.method(git,'showFile',()=>raw);
+  const lazy=make();
+  assert.deepEqual(impact[name](target,lazy),expected);
+  assert.deepEqual(impact[name](target,lazy),expected);
+  assert.equal(single.mock.callCount(),0);
+  assert.equal(batch.mock.callCount(),1);
+  batch.mock.mockImplementation(()=>new Map());
+  assert.deepEqual(impact[name](target,make()),expected);
+  assert.equal(single.mock.callCount(),203);
+});

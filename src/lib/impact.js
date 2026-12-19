@@ -412,6 +412,16 @@ function filterAndHydrateCandidates(rawCandidates, target, indexes, ast = null, 
   return chosen;
 }
 
+// A stop word (or no inverted index) requires an exhaustive scan. Batch
+// only the git reads. Keep working-tree reads and any missing blobs lazy.
+function exhaustiveCandidates(indexes, lang) {
+  const family = indexes.filter(idx => polyglot.sameLangFamily(idx.lang, lang));
+  const pending = family.filter(idx => !idx._hydrated && idx._blobRef?.rev && !/[\r\n]/.test(idx._blobRef.rel));
+  for (let i = 0; i < pending.length; i += 512)
+    require('./repo-brain').hydrateTexts(pending.slice(i, i + 512));
+  return family;
+}
+
 // Reference sites of a changed field or enum constant across `indexes`.
 function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes), graphCtx = null) {
   const out = [];
@@ -419,7 +429,7 @@ function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes), graph
   const re = new RegExp(`(^|[^\\w$])(${target.name})(?![\\w$(])`, 'g');
   const rawCandidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
   const candidates = rawCandidates === indexes
-    ? rawCandidates.filter((idx) => polyglot.sameLangFamily(idx.lang, target.index.lang))
+    ? exhaustiveCandidates(indexes, target.index.lang)
     : filterAndHydrateCandidates(rawCandidates, target, indexes, null, graphCtx?.gaps);
   for (const idx of candidates) {
     for (const m of idx.text.matchAll(re)) {
@@ -471,7 +481,7 @@ function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null
   const targetFqn = ast && target.index.lang === 'java' && target.owner ? javaAst.fqnOf(ast, target.path, target.owner) : null;
   const rawCandidates = graphCtx && graphCtx.inverted ? graphCtx.inverted.lookup(target.name) : indexes;
   const candidates = rawCandidates === indexes
-    ? rawCandidates.filter((idx) => polyglot.sameLangFamily(idx.lang, target.index.lang))
+    ? exhaustiveCandidates(indexes, target.index.lang)
     : filterAndHydrateCandidates(rawCandidates, target, indexes, ast, graphCtx?.gaps);
   for (const idx of candidates) {
     for (const m of idx.text.matchAll(re)) {
