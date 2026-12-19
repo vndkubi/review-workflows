@@ -201,6 +201,7 @@ function securityForReport(runDir, frozen, validation, identity) {
   if (frozen?.execution?.assurance === 'off') return null;
   const unavailable = status => securityCoverage.coverage({ unavailable: status });
   if (!frozen) return unavailable('UNAVAILABLE');
+  if (validation.drift?.length) return unavailable('STALE');
   if (!matchesRevision(frozen, validation, identity)) return unavailable('STALE');
   let plan, rules;
   try {
@@ -324,10 +325,29 @@ function renderReport(runDir, validation, identity) {
       out.push(`| ${r.id} | ${r.kind} | ${r.risk} | **${r.result}** | ${cell(item.expected)} | ${cell(notes).slice(0, 400)} |`);
     }
   }
+  if(validation.product_rules?.length){
+    out.push('', '## Mandatory product rules','');
+    for(const r of validation.product_rules){
+      const verdict=validation.drift?.length?'STALE':r.verdict;
+      out.push('- '+r.unit_id+' / '+r.id+' · '+verdict+' · '+(r.security?'security':'product')+
+        ' · '+String(r.source).replace(/[\r\n]/g,' '));
+    }
+  }
   if (validation.hypotheses?.length) {
     out.push('', '## Hypothesis coverage', '');
     for (const row of validation.hypotheses) {
       out.push('- '+row.id+' '+row.path+':'+row.line+' **'+row.verdict+'**');
+      if(row.rule==='CONSEQUENCE'){
+        const open=row.required_checks.filter(id=>!row.checks?.some(c=>c.id===id&&c.result!=='unknown'));
+        out.push('  - '+row.priority+' / '+row.family+' · Static review only');
+        if(open.length)out.push('  - Request evidence for '+open.join(', '));
+        if(row.finding_ids?.length)out.push('  - Inspect findings '+row.finding_ids.join(', '));
+        if(row.counter_evidence)out.push('  - Counter-evidence · '+row.counter_evidence);
+        for(const c of row.checks||[]){
+          const refs=c.evidence_indices.map(i=>row.evidence[i]).filter(Boolean);
+          if(refs.length)out.push('  - '+c.id+' → '+refs.map(e=>(e.revision||e.kind)+' '+e.path+':'+e.start_line).join(', '));
+        }
+      }
       for (const c of row.checks || []) out.push('  - '+c.id+' '+c.result+' '+c.reason);
     }
   }

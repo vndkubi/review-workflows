@@ -124,12 +124,15 @@ function revisionDir(runDir, contextId) {
 // inputs: [{ id, kind, content }] — content is written to inputs/<id>.txt.
 // project: the reviewed repository (owner/name), whose project policy is
 // frozen with the shared one.
-function freezeContext({ runDir, checkout, base, head, changed, reviewable, patch, review, inputs, project = null, related = [] }) {
+function freezeContext({ runDir, checkout, base, head, changed, reviewable, patch, review, inputs, project = null, related = [], assuranceDigest }) {
   if (!git.isClean(checkout)) throw new Error(`checkout ${checkout} has uncommitted or untracked changes`);
   const actualHead = git.revParse(checkout, 'HEAD');
   if (actualHead !== head) throw new Error(`checkout HEAD ${actualHead} != frozen head ${head}`);
 
   const allInputs = [...inputs, ...policyInputs(project)];
+  const register=allInputs.find(i=>i.id==='project-assurance');
+  if(assuranceDigest!==undefined&&assuranceDigest!==(register?sha256(register.content):null))
+    throw Error('Approved assurance policy changed during planning');
   const ids = new Set();
   for (const input of allInputs) {
     if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(input.id)) throw new Error(`bad input id ${input.id}`);

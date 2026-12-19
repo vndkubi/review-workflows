@@ -910,7 +910,7 @@ function validatePacket(packet, env) {
 
   // Viewpoint matrix: the runtime assigned the unit's checklist viewpoints;
   // the answering role gives exactly one verdict for each, the other none.
-  errors.push(...require('./hypotheses').validate(packet,unit,role,(ev,at)=>validateEvidence(ev,sources,at)));
+  errors.push(...require('./hypotheses').validate(packet,unit,role,(ev,at)=>validateEvidence(ev,sources,at),sources));
   const checks = unit.checks || [];
   const answering = checks.length && unit.roles ? checkRole(unit) : role;
   const vpVerdicts = packet.viewpoint_verdicts || [];

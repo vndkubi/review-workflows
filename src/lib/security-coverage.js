@@ -58,12 +58,27 @@ function coverage({ units, checks, rules, complete = true, assessment, unavailab
   conflict ||= answers.size > 0 || counts.inconsistent > 0;
   const conclusive = counts.pass + counts.fail + counts.not_applicable;
   const open = rows.length - conclusive;
+  // Required scope is a separate, owner-supplied denominator. Historical
+  // assignments alone cannot reconstruct it.
+  let required;
+  if(units.some(u=>Array.isArray(u.required_policy))){
+    const index=new Map(rows.map(r=>[r.unit+'/'+r.id,r]));
+    const entries=units.flatMap(u=>(u.required_policy||[]).filter(r=>r.security===true).map(r=>{
+      const answer=index.get(u.id+'/'+r.id);
+      return {unit:u.id,id:r.id,source:r.source,verdict:answer?.verdict||'not_assigned'};
+    }));
+    const missing=entries.filter(r=>r.verdict==='not_assigned').length;
+    const done=entries.filter(r=>['pass','fail','not_applicable'].includes(r.verdict)).length;
+    required={expected:entries.length,assigned:entries.length-missing,conclusive:done,open:entries.length-done,
+      status:!entries.length?'NOT_ASSESSED':done===entries.length?'COMPLETE':'INCOMPLETE',entries};
+  }
   let status = 'COMPLETE';
   if (conflict) status = 'INCONSISTENT';
   else if (!hasChecks) status = 'UNAVAILABLE';
+  else if(required?.open)status='INCOMPLETE';
   else if (!rows.length) status = 'NOT_ASSESSED';
   else if (!complete || open) status = 'INCOMPLETE';
-  return { status, independent, counts, rows, unclassified, conclusive, open, unmatched: answers.size };
+  return { status, independent, counts, rows, unclassified, conclusive, open, unmatched: answers.size, ...(required?{required}:{}) };
 }
 
 function summary(result) {
@@ -76,7 +91,9 @@ function summary(result) {
       ' · Security failures: ' + failures +
       (result.rows ? ' · Open gaps: ' + result.open + ' · Unclassified: ' + result.unclassified.length : '') +
       (exemptions ? ' · All not applicable' : ''),
-    '- Independent assessment: **' + result.independent + '** · Required coverage: UNKNOWN',
+    '- Independent assessment: **' + result.independent + '** · Required coverage: '+
+      (result.required?.expected?result.required.conclusive+'/'+result.required.expected+' mandatory product checks':result.required?.status||'UNKNOWN'),
+    ...(result.open?['- Resolve '+result.open+' open security checks before relying on this review.']:[]),
   ];
 }
 
@@ -90,6 +107,12 @@ function details(result, evidence = new Map()) {
   out.push('Assigned: ' + rows.length + ' · Conclusive: ' + result.conclusive + ' · Open gaps: ' + result.open,
     '', 'Completion describes review answers only. It does not establish execution, approval or full coverage.', '');
   if (!rows.length) out.push('No classified security checks assigned.', '');
+  if(result.required){
+    const r=result.required;
+    out.push('Mandatory product checks · '+r.status+' · Expected '+r.expected+' · Assigned '+r.assigned+' · Conclusive '+r.conclusive+' · Open '+r.open,'');
+    for(const entry of r.entries)out.push('- '+ref(entry.unit+'.'+entry.id)+' '+(entry.verdict==='not_assigned'?'Missing assignment. Restore required coverage.':entry.verdict));
+    out.push('');
+  }
   if (rows.length && counts.not_applicable === rows.length) out.push('No applicable security checks. Review the exemptions.', '');
   if (result.unmatched) out.push('Unmatched security answers: ' + result.unmatched + '. Check the frozen plan.', '');
   if (rows.length) {

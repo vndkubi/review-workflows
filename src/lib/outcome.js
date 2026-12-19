@@ -367,6 +367,14 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   }
 
   const hypotheses = require('./hypotheses').matrix(units,packets);
+  const checks = viewpointMatrix(units,packets);
+  const productRules=[];
+  for(const u of units||[])for(const rule of u.required_policy||[]){
+    const answer=checks.find(c=>c.unit_id===u.id&&c.viewpoint===rule.id);
+    productRules.push({...rule,unit_id:u.id,verdict:answer?.verdict||'not_assigned'});
+    if(!answer||!['pass','fail','not_applicable'].includes(answer.verdict))
+      gaps.push(u.id+'/'+rule.id+' required product rule '+(answer?.verdict||'not_assigned'));
+  }
   for (const row of hypotheses) if (['not_answered','cannot_determine'].includes(row.verdict))
     gaps.push(row.unit_id+'/'+row.id+' '+row.verdict);
   const {calibrate, calibrationMode} = require('./rebuttal-calibration');
@@ -379,7 +387,9 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   if (blockingOpen.length) recommendation = 'changes_requested';
   else if (gaps.length) recommendation = 'needs_investigation';
 
-  return { ...(quality?{quality}:{}), ...(result.diagnostics ? {rebuttal_calibration:result.diagnostics} : {}), findings, hypotheses, gaps, complete: gaps.length === 0, recommendation, items: itemResults, checks: viewpointMatrix(units, packets), impacts: impactMatrix(units, packets), leads: leadRows };
+  return { ...(quality?{quality}:{}), ...(result.diagnostics ? {rebuttal_calibration:result.diagnostics} : {}),
+    ...(productRules.length?{product_rules:productRules}:{}),findings, hypotheses, gaps, complete: gaps.length === 0,
+    recommendation, items: itemResults, checks, impacts: impactMatrix(units, packets), leads: leadRows };
 }
 
 // One cell per assigned static lead of each unit (confirmed_defect,

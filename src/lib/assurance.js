@@ -102,19 +102,26 @@ function summary(a) {
 }
 // Keep the original gap even if an optional second reviewer finds nothing.
 // Choose at most one uncovered unit per frozen review, with a stable tie-break.
-function independentTarget(units, packets, jobs) {
+function independentTarget(units, packets, jobs, sources) {
   if (jobs.some(j=>j.assurance_reason)) return null;
   const eligible = [];
   for (const u of units) {
     if (!['business','technical','orphan'].includes(u.kind) || !u.covers?.some(c=>c.startsWith('file:'))) continue;
     if (jobs.some(j=>j.unit_id===u.id+'_vote')) continue;
+    const mapped=(u.obligations||[]).filter(o=>o.rule==='CONSEQUENCE');
+    if(mapped.length){
+      const answers=packets.filter(p=>p.unit_id===u.id).flatMap(p=>p.packet.hypothesis_verdicts||[]);
+      for(const o of mapped)if(answers.some(v=>v.id===o.id&&v.verdict==='cannot_determine')&&
+          require('./consequences').ready(o,sources))eligible.push({unit:u,reason:o.id,priority:o.priority});
+    }
     const reasons = packets.filter(p=>p.unit_id===u.id)
       .flatMap(p=>p.packet.viewpoint_verdicts || [])
       .filter(v=>v.verdict==='cannot_determine' && u.checks?.includes(v.viewpoint) && /^CK-(SC|BZ|TX|CC)-\d+$/.test(v.viewpoint))
       .map(v=>v.viewpoint);
     if (reasons.length) eligible.push({unit:u,reason:reasons.sort()[0]});
   }
-  return eligible.sort((a,b)=>(b.unit.risk || 0)-(a.unit.risk || 0) || a.unit.id.localeCompare(b.unit.id))[0] || null;
+  return eligible.sort((a,b)=>(a.priority||'P3').localeCompare(b.priority||'P3')||
+    (b.unit.risk || 0)-(a.unit.risk || 0) || a.unit.id.localeCompare(b.unit.id))[0] || null;
 }
 
 module.exports={project,summary,independentTarget};

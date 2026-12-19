@@ -158,7 +158,8 @@ function prompt(env,unit,db,siblings,repair) {
     'Every finding needs evidence_links. sources uses zero-based evidence_index into evidence, including code and counter quotes with their roles. supports and counter_evidence take exact graph IDs only, never prose. If no match use empty ID lists, graph_status UNAVAILABLE and concrete limitations.':
     '',
   'B7 ASSIGNMENT: '+JSON.stringify({unit:unit.id,slot:owner.slot,type,keys}),
-  mode,instructions,wrapUntrusted('review data',JSON.stringify(data)),
+  mode,instructions,type==='integration'?require('./consequences').instructions(unit.obligations||[]):'',
+  wrapUntrusted('review data',JSON.stringify(data)),
   compact&&env.mcpServer?
     require('./reviewer-study').enabled(unit.study,'B7.3')?
     'Use arw_submit_finding({row}) for a new finding. arw_get_finding({}) lists graph refs. Even if pending is empty inspect diagnostics. For a rejected claim call arw_get_finding({retry}) and arw_repair_finding({retry,base_hash,changes}). Send only corrections, e.g. changes={fix:{tobe:"..."}}. replace_evidence:[{index,value}] only for invalid indexes. append_evidence adds code. Re-read the draft and latest hash after each rejected patch. Valid fields may already be saved. Check possibleDuplicates before creating a new ID. Repair the existing draft for the same claim. Keep genuinely distinct defects and resolve every draft. Preserve verified sources and roles. Full {row,retry} fallback keeps claim and verified evidence. Change id only on conflict.':

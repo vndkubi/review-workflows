@@ -1266,6 +1266,8 @@ async function runModelJob(env, spec) {
           receipt.repair_reason = placeholder ? 'placeholder' : completion.reason(errors[0]);
           receipt.missing_fields = errors.filter(e=>e.includes('missing required field')).slice(0,40);
           writeJsonAtomic(path.join(attemptDir,'diagnostics.json'),errors);
+          if(spec.unit?.obligations?.some(o=>o.rule==='CONSEQUENCE'))
+            receipt.validation_groups=require('./consequences').diagnostics(spec.unit,errors,candidate).slice(0,80);
         }
         writeJsonAtomic(path.join(attemptDir,'draft.json'),candidate);
       }
@@ -2085,9 +2087,10 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     if (context.execution.assurance==='review' && context.execution.assurance_escalate &&
         (review.mode || 'multi-agent')==='multi-agent' && envInt('ARW_MAX_INPUT_TOKENS',0)>0 &&
         envInt('ARW_MAX_CALLS',0)>0 && !Object.values(jobsState).some(j=>j.assurance_reason)) {
-      const target = require('./assurance').independentTarget(review.units,state.packets,state.jobs);
+      const target = require('./assurance').independentTarget(review.units,state.packets,state.jobs,env.sources);
       if (target) {
-        const job = packetJob(voteUnitFor(target.unit),'technical',[],[],{ reverseOrder:true, assuranceReason:target.reason });
+        const flow=target.unit.obligations?.find(o=>o.rule==='CONSEQUENCE'&&o.id===target.reason);
+        const job = packetJob(voteUnitFor(target.unit),'technical',[],[],{ reverseOrder:true, assuranceReason:target.reason, flow });
         log('Independent review '+job.key+' for unresolved '+target.reason);
         const result = await runModelJob(env,job);
         setJob(job.key,{...result,assurance_reason:target.reason});
@@ -2320,6 +2323,7 @@ function finish(runDir, optOuts = {}) {
     artifacts,
     items: outcome.items,
     hypotheses: outcome.hypotheses,
+    ...(outcome.product_rules?{product_rules:outcome.product_rules}:{}),
     checks: outcome.checks,
     impacts: outcome.impacts,
     leads: outcome.leads,

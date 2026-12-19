@@ -208,6 +208,7 @@ function reviewMode({ singleAgent, freeReview }) {
 
 async function planPhase({ runDir, run, info, executor, models, log, singleRole, singleAgent = false, freeReview = false, tickets, incremental = false, ciApi = null }) {
   const { checkout, head_sha: head, base_sha: base } = run.identity;
+  const project = loadProject(run.identity.repo);
   const changed = git.changedFiles(checkout, base, head);
   const patch = git.diffPatch(checkout, base, head);
   const parsed = parsePatch(patch);
@@ -412,7 +413,6 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   // The repository's own PRJ viewpoints follow the shared ones.
   const checklistFile = path.join(ROOT, 'config', 'policies', 'checklist.md');
   const checklistText = fs.existsSync(checklistFile) ? fs.readFileSync(checklistFile, 'utf8') : '';
-  const project = loadProject(run.identity.repo);
   const projectRules = project ? project.rules : [];
   const testSources = (staticRecord.tests && staticRecord.tests.sources) || [];
   const hasConfirmedSpec = Boolean(items && items.length && !(run.identity && run.identity.intent === 'unconfirmed'));
@@ -478,6 +478,10 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   require('./evidence-graph').attach(built.units,evidenceGraph);
   const experiment = require('./hypotheses').settings(process.env);
   require('./hypotheses').attach(built.units,run.identity);
+  require('./project-policy').attachAssurance(built.units,parsed,project?.assurance,{
+    head_sha:head,approved:tickets.approved===true,
+    specDigest:tickets.specMarkdown?require('./util').sha256(tickets.specMarkdown):null
+  });
   if (experiment.hints_sha256 && experiment.hints_sha256!==require('./hypotheses').settings(process.env).hints_sha256)
     throw Error('Approved hints changed during planning');
   if (run.reviewer) {
@@ -513,7 +517,9 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const planMd = renderPlanMarkdown({ identity: run.identity, plan, units: built.units, items, reviewable, skipped: pack.skipped.map((f) => f.path).filter(file=>!reviewable.includes(file)) });
   writeFileAtomic(path.join(runDir, 'pr-review-plan.md'), planMd);
   phase(run, runDir, 'plan', 'EXECUTED_PASS', { units: built.units.length });
-  return { behavior,evidenceGraph, changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment };
+  const register=project?.inputs.find(i=>i.id==='project-assurance');
+  return { behavior,evidenceGraph, changed, patch, pack, staticRecord, reviewable, requirements, items, planMd, related, experiment,
+    assuranceDigest:register?require('./util').sha256(register.content):null };
 }
 
 function freezePhase({ runDir, run, info, tickets, planned }) {
@@ -576,6 +582,7 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
     reviewable: planned.reviewable,
     patch: planned.patch,
     review: run.review,
+    assuranceDigest:planned.assuranceDigest,
     inputs,
     project: run.identity.repo,
     related: planned.related || [],

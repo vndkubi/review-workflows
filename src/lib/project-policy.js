@@ -100,7 +100,11 @@ function parseChecklist(text) {
 // null when the repository has no project folder.
 function loadProject(repo) {
   const dir = projectDir(repo);
-  if (!fs.existsSync(dir)) return null;
+  // The review owner's register lives beside the project directory so that
+  // losing the entire checklist directory cannot remove the requirement.
+  const register = dir + '.assurance.json';
+  const raw = fs.existsSync(register) ? fs.readFileSync(register, 'utf8') : null;
+  if (!fs.existsSync(dir) && raw === null) return null;
   const read = (name) => {
     const file = path.join(dir, name);
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
@@ -111,10 +115,12 @@ function loadProject(repo) {
   const { items, errors } = parseChecklist(checklist);
   if (errors.length) throw new Error(`project policy for ${repo} (${dir}) is invalid:\n- ${errors.join('\n- ')}\nFix it, then run: arw project check ${repo}`);
   const inputs = [];
+  const assurance = raw === null ? null : require('./consequences').checkManifest(JSON.parse(raw), repo, checklist, items);
+  if (assurance) inputs.push({id:'project-assurance',kind:'project',content:raw});
   if(observable!=null)inputs.push({id:'project-observable-adapters',kind:'project',content:observable});
   if (checklist != null) inputs.push({ id: 'policy-project-checklist', kind: 'policy', content: checklist });
   if (profile != null) inputs.push({ id: 'project-profile', kind: 'project', content: profile });
-  return { repo, dir, inputs, rules: items, ...(observable!=null?{adapters:require('./behavior/adapters').policy(observable)}:{}) };
+  return { repo, dir, inputs, rules: items, ...(assurance?{assurance}:{}), ...(observable!=null?{adapters:require('./behavior/adapters').policy(observable)}:{}) };
 }
 
 const CHECKLIST_TEMPLATE = (repo) => `# Project checklist: ${repo}
@@ -174,6 +180,9 @@ function checkProject(repo, { checkout = null } = {}) {
   if (!fs.existsSync(dir)) return { dir, errors: [`no project folder ${dir} (arw project init ${repo})`], warnings: [], items: [] };
   const file = path.join(dir, 'checklist.md');
   const { items, errors } = parseChecklist(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+  if(!errors.length&&fs.existsSync(dir+'.assurance.json')){
+    try { loadProject(repo); } catch(err) { errors.push(err.message); }
+  }
   const warnings = [];
   if (checkout) {
     for (const item of items) {
@@ -238,4 +247,5 @@ function frozenRules(runDir, context) {
   return items;
 }
 
-module.exports = { projectsDir, projectDir, parseChecklist, frozenRules, loadProject, initProject, checkProject, globRegex, verifySources, writeProject };
+module.exports = { projectsDir, projectDir, parseChecklist, frozenRules, loadProject, initProject, checkProject, globRegex, verifySources, writeProject,
+  attachAssurance:require('./consequences').attach };

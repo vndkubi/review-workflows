@@ -42,6 +42,9 @@ function fileGroups(u,data) {
 }
 
 function divide(u,data) {
+  // A mapped cross-file contract has one owner. Do not duplicate it across
+  // independent children or silently lose one endpoint.
+  if(u.required_policy?.length||u.obligations?.some(o=>o.rule==='CONSEQUENCE'))return null;
   if (!['technical','business','orphan','viewpoint'].includes(u.kind) || u.plain || u.depends_on?.length) return null;
   const paths=files(u), anchors=scopedAnchors(u,data);
   if (!paths.length) return null;
