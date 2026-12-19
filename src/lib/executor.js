@@ -10,4 +10,5 @@ function backend() {
   return { name: 'codex', run: c.runCodex, preflight: c.preflight, executorConfig: c.executorConfig, manifest: () => ({ executor: 'codex' }) };
 }
 
-module.exports = { backend };
+// Explicit injection only. No environment or provider fallback for a pilot.
+module.exports = { backend, offlinePilot: require('./offline-pilot').offlinePilot };
