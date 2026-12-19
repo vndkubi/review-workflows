@@ -156,10 +156,11 @@ test('driver retries on the protected draft and never switches to fresh after in
       fix:{kind:'not_code',asis:'',tobe:'',reason:'policy decision'}}))};
   const validate=p=>validatePacket(p,{sources,unit:u,role:'technical',items:[],expectedDependencyRefs:[]});
   assert.deepEqual(validate(draft),errors(draft));
-  for(const first of ['syntax','process','unsafe','recovered','index','exhaust']){
+  for(const first of ['syntax','process','unsafe','recovered','index','oversize','exhaust']){
+    const indexed=first==='index'||first==='oversize';
     const executor=scriptedExecutor((prompt,opts,i)=>{
-      if(first==='index'){
-        if(!i)return JSON.stringify(draft).replaceAll('"EG-1"','"@0"');
+      if(indexed){
+        if(!i)return JSON.stringify(first==='oversize'?{...draft,summary:'verified '.repeat(8000)}:draft).replaceAll('"EG-1"','"@0"');
         assert.match(prompt,/HARD RULES/);
         assert.ok(!prompt.includes('T1-technical-F2'));
         return JSON.stringify({changes:[change]}).replaceAll('"EG-1"','"@0"');
@@ -174,11 +175,12 @@ test('driver retries on the protected draft and never switches to fresh after in
     });
     const env={runDir:tmpDir('arw-protected-'),context,executor,log:()=>{},receipts:{},flushReceipts:()=>{},sources,verify:()=>[]};
     if(first==='recovered')env.context={...context,execution:{...context.execution,json_recovery:'on'}};
-    if(first==='index')env.context={...context,execution:{...context.execution,evidence_refs:'index',context_compaction:'compact'}};
+    if(indexed)env.context={...context,execution:{...context.execution,evidence_refs:'index',context_compaction:'compact',numbered_patch:first==='oversize'}};
     const result=await runModelJob(env,{...spec,unit:u,model:'flash',label:'T1-technical',outRel:'t.json',
-      outputSchema:outputSchema('review','packet'),buildPrompt:()=>first==='index'?'LONG'.repeat(3000):'',validate});
-    if(first==='index'){
+      outputSchema:outputSchema('review','packet'),buildPrompt:()=>indexed?'LONG'.repeat(3000):'',validate});
+    if(indexed){
       assert.equal(result.status,'EXECUTED_PASS');
+      if(first==='oversize')assert.equal(result.value.summary,'verified '.repeat(8000));
       assert.deepEqual(result.value.findings[0].evidence_links,fixed);
       const stats=env.receipts['t.json'][1].evidence_format;
       assert.equal(env.receipts['t.json'][1].evidence_integrity[0].integrity_version,2);

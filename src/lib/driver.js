@@ -336,6 +336,16 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     log('[EVIDENCE_REPAIR] '+spec.label+' finding='+e.finding_id+' errors='+e.errors.join(',')+' candidates='+e.candidates.length);
   }
   const packetSchema = targeted ? completion.template(spec.unit,spec.packetRole) : null;
+  let numbered=null;
+  if(context.execution?.numbered_patch && targeted && !target && !env.reviewer && spec.packetRole==='technical'){
+    const file=path.join(revisionDir(env.runDir,context.context_id),'review.patch');
+    if(fs.existsSync(file)){
+      const transport=require('./numbered-patch');
+      numbered=transport.prepare(fs.readFileSync(file,'utf8'),spec.unit,context.source.reviewable,
+        undefined,context.execution.numbered_patch==='context'?env.sources:null);
+      if(numbered)transport.allow(packetSchema);
+    }
+  }
   const callerChecks=require('./reviewer-semantics').assignment(env,spec);
   const noteRefs=require('./reviewer-study').enabled(env.study,'B7.5') && callerChecks.length>0 && targeted && !target && !repair && !spec.unit?.chunks;
   if(noteRefs) packetSchema.$defs.packet.properties.checked_notes={type:'string',pattern:'^[a-f0-9]{64}$'};
@@ -360,7 +370,9 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     spec.unit.evidence_contract?.refs?.length > 0;
   const repairFormat = targeted && compact && Boolean(target);
   const format = graphFormat ? {index,compact} : null;
-  const basePrompt = outputPolicy.promptScope.run({ native: nativeSchema, compactRebuttal:spec.compactRebuttal, packetSchema, excerpts, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
+  const basePrompt = ['obligation_rows','caller_range','confirmed_sources'].includes(target?.scoped?.kind)
+    ? prompts.obligationRepair(env.runDir,context,spec.unit,target)
+    : outputPolicy.promptScope.run({ native: nativeSchema, compactRebuttal:spec.compactRebuttal, packetSchema, excerpts, numbered, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
     spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
     (target ? '\n'+completion.instructions(target) : '') + (followup ? '\n'+followup : '');
   let callPrompt = basePrompt;
@@ -412,7 +424,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     if (!preview && before.blocked) contextBudget.event(revisionDir(env.runDir,context.context_id),spec.label,{...before,decision:'COMPACT_REQUIRED'},log);
     callPrompt=prepared.prompt;
   }
-  return {callerChecks,noteRefs,excerpts,nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery,prepared,callPrompt};
+  return {callerChecks,noteRefs,excerpts,numbered,nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery,prepared,callPrompt};
 }
 
 async function runModelJob(env, spec) {
@@ -460,8 +472,10 @@ async function runModelJob(env, spec) {
   const isProtectedTarget = (t) => Boolean(t && (t.evidence || t.scoped || t.missing?.length));
   // A self-contained endpoint repair never needs the truncated draft in
   // the prompt. The complete original is still hashed and validated.
-  const fitsRepair=(t,size)=>t && (!t.paths.length || size<=60000 || t.scoped?.notes ||
-    (require('./reviewer-study').enabled(env.study,'B7.5') && t.evidence && completion.repairContext(t,{unit:spec.unit,sources:env.sources})?.complete) ||
+  const fitsRepair=(t,size)=>t && (!t.paths.length || size<=60000 || t.scoped?.notes || ['caller_range','confirmed_sources'].includes(t.scoped?.kind) ||
+    ((require('./reviewer-study').enabled(env.study,'B7.5') ||
+      (context.execution?.numbered_patch && context.execution.context_compaction==='compact')) &&
+      t.evidence && completion.repairContext(t,{unit:spec.unit,sources:env.sources})?.complete) ||
     (t.scoped?.callers?.length && t.scoped.callers.every(c=>c.endpoint) && !t.scoped.evidencePreserve.length));
   const isIdentifiableFinding = (f) => Boolean(
     f && typeof f === 'object' &&
@@ -514,11 +528,20 @@ async function runModelJob(env, spec) {
   };
   // The probe gets private metadata. It measures the same validation as
   // a real attempt without exposing a draft or repairs to the next call.
-  function checkCandidate(candidate, raw, {targeted, target, reviewerDraft}, metadata = {}) {
+  function checkCandidate(candidate, raw, {targeted, target, reviewerDraft, numbered}, metadata = {}) {
     // Values the runtime already knows (refs, hashes) are filled, not copied:
     // models reliably garble 64-hex strings.
     const changes = spec.fill ? spec.fill(candidate) : [];
     if (targeted) {
+      if(numbered){
+        const flows=spec.unit?.obligations?.length?require('./hypotheses').assigned(spec.unit,spec.packetRole):[];
+        const exact=require('./numbered-patch').expand(numbered,candidate,env.sources,flows);
+        changes.push(...exact);
+        metadata.selected_patch_ranges=exact.filter(s=>s.includes(': selected ')).length;
+        metadata.repeated_citations=exact.filter(s=>s.includes(': repeated ')).length;
+      }
+      if (!numbered && !target && spec.unit?.obligations?.length)
+        changes.push(...require('./consequences').expand(candidate,require('./hypotheses').assigned(spec.unit,spec.packetRole),env.sources));
       changes.push(...completion.fillDraft(candidate,spec.unit,spec.packetRole,reviewerDraft,raw));
       metadata.filled_fields = changes.map(s => s.split(':')[0]);
     }
@@ -531,6 +554,16 @@ async function runModelJob(env, spec) {
       changes.push(...evidenceFormat.normalizeReviewerLinks(candidate, spec.unit));
     }
     let errors = malformed ? completion.diagnostics(candidate, spec.unit, spec.packetRole, env.sources) : spec.validate(candidate);
+    if(!env.reviewer && targeted && !target && !malformed && errors.length &&
+        numbered && spec.packetRole==='technical'){
+      const restored=require('./reviewer-repair').restoreViewpointPaths(candidate,errors,env.sources);
+      if(restored&&!spec.validate(restored.packet).length){
+        candidate=restored.packet;
+        metadata.restored_viewpoint_paths=restored.origins;
+        changes.push('repeated viewpoint directories: '+JSON.stringify(restored.origins));
+        errors=[];
+      }
+    }
     if (reviewerDraft && spec.packetRole === 'technical' && !malformed && errors.length) {
       if(env.study==='B7.5.1' && !target) {
         const fixed=require('./reviewer-repair').restoreViewpointPath(candidate,errors,env.sources);
@@ -1057,7 +1090,7 @@ async function runModelJob(env, spec) {
         return { status: STATUS.PASS, value: candidate };
       }
       const reviewerDraft = env.reviewer && targeted && !target && mode === 'full' ? context : null;
-      const draftOptions = {targeted, target, reviewerDraft};
+      const draftOptions = {targeted, target, reviewerDraft, numbered:request.numbered};
       const rowMode = reviewerDraft && request.excerpts && spec.unit.study==='B6' && !spec.unit.hunt &&
         context.inputs.some(i=>i.id==='reviewer-snapshot') &&
         !context.inputs.some(i=>['review-items','requirements','spec'].includes(i.id));
@@ -1067,7 +1100,14 @@ async function runModelJob(env, spec) {
           raw = parseModelJson(res.output);
         } catch (parseError) {
           const recovery = require('./json-recovery');
+          const probe=p=>{
+            if(!completion.safeKeys(p))throw Error('unsafe key');
+            const flows=spec.unit?.obligations?.length?require('./hypotheses').assigned(spec.unit,spec.packetRole):[];
+            require('./numbered-patch').expand(request.numbered,p,env.sources,flows);
+          };
           const fixed = recoveryMode !== 'off' && (recovery.recover(res.output) ||
+            (request.numbered && !target && (recovery.citationOpeners(res.output,probe) ||
+              recovery.findingBoundary(res.output,probe))) ||
             (b74 && recovery.rebuttal(res.output,spec.rebuttalIdentity)) ||
             (env.reviewer && targeted && !target && mode === 'full' && recovery.reviewerEvidence(res.output)));
           if (!fixed) throw parseError;
@@ -1077,6 +1117,8 @@ async function runModelJob(env, spec) {
               throw parseError;
           }
           const info = receipt.json_recovery = {mode:recoveryMode,strategy:fixed.strategy || 'trailing_closers',
+            ...(fixed.inserted_chars?{inserted_chars:fixed.inserted_chars,offset:fixed.offset}:{}),
+            ...(fixed.offsets?{offsets:fixed.offsets}:{}),
             removed_chars:fixed.removed_chars,parse_recovered:true,validation_passed:false,model_retry_avoided:false};
           if (recoveryMode === 'shadow') {
             // Never feed a shadow candidate to the real repair loop.

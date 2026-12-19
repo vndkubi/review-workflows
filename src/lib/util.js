@@ -77,10 +77,10 @@ function parseModelJson(text) {
     if (start < 0 || end <= start) throw new Error('output contains no JSON object');
     body = body.slice(start, end + 1);
   }
-  // Raw control characters inside strings are the most common breakage.
-  body = body.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
   try {
-    return JSON.parse(body);
+    const value=JSON.parse(body);
+    if(!require('./json-recovery').uniqueKeys(body))throw Error('duplicate JSON key or excessive nesting');
+    return value;
   } catch (err) {
     // Show where it broke: a position alone does not let the model repair it.
     const m = err.message.match(/position (\d+)/);

@@ -40,7 +40,7 @@ function rebuttal(text, known) {
   return scan(joined,false,true);
 }
 
-function scan(s, evidenceOnly, joined=false) {
+function scan(s, evidenceOnly, joined=false, whole=false) {
   if (!s.startsWith('{')) return null;
   const stack=[];
   let extra=-1, lastObject=-1;
@@ -80,6 +80,7 @@ function scan(s, evidenceOnly, joined=false) {
         }
         if ((stack.pop()===null)!==(c===']')) return null;
         if (!stack.length) {
+          if (whole) return i===s.length-1;
           if (evidenceOnly) {
             if (i!==s.length-1) return null;
             if (pair.length===2) {
@@ -115,4 +116,75 @@ function scan(s, evidenceOnly, joined=false) {
   } catch { return null; }
   return null;
 }
-module.exports={mode,recover,reviewerEvidence,rebuttal};
+// Only after JSON.parse succeeds. The parser collapses duplicate keys,
+// so inspect the original spellings (including escaped keys) as well.
+function uniqueKeys(s){return scan(s,false,false,true)===true;}
+// Only for an otherwise intact final finding. A closed trigger must
+// precede impact, or a closed verification must precede items. Verify
+// the exact boundary with a separate probe. Never return the probe.
+function findingBoundary(raw,expand=null){
+  const s=String(raw||'').trim();
+  if(!s.startsWith('{')||!s.endsWith('}')||s.length>500000)return null;
+  try{JSON.parse(s);return null;}catch{/* only rejected syntax */}
+  let result=null,tries=0;
+  for(const m of s.matchAll(/,\s*"(impact|items)"\s*:/g)){
+    if(++tries>32)return null;
+    const left=s.slice(0,m.index),right=s.slice(m.index),joined=left+'}'+right;
+    if(!uniqueKeys(joined))continue;
+    let value,probe;
+    try{
+      value=JSON.parse(joined);
+      probe=JSON.parse(left+',"__arw_boundary":true}'+right);
+    }catch{continue;}
+    const key=m[1]==='impact'?'trigger':'verification';
+    if(!Array.isArray(value.findings)||probe.findings.at(-1)?.[key]?.__arw_boundary!==true)continue;
+    const candidate=expand?structuredClone(value):value;
+    if(expand)try{expand(candidate);}catch{return null;}
+    const f=candidate.findings.at(-1);
+    if(!Object.hasOwn(f,m[1])||require('./schema').validateAgainst('review',f,'finding').length)continue;
+    if(result)return null;
+    result={value,strategy:'close_finding_'+key,removed_chars:0,inserted_chars:1,offset:m.index};
+  }
+  return result;
+}
+// A complete object followed by a bare "kind":"code" in an evidence
+// array. Only insert the omitted opener. A separate parse identifies the
+// exact affected slots without interpreting text inside quotes.
+function citationOpeners(raw,expand=null){
+  const s=String(raw||'').trim();
+  if(!s.startsWith('{')||!s.endsWith('}')||s.length>500000)return null;
+  try{JSON.parse(s);return null;}catch{/* syntax errors only */}
+  const offsets=[];
+  for(const m of s.matchAll(/}\s*,\s*(?="kind"\s*:\s*"code"\s*,)/g)){
+    if(offsets.length>=2)return null;
+    offsets.push(m.index+m[0].length);
+  }
+  if(!offsets.length)return null;
+  try{
+    let text=s,probe=s;
+    for(const at of [...offsets].reverse()){
+      text=text.slice(0,at)+'{'+text.slice(at);
+      probe=probe.slice(0,at)+'{"__arw_open":true,'+probe.slice(at);
+    }
+    if(!uniqueKeys(text))return null;
+    const value=JSON.parse(text),check=JSON.parse(probe);
+    if(!Array.isArray(value.findings))return null;
+    for(const [i,f] of value.findings.entries()){
+      for(const [xs,ys] of [[f.evidence,check.findings[i].evidence],
+        [f.verification?.evidence,check.findings[i].verification?.evidence]]){
+        if(!Array.isArray(xs)||xs.length!==ys?.length||xs.includes(null))continue;
+        const indices=ys.flatMap((x,j)=>x?.__arw_open===true?[j]:[]);
+        if(!indices.length)continue;
+        if(indices.length!==offsets.length||indices[0]<1||
+          indices.some((j,n)=>j!==indices[0]+n||xs[j]?.kind!=='code'||
+            require('./schema').validateAgainst('review',xs[j],'evidence').length))return null;
+        const candidate=expand?structuredClone(value):value;
+        if(expand)expand(candidate);
+        if(require('./schema').validateAgainst('review',candidate.findings[i],'finding').length)return null;
+        return {value,strategy:'open_code_citation',inserted_chars:offsets.length,offsets,removed_chars:0};
+      }
+    }
+  }catch{return null;}
+  return null;
+}
+module.exports={mode,recover,reviewerEvidence,rebuttal,uniqueKeys,findingBoundary,citationOpeners};

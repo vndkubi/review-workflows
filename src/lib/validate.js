@@ -738,7 +738,10 @@ function salvagePacket(candidate, sources) {
     const before = v.evidence.length;
     v.evidence = dropBad(v.evidence, `${at}.evidence`);
     if (v.evidence.length === before) return;
-    if (v.verdict === 'pass' && !v.evidence.some((ev) => ev.kind === 'code')) {
+    // A numbered draft can lose a single citation after a proposed path
+    // correction is declined. Other quotes need not cover that same claim.
+    if (v.verdict === 'pass' && (sources.context?.execution?.numbered_patch ||
+        !v.evidence.some((ev) => ev.kind === 'code'))) {
       v.verdict = 'cannot_determine';
       changes.push(`${at}.verdict: pass -> cannot_determine`);
     }

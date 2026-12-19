@@ -136,6 +136,7 @@ const ENV_SETTINGS = [
   ["ARW_CONTEXT_SPLIT_MAX_DEPTH","review","number","3","Maximum split depth",null,[1,8]],
   ["ARW_CONTEXT_SPLIT_MAX_CHILDREN","review","number","8","Maximum split leaves per root",null,[2,64]],
   ['ARW_CONTEXT_COMPACTION','review','enum','off','Factor shared graph fields and isolate targeted evidence repairs.',['off','compact']],
+  ['ARW_NUMBERED_PATCH','review','enum','off','Show assigned hunks for technical drafts. Context also includes unchanged lines of assigned files within the same size limit.',['off','on','context']],
   ['ARW_MCP_COMPACTION','review','enum','off','Group repeated grep paths or compact numbered read prefixes after existing limits.',['off','grep','read','both']],
   ['ARW_EVIDENCE_CONTRACT_CLARITY', 'review', 'enum', 'off', 'Clarify the three orthogonal evidence channels (code sources with counter role, graph node IDs only in supports/counter_evidence, prose in verification.detail) without changing the schema or validator.', ['off', '2a0']],
   ['ARW_JSON_RECOVERY','review','enum','off','Recover up to eight trailing closers, a redundant final Reviewer citation brace, or matching extra braces in a citation and its verification copy. Shadow only measures.',['off','shadow','on']],

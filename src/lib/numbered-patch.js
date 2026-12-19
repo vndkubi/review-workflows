@@ -1,0 +1,153 @@
+'use strict';
+
+// Opt-in transport for local, assigned hunks. The short form is never a
+// packet, a proof of review, nor authority to load another source.
+const {parsePatch}=require('./patch');
+const selection=/^([DB][1-9]\d*):([1-9]\d*)(?:-([1-9]\d*))?$/;
+const citation=/^E(0|[1-9]\d{0,3})$/;
+function prepare(patch,unit,reviewable,limit=160000,sources=null){
+  if(!unit||unit.context_hunks||unit.plain||!Array.isArray(reviewable))return null;
+  const allowed=new Set(reviewable),files=new Set(unit.covers.filter(k=>k.startsWith('file:')).map(k=>k.slice(5)));
+  const byKey=new Map(),blocks=[];
+  let size=0;
+  const parsed=parsePatch(patch);
+  for(const [i,file] of parsed.entries()){
+    if(!files.has(file.path)||!allowed.has(file.path)||file.binary||!file.hunks.length)continue;
+    const head='D'+(i+1),base='B'+(i+1);
+    const a={path:file.path,revision:'reviewed',lines:new Map()},b={path:file.old_path,revision:'base',lines:new Map()};
+    const text=[head+' '+JSON.stringify(file.path)+' / '+base+' '+JSON.stringify(file.old_path)];
+    for(const h of file.hunks){
+      text.push('@@ -'+h.old_start+' +'+h.new_start+' @@');
+      for(const line of h.lines){
+        if(line.new_line)a.lines.set(line.new_line,line.text);
+        if(line.old_line)b.lines.set(line.old_line,line.text);
+        text.push(line.type+(line.new_line||line.old_line)+'|'+line.text);
+      }
+    }
+    const block=text.join('\n');
+    size+=block.length+1;
+    if(size>limit)return null; // legacy dossier and tools, no partial aliases
+    byKey.set(head,a);byKey.set(base,b);blocks.push(block);
+  }
+  if(!blocks.length)return null;
+  // Optional, local and head-only. Add whole gaps for an assigned file
+  // only after reserving room for ALL assigned hunks. Keep deletions on B.
+  if(!unit.hunt&&sources?.code)for(const [key,f] of byKey){
+    if(f.revision!=='reviewed'||!f.lines.size||size>=limit)continue;
+    const lines=sources.code(f.path,'reviewed');
+    if(!Array.isArray(lines)||lines.length>limit||[...f.lines].some(([i,x])=>lines[i-1]!==x))continue;
+    const extra=[];
+    let chars=0;
+    for(let i=0;i<lines.length;i++){
+      if(f.lines.has(i+1))continue;
+      chars+=lines[i].length+String(i+1).length+3;
+      if(chars+size>limit)break;
+      extra.push(i+1);
+    }
+    if(!extra.length||chars+size>limit)continue;
+    const block=['UNCHANGED HEAD '+key,...extra.map(i=>' '+i+'|'+lines[i-1])].join('\n');
+    if(size+block.length+1>limit)continue;
+    for(const i of extra)f.lines.set(i,lines[i-1]);
+    blocks.push(block);size+=block.length+1;
+  }
+  const anchors=new Map(require('./anchors').hunkAnchors(patch).map(a=>[a.id,a]));
+  return {byKey,anchors,text:blocks.join('\n')};
+}
+function displayed(table,path,lines,lo,hi){
+  if(lo<1||hi<lo||hi>lines.length)return null;
+  for(const [key,f] of table.byKey){
+    if(f.path!==path||f.revision!=='reviewed')continue;
+    for(let i=lo;i<=hi;i++)if(!f.lines.has(i)||f.lines.get(i)!==lines[i-1])return null;
+    return key+':'+lo+'-'+hi;
+  }
+  return null;
+}
+function allow(schema){
+  const defs=schema.$defs;
+  for(const a of [defs.evidenceList,defs.verdictEvidenceList,defs.finding.properties.evidence]){
+    a.items={anyOf:[a.items,{type:'string',pattern:selection.source}]};
+  }
+  // Do not extend the shared evidenceList with a finding-local reference.
+  defs.verification.properties.evidence={type:'array',items:{anyOf:[
+    defs.evidenceList.items,{type:'string',pattern:citation.source}
+  ]}};
+}
+function expand(table,packet,sources,flows=[]){
+  // Findings may cite F*.change. Resolve those frozen pins before a
+  // verification selects the corresponding local evidence slot.
+  const changes=flows.length?require('./consequences').expand(packet,flows,sources):[];
+  // A verification reference repeats one explicit local citation. Never
+  // infer another path, repair a quote or follow chains of references.
+  let remaining=128;
+  function repeat(f,at){
+    if(!Array.isArray(f?.evidence)||!Array.isArray(f.verification?.evidence))return;
+    for(const [i,key] of f.verification.evidence.entries()){
+      if(!remaining)return;
+      const m=typeof key==='string'&&citation.exec(key);
+      if(!m)continue;
+      const e=f.evidence[Number(m[1])];
+      const check=e?.kind==='input'&&e.path==='policy-policies-checklist'&&e.revision===undefined;
+      if((!check&&e?.kind!=='code')||e.repo!==undefined||e.source_ref_id!==undefined||
+        typeof e.quote!=='string'||e.quote.length>8192||typeof e.path!=='string'||e.path.length>2048||
+        require('./schema').validateAgainst('review',e,'evidence').length)continue;
+      const {start_line:lo,end_line:hi}=e;
+      if(lo<1||hi<lo||hi-lo>=200)continue;
+      const lines=check?sources.input?.(e.path):sources.code(e.path,e.revision);
+      if(!lines||hi>lines.length)continue;
+      if(check&&lines.slice(lo-1,hi).join('\n')!==e.quote)continue;
+      const match=require('./validate').quoteMatchesAt(lines.slice(lo-1,hi),1,hi-lo+1,e.quote);
+      if(!['exact','whitespace'].includes(match.how)){
+        // A literal copy must not block normal validation of a one-line
+        // range error. Both citations keep the original, uncorrected span.
+        const window=lines.slice(Math.max(0,lo-2),hi+1).join('\n');
+        const at=window.indexOf(e.quote);
+        if(at<0||at!==window.lastIndexOf(e.quote)||(e.quote.match(/[\p{L}\p{N}]/gu)||[]).length<12)continue;
+      }
+      f.verification.evidence[i]={...e};
+      changes.push(at+'.verification.evidence['+i+']: repeated '+key);
+      remaining--;
+    }
+  }
+  function resolve(e){
+    if(typeof e!=='string')return;
+    const m=selection.exec(e);
+    if(!m)return;
+    const data=table.byKey.get(m[1]),lo=Number(m[2]),hi=Number(m[3]||m[2]);
+    if(!data||!Number.isSafeInteger(hi)||hi<lo||hi-lo>=200||!data.lines.has(lo))return;
+    const {path,revision}=data,lines=sources.code(path,revision);
+    if(!lines||hi>lines.length)return;
+    for(let i=lo;i<=hi;i++)if(!data.lines.has(i)||data.lines.get(i)!==lines[i-1])return;
+    const quote=lines.slice(lo-1,hi).join('\n');
+    if(quote.trim())return {kind:'code',path,revision,start_line:lo,end_line:hi,quote};
+  }
+  function visit(list,at,viewpoint=false){
+    if(!Array.isArray(list))return;
+    for(const [i,e] of list.entries()){
+      let full=resolve(e);
+      const m=viewpoint&&typeof e==='string'&&/^(H[1-9]\d*):([1-9]\d*)$/.exec(e);
+      if(m){
+        const anchor=table.anchors?.get(m[1]),line=Number(m[2]);
+        if(anchor&&line>=anchor.start&&line<=anchor.end){
+          const key=[...table.byKey].find(([,f])=>f.path===anchor.path&&f.revision===anchor.revision)?.[0];
+          if(key)full=resolve(key+':'+line);
+        }
+      }
+      if(!full)continue;
+      list[i]=full;
+      changes.push(at+'['+i+']: selected '+e);
+    }
+  }
+  for(const section of ['coverage','impact_verdicts','item_verdicts','viewpoint_verdicts','lead_verdicts','findings']){
+    if(!Array.isArray(packet?.[section]))continue;
+    for(const [j,row] of packet[section].entries()){
+      const at='$.'+section+'['+j+']';
+      visit(row?.evidence,at+'.evidence',section==='viewpoint_verdicts');
+      if(section==='findings'){
+        visit(row?.verification?.evidence,at+'.verification.evidence');
+        repeat(row,at);
+      }
+    }
+  }
+  return changes;
+}
+module.exports={prepare,allow,expand,displayed};

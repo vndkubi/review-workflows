@@ -37,7 +37,7 @@ function repeatedDirectory(bad,good) {
 }
 // One adjacent repeated directory block, never a basename or a fuzzy search.
 // Stop before reading any candidate if the frozen scope is ambiguous.
-function restoreViewpointPath(packet,errors,sources) {
+function restoreViewpointPath(packet,errors,sources,{contained=false}={}) {
   if(errors.length!==1 || !sources?.code) return null;
   const m=/^\$\.viewpoint_verdicts\[(\d+)\]\.evidence\[(\d+)\]\.path: "([^"\r\n]+)" does not exist at head$/.exec(errors[0]);
   if(!m) return null;
@@ -60,7 +60,13 @@ function restoreViewpointPath(packet,errors,sources) {
   }
   if(hits.size!==1) return null;
   const [to]=hits, lines=sources.code(to,'reviewed');
-  if(!lines || e.end_line>lines.length || lines.slice(e.start_line-1,e.end_line).join('\n')!==e.quote) return null;
+  if(!lines || e.end_line>lines.length || e.end_line-e.start_line>=200)return null;
+  const region=lines.slice(e.start_line-1,e.end_line).join('\n');
+  if(region!==e.quote){
+    if(!contained)return null;
+    const needle='\n'+e.quote+'\n',body='\n'+lines.join('\n')+'\n';
+    if(!('\n'+region+'\n').includes(needle)||body.indexOf(needle)!==body.lastIndexOf(needle))return null;
+  }
   const copy=structuredClone(packet);
   copy.viewpoint_verdicts[row].evidence[index].path=to;
   return {packet:copy,origin:{row,index,from:e.path,to}};
@@ -156,4 +162,15 @@ function resolveNotes(packet,edges,binding,history) {
   delete packet.checked_notes;
   return pairs.length;
 }
-module.exports={events,restorePath,restoreViewpointPath,success,precheck,searchHints,resolveNotes,resolveAttemptNotes};
+function restoreViewpointPaths(packet,errors,sources) {
+  if(!errors.length||errors.length>16)return null;
+  const origins=[];
+  for(const error of errors){
+    const fixed=restoreViewpointPath(packet,[error],sources,{contained:true});
+    if(!fixed)return null;
+    packet=fixed.packet;
+    origins.push(fixed.origin);
+  }
+  return {packet,origins};
+}
+module.exports={events,restorePath,restoreViewpointPath,restoreViewpointPaths,success,precheck,searchHints,resolveNotes,resolveAttemptNotes};

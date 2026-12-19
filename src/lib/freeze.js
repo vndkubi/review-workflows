@@ -99,6 +99,8 @@ function executionManifest() {
     quality_mode: require('./quality').mode(),
     context_budget: require('./context-budget').settings(),
     context_compaction: process.env.ARW_CONTEXT_COMPACTION === 'compact' ? 'compact' : 'off',
+    ...(process.env.ARW_NUMBERED_PATCH==='on'?{numbered_patch:true}:
+      process.env.ARW_NUMBERED_PATCH==='context'?{numbered_patch:'context'}:{}),
     mcp_compaction: require('./mcp-compaction').mode(),
     redteam_excluded_ranges: require('./settings').redteamExcludedRangesMode(),
     redteam_strict: process.env.ARW_REDTEAM_STRICT === 'off' ? 'off' : 'on',
