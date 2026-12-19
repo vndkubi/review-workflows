@@ -24,21 +24,66 @@ function missingCloser(original,actual) {
     actual.replace(/[)\]}](?=[;,]?$)/,'')===original;
 }
 
-function range(table, ref, sources) {
+function range(table, ref, sources, originalRow) {
   const m = /^([DB][1-9]\d*):([1-9]\d*)(?:-([1-9]\d*))?$/.exec(ref);
   const file = m && table?.byKey?.get(m[1]);
   if (!file || !safePath(file.path)) return;
   const lo=Number(m[2]), hi=Number(m[3]||m[2]);
-  if (!file.lines.has(lo) || hi<lo || hi-lo>=32 || !Number.isSafeInteger(hi)) return;
+  if (hi<lo || hi-lo>=32 || !Number.isSafeInteger(hi)) return;
   const {path,revision}=file;
+  // A comparison may already contain the exact, valid head range. Only
+  // offer its base counterpart in the same row, never infer an offset or
+  // use a different proposed option as authorization for this one.
+  const shown=file.lines.has(lo);
+  if (!shown && !(m[1][0]==='B' && revision==='base' && file.lines.size &&
+      list(originalRow).some(x=>x?.path===path && (!x.revision || x.revision==='reviewed') &&
+        x.start_line===lo && x.end_line===hi && usable(x,sources)))) return;
   const text=sources.code(path,revision);
-  if (!text || hi>text.length || text[lo-1]!==file.lines.get(lo)) return;
+  if (!text || hi>text.length || (shown && text[lo-1]!==file.lines.get(lo))) return;
   // Merely crossing a hunk boundary never authorizes an implicit expansion.
   const e={kind:'code',path,revision,start_line:lo,end_line:hi,quote:text.slice(lo-1,hi).join('\n')};
   if (usable(e,sources)) return e;
 }
 
-function corrected(e, files, sources, kind='source') {
+function adjacentRange(lines,e) {
+  const parts=e.quote.split('\n');
+  if(parts.length!==e.end_line-e.start_line+1 || e.quote.trim().length<16)return;
+  const exact=i=>parts.every((s,n)=>s===lines[i+n]);
+  if(!exact(e.start_line-2) && !exact(e.start_line))return;
+  let found;
+  for (let i=0;i<=lines.length-parts.length;i++) {
+    if (!exact(i))continue;
+    if (found!==undefined)return;
+    found=i;
+  }
+  if(found!==undefined)return {...e,start_line:found+1,end_line:found+parts.length};
+}
+function incompleteComment(original,actual) {
+  const a=original.split('\n'),b=actual.split('\n');
+  if(a.length<2 || a.length!==b.length)return false;
+  const diff=a.filter((s,i)=>s!==b[i]);
+  return diff.length===1 && diff[0].trim().length>=16 && /^\s*(?:\/\/|#|-- )/.test(diff[0]) &&
+    a.every((s,i)=>b[i].startsWith(s));
+}
+
+// A reflowed comment may start one line earlier. Require the complete
+// sentence to be a literal suffix (apart from initial case and wrapping).
+// Only engineering judgements, never specified or curated authorities.
+function wrappedComment(lines,e,end=e.end_line) {
+  if(e.start_line<2 || end-e.start_line>=31 || end>lines.length)return;
+  const parts=e.quote.split('\n'),range=lines.slice(e.start_line-2,end);
+  if(parts.length<2 || parts.length!==e.end_line-e.start_line+1 ||
+    ![...parts,...range].every(s=>/^\s*\* /.test(s)))return;
+  const join=xs=>xs.map(s=>s.replace(/^\s*\* /,'').trim()).join(' ');
+  const wanted=join(parts),actual=join(range);
+  if(wanted.length<48 || !/^[a-zA-Z]/.test(wanted))return;
+  const prefix=actual.length-wanted.length;
+  if(prefix<0 || (prefix && !/[.!?] $/.test(actual.slice(0,prefix))) ||
+    actual[prefix]?.toLowerCase()!==wanted[0].toLowerCase() || actual.slice(prefix+1)!==wanted.slice(1))return;
+  return {...e,start_line:e.start_line-1,end_line:end,quote:range.join('\n')};
+}
+
+function corrected(e, files, sources, kind='source',inferred=false) {
   if (!clean(e) || (e.revision && e.revision!=='reviewed') || !e.quote.trim() || e.quote.length>8192 ||
       e.start_line<1 || e.end_line<e.start_line || e.end_line-e.start_line>=32) return;
   let file=e.path;
@@ -51,17 +96,25 @@ function corrected(e, files, sources, kind='source') {
   const lines=sources.code(file,'reviewed');
   if (!lines || e.end_line>lines.length) return;
   const quote=lines.slice(e.start_line-1,e.end_line).join('\n');
-  // Never search for similar code. A proposal for an existing line
-  // cannot jump to a different file, revision or range. For an authority
-  // allow formatting differences only, never a changed assertion.
+  // Only an exact, unique quote can move one line within the same file.
+  // Authorities never move or permit a changed assertion.
   if (quote!==e.quote) {
     if (kind==='authority') {
+      const wrapped=inferred && file===e.path && (wrappedComment(lines,e) || wrappedComment(lines,e,e.end_line+1));
+      if(wrapped && usable(wrapped,sources))return wrapped;
       if (quote.trim().length<12 || quote!==e.quote.replace(/<(b|strong|em|i)>([^<>\n]+)<\/\1>/g,'$2')) return;
     } else if (kind==='viewpoint') {
+      const moved=file===e.path && adjacentRange(lines,e);
+      if (moved && usable(moved,sources))return moved;
       const first=e.quote.split('\n')[0].trim();
-      if (first.length<16 || quote.split('\n')[0].trim()!==first) return;
-    } else if (e.quote.trim().length<16 ||
-      (!quote.startsWith(e.quote) && !missingCloser(e.quote,quote))) return;
+      const delimiter=quote.endsWith(' {') && e.quote===quote.slice(0,-2)+';';
+      if (first.length<16 || (!delimiter && quote.split('\n')[0].trim()!==first)) return;
+    } else {
+      const moved=file===e.path && adjacentRange(lines,e);
+      if (moved && usable(moved,sources))return moved;
+      if(e.quote.trim().length<16 || (!quote.startsWith(e.quote) && !missingCloser(e.quote,quote) &&
+          !(file===e.path && incompleteComment(e.quote,quote))))return;
+    }
   }
   const next={...e,path:file,quote};
   if (usable(next,sources)) return next;
@@ -111,7 +164,7 @@ function plan(packet, errors, context, spec, sources, table, helpers) {
               options=primary.filter(x=>usable(x,sources) && !field.evidence.some(y=>equal(x,y)));
             }
           } else if (typeof e==='string') {
-            const exact=range(table,e,sources);
+            const exact=range(table,e,sources,suffix?packet[section][i].verification.evidence:packet[section][i].evidence);
             if (exact) options=[exact];
           } else if (section==='findings' && clean(e) && validateEvidence(e,sources,loc).includes(err)) {
             const fix=corrected(e,files,sources);
@@ -143,7 +196,7 @@ function plan(packet, errors, context, spec, sources, table, helpers) {
     const row=v?canonical.viewpoint_verdicts[v[1]]:canonical.findings[f[1]];
     const e=helpers.read(canonical,path);
     if (!files.includes(e?.path) || !equal(e,helpers.read(packet,path))) return null;
-    const value=corrected(e,files,sources,v?'viewpoint':'authority');
+    const value=corrected(e,files,sources,v?'viewpoint':'authority',!v && row.authority.kind==='inferred');
     if (!value || !add(path,[value],v?{id:row.viewpoint,reason:row.note,decision:row.verdict}:
       {id:row.id,claim:row.title,authority:row.authority.id})) return null;
     helpers.write(canonical,path,structuredClone(value),true);

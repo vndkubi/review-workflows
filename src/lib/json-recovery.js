@@ -16,8 +16,8 @@ function recover(text) {
 // After a code citation only an array delimiter is legal. Accept a
 // single extra brace before ] or the same damaged separator in a
 // citation and its verification copy. Never combine recovery modes.
-function reviewerEvidence(text) {
-  return scan(String(text || '').trim(),true);
+function reviewerEvidence(text,{allowMiddle=false}={}) {
+  return scan(String(text || '').trim(),true,false,false,allowMiddle);
 }
 
 function citationLevel(stack) {
@@ -40,7 +40,7 @@ function rebuttal(text, known) {
   return scan(joined,false,true);
 }
 
-function scan(s, evidenceOnly, joined=false, whole=false) {
+function scan(s, evidenceOnly, joined=false, whole=false,allowMiddle=false) {
   if (!s.startsWith('{')) return null;
   const stack=[];
   let extra=-1, lastObject=-1;
@@ -88,6 +88,21 @@ function scan(s, evidenceOnly, joined=false, whole=false) {
               const value=JSON.parse(s.slice(0,a.at)+s.slice(a.at+1,b.at)+s.slice(b.at+1));
               return {value,removed_chars:2,strategy:'paired_evidence_braces'};
             }
+            if (allowMiddle && pair.length===1 && extra<0) {
+              const {at,level}=pair[0],left=s.slice(0,at),right=s.slice(at+1);
+              const value=JSON.parse(left+right),probe=JSON.parse(left+',null'+right);
+              if (!Array.isArray(value.findings)) return null;
+              const array=f=>level==='primary'?f?.evidence:f?.verification?.evidence;
+              for(const [j,f] of value.findings.entries()) {
+                const xs=array(f), ys=array(probe.findings[j]);
+                if(!Array.isArray(xs) || xs.length+1!==ys?.length || xs.includes(null))continue;
+                const i=ys.indexOf(null);
+                if (i<1 || i>=xs.length || [xs[i-1],xs[i]].some(e=>e?.kind!=='code' ||
+                    require('./schema').validateAgainst('review',e,'evidence').length))return null;
+                return {value,removed_chars:1,strategy:'extra_citation_separator'};
+              }
+              return null;
+            }
             if (extra<0) return null;
             const left=s.slice(0,extra), right=s.slice(extra+1);
             const value=JSON.parse(left+right);
@@ -119,6 +134,36 @@ function scan(s, evidenceOnly, joined=false, whole=false) {
 // Only after JSON.parse succeeds. The parser collapses duplicate keys,
 // so inspect the original spellings (including escaped keys) as well.
 function uniqueKeys(s){return scan(s,false,false,true)===true;}
+// Repeatedly missing the same delimiter can bury all later findings.
+// Require every insertion to land on an actual trigger, checked on a
+// second parse. Unresolved evidence still goes through the normal loop.
+function repeatedTriggers(s){
+  const offsets=[];
+  for(const m of s.matchAll(/"\s*(?=,\s*"impact"\s*:)/g)){
+    if(offsets.length>=8)return null;
+    offsets.push(m.index+m[0].length);
+  }
+  if(offsets.length<2)return null;
+  try {
+    let text=s,probe=s;
+    for(const at of [...offsets].reverse()){
+      text=text.slice(0,at)+'}'+text.slice(at);
+      probe=probe.slice(0,at)+',"__arw_boundary":true}'+probe.slice(at);
+    }
+    if(!uniqueKeys(text) || !uniqueKeys(probe))return null;
+    const value=JSON.parse(text),check=JSON.parse(probe);
+    if(!Array.isArray(value.findings))return null;
+    let count=0;
+    for(const [i,f] of value.findings.entries()){
+      if(!check.findings[i]?.trigger?.__arw_boundary)continue;
+      if(typeof f?.id!=='string'||typeof f.title!=='string'||typeof f.impact!=='string'||
+          require('./schema').validateAgainst('review',f.trigger,'trigger').length)return null;
+      count++;
+    }
+    if(count===offsets.length)return {value,strategy:'close_finding_triggers',inserted_chars:count,offsets,removed_chars:0};
+  }catch{/* a second kind of damage is not recoverable */}
+  return null;
+}
 // Only for an otherwise intact final finding. A closed trigger must
 // precede impact, or a closed verification must precede items. Verify
 // the exact boundary with a separate probe. Never return the probe.
@@ -126,6 +171,8 @@ function findingBoundary(raw,expand=null){
   const s=String(raw||'').trim();
   if(!s.startsWith('{')||!s.endsWith('}')||s.length>500000)return null;
   try{JSON.parse(s);return null;}catch{/* only rejected syntax */}
+  const multiple=repeatedTriggers(s);
+  if(multiple)return multiple;
   let result=null,tries=0;
   for(const m of s.matchAll(/,\s*"(impact|items)"\s*:/g)){
     if(++tries>32)return null;

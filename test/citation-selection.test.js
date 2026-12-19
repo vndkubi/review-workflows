@@ -187,3 +187,119 @@ test('aliases with multiple possible sources require a choice from the same clai
   t.scoped.slots[0].options[1].quote='forged';
   assert.throws(()=>completion.merge(t,{base_hash:t.hash,select:[1]},context,spec),/stale draft/);
 });
+
+// A base citation can point to an unchanged part of the file outside the
+// displayed hunk. Only a paired, validated head range can open that question.
+test('an unseen base range requires the matching head range, same path and explicit confirmation',()=>{
+  const {packet,site,f,sources,planRepair,context,spec}=setup();
+  f.verification.evidence=[site];
+  const row=packet.coverage[0];
+  row.evidence=['B2:4',site];
+  const base=sources.code(site.path).slice();
+  base[3]='return total >= 100;';
+  const code=sources.code;
+  sources.code=(file,rev)=>file===site.path&&rev==='base'?base:code(file,rev);
+  const table={byKey:new Map([['B2',{path:site.path,revision:'base',lines:new Map([[2,base[1]]])}]])};
+  const t=planRepair(table);
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  const next=completion.merge(t,{base_hash:t.hash,select:[0]},context,spec);
+  assert.deepEqual(next.coverage[0].evidence,[{...site,revision:'base',quote:base[3]},site]);
+  assert.equal(next.coverage[0].evidence[1].quote,site.quote);
+  for(const ref of ['B2:5','B2:4-5','B3:4']) {
+    row.evidence=[ref,site];
+    assert.notEqual(planRepair(table)?.scoped?.kind,'citation_selection');
+  }
+});
+
+test('a quoted source one line away cannot move unless unique and explicitly confirmed',()=>{
+  const {planRepair,context,spec,site,f,flow,sources}=setup();
+  const real=flow.evidence[2];
+  f.evidence[1]={...real,start_line:4,end_line:4};
+  f.verification.evidence=['E1'];
+  const t=planRepair();
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  const next=completion.merge(t,{base_hash:t.hash,select:[0,0]},context,spec);
+  assert.deepEqual(next.findings[0].evidence,[site,real]);
+  const lines=sources.code(real.path);lines.push(real.quote);
+  assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
+});
+
+test('an incomplete comment is proposed in full, while a different code expression cannot be substituted',()=>{
+  const {planRepair,context,spec,f,flow,sources}=setup();
+  const file=f.evidence[0].path, lines=sources.code(file);
+  lines.push('// The request is checked before the transfer','transfer(input);');
+  f.evidence[1]={...flow.evidence[1],start_line:10,end_line:11,quote:'// The request is checked\n'+lines[10]};
+  f.verification.evidence=['E1'];
+  const t=planRepair();
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  const next=completion.merge(t,{base_hash:t.hash,select:[0,0]},context,spec);
+  assert.equal(next.findings[0].evidence[1].quote,lines.slice(9,11).join('\n'));
+  f.evidence[1].quote='// The request is checked\nother(input);';
+  assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
+});
+
+test('a masked viewpoint can confirm a one-line shift or a closing punctuation error only with frozen support',()=>{
+  const {planRepair,packet,context,spec,site,sources}=setup();
+  const lines=sources.code(site.path);
+  lines.push('public class Handler {','  int amount;','  boolean acceptable;');
+  spec.unit.checks=['CK-CP-1'];
+  const e={...site,start_line:10,end_line:10,quote:'public class Handler;'};
+  const shifted={...site,start_line:12,end_line:12,quote:lines[10]};
+  packet.viewpoint_verdicts=[{viewpoint:'CK-CP-1',verdict:'pass',note:'Inspected the declaration',evidence:[e,shifted]}];
+  shifted.quote=lines[10]='  int amountInCents;';
+  const t=planRepair();
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  const next=completion.merge(t,{base_hash:t.hash,select:[0,0,0]},context,spec);
+  assert.deepEqual(next.viewpoint_verdicts[0].evidence,[{...e,quote:lines[9]},{...shifted,start_line:11,end_line:11}]);
+  assert.deepEqual(spec.validate(next),[]);
+  e.quote='public class Changed;';
+  assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
+});
+
+test('an inferred authority may quote a wrapped sentence but never a changed condition or a different policy',()=>{
+  const {planRepair,f,context,spec,site,sources}=setup();
+  const lines=sources.code(site.path);
+  lines.push(' * Prior rule. A request whose total',' * reaches the threshold must be accepted.',
+    ' * Other cases are rejected.');
+  const text=' * a request whose total reaches the threshold must be accepted.\n * Other cases are rejected.';
+  f.authority.source={...site,start_line:11,end_line:12,quote:text};
+  const t=planRepair();
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  const next=completion.merge(t,{base_hash:t.hash,select:[0,0]},context,spec);
+  assert.deepEqual(next.findings[0].authority.source,{...site,start_line:10,end_line:12,quote:lines.slice(9,12).join('\n')});
+  assert.deepEqual(spec.validate(next),[]);
+  lines.splice(10,1,' * reaches the threshold',' * must be accepted.');
+  const wide=planRepair();
+  assert.equal(wide?.scoped?.kind,'citation_selection');
+  assert.equal(completion.merge(wide,{base_hash:wide.hash,select:[0,0]},context,spec).findings[0].authority.source.end_line,13);
+  f.authority.source.quote=text.replace('must','must not');
+  assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
+  f.authority.source.quote=text;
+  f.authority.kind='spec';
+  assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
+});
+
+for (const decline of [false,true])test('a newly isolated question can use the final slot exactly once, decline='+decline,async()=>{
+  const {context,packet,spec,sources}=setup();
+  const prompts=[];
+  const executor=scriptedExecutor((prompt,opts,i)=>{
+    prompts.push(prompt);
+    if(i<2)return JSON.stringify(packet).slice(0,-1-i);
+    if(i===2)return JSON.stringify(packet);
+    assert.doesNotMatch(prompt,/ORIGINAL FULL REVIEW/);
+    const template=JSON.parse(prompt.trim().split('\n').at(-1));
+    return JSON.stringify({...template,select:decline?[]:[0]});
+  });
+  const env={context,executor,receipts:{},verify:()=>[],sources,log:()=>{},flushReceipts:()=>{},runDir:tmpDir('arw-last-')};
+  const result=await require('../src/lib/driver').runModelJob(env,{...spec,label:'T1-technical',
+    outRel:'t1.json',model:'local',buildPrompt:()=>'ORIGINAL FULL REVIEW'});
+  assert.equal(result.status,decline?'INCONCLUSIVE':'EXECUTED_PASS');
+  assert.equal(prompts.length,4);
+  const rows=env.receipts['t1.json'];
+  assert.deepEqual(rows.map(r=>r.logical_mode),['full','repair','repair','repair']);
+  assert.equal(rows.at(-1).replaced_fresh,'citation_selection');
+  if(!decline){
+    assert.deepEqual(spec.validate(result.value),[]);
+    assert.equal(result.value.findings[0].title,packet.findings[0].title);
+  }
+});

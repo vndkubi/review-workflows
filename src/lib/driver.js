@@ -731,7 +731,7 @@ async function runModelJob(env, spec) {
     for (let attempt = 0; attempt < modes.length; attempt += 1) {
       // Compute effective logical mode BEFORE checking the protected-draft guard
       // so a repair attempt with a missing repair object cannot silently fall into fresh.
-      const mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
+      let mode = modes[attempt] === 'repair' && !repair ? 'fresh' : modes[attempt];
       // Once a protected draft (with findings, evidence repair, scoped patch,
       // or coverage repair) exists, a fresh full rewrite could discard valid
       // claims or burn tokens fruitlessly. Try mechanical salvage on a clone of
@@ -741,6 +741,17 @@ async function runModelJob(env, spec) {
         (bestDraft && isProtectedTarget(bestDraft.target)) ||
         (protectedDraft && isProtectedTarget(protectedDraft.target)),
       );
+      // The last ordinary repair can expose a new, isolated question for
+      // the first time. Reuse the existing final slot only for that exact
+      // protected draft. Never reopen a declined, repeated or failed patch.
+      const latest=bestDraft || protectedDraft;
+      const kind=repair?.target?.scoped?.kind;
+      const replaceFresh=mode==='fresh' && retention && repairs>0 && attempt===repairs+1 &&
+        attempt===modes.length-1 && hasProtectedDraft && latest?.attempt===attempt &&
+        latest.target?.hash && latest.target.hash===repair?.target?.hash && !repair.target.rejected &&
+        !receipts[spec.outRel]?.at(-1)?.no_progress &&
+        ['obligation_rows','citation_selection','confirmed_sources','missing_leads','caller_range'].includes(kind);
+      if(replaceFresh)mode='repair';
       if (mode === 'fresh' && (repair?.target?.evidence || repair?.target?.scoped || (repair?.target?.missing.length && repair.target.rejected) || hasProtectedDraft)) {
         const partial=retainPartial('repair_limit');
         if(partial) return partial;
@@ -764,6 +775,10 @@ async function runModelJob(env, spec) {
       const reminder=retention && !repair?.target ? retention.prompt() : '';
       const request=renderRequest(env,spec,{useSchema,repair,followup:[followup,reminder].filter(Boolean).join('\n'),recoveries});
       const {nativeSchema,targeted,target,strategy,format,repairMeta,requestOptions,original,recovery}=request;
+      if(replaceFresh){
+        if(target!==repair.target) return {status:STATUS.INCONCLUSIVE,errors:lastErrors};
+        strategy.replaced_fresh=kind;
+      }
       let {prepared,callPrompt}=request;
       const baseSemanticTokens=prepared==null && spec.unit?.java_review?.semantic
         ? recovery.measureSemantic(callPrompt,spec.unit,requestOptions) : null;
@@ -1144,7 +1159,8 @@ async function runModelJob(env, spec) {
             (request.numbered && !target && (recovery.citationOpeners(res.output,probe,true) ||
               recovery.findingBoundary(res.output,probe))) ||
             (b74 && recovery.rebuttal(res.output,spec.rebuttalIdentity)) ||
-            ((env.reviewer || request.numbered) && targeted && !target && mode === 'full' && recovery.reviewerEvidence(res.output)));
+            ((env.reviewer || request.numbered) && targeted && !target && mode === 'full' &&
+              recovery.reviewerEvidence(res.output,{allowMiddle:Boolean(request.numbered && !env.reviewer)})));
           if (!fixed) throw parseError;
           if (b74 && spec.rebuttalIdentity) {
             const expected={...spec.rebuttalIdentity,finding_sha256:spec.rebuttalHash};

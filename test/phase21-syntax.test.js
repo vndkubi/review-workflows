@@ -2,6 +2,31 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {scenario}=require('./fixtures/phase2');
 const recovery=require('../src/lib/json-recovery');
+// Seen on apache/camel#31818. One closing brace was omitted at the
+// same trigger boundary in each of two consecutive claims.
+test('repeated missing trigger closers cannot bury the next claim or change string values',()=>{
+  const p=JSON.parse(raw()),second=structuredClone(p.findings[0]);
+  second.id='T1-technical-F2';second.title='Another cause';p.findings.push(second);
+  const bad=JSON.stringify(p).replaceAll('},"impact":',',"impact":');
+  const r=recovery.findingBoundary(bad);
+  assert.equal(r?.inserted_chars,2);
+  assert.deepEqual(r.value,p);
+  for(const other of [bad+'{}',bad.replace('"given":','"then":"x","given":'),
+     bad.replace('"impact":','"unrelated":'),bad.replace('"trigger":','"unknown":'),
+     bad.replace('},"items":',',"items":')])assert.equal(recovery.findingBoundary(other),null);
+});
+test('a single surplus brace between citations must be in one evidence array and preserve every item',()=>{
+  const p=JSON.parse(raw()),f=p.findings[0];
+  f.evidence.push({...f.evidence[0],path:'src/Other.java'});
+  const bad=JSON.stringify(p).replace('},{"kind":"code"','}},{"kind":"code"');
+  const r=recovery.reviewerEvidence(bad,{allowMiddle:true});
+  assert.equal(r?.removed_chars,1);
+  assert.deepEqual(r.value,p);
+  assert.equal(recovery.reviewerEvidence(bad),null);
+  for(const other of [bad+'{}',bad.replace('"evidence":','"names":'),bad.replaceAll('"quote":','"fake":'),
+    bad.replace('"summary":','"summary":"a","summary":')])
+    assert.equal(recovery.reviewerEvidence(other,{allowMiddle:true}),null);
+});
 test('missing code object openers are recoverable only at consecutive evidence slots on one finding',()=>{
   const p=JSON.parse(raw()),f=p.findings[0],e=f.evidence[0];
   assert.equal(e.kind,'code');
