@@ -8,6 +8,13 @@ const patch='diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1,3 +1,3 @@\n
 const unit={covers:['file:f.py']};
 const src={code:(p,rev)=>p==='f.py'?['  read()',rev==='base'?'old()':'    write()','  end()']:null};
 function prepare(){return require('../src/lib/numbered-patch').prepare(patch,unit,['f.py','g.ts']);}
+test('numbered packets give one consistent evidence format while plain packets retain anchor instructions',()=>{
+  const {packetRules}=require('../src/lib/prompts');
+  assert.match(packetRules(),/DIFF ANCHORS:.*"anchor":"H3"/);
+  assert.doesNotMatch(packetRules(true),/"anchor":"H3"/);
+  assert.match(packetRules(true),/D1:12-14/);
+  assert.match(packetRules(true),/authority.source.*fix.asis.*verbatim/);
+});
 test('explicit hunk strings in check rows stay inside displayed ranges, never a finding',()=>{
   const n=require('../src/lib/numbered-patch');
   const f={evidence:['H1:2']},v={evidence:['H1:2','H2:1','H1:4','H1']};
@@ -125,6 +132,11 @@ test('a numbered draft passes through the real review driver and retains complet
       const res=await fake(opts);
       if(!opts.prompt.includes('NUMBERED PATCH.'))return res;
       assert.ok(opts.prompt.includes('E0'));
+      assert.match(opts.prompt,/one note per row/i);
+      assert.match(opts.prompt,/logical operation/);
+      assert.match(opts.prompt,/same receiver/);
+      assert.match(opts.prompt,/Close trigger before impact/);
+      assert.doesNotMatch(opts.prompt,/Camel #31818|VerifyRoute|NoDuplicateEffect/);
       assert.ok(!opts.prompt.includes('Findings (evidence, authority, verification) always quote verbatim'));
       const p=JSON.parse(res.output);
       for(const r of p.coverage){

@@ -176,7 +176,7 @@ const packetRules = (numbered=false) => `${findingRules()}
 COVERAGE
 - Exactly one coverage row per ID in COVERAGE IDS, and no other rows. Review item ids (I<n>) are not coverage rows; they are answered in item_verdicts.
 - A "reviewed" row needs evidence; a reviewed "file:<path>" row needs at least one code evidence with that path.
-- DIFF ANCHORS: in coverage rows, item_verdicts and viewpoint_verdicts, cite a changed hunk instead of quoting: {"kind":"code","anchor":"H3","path":"-","start_line":0,"end_line":0,"quote":"-"} is the hunk's first changed line; "anchor":"H3:47" is line 47 inside it. The runtime fills path, lines and quote from the frozen diff. ${numbered?'Use D or B selections for visible lines in evidence arrays, including findings. H anchors are not valid within findings. Always quote authority.source and fix.asis verbatim.':'Prefer an anchor whenever the code you mean is inside a changed hunk; quote verbatim only for code outside the diff. Findings (evidence, authority, verification) always quote verbatim, never an anchor.'}
+- ${numbered?'NUMBERED CITATIONS: cite visible code using exact range strings inside evidence arrays, including findings. Example: "evidence":["D1:12-14","B1:9"]. The runtime expands them from frozen source. Use code objects for other locations. H anchors are not valid within findings. Always quote authority.source and fix.asis verbatim.':'DIFF ANCHORS: in coverage rows, item_verdicts and viewpoint_verdicts, cite a changed hunk instead of quoting: {"kind":"code","anchor":"H3","path":"-","start_line":0,"end_line":0,"quote":"-"} is the hunk\'s first changed line; "anchor":"H3:47" is line 47 inside it. The runtime fills path, lines and quote from the frozen diff. Prefer an anchor whenever the code you mean is inside a changed hunk; quote verbatim only for code outside the diff. Findings (evidence, authority, verification) always quote verbatim, never an anchor.'}
 - An "unverified" row says in its note why it could not be checked.
 - recommendation: "findings" when findings is non-empty, otherwise "no_findings" or "needs_investigation".`;
 
@@ -959,6 +959,12 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
   });
   if (dossier) lines.push(dossier);
   if(flowScope?.numbered){
+    if(job.role==='technical'){
+      const start=unit.vote?'Start at the observable result. Trace backwards through the decision and check whether a different route produces the same result.':
+        unit.hunt?'Start at a public contract. Build the smallest legal input that could contradict it. Check both false positives and missed failures.':
+        'Start at a changed contract. Test boundary values and trace the smallest counterexample through affected callers.';
+      lines.push(start+' When work can be repeated or composed, compare two separate paths into the same receiver for one logical operation. Track the actual effect and each identifier used to count it through dispatch, expansion, retries and persistence. Compare counts at the contract boundary with the internal counts. Check for a guard or an intentional distinction. Test the reverse case too, where distinct inputs share a key. Require cited support for both reachability and the intended unit of accounting. Preserve separate causes.');
+    }
     const callerKeys=[];
     for(const c of unit.impacts||[]){
       if(c.repo||!c.from)continue;
@@ -971,8 +977,8 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
     if(callerKeys.length)lines.push('Caller locations in this patch. Verify the call and its contract yourself before citing: '+JSON.stringify(callerKeys));
     const conflicts=(unit.impacts||[]).filter(c=>c.mismatch).map(c=>c.id);
     if(conflicts.length)lines.push('Signature mismatch rows '+JSON.stringify(conflicts)+' allow only broken with proof and matching finding or cannot_determine. If the reference actually binds to another symbol, use cannot_determine to reject the proposed edge and explain the resolved symbol in your note.');
-    lines.push('Test a minimal counterexample for each applicable contract. Check absent inputs across constructors and callbacks. For identity-sensitive changes, trace BOTH directions: distinct inputs sharing one key and one operation receiving distinct keys. For the latter follow two invocations of the same target from different sites through dispatch or expansion to the receiver and its bookkeeping. Give the actual keys and compare to the documented unit of identity. Look for a blocking guard or intentional repeats. Keep independent defects separate and omit speculation.',
-      'Minify JSON. Use the smallest sufficient set of citations for each claim. Reuse E indices in verification instead of duplicating objects. Keep all required checks, counter-evidence and links. Write a short note BEFORE the evidence array in every coverage and viewpoint row. Close each row and list before the next section. A code fix must replace ONE contiguous verbatim block from a single citation, including indentation. Never concatenate distant lines. If multiple locations must change, describe the remaining changes in fix.reason.');
+    lines.push('Check absent inputs across constructors and callbacks. Cover each assigned question. Reuse the same checked facts across related obligations. Investigate further wherever evidence conflicts or is missing. For a supported decision give the decisive evidence and strongest counter-evidence once, concisely.',
+      'JSON self-check: one row per assigned ID in its section. One note per row, before evidence. Never repeat a key. Close trigger before impact and verify every object delimiter. For visible code prefer short D/B strings, splitting disjoint ranges. For verification reuse E0 for the first citation of this finding, E1 for its second and so on. Count from zero. Keep all required fields and links. A code fix must replace ONE contiguous verbatim block from a single citation, including indentation. Never concatenate distant lines. If multiple locations must change, describe the remaining changes in fix.reason.');
   }
   const feedbackText = readInput(runDir, context, 'rejection-hints');
   if (feedbackText && !unit.plain) {
@@ -1131,7 +1137,7 @@ function rebuttalPrompt(runDir, context, job) {
     // proposed fix, severity, confidence or ranking enters the blind prompt.
     const paths=JSON.stringify(context.source?.reviewable||[]);
     if(paths.length<=8000&&paths!=='[]')lines.push(wrapUntrusted('changed paths for navigation only',paths));
-    lines.push('Verify this claim independently. Identify the strongest counterexample first. Batch related reads for the caller, change, guards, tests and contract together in arw_read_batch. Reuse each excerpt across gates. For every remaining uncertainty identify the missing fact and fetch the relevant source. Stop once all gates and counter-evidence are covered. Use short exact quotes, one contiguous range per object. Use kind code for source files. Check JSON delimiters before sending.');
+    lines.push('Verify this claim independently. Identify the strongest counterexample first. Use the path list to locate entry, change, guard and contract. Batch related ranges in arw_read_batch and reuse them across gates. For each search state the unresolved fact to yourself. Follow additional paths to settle missing or conflicting evidence. Check reachability, tests and counter-evidence. Stop once all gates are covered. Focus on this claim. Avoid repeating the same searches or redesigning the fix. Give concise reasons and decisive short exact quotes, one contiguous range per code object. Check JSON delimiters before sending.');
   }
   lines.push(
     'INDEPENDENT EVIDENCE: for FINDING_STANDS, evidence must include at least one code quote outside the finding\'s own location lines (an upstream caller, callee definition, guard, config, test, or enclosing context) proving you checked reachability rather than re-quoting code_in_question. Use UNRESOLVED if reachability cannot be verified from the checkout. Never withdraw a finding solely because static callers are empty; withdrawal requires positive counter-evidence at an exact file:line.',
