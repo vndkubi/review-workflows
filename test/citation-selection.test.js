@@ -169,7 +169,8 @@ test('a declined selection cannot approve a packet, silently modify a claim or r
   const result=await require('../src/lib/driver').runModelJob(env,{...spec,label:'T1-technical',
     outRel:'t1.json',model:'local',buildPrompt:()=>'ORIGINAL FULL REVIEW'});
   assert.equal(result.status,'INCONCLUSIVE');
-  assert.ok(prompts.length>=2);
+  assert.equal(prompts.length,2);
+  assert.equal(env.receipts['t1.json'][1].no_progress.reason,'declined');
   assert.ok(prompts.slice(1).every(p=>!p.includes('ORIGINAL FULL REVIEW')));
   assert.deepEqual(packet,before);
 });

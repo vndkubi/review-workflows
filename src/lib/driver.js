@@ -467,6 +467,32 @@ async function runModelJob(env, spec) {
   const config=context.execution?.context_budget || contextBudget.settings();
   let recoveries=0;
   const rejectedPrompts=new Set();
+  // Keep transport retries and provider failures out of the comparison.
+  // Only a repeated rejected answer under the same binding and complete
+  // diagnostics can skip the remaining repairs for this one job.
+  const failedAnswers=new Map();
+  function checkProgress(receipt, phase, answer, errors, target) {
+    if (!context.execution?.numbered_patch || !spec.packetRole || env.reviewer ||
+        receipt.logical_mode==='fresh') return;
+    const fingerprint=sha256Value([phase,target?.hash||null,answer,errors]);
+    const kind=target?.scoped?.kind;
+    const key=kind==='citation_selection'?'select':kind==='confirmed_sources'?'confirm':null;
+    const declined=phase==='patch' && key && answer?.base_hash===target.hash &&
+      Object.keys(answer).length===2 && Array.isArray(answer[key]) && answer[key].length===0;
+    if (!failedAnswers.has(fingerprint) && !declined) {
+      failedAnswers.set(fingerprint,receipt.attempt);
+      return;
+    }
+    const next=receipt.attempt;
+    let skipped=0;
+    while (modes[next+skipped]==='repair') skipped++;
+    receipt.no_progress={first_attempt:failedAnswers.get(fingerprint)??next,fingerprint,skipped,
+      reason:declined?'declined':'repeated_'+phase};
+    if (skipped) modes.splice(next,skipped);
+    // The normal protected-draft guard still runs before any fresh call.
+    followup='An earlier answer repeated the same validation failure. Recheck the assigned sources independently and verify all required fields and JSON delimiters before replying.';
+    log('no progress '+spec.label+': '+receipt.no_progress.reason+', skipped '+skipped+' repair(s)');
+  }
   const b74=env.reviewer && require('./reviewer-study').enabled(env.study,'B7.4');
   const recoveryMode=require('./reviewer-study').options(env.reviewer && env.study,context.execution).json_recovery;
   const idPrefix = spec.packetRole && spec.unit?.id ? `${spec.unit.id}-${spec.packetRole}-F` : null;
@@ -1170,6 +1196,7 @@ async function runModelJob(env, spec) {
             lastErrors = ['invalid completion: '+err.message];
             receipt.errors = lastErrors;
             receipt.repair_reason = 'invalid_patch';
+            checkProgress(receipt,'patch',raw,lastErrors,target);
             flushReceipts();
             log('rejected '+spec.label+': '+lastErrors[0]);
             if (isProtectedTarget(target)) target.rejected = lastErrors;
@@ -1184,6 +1211,7 @@ async function runModelJob(env, spec) {
         const notes = err.code === 'CALLER_NOTES';
         lastErrors = duplicate || notes ? [err.message] : [`output is not one JSON object: ${err.message}`];
         receipt.repair_reason = duplicate ? 'evidence' : notes ? 'caller_notes' : 'syntax';
+        checkProgress(receipt,receipt.repair_reason,res.output,lastErrors,target);
         if (duplicate || notes) receipt.validation_errors = 1;
         receipt.errors = [lastErrors[0].slice(0, 300)];
         flushReceipts();
@@ -1320,7 +1348,10 @@ async function runModelJob(env, spec) {
         if (previousFindings) receipt.evidence_integrity = completion.integrity(previousFindings, candidate.findings, spec.unit);
         previousFindings = candidate.findings;
       }
-      if (errors.length) receipt.errors = errors.slice(0, 5).map((e) => e.slice(0, 300));
+      if (errors.length) {
+        receipt.errors = errors.slice(0, 5).map((e) => e.slice(0, 300));
+        if(!placeholder) checkProgress(receipt,'validation',candidate,errors,target);
+      }
       flushReceipts();
       if (errors.length) {
         lastErrors = errors;
