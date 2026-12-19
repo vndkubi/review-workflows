@@ -361,7 +361,8 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
       findings_before: target.packet.findings.length,
       targets: target.evidence.map(e=>({id:e.finding_id, errors:e.errors, candidates:e.candidates.length, ...(e.zero_candidate ? {zero_candidate:true} : {})})),
     }} : {}),
-    ...(target?.scoped ? {scoped_repair: { kind: target.scoped.kind, paths: target.paths }} : {}),
+    ...(target?.scoped ? {scoped_repair: { kind: target.scoped.kind, paths: target.paths,
+      ...(target.scoped.kind==='citation_selection'?{expanded_anchors:target.scoped.anchors}:{}) }} : {}),
   };
   const coverageOnly = target?.missing.length ? target.missing : null;
   const index = context.execution?.evidence_refs === 'index';
@@ -370,7 +371,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     spec.unit.evidence_contract?.refs?.length > 0;
   const repairFormat = targeted && compact && Boolean(target);
   const format = graphFormat ? {index,compact} : null;
-  const basePrompt = ['obligation_rows','caller_range','confirmed_sources'].includes(target?.scoped?.kind)
+  const basePrompt = ['obligation_rows','caller_range','confirmed_sources','citation_selection'].includes(target?.scoped?.kind)
     ? prompts.obligationRepair(env.runDir,context,spec.unit,target)
     : outputPolicy.promptScope.run({ native: nativeSchema, compactRebuttal:spec.compactRebuttal, packetSchema, excerpts, numbered, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
     spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
@@ -472,7 +473,7 @@ async function runModelJob(env, spec) {
   const isProtectedTarget = (t) => Boolean(t && (t.evidence || t.scoped || t.missing?.length));
   // A self-contained endpoint repair never needs the truncated draft in
   // the prompt. The complete original is still hashed and validated.
-  const fitsRepair=(t,size)=>t && (!t.paths.length || size<=60000 || t.scoped?.notes || ['caller_range','confirmed_sources'].includes(t.scoped?.kind) ||
+  const fitsRepair=(t,size)=>t && (!t.paths.length || size<=60000 || t.scoped?.notes || ['caller_range','confirmed_sources','citation_selection'].includes(t.scoped?.kind) ||
     ((require('./reviewer-study').enabled(env.study,'B7.5') ||
       (context.execution?.numbered_patch && context.execution.context_compaction==='compact')) &&
       t.evidence && completion.repairContext(t,{unit:spec.unit,sources:env.sources})?.complete) ||
@@ -1362,7 +1363,7 @@ async function runModelJob(env, spec) {
             let pTarget = null;
             const pStr = JSON.stringify(pSnap, null, 1);
             if (targeted) {
-              const candTarget = completion.target(pSnap, errors, context, spec, env.sources);
+              const candTarget = completion.target(pSnap, errors, context, spec, env.sources, request.numbered);
               if (fitsRepair(candTarget,pStr.length) && !(malformed && candTarget.evidence)) {
                 pTarget = candTarget;
               }
@@ -1392,7 +1393,7 @@ async function runModelJob(env, spec) {
           let nextTarget = null;
           const prevStr = JSON.stringify(snap, null, 1);
           if (targeted) {
-            const candidateTarget = completion.target(snap, errors, context, spec, env.sources);
+            const candidateTarget = completion.target(snap, errors, context, spec, env.sources, request.numbered);
             if (fitsRepair(candidateTarget,prevStr.length) && !(malformed && candidateTarget.evidence)) {
               nextTarget = candidateTarget;
             }
@@ -1427,7 +1428,7 @@ async function runModelJob(env, spec) {
         } else {
           repair = { errors: errors.slice(0, 40), previous: JSON.stringify(candidate, null, 1) };
           if (targeted && !placeholder) {
-            const next = completion.target(candidate,errors,context,spec,env.sources);
+            const next = completion.target(candidate,errors,context,spec,env.sources,request.numbered);
             if (fitsRepair(next,repair.previous.length) && !(malformed && next.evidence)) {
               repair.target = next;
               if (protectedDraft && protectedDraft.attempt === attempt + 1 && !protectedDraft.target) {
