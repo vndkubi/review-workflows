@@ -17,8 +17,10 @@ function progress(dir,verify=false) {
     const hashes=[],pending=[],reviewed=new Set(),counts={};
     if(verify) require('./reviewer-chunks').warm(run.review.units,ctx.source);
     const sources=verify?makeSources(dir,ctx):null;
-    for(const unit of run.review.units.filter(u=>u.chunks&&!u.vote&&!u.hunt)) {
-      for(const owner of require('./reviewer-work').plan(unit)) {
+    const work=require('./reviewer-work');
+    const units=run.review.units.filter(work.recordUnit);
+    for(const unit of units) {
+      for(const owner of work.plan(unit)) {
         const file=path.join(rev,'b7',owner.id+'.json');
         if(!fs.existsSync(file)) {pending.push(owner.id);continue;}
         const doc=readJson(file);
@@ -32,9 +34,19 @@ function progress(dir,verify=false) {
       }
     }
     const readPaths=new Set(json(dir,'ledger').calls.flatMap(c=>c.readPaths||[]));
-    const tasks=run.review.units.filter(u=>u.chunks&&!u.vote&&!u.hunt)
-      .reduce((n,u)=>n+require('./reviewer-work').plan(u).length,0);
-    return {groups:tasks,tasks,assigned:groups.reduce((n,g)=>n+g.paths.length,0),
+    const tasks=units.reduce((n,u)=>n+work.plan(u).length,0);
+    const quality=run.review.units.filter(u=>u.quality&&u.chunks);
+    if(quality.length) {
+      const rows=checkpoints.read(dir,ctx.context_digest);
+      for(const data of rows) {
+        const u=quality.find(q=>q.chunks.some(c=>c.id===data.chunk));
+        if(!u) throw Error('Unknown quality checkpoint');
+        if(verify) checkpoints.validate(u,sources,data);
+      }
+      counts.qualityCheckpoints=rows.length;
+      hashes.push(['quality',sha256Value(rows)]);
+    }
+    return {groups:tasks,tasks,assigned:units.flatMap(u=>u.chunks).reduce((n,g)=>n+g.paths.length,0),
       saved:tasks-pending.length,verified:reviewed.size,readRequests:readPaths.size,pending,counts,
       context:ctx.context_digest,run:sha256Value(run),ledger:sha256File(path.join(dir,'ledger.json')),
       hash:sha256Value(hashes)};

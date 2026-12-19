@@ -209,7 +209,7 @@ function open(dir,owner,unit,sources) {
   const table=tableFor(owner,unit,sources);
   const file=path.join(ensureDir(path.join(dir,'b7')),owner.id+'.json');
   const scope=sha256Value([sources.context.context_digest,owner,table.hash]);
-  let rows=new Map(),rejected=new Map(),recoveries=[];
+  let rows=new Map(),rejected=new Map(),recoveries=[],repairs=[];
   // The streaming driver catches checkpoint exceptions. Never let a later
   // "done" hide a failed save, even when all file obligations were fulfilled.
   const unsaved=new Set();
@@ -217,7 +217,7 @@ function open(dir,owner,unit,sources) {
   function save(diagnostics=[]) {
     const records=[...rows.values()];
     const issues=[...rejected.values()].map(({draft,original,claim,...issue})=>issue);
-    const doc={scope,records,...(delta?{recoveries}:{}),
+    const doc={scope,records,head:sources.context.source?.head_sha,...(repairs.length?{repairs}:{}),...(delta?{recoveries}:{}),
       ...(incremental?{possibleDuplicates:repair.possibleDuplicates(records,rejected.values()),unsaved:[...unsaved]}:{}),pending:pending(),rejected:[...rejected],diagnostics:[...issues,
       ...diagnostics.filter(e=>!e.retry||!rejected.has(e.retry))]};
     writeJsonAtomic(file,{...doc,hash:sha256Value(doc)},{retryRename:incremental});
@@ -226,7 +226,8 @@ function open(dir,owner,unit,sources) {
     const doc=readJsonIfExists(file);
     if(!doc) {save();return;}
     const {hash,...body}=doc;
-    if(doc.scope!==scope||hash!==sha256Value(body)) throw Error('Ledger integrity failure');
+    if(doc.scope!==scope||hash!==sha256Value(body)||doc.head!==sources.context.source?.head_sha) throw Error('Ledger integrity failure');
+    repairs=doc.repairs||[];
     rejected=new Map(doc.rejected);
     recoveries=doc.recoveries||[];
     if(incremental) for(const hash of doc.unsaved||[]) unsaved.add(hash);
@@ -241,7 +242,7 @@ function open(dir,owner,unit,sources) {
     const errors=[];
     if(!Array.isArray(batch)||!batch.length||batch.length>128||JSON.stringify(batch).length>1000000)
       return {errors:['Empty or oversized record batch'],accepted:0};
-    const previous=rows,priorRejected=rejected,priorEdits=recoveries.length;
+    const previous=rows,priorRejected=rejected,priorEdits=recoveries.length,priorRepairs=repairs.length;
     rejected=new Map(rejected);
     rows=new Map(previous);
     for(const [i,raw] of batch.entries()) {
@@ -284,7 +285,10 @@ function open(dir,owner,unit,sources) {
         if(rows.has(k)&&sha256Value(rows.get(k))!==sha256Value(value)) throw Error('Conflicting accepted record');
         if(prior?.conflict && rows.has(k)) throw Error('Conflicting accepted record. Retry with a free finding ID');
         rows.set(k,value);
-        if(finding) rejected.delete(retry);
+        if(finding&&prior) {
+          repairs.push({claim:retry,id:k,initial_id:prior.id,reason:rejectionReason(prior)});
+          rejected.delete(retry);
+        }
       } catch(err) {
         const failure={index:i,id,message:err.message.slice(0,450)};
         if(finding) {
@@ -314,6 +318,7 @@ function open(dir,owner,unit,sources) {
       rows=previous;
       rejected=priorRejected;
       recoveries.length=priorEdits;
+      repairs.length=priorRepairs;
       if(incremental) unsaved.add(sha256Value(batch));
       throw err;
     }
@@ -380,4 +385,10 @@ function open(dir,owner,unit,sources) {
     records:()=>structuredClone([...rows.values()]),
     manifest:()=>({file,scope,id:owner.id,table,...(compact(unit.study)?{batch:true,...(delta?{delta:true}:{}),...(incremental?{incremental:true}:{}),refs:unit.evidence_contract?.refs||[]}:{})})};
 }
-module.exports={open,tools,toolsFor,event,handle,key,defs,normalize,tableFor};
+function rejectionReason(issue) {
+  if(/Wrong finding ID|Conflicting accepted record/.test(issue.message)) return 'FINDING_ID';
+  if(/UNKNOWN_EVIDENCE_ID/.test(issue.message)) return 'EVIDENCE_ID';
+  if(/MISSING_SOURCE_LINK|evidence|source|quote/i.test(issue.message)) return 'SOURCE';
+  return 'VALIDATION';
+}
+module.exports={open,tools,toolsFor,event,handle,key,defs,normalize,tableFor,rejectionReason};

@@ -75,6 +75,15 @@ module.exports = async opts => {
       };
     }
     const packet = JSON.parse(res.output);
+    if (process.env.ARW_TEST_REPLY==='b7' && /^QF/.test(packet.unit_id)) {
+      for (const row of packet.coverage.filter(r=>r.id.startsWith('viewpoint:'))) {
+        if (!p.includes(row.id+' ')) throw Error('Missing question '+row.id);
+        const head={kind:'code',path:'price.js',start_line:1,end_line:1,quote:'export const price = 2;'};
+        row.disposition='reviewed';
+        row.note='Compared fixture constant with its previous value';
+        row.evidence=row.id==='viewpoint:Q7'?[head,{...head,revision:'base',quote:'export const price = 1;'}]:[head];
+      }
+    }
     if (process.env.ARW_TEST_REPLY==='study-ref' && opts.onCheckpoint) {
       const group=JSON.parse(p.match(/^<<<UNTRUSTED group data .*\n(.+)$/m)[1]);
       const ref=group.starts.find(s=>s.revision==='reviewed').ref;

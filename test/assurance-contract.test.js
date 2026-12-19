@@ -61,6 +61,12 @@ test('diff-only coverage marks unknown intent and tracks mandatory unanswered se
   assert.equal(a.changes[0].scope,'INTENT_UNKNOWN');
   assert.equal(a.escalation.length,1);
   assert.equal(a.security.assessment,'NOT_RUN');
+  assert.equal(a.capabilities.behavior,'UNKNOWN');
+  assert.equal(a.capabilities.access,'UNKNOWN');
+  assert.equal(a.capabilities.execution,'NOT_ASSESSED');
+  assert.deepEqual(a.capabilities.unsupported,['foo.unknown']);
+  assert.deepEqual(a.capabilities.revision,{base:'a',head:'b'});
+  assert.deepEqual(a.capabilities.missing,['SYMBOL','CALL_PATH','SEMANTIC_CHANGE','EFFECT']);
   const i=input();
   const b=project({...data,requirements:i.requirements.items,items:i.items});
   assert.equal(b.items[0].authority,'UNCONFIRMED');

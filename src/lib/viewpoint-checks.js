@@ -43,7 +43,7 @@ const TEST_VALUE = /\bassert|\bexpect\(|\bshould\b|assertEquals|assertThat|"\w+"
 // `guarantee`: what "pass" must also quote, beyond those lines.
 const RULES = [
   { id: 'CK-TX-1', source: true, lines: [TX, WRITE] },
-  { id: 'CK-TX-2', source: true, lines: [TX, WRITE] },
+  { id: 'CK-TX-2', source: true, lines: [TX, WRITE], site: WRITE },
   { id: 'CK-TX-3', lines: [/@Transactional/] },
   { id: 'CK-TX-4', all: [TX, OUTBOUND] },
   { id: 'CK-CC-1', lines: [CONSUMER] },
@@ -198,6 +198,7 @@ function renderSites(unit, anchors = []) {
   if (!ids.length) return '';
   const out = ['LINES EACH VIEWPOINT IS ASKED ABOUT (the runtime matched them in the change): "pass" or "not_applicable" must quote every one of them; cite each with the anchor shown before it (H3:47 resolves to exactly line 47; a bare hunk id such as H3 stands for its first changed line only and quotes none of the others). One you did not check makes the answer "cannot_determine" or "fail".'];
   for (const id of ids) {
+    if (id === 'CK-TX-2') out.push('Quote each complete write line at its actual position. These lines alone do not prove rollback.');
     out.push(`- ${id} was asked because of: ${sites[id].map((s) => {
       const a = siteAnchor(anchors, s);
       return a ? `${a} (${s.path}:${s.line} \`${s.text}\`)` : `${s.path}:${s.line} \`${s.text}\``;

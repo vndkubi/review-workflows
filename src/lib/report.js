@@ -483,11 +483,19 @@ function renderReport(runDir, validation, identity) {
   if (validation.assurance && frozen?.execution?.assurance === 'review' && security?.status !== 'STALE')
     out.push(...require('./assurance').summary(validation.assurance));
   out.push(...renderAdvisor(runDir, validation));
+  if(validation.claim_history?.length) {
+    out.push('## Claim history','','Drafts awaiting verification do not count as accepted findings.','');
+    for(const r of validation.claim_history) out.push('- '+(r.task||r.unit)+' / '+(r.claim?.slice(0,12)||'ledger')+
+      ' '+r.events.join(' → ')+(r.reason?' ('+r.reason+')':'')+(r.finding?' '+r.finding:'')+(r.target?' → '+r.target:''));
+    out.push('');
+  }
   if(validation.quality){
     out.push('## Quality review ('+validation.quality.mode+')','');
     for(const r of validation.quality.rows){
       if(r.proposed) out.push('- '+r.unit+' would check '+r.origin+' '+r.proposed.join(', '));
-      else out.push('- '+r.unit+' / '+r.id+' ['+(r.verified?'static evidence':'verification gap')+'] '+
+      else out.push('- '+r.unit+' / '+r.id+' ['+(r.quote?
+        'quote '+r.quote+', scope '+r.scope+', reasoning '+r.reasoning+', execution '+r.execution:
+        r.verified?'static evidence':'verification gap')+'] '+
         (r.note||'No accepted answer')+' '+(r.evidence||[]).map(e=>e.join(':')).join(', '));
     }
     if(validation.quality.mode==='deep'){

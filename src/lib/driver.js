@@ -2345,6 +2345,11 @@ function finish(runDir, optOuts = {}) {
       note: 'The runtime never approves. Only `arw gate` run by a person records this decision.',
     },
   };
+  if(require('./reviewer-study').usesRecords(run.reviewer?.study)) {
+    const aliases=synth.valid?require('./outcome').effectiveAliases(readJson(path.join(dir,'synthesis.json')),outcome.findings):[];
+    validation.claim_history=require('./claim-history').collect({dir,sources,units:review.units,
+      packets:state.packets,findings:outcome.findings,aliases});
+  }
   if(!drift.length&&context.inputs.some(i=>i.id==='evidence-graph')){
     const frozenGraph=readJson(evidenceFile(runDir,context,'evidence-graph'));
     const graph=require('./evidence-graph').review(frozenGraph,context,state);

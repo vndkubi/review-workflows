@@ -40,10 +40,15 @@ function plan(u) {
   add('integration',[...(u.checks||[]),...(u.leads||[]).map(x=>x.id),...(u.obligations||[]).map(x=>x.id),'flow'],0);
   return owners;
 }
+function recordUnit(u) {
+  return Boolean(u.chunks&&!u.vote&&!u.hunt&&!u.quality&&require('./reviewer-study').usesRecords(u.study));
+}
 function expand(tasks) {
   return tasks.flatMap(task=>{
     const {unit:u}=task;
-    if(task.kind!=='w1'||task.role!=='technical'||!require('./reviewer-study').usesRecords(u.study)||!u.chunks||u.vote||u.hunt) return [task];
+    // Q3 and Q7 span chunks and revisions. Only the packet contract owns
+    // viewpoint:Q* rows. Keep the complete assignment on resume as well.
+    if(task.kind!=='w1'||task.role!=='technical'||!recordUnit(u)) return [task];
     const owners=plan(u),final=owners.at(-1);
     const group={final,owners,remaining:owners.length-1,failed:[]};
     if(!group.remaining) return [{...task,group}];
@@ -191,4 +196,4 @@ async function runPart(env,dir,unit,owner,group,spec,runJob) {
   });
   return {result,records:[...siblings,...db.records()]};
 }
-module.exports={plan,expand,settle,runPart,prompt,charter};
+module.exports={plan,expand,settle,runPart,prompt,charter,recordUnit};

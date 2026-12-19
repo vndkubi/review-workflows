@@ -374,7 +374,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   findings = result.findings;
   const blockingOpen = findings.filter((f) => BLOCKING.has(f.severity) && f.state !== 'withdrawn' && (!f.bucket || f.bucket === 'defect') && !f.suggestion);
   const quality=units.some(u=>u.quality)
-    ?require('./quality').audit(units,packets,findings,rebuttals,gaps):null;
+    ?require('./quality').audit(units,packets,findings,rebuttals,gaps,sources):null;
   let recommendation = 'no_blocking_findings';
   if (blockingOpen.length) recommendation = 'changes_requested';
   else if (gaps.length) recommendation = 'needs_investigation';

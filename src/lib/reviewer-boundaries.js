@@ -5,7 +5,10 @@ const {isAsked}=require('./impact-checks');
 // Preserve the ordinary graph and its stable IDs. Recover direct production
 // callers excluded from graph traversal without expanding transitive search.
 function plan(review,parsed,impact) {
-  const parents=review.units.filter(u=>!u.hunt && ['technical','business','orphan'].includes(u.kind));
+  // Independent questions keep file checkpoints, but must not take ownership
+  // of caller edges or overwrite the production unit's chunk in the path map.
+  partition(review.units.filter(u=>u.quality),parsed);
+  const parents=review.units.filter(u=>!u.hunt && !u.quality && ['technical','business','orphan'].includes(u.kind));
   if(!parents.length) return;
   let id=Math.max(0,...parents.flatMap(u=>(u.impacts||[]).map(c=>Number(c.id.slice(1)))));
   const gaps=[];

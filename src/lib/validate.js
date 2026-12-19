@@ -929,7 +929,14 @@ function validatePacket(packet, env) {
       const sites = (unit.check_sites || {})[v.viewpoint] || [];
       if (sites.length && (v.verdict === 'pass' || v.verdict === 'not_applicable')) {
         const atHead = v.evidence.filter((ev) => ev.kind === 'code' && !ev.repo && ev.revision !== 'base');
-        const covers = (ev, s) => ev.path === s.path && ev.start_line <= s.line && s.line <= ev.end_line;
+        const covers = (ev, s) => {
+          if (ev.path !== s.path || ev.start_line > s.line || s.line > ev.end_line) return false;
+          if (v.viewpoint !== 'CK-TX-2') return true;
+          // A wide range containing the write and a quote of the class
+          // header alone must not clear the write. Require the site itself.
+          const source = sources.code(s.path)?.[s.line - 1]?.trim();
+          return Boolean(source && ev.quote.split(/\r?\n/)[s.line - ev.start_line]?.trim() === source);
+        };
         const missing = sites.filter((s) => !atHead.some((ev) => covers(ev, s)));
         const anchors = sources && sources.anchors ? sources.anchors() : [];
         if (missing.length) errors.push(`${at}: "${v.verdict}" for ${v.viewpoint} must quote each changed line it was asked about; not quoted: ${missing.map((s) => siteRef(anchors, s)).join(', ')}. Cite each with exactly that anchor (a bare hunk id such as H3 quotes only its first changed line), or answer "fail" or "cannot_determine"`);

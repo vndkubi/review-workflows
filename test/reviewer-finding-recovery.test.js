@@ -190,6 +190,33 @@ test('B7.1 unwraps one redundant finding envelope and expands only the current s
     assert.ok(db.submit(relay(bad)).errors.length);
   assert.deepEqual(open().records(),[finding]);
 });
+test('B7 claim history is scoped to the checkpoint, accepted packet and final disposition',()=>{
+  const {unit,open,sources,dir,value,finding,last}=fixture();
+  const bad=structuredClone(value);
+  delete bad.evidence_links;
+  const first=open().submit(relay(bad)).errors[0];
+  const wrong=open().submit(relay({...value,id:'bad',title:'Other claim'})).errors[0];
+  const audit=(findings=[],packets=[],aliases=[])=>lib('claim-history').collect({dir,sources,units:[unit],findings,packets,aliases});
+  assert.deepEqual(audit().map(r=>r.status),['PENDING','PENDING','MISSING']);
+  open(last);
+  assert.deepEqual(open().submit(relay(value,first.retry)).errors,[]);
+  const packets=[{unit_id:unit.id,role:'technical',packet:{context_digest:sources.context.context_digest,findings:[value]}}];
+  const meta={id:value.id,unit_id:unit.id,role:'technical',state:'stands',severity:'P2'};
+  const row=(m={},a=[])=>audit([{...meta,...m}],packets,a).find(r=>r.claim===first.retry);
+  assert.equal(row().status,'RETAINED');
+  assert.deepEqual(row().events,['REJECTED','REPAIRED','PACKET','RETAINED']);
+  assert.equal(row({state:'withdrawn'}).status,'WITHDRAWN');
+  assert.equal(row({severity:'P3'}).status,'DOWNGRADED');
+  assert.equal(row({state:'unverified'}).status,'PENDING');
+  const other={...meta,id:'V0-technical-F1',unit_id:'V0'};
+  const merged=audit([meta,other],packets,[{id:value.id,duplicate_of:other.id}]);
+  assert.equal(merged.find(r=>r.claim===first.retry).status,'MERGED');
+  assert.equal(merged.find(r=>r.claim===wrong.retry).status,'PENDING');
+  assert.ok(audit([meta]).every(r=>r.status==='PENDING'));
+  assert.deepEqual(open().records(),[finding]);
+  sources.context.source.head_sha='changed';
+  assert.equal(audit([meta],packets)[0].status,'STALE');
+});
 test('unrelated corrections and same-id collisions cannot clear a rejected finding',()=>{
   const {open,value,finding,file}=fixture();
   const db=open();

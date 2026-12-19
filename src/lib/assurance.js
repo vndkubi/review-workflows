@@ -70,6 +70,14 @@ function project({context, units, graph, requirements=[], items=[], validation, 
   return {
     version:1, context_digest:context.context_digest,
     workload:authority==='requirement'?'approved-spec':items.length?'unapproved-intent':'diff-only',
+    // Projection only. A language match and an assigned verdict establish
+    // neither a behavior delta nor permission to inspect another repository.
+    capabilities:{
+      revision:{base:graph.base,head:graph.revision},
+      unsupported:changes.filter(c=>c.adapter==='generic').map(c=>c.path),
+      missing:['SYMBOL','CALL_PATH','SEMANTIC_CHANGE','EFFECT'].filter(k=>!kinds.has(k)),
+      behavior:'UNKNOWN',access:'UNKNOWN',execution:'NOT_ASSESSED'
+    },
     evidence_available:{symbols:kinds.has('SYMBOL'),call_paths:kinds.has('CALL_PATH'),
       state_changes:kinds.has('SEMANTIC_CHANGE'),effects:kinds.has('EFFECT')},
     requirements:coverage, invariants:requirements.flatMap(extract), items:rows, changes, obligations,
@@ -87,6 +95,8 @@ function summary(a) {
     '- '+a.requirements.length+' requirements, '+missing+' without a review item. '+unmapped+'/'+a.changes.length+' changed paths without a candidate item.',
     '- '+a.obligations.length+' assigned checks, '+a.escalation.length+' unresolved. '+a.gaps.length+' static graph gaps.',
     '- '+a.changes.filter(c=>c.complexity).length+' structural hotspots. Unit membership and branch counts do not establish a defect.',
+    ...(a.capabilities?['- Traceability alone leaves behavior and access UNKNOWN. Execution is not assessed here.',
+      '- Missing graph signals: '+(a.capabilities.missing.join(', ')||'none')+'. Paths without a language adapter: '+a.capabilities.unsupported.length+'.']:[]),
     ''
   ];
 }

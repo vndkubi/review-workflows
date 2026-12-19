@@ -74,7 +74,7 @@ function supports(u,row){
 
 // Rebuild follow-ups from accepted packets on every load. A failed job never
 // becomes proof, and repeated answers without new coverage end the search.
-function inspect(units,packets) {
+function inspect(units,packets,sources) {
   const rows=[],pending=[];
   const accepted=new Map(packets.filter(p=>p.role==='technical').map(p=>[p.unit_id,p.packet]));
   for(const u of units.filter(u=>u.quality)){
@@ -88,8 +88,12 @@ function inspect(units,packets) {
       for(const row of packet.coverage){
         if(!open.has(row.id)) continue;
         const verified=supports(u,row);
+        const code=row.evidence.filter(e=>e.kind==='code');
+        const exact=sources?.code&&code.every(e=>sources.code(e.path,e.revision,e.repo,e.source_ref_id)
+          ?.slice(e.start_line-1,e.end_line).join('\n')===e.quote);
         answers.set(row.id,{packet:current.id,verified,note:row.note,
-          evidence:row.evidence.filter(e=>e.kind==='code').map(e=>[e.revision||'reviewed',e.path,e.start_line,e.end_line])});
+          quote:!code.length?'MISSING':exact?'EXACT':'VALIDATED',
+          evidence:code.map(e=>[e.revision||'reviewed',e.path,e.start_line,e.end_line])});
         if(verified) open.delete(row.id);
       }
       if(!open.size||round===2||(round>0&&open.size===before)) break;
@@ -98,13 +102,19 @@ function inspect(units,packets) {
         desc:'Targeted follow-up. Resolve only missing obligations '+JSON.stringify([...open]),
         covers:u.covers.filter(c=>c.startsWith('file:')||open.has(c))};
     }
-    for(const id of u.covers) rows.push({unit:u.id,origin:u.origin,id,verified:false,...answers.get(id)});
+    // Accepted packets have passed quote validation. The scope check above
+    // establishes neither a reviewed argument nor an execution result.
+    for(const id of u.covers) {
+      const answer=answers.get(id);
+      rows.push({unit:u.id,origin:u.origin,id,verified:false,quote:'MISSING',...answer,
+        scope:answer?.verified?'COVERED':'GAP',reasoning:'UNVERIFIED',execution:'NOT_EXECUTED'});
+    }
   }
   return {rows,pending};
 }
 
-function audit(units,packets,findings,rebuttals,gaps){
-  const {rows}=inspect(units,packets);
+function audit(units,packets,findings,rebuttals,gaps,sources){
+  const {rows}=inspect(units,packets,sources);
   for(const r of rows) if(!r.verified) gaps.push('quality '+r.unit+'/'+r.id+' unverified');
   for(const reason of new Set(units.map(u=>u.quality_gap).filter(Boolean))) gaps.push('quality '+reason);
   const ids=new Set(findings.map(f=>f.id));
