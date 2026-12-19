@@ -340,6 +340,33 @@ disputes the finding — "by design", "won't fix" — or reports it fixed) and, 
 was resolved or became outdated. A dispute is shown and counted, not remembered as a rejection: only the
 reviewer's own decision suppresses a finding.
 
+## Numbered citations and repair history
+
+For a standard review with targeted Codex packets and native output schemas
+disabled, `ARW_NUMBERED_PATCH=on` lets a technical reviewer cite displayed
+diff lines by file key and line range. `context` can also include unchanged
+head lines from assigned files. Both modes are opt-in. The default is `off`.
+The extra context can send more source text to your model provider. Check
+your project's data policy before enabling it.
+
+The runtime expands references against the frozen source. If a reference
+fails, the reviewer may be asked to select a verified range for that slot or
+decline. A matching quote alone cannot establish the claim. ARW checks the
+complete packet again and records attempts in the private run directory.
+
+* `ARW_JSON_RECOVERY=shadow` measures supported delimiter repairs on a copy.
+  `on` lets the repaired candidate go through validation. The default is
+  `off`. Duplicate keys remain invalid.
+* A repeated invalid answer with the same errors and repair scope can skip
+  redundant retries. When a protected draft first exposes a narrow question
+  on the last ordinary repair, that question can use the remaining fresh
+  attempt. This does not increase the total number of logical attempts.
+* The repair history tracks identifiable findings within a job. A missing,
+  ambiguous or changed identity can leave a packet `INCONCLUSIVE`. Check
+  the gaps and the original sources before deciding how to proceed.
+  `RETAINED` means the protected fields survived. It says nothing about
+  whether a defect is real or the review has been approved.
+
 ## Retrospectives and checklist mining
 
 ```bash
