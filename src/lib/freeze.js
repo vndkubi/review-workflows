@@ -259,4 +259,4 @@ function staticEvidence(runDir, context=null) {
   return content === undefined ? readJsonIfExists(file,null) : JSON.parse(content);
 }
 
-module.exports = { evidenceFile, staticEvidence, freezeContext, loadContext, verifyContext, readInput, revisionDir, reviewDir, planDigest, toolDigest, executionManifest, policyFiles };
+module.exports = { evidenceFile, staticEvidence, freezeContext, loadContext, verifyContext, readInput, revisionDir, reviewDir, planDigest, toolDigest, executionManifest, policyFiles, policyInputs };

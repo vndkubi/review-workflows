@@ -4,6 +4,14 @@
 // BEFORE loadEnv(), executor backend resolution, ARW_EXECUTOR_MODULE, or runs.js.
 if (require.main === module) {
   const earlyCmd = process.argv[2];
+  // Planning a complete tree must never fall through to a live PR review.
+  if (earlyCmd === 'review' && process.argv.slice(3).some(a => /^--(?:all-source|dry-run|preview-id|expected-scope|repository-evidence)(?:=|$)/.test(a))) {
+    require('./repository').runRepositoryCli(process.argv.slice(3)).then(
+      code => { process.exitCode = code; },
+      err => { console.error('error: ' + err.message); process.exitCode = 2; },
+    );
+    return;
+  }
   if (earlyCmd === 'check') {
     try {
       const code = require('../lib/offline-check').runCheckCli(process.argv.slice(3));
@@ -47,6 +55,13 @@ Ticket pipeline (understand the requirement; stops at each human gate):
   arw ticket <KEY> [--from-file ticket.md] [--extra notes.md ...] [--image screen.png ...] [--repo owner/name | --repo-dir <path>] [--redo intake|research|requirements|spec|analysis]
   arw ticket [KEY] --from-pr owner/name#N      no ticket: the intent the PR author describes (description,
                                                linked issues, commits; never the diff), confirmed at the SPEC gate
+
+Repository review (committed files in a local checkout, one revision, no PR):
+  arw review --all-source (--local <repo dir> | --repo owner/name) [--head HEAD] [--exclude path ...] [--json]
+             --dry-run                     list scope, exclusions and minimum calls, no model
+             [--expected-scope DIGEST] [--workers 1..8] [--max-calls N] [--continue-from ID]
+             [--repository-evidence literal|quote|id]   default literal, keep the same mode on resume
+                                           omitting --dry-run sends eligible source to the configured model
 
 PR review (plan -> freeze -> waves -> validate -> report):
   arw check --offline --local [<repo dir>] [--base <ref>] [--head <sha>] [--mode branch|staged] [--format summary|agent-json|github-summary]
@@ -172,6 +187,7 @@ async function cmdTicket(argv) {
 
 async function cmdReview(argv) {
   const args = parseArgs(argv, ['reviewer', 'unbounded', 'singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noPrIntent', 'formalSpec']);
+  if ('allSource' in args || 'dryRun' in args) throw Error('Use review --all-source with the exact option names');
   if (!args.reviewer && (args.unbounded || args.study)) throw Error('Study requires --reviewer');
   if (args.reviewer) {
     const allowed = new Set(['_', 'reviewer', 'repo', 'pr', 'workers', 'ticket', 'requestId', 'maxCalls', 'minutes', 'inputBudget', 'continueFrom', 'study', 'unbounded']);
