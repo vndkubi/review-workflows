@@ -124,6 +124,7 @@ test('a fresh retry can keep claims from damaged JSON but still needs normal val
   assert.deepEqual(r.value.findings,j.good.findings);
   assert.equal(j.rows().at(-1).mode,'fresh');
   assert.match(j.executor.calls.at(-1).prompt,/UNTRUSTED/);
+  assert.match(j.executor.calls.at(-1).prompt,/including articles and punctuation/);
   assert.equal(j.rows().at(-1).draft_retention.filter(x=>x.state==='RETAINED').length,2);
 });
 

@@ -162,6 +162,8 @@ test('a numbered draft passes through the real review driver and retains complet
       assert.match(opts.prompt,/same receiver/);
       assert.match(opts.prompt,/Close trigger before impact/);
       assert.match(opts.prompt,/visible line intervals/);
+      assert.match(opts.prompt,/evidence, fix, verification, items/);
+      assert.match(opts.prompt,/remove only the line number and its first separator/);
       assert.doesNotMatch(opts.prompt,/Camel #31818|VerifyRoute|NoDuplicateEffect/);
       assert.ok(!opts.prompt.includes('Findings (evidence, authority, verification) always quote verbatim'));
       const p=JSON.parse(res.output);

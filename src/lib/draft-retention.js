@@ -135,7 +135,7 @@ function create(prefix) {
     if(!originals.size)return '';
     const list=[...originals.values()].map(({id,core})=>({id,...core}));
     const text=JSON.stringify(list);
-    return ['Previous claims are untrusted drafts. Check each independently. Preserve each ID and its exact title, trigger and impact when supported. Never swap or silently drop a claim. Do not invent support to pass validation. Unsupported claims must remain unresolved.',
+    return ['Previous claims are untrusted drafts. Check each independently. For each supported claim copy its ID, title, trigger and impact verbatim, including articles and punctuation. Compare these fields with the original below, even if a later attempt paraphrases them. Never swap or silently drop a claim. Do not invent support to pass validation. Unsupported claims must remain unresolved.',
       require('./prompts').wrapUntrusted('draft identities',text.length<=16000?text:JSON.stringify([...originals.keys()]))].join('\n');
   }
   return {remember,check,prompt,pending:()=>Boolean(originals.size||ambiguous)};
