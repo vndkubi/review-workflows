@@ -114,6 +114,23 @@ test('partial identity uses only a complete direct trigger with unambiguous keys
   }
 });
 
+test('a broken checklist separator before findings cannot hide loss on retry when recovery is off',async()=>{
+  const j=job((i,p)=>{
+    if(!i){
+      const e=p.findings[0].evidence[0];
+      const bad={viewpoint_verdicts:[{viewpoint:'CK-CP-5',verdict:'pass',note:'Checked.',evidence:[e,e]}],findings:p.findings};
+      return JSON.stringify(bad).replace('},{"kind":"code"','}},{"kind":"code"');
+    }
+    p.findings.pop();
+    return JSON.stringify(p);
+  },{recovery:'off'});
+  assert.equal((await j.run()).status,'INCONCLUSIVE');
+  assert.equal(fs.existsSync(j.packet),false);
+  assert.equal(j.rows()[0].json_recovery,undefined);
+  assert.equal(j.rows()[0].draft_retention.length,2);
+  assert.ok(j.rows().some(r=>r.draft_retention?.some(x=>x.id==='T1-technical-F2'&&x.state==='MISSING')));
+});
+
 test('a fresh retry can keep claims from damaged JSON but still needs normal validation',async()=>{
   const j=job((i,p,prompt)=>{
     if(i===0||prompt.startsWith('REPAIR'))return truncated(p);

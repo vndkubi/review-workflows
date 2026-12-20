@@ -27,6 +27,26 @@ test('a single surplus brace between citations must be in one evidence array and
     bad.replace('"summary":','"summary":"a","summary":')])
     assert.equal(recovery.reviewerEvidence(other,{allowMiddle:true}),null);
 });
+test('an extra brace between check citations cannot hide following findings',()=>{
+  const {fragments}=require('../src/lib/draft-retention');
+  const f=JSON.parse(raw()).findings[0],e=f.evidence[0];
+  const row={viewpoint:'CK-CP-1',verdict:'pass',note:'Guarded.',evidence:[e,{...e,path:'other.py'}]};
+  const p={viewpoint_verdicts:[row],findings:[f,{...f,id:'T1-technical-F2'}]};
+  const bad=data=>JSON.stringify(data).replace('},{"kind":"code"','}},{"kind":"code"');
+  const repair=text=>recovery.reviewerEvidence(text,{allowMiddle:true});
+  assert.equal(recovery.reviewerEvidence(bad(p)),null);
+  const fixed=repair(bad(p));
+  assert.equal(fixed?.removed_chars,1);
+  assert.deepEqual(fixed.value,p);
+  assert.deepEqual(fragments(bad(p)).map(x=>x.id),p.findings.map(x=>x.id));
+  for(const x of [bad(p)+'{}',bad(p).replace('"viewpoint_verdicts":','"other":'),
+    bad(p).replace('"evidence":','"other":'),bad(p).replace('"viewpoint":','"viewpoint":"x","viewpoint":'),
+    bad(p).replace('"kind":"code"','"kind":"input"'),bad(p).replace('"quote":','"other":'),
+    bad({viewpoint_verdicts:[row,row],findings:[f]}).replace('},{"kind":"code"','}},{"kind":"code"')]){
+    assert.equal(repair(x),null);
+  }
+});
+
 test('missing code object openers are recoverable only at consecutive evidence slots on one finding',()=>{
   const p=JSON.parse(raw()),f=p.findings[0],e=f.evidence[0];
   assert.equal(e.kind,'code');

@@ -60,7 +60,18 @@ function fragments(raw) {
       }
       stack.push(ch);
     } else if(ch==='}'||ch===']') {
-      if(stack.at(-1)!==(ch==='}'?'{':'['))break;
+      if(stack.at(-1)!==(ch==='}'?'{':'[')){
+        // A broken check before the findings can hide an intact array.
+        // A single verified separator may establish constraints only.
+        if(!seen && ch==='}'){
+          const recovered=require('./json-recovery').reviewerEvidence(text,{allowMiddle:true});
+          if(recovered?.strategy==='extra_citation_separator'){
+            const findings=recovered.value.findings;
+            return findings.length<=MAX_CLAIMS?findings:[null];
+          }
+        }
+        break;
+      }
       // A later truncation of evidence must not erase an already closed
       // trigger. A nested namesake or a fragment cannot supply its fields.
       if(partial && stack.length===4 && triggerStart!==-1) {

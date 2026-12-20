@@ -20,8 +20,10 @@ function reviewerEvidence(text,{allowMiddle=false}={}) {
   return scan(String(text || '').trim(),true,false,false,allowMiddle);
 }
 
-function citationLevel(stack) {
+function citationLevel(stack,allowMiddle) {
   const field = i => stack[i] && [...stack[i]].at(-1);
+  if(allowMiddle && stack.length===4 && stack[1]===null && field(2)==='evidence' && stack[3]===null &&
+      ['coverage','viewpoint_verdicts','impact_verdicts','item_verdicts','lead_verdicts'].includes(field(0)))return field(0);
   if (stack[1] !== null || field(0) !== 'findings') return null;
   if (stack.length === 4 && field(2) === 'evidence' && stack[3] === null) return 'primary';
   if (stack.length === 5 && field(2) === 'verification' && field(3) === 'evidence' && stack[4] === null) return 'verification';
@@ -65,7 +67,7 @@ function scan(s, evidenceOnly, joined=false, whole=false,allowMiddle=false) {
         stack.push(c==='{'?new Set():null);
       } else if (c==='}' || c===']') {
         if (evidenceOnly && extra<0 && c==='}' && s[i-1]==='}' && stack.at(-1)===null) {
-          const level=citationLevel(stack);
+          const level=citationLevel(stack,allowMiddle);
           if (!pair.length && s[i+1]===']' && level==='primary') {
             extra=i;
             continue;
@@ -92,9 +94,11 @@ function scan(s, evidenceOnly, joined=false, whole=false,allowMiddle=false) {
               const {at,level}=pair[0],left=s.slice(0,at),right=s.slice(at+1);
               const value=JSON.parse(left+right),probe=JSON.parse(left+',null'+right);
               if (!Array.isArray(value.findings)) return null;
-              const array=f=>level==='primary'?f?.evidence:f?.verification?.evidence;
-              for(const [j,f] of value.findings.entries()) {
-                const xs=array(f), ys=array(probe.findings[j]);
+              const section=level==='primary'||level==='verification'?'findings':level;
+              if(!Array.isArray(value[section]))return null;
+              const array=f=>level==='verification'?f?.verification?.evidence:f?.evidence;
+              for(const [j,f] of value[section].entries()) {
+                const xs=array(f), ys=array(probe[section][j]);
                 if(!Array.isArray(xs) || xs.length+1!==ys?.length || xs.includes(null))continue;
                 const i=ys.indexOf(null);
                 if (i<1 || i>=xs.length || [xs[i-1],xs[i]].some(e=>e?.kind!=='code' ||
