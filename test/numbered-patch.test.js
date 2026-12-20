@@ -161,6 +161,8 @@ test('a numbered draft passes through the real review driver and retains complet
       assert.match(opts.prompt,/logical operation/);
       assert.match(opts.prompt,/same receiver/);
       assert.match(opts.prompt,/Close trigger before impact/);
+      assert.match(opts.prompt,/N-1.*verification.*evidence_links/i);
+      assert.match(opts.prompt,/anchor.*full citation.*never both/i);
       assert.match(opts.prompt,/visible line intervals/);
       assert.match(opts.prompt,/evidence, fix, verification, items/);
       assert.match(opts.prompt,/remove only the line number and its first separator/);
