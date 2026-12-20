@@ -1278,7 +1278,64 @@ function validatePlain(candidate) {
   return [];
 }
 
+// Repository segments are addressed by their immutable plan IDs. The model
+// cannot choose a checkout, revision, path, or line outside the supplied input.
+function validateRepositoryPacket(packet, job, issues = []) {
+  const errors = validateAgainst('repository', packet, job.claims ? 'assessment' : 'review');
+  if (errors.length) {
+    for (const e of errors) issues.push({at:e.match(/^\$[\w.[\]]*/)?.[0]||'$',code:'SCHEMA'});
+    return errors;
+  }
+  const fail = (at,code,message,extra) => {
+    issues.push({at,code,...extra});
+    errors.push(message);
+  };
+  if (packet.unit !== job.unit) fail('unit','UNIT_ID','Return the assigned unit ID');
+  const byId = new Map(job.ranges.map(part => [part.id, part]));
+  const remaining = new Set((job.claims || job.ranges).map(item => item.id));
+  const evidence = (ref, at, coverage = false) => {
+    const part = byId.get(ref.id);
+    if (coverage && part && ref.line === part.start && ref.quote === part.lines[0] && part.lines.every(s=>!s.trim())) return;
+    const inside = Boolean(part && ref.line >= part.start && ref.line <= part.end);
+    if (inside && ref.quote.trim() && part.lines[ref.line - part.start] === ref.quote) return;
+    let code = 'EVIDENCE_RANGE';
+    if (part) {
+      const first = part.lines.indexOf(ref.quote);
+      const text = ref.quote.trim();
+      if (!text) code = 'EVIDENCE_EMPTY';
+      else if (first >= 0) code = first === part.lines.lastIndexOf(ref.quote) ? 'LINE_UNIQUE' : 'LINE_AMBIGUOUS';
+      else code = part.lines.some(s=>s.trim()===text) ? 'QUOTE_WHITESPACE' : 'QUOTE_TEXT';
+    }
+    fail(at,code,`${at}: cite a nonempty line in the assigned range verbatim, including whitespace`,
+      part && ref.quote.trim() ? {in_range:inside} : {});
+  };
+  const rows = job.claims ? packet.assessments : packet.rows;
+  const group = job.claims ? 'assessments' : 'rows';
+  for (const [i, row] of rows.entries()) {
+    const at = group+'['+i+']';
+    if (!remaining.delete(row.id)) fail(at+'.id','UNEXPECTED_ID',`Entry ${i}: unknown or duplicate ID`);
+    if (!(job.claims ? row.reason : row.note).trim()) fail(at,'EMPTY_REASON',`Entry ${i}: explain the decision`);
+    if (row.verdict === 'cannot_determine') issues.push({at,code:'CONTEXT_GAP'});
+    if (job.claims) {
+      if (row.verdict !== 'cannot_determine' && !row.evidence.length) fail(at+'.evidence','MISSING_EVIDENCE',`Entry ${i}: a decision requires source evidence`);
+      row.evidence.forEach((ref, j) => evidence(ref, `assessments[${i}].evidence[${j}]`));
+    } else if (row.verdict !== 'cannot_determine' || row.line !== 0 || row.quote !== '') {
+      evidence(row, `rows[${i}]`, true);
+    }
+  }
+  if (remaining.size) fail(group,'MISSING_ID','Missing IDs: ' + [...remaining].join(', '),{ids:[...remaining]});
+  for (const [i, finding] of (packet.findings || []).entries()) {
+    for (const key of ['title','trigger','impact','fix']) {
+      const at = `findings[${i}].${key}`;
+      if (!finding[key].trim()) fail(at,'EMPTY_FIELD',at+': must be nonempty');
+    }
+    finding.evidence.forEach((ref, j) => evidence(ref, `findings[${i}].evidence[${j}]`));
+  }
+  return errors;
+}
+
 module.exports = {
+  validateRepositoryPacket,
   validatePlain,
   splitLines,
   collapse,
