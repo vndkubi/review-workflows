@@ -93,6 +93,29 @@ test('a copy codex refreshed in the private home is not overwritten by an older 
   assert.equal(fs.readFileSync(priv, 'utf8'), '{"tokens":"relogin"}');
 });
 
+test('a repository worker cannot submit a result after a reported tool event', async t => {
+  const dir = tmpDir('arw-source-worker-');
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const fake = path.join(dir,'fake.js');
+  fs.writeFileSync(fake, [
+    "process.stdin.resume(); process.stdin.on('end', () => {",
+    "  require('fs').writeFileSync(process.argv[process.argv.indexOf('-o')+1], '{}');",
+    "  console.log(JSON.stringify({type:'item.started',item:{type:'collab_tool_call'}}));",
+    "});",
+  ].join('\n'));
+  const opts = {cwd:dir,attemptDir:path.join(dir,'attempt'),model:'gpt-6-luna',prompt:'test',promptOnly:true};
+  const vars = {CODEX_BIN:fake,CODEX_HOME:path.join(dir,'source'),CODEX_ARW_HOME:path.join(dir,'home'),CODEX_USE_USER_CONFIG:null};
+  const res = await withEnv(vars,()=>runCodex(opts));
+  assert.equal(res.ok,false);
+  assert.equal(res.output,null);
+  assert.equal(res.error_class,'integrity');
+  await withEnv(vars,()=>assert.rejects(runCodex({...opts,resumeThreadId:'previous'}),/fresh/));
+  await withEnv(vars,()=>assert.rejects(runCodex({...opts,sandbox:'workspace-write'}),/read-only/));
+  await withEnv({...vars,CODEX_ARW_HOME:vars.CODEX_HOME},()=>assert.rejects(runCodex(opts),/private Codex home/));
+  fs.writeFileSync(path.join(vars.CODEX_ARW_HOME,'AGENTS.md'),'marker');
+  await withEnv(vars,()=>assert.rejects(runCodex(opts),/private Codex home/));
+});
+
 test('runCodex spawns codex with the private home, never the user one', async () => {
   const dir = tmpDir('arw-codex-spawn-');
   const source = userHome();

@@ -7,7 +7,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { ensureDir, envInt } = require('./util');
+const { ensureDir, envInt, samePath } = require('./util');
 const { redactSecrets } = require('./guard');
 const { isUsageLimit } = require('./quota');
 const { workerEnv } = require('./worker-env');
@@ -37,7 +37,7 @@ function mcpArgs(mcpServer) {
   ];
 }
 
-function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = [], ephemeral, mcpServer = null }) {
+function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = [], ephemeral, mcpServer = null, promptOnly = false }) {
   // project_doc_max_bytes=0: never auto-load AGENTS.md from the working
   // directory — in a PR checkout that file is author-controlled and would be
   // an instruction channel into the reviewer.
@@ -46,9 +46,9 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
   // skills.include_instructions=false: no skill list in the developer
   // message. codex lists the checkout's .agents/skills and .codex/skills
   // there, and a PR author controls those.
-  const isEphemeral = ephemeral !== undefined ? Boolean(ephemeral) : process.env.ARW_SESSION_RESUME === 'off';
+  const isEphemeral = promptOnly || (ephemeral !== undefined ? Boolean(ephemeral) : process.env.ARW_SESSION_RESUME === 'off');
   const args = ['exec', ...images.flatMap((img) => ['--image', img]), '--json', '--skip-git-repo-check', ...(isEphemeral ? ['--ephemeral'] : []), '-s', sandbox, '-C', cwd, '-o', outFile, '-c', 'project_doc_max_bytes=0', '-c', 'skills.include_instructions=false'];
-  if (process.env.CODEX_USE_USER_CONFIG !== '1') {
+  if (promptOnly || process.env.CODEX_USE_USER_CONFIG !== '1') {
     args.push('--ignore-user-config');
     // Since codex 0.162 Windows has no default sandbox: without one, every
     // shell command is rejected ("blocked by policy") and workers silently
@@ -61,7 +61,16 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
   // the review may send one.
   if (effort && effort !== 'managed' && process.env.CODEX_EFFORT !== 'managed') args.push('-c', `model_reasoning_effort="${effort}"`);
   if (schemaFile && require('./output-policy').nativeAllowed(model, 'codex')) args.push('--output-schema', schemaFile);
-  args.push(...mcpArgs(mcpServer));
+  if (promptOnly) {
+    // Disable shell_tool itself. unified_exec selects a shell implementation
+    // and some CLI builds keep that feature enabled regardless of the flag.
+    for (const feature of ['shell_tool','shell_snapshot','apps','plugins','multi_agent','view_image',
+      'browser_use','computer_use','image_generation','hooks','skill_search','skill_mcp_dependency_install',
+      'goals','sleep_tool','workspace_dependencies']) {
+      args.push('-c', 'features.' + feature + '=false');
+    }
+    args.push('-c','approval_policy="never"','-c','agents.max_depth=0','-c','web_search="disabled"','-c','mcp_servers={}');
+  } else args.push(...mcpArgs(mcpServer));
   args.push('-');
   return args;
 }
@@ -189,10 +198,11 @@ function classifyError(text) {
   return 'error';
 }
 
-function summarizeEvents(jsonl) {
+function summarizeEvents(jsonl, {usageEvents=false}={}) {
   const usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 };
   const errors = [];
   let turns = 0;
+  const observed = {started:0, completed:0, reported:0};
   let maxTurn=null;
   const missing = new Set();
   let commands = 0;
@@ -208,12 +218,22 @@ function summarizeEvents(jsonl) {
     }
     if (!threadId && typeof ev.thread_id === 'string' && ev.thread_id) threadId = ev.thread_id;
     else if (!threadId && ev.thread && typeof ev.thread.id === 'string' && ev.thread.id) threadId = ev.thread.id;
-    if (ev.type === 'turn.completed') for (const k of Object.keys(usage))
-      if (!Number.isSafeInteger(ev.usage?.[k]) || ev.usage[k] < 0) missing.add(k);
+    if (ev.type === 'turn.started') observed.started++;
+    if (ev.type === 'turn.completed') {
+      observed.completed++;
+      if (ev.usage && typeof ev.usage === 'object' && !Array.isArray(ev.usage)) observed.reported++;
+      for (const k of Object.keys(usage)) {
+        const n = ev.usage?.[k];
+        const valid = Number.isSafeInteger(n) && n >= 0 && Number.isSafeInteger(usage[k]+n);
+        if (!valid) missing.add(k);
+        if (usageEvents) {
+          if (valid) usage[k] += n;
+        } else usage[k] += Number(n) || 0;
+      }
+    }
     if (ev.type === 'turn.completed' && ev.usage) {
       if (Number.isSafeInteger(ev.usage.input_tokens)) maxTurn=Math.max(maxTurn||0,ev.usage.input_tokens);
       turns += 1;
-      for (const k of Object.keys(usage)) usage[k] += Number(ev.usage[k]) || 0;
     } else if (ev.type === 'turn.failed') {
       errors.push([ev.error?.code, ev.error?.message].filter(Boolean).join(' ') || 'turn failed');
     } else if (ev.type === 'error') {
@@ -223,7 +243,8 @@ function summarizeEvents(jsonl) {
       else if (ev.item.type === 'mcp_tool_call') mcpCalls += 1;
     }
   }
-  return { ...(process.env.ARW_CONTEXT_TELEMETRY==='observe'?{max_turn_input:maxTurn}:{}), ...(missing.size ? { missing_usage: [...missing] } : {}), usage, errors, turns, commands, mcp_calls: mcpCalls, thread_id: threadId };
+  return { ...(usageEvents ? {usage_events:observed} : {}),
+    ...(process.env.ARW_CONTEXT_TELEMETRY==='observe'?{max_turn_input:maxTurn}:{}), ...(missing.size ? { missing_usage: [...missing] } : {}), usage, errors, turns, commands, mcp_calls: mcpCalls, thread_id: threadId };
 }
 
 function killTree(child) {
@@ -255,7 +276,14 @@ function degenerateEvent(line) {
   return /max_output_tokens/.test(String(message));
 }
 
-async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, onCheckpoint, onRead, watchInput, stallMs = null, ephemeral, mcpServer = null }) {
+async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, onCheckpoint, onRead, watchInput, stallMs = null, ephemeral, mcpServer = null, promptOnly = false }) {
+  if (promptOnly && (resumeThreadId || mcpServer || sandbox !== 'read-only' || images.length || process.env.CODEX_USE_USER_CONFIG === '1')) {
+    throw Error('Source-only jobs require a fresh read-only session without custom config or tools');
+  }
+  if (promptOnly && (samePath(codexHome(),userCodexHome()) ||
+      ['AGENTS.md','AGENTS.override.md'].some(name => fs.existsSync(path.join(codexHome(),name))))) {
+    throw Error('Repository review requires a private Codex home without instructions');
+  }
   ensureDir(attemptDir);
   const { text: prompt, redactions } = redactSecrets(rawPrompt);
   const outFile = path.join(attemptDir, 'last-message.txt');
@@ -271,7 +299,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
   const { cmd, pre } = resolveCodex();
   const cliArgs = resumeThreadId
     ? codexResumeArgs({ threadId: resumeThreadId, outFile, model, effort, sandbox, schemaFile, mcpServer })
-    : codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images, ephemeral, mcpServer });
+    : codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images, ephemeral, mcpServer, promptOnly });
   const args = [...pre, ...cliArgs];
   const limit = timeoutMs || envInt('CODEX_TIMEOUT_MS', 30 * 60 * 1000);
   const explicitNetStall =
@@ -307,6 +335,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
       let stalledAfterMs = firstByteStallLimit;
       let inReasoningPhase = false;
       let degenerate = false;
+      let unexpectedItem = false;
       let liveThreadId = resumeThreadId || null;
       let liveCmds = 0;
       let liveTurns = 0;
@@ -350,6 +379,14 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
         try {
           ev = JSON.parse(line);
         } catch {
+          return;
+        }
+        // Some Codex builds still expose helper tools. Reject any unexpected
+        // item even when a plausible final JSON object has already been saved.
+        if (promptOnly && String(ev.type).startsWith('item.') &&
+            !['agent_message','reasoning','error'].includes(ev.item?.type)) {
+          if (!unexpectedItem && child.exitCode === null) killTree(child);
+          unexpectedItem = true;
           return;
         }
         if (onRead && ev.type==='item.completed' && ev.item?.type==='mcp_tool_call' &&
@@ -409,11 +446,14 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
         if (pending) inspectLine(pending);
         events.end();
         stderr.end();
-        const summary = summarizeEvents(stdoutText);
+        const summary = summarizeEvents(stdoutText, {usageEvents:promptOnly});
         const output = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : null;
         let errorClass = null;
         let errorMessage = null;
-        if (degenerate) {
+        if (unexpectedItem) {
+          errorClass = 'integrity';
+          errorMessage = 'Unexpected worker activity during source review';
+        } else if (degenerate) {
           errorClass = 'degenerate';
           errorMessage = 'response hit max_output_tokens (degenerate output); stopped early';
         } else if (stalled) {
@@ -431,11 +471,12 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
         }
         resolve({
           ok: !errorClass && output != null,
-          output,
+          output: unexpectedItem ? null : output,
           exit_code: exitCode,
           elapsed_ms: Date.now() - started,
           ...(summary.max_turn_input!=null?{max_turn_input:summary.max_turn_input}:{}),
           usage: summary.usage,
+          ...(summary.usage_events ? {usage_events:summary.usage_events} : {}),
           turns: summary.turns,
           missing_usage: summary.missing_usage,
           commands: summary.commands,

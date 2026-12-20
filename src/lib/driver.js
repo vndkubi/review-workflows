@@ -992,6 +992,7 @@ async function runModelJob(env, spec) {
             elapsed_ms: res.elapsed_ms,
             ...(waitMs != null ? { wait_ms: waitMs } : {}),
             usage: res.usage,
+            ...(res.usage_events ? {usage_events:res.usage_events} : {}),
             turns: res.turns,
             missing_usage: res.missing_usage,
             commands: res.commands,
@@ -1088,6 +1089,7 @@ async function runModelJob(env, spec) {
         elapsed_ms: res.elapsed_ms,
         prompt_bytes: res.prompt_bytes,
         usage: res.usage,
+        ...(res.usage_events ? {usage_events:res.usage_events} : {}),
         turns: res.turns,
         missing_usage: res.missing_usage,
         commands: res.commands,
@@ -1233,7 +1235,9 @@ async function runModelJob(env, spec) {
             else repair = {errors:repair.errors, previous:JSON.stringify(target.packet)};
             continue;
           }
-        } else candidate = stripNulls(raw);
+        // A fully required wire contract may forbid even null fields from
+        // another format. Optional native fields keep their usual conversion.
+        } else candidate = spec.preserveNulls ? structuredClone(raw) : stripNulls(raw);
       } catch (err) {
         const duplicate = err.code === 'DUPLICATE_REFERENCE';
         const notes = err.code === 'CALLER_NOTES';
@@ -2525,4 +2529,4 @@ function modelFor(unit, models) {
   return models.review;
 }
 
-module.exports = { runDynamicPool, reviewerOrder, voteUnitFor, runBatch, finish, collectState, runModelJob, acquireLock, acquireLockFile, reclaimStale, ContextDrift, STATUS, packetRel, modelFor };
+module.exports = { runDynamicPool, reviewerOrder, voteUnitFor, runBatch, finish, collectState, runModelJob, acquireLock, acquireLockFile, reclaimStale, ContextDrift, STATUS, packetRel, modelFor, sumUsage };
