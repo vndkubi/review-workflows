@@ -181,3 +181,52 @@ test('explicit confirmation binds FLOW references and a verification path withou
   p.findings[0].verification.evidence[0].quote='invented';
   assert.notEqual(repair.target(p,spec.validate(p),ctx,spec,sources)?.scoped?.kind,'confirmed_sources');
 });
+
+// Seen on apache/camel#31818. An exact source was present inside a
+// larger cited block. A full rewrite lost a different finding's proof.
+for(const withSpec of [false,true])test('a single pinned line can be confirmed without replacing a cited range, spec='+withSpec,()=>{
+  const c=scenario('boundary','risk',withSpec),{unit,sources,plan,parsed}=c,ctx=sources.context;
+  ctx.execution={numbered_patch:'context'};
+  require('../src/lib/consequences').attach([unit],parsed,{scenarios:[plan],rules:[]},
+    {head_sha:ctx.source.head_sha,approved:withSpec,specDigest:plan.spec_digest});
+  const p=c.answer(unit.obligations[0].id),v=p.hypothesis_verdicts[0],index=v.checks.findIndex(c=>c.id==='equal');
+  const pin=v.evidence[index],line=pin.start_line;
+  const whole={...pin,start_line:line-1,end_line:line+1,quote:sources.code(pin.path).slice(line-2,line+1).join('\n')};
+  v.evidence[index]=whole;
+  const spec={unit,packetRole:'technical',validate:q=>validate.validatePacket(q,{unit,sources,role:'technical',items:[],requirements:null,expectedDependencyRefs:[]})};
+  const ask=()=>repair.target(p,spec.validate(p),ctx,spec,sources);
+  assert.deepEqual(spec.validate(p),[unit.obligations[0].id+': missing exact source for equal']);
+  const before=structuredClone(p),t=ask();
+  assert.equal(t?.scoped?.kind,'confirmed_sources');
+  assert.deepEqual(before,p);
+  const confirm={base_hash:t.hash,confirm:t.paths.map((_,i)=>i)};
+  const q=repair.merge(t,confirm,ctx,spec);
+  assert.deepEqual(spec.validate(q),[]);
+  const expected=structuredClone(before),h=expected.hypothesis_verdicts[0];
+  h.checks[index].evidence_indices.push(h.evidence.length);
+  h.evidence.push({...pin,revision:'reviewed'});
+  assert.deepEqual(q,expected);
+  q.hypothesis_verdicts[0].evidence[index].quote='invented';
+  assert.throws(()=>repair.scopeDelta(t,q));
+  for(const bad of [[],[0],[1,0]])assert.throws(()=>repair.merge(t,{...confirm,confirm:bad},ctx,spec));
+  t.scoped.edits[0].value=[];
+  assert.throws(()=>repair.merge(t,confirm,ctx,spec),/stale draft/);
+  // The recorded range can include an additional closing line outside
+  // the literal quotation. Only lines actually quoted can be pinned.
+  whole.quote=sources.code(pin.path).slice(line-2,line).join('\n');
+  assert.equal(ask()?.scoped?.kind,'confirmed_sources');
+  whole.quote=sources.code(pin.path)[line-2];
+  assert.notEqual(ask()?.scoped?.kind,'confirmed_sources');
+  whole.quote=sources.code(pin.path).slice(line-2,line+1).join('\n');
+  v.checks[index].evidence_indices=[0];
+  assert.notEqual(ask()?.scoped?.kind,'confirmed_sources');
+  v.checks[index].evidence_indices=[index];
+  whole.quote='invented';
+  assert.notEqual(ask()?.scoped?.kind,'confirmed_sources');
+  whole.quote=sources.code(pin.path).slice(line-2,line+1).join('\n');
+  whole.revision='base';
+  assert.notEqual(ask()?.scoped?.kind,'confirmed_sources');
+  delete whole.revision;
+  unit.obligations[0].refs.equal.hash='0'.repeat(64);
+  assert.notEqual(ask()?.scoped?.kind,'confirmed_sources');
+});
