@@ -107,6 +107,28 @@ test('one missing citation closer before a numbered source keeps both slots and 
     assert.equal(recovery.citationCloser(invalid,expand),null);
   assert.equal(recovery.citationCloser(broken),null);
 });
+test('a missing final quote needs the entire literal at its frozen location',()=>{
+  const p=JSON.parse(raw()),f=p.findings[0],e=f.evidence[0],{sources}=scenario('boundary','risk',false);
+  const literal='throw new Error("bad name: " + value);';
+  const lines=['','','open {',literal];
+  sources.code=(path,rev)=>path===e.path&&(!rev||rev==='reviewed')?lines:null;
+  f.evidence=[{...e,start_line:3,end_line:4,quote:lines.slice(2).join('\n')},'D3:7-8'];
+  const expand=q=>{const xs=q.findings[0].evidence;if(xs[1]==='D3:7-8')xs[1]={...e};};
+  const input=JSON.stringify(p),bad=input.replace('"},"D3:7-8"','},"D3:7-8"');
+  assert.throws(()=>JSON.parse(bad));
+  const fixed=recovery.citationCloser(bad,expand,sources);
+  assert.equal(fixed?.strategy,'close_code_quote');
+  assert.deepEqual(fixed.value,p);
+  assert.equal(bad.slice(0,fixed.offset)+'"'+bad.slice(fixed.offset),input);
+  assert.equal(recovery.citationCloser(bad,expand),null);
+  for(const other of [input,bad+'{}',bad.replace('bad name','bad  name'),bad.replace('open {','open'),
+    bad.replace('"end_line":4,"quote":"open','"end_line":3,"quote":"open'),
+    bad.replace('"D3:7-8"','"D3:7-9"'),bad.replace('"summary":','"summary":0,"summary":'),
+    bad.replaceAll('"kind":"code"','"kind":"code","revision":"base"')])
+    assert.equal(recovery.citationCloser(other,expand,sources),null);
+  lines[3]+='}';
+  assert.equal(recovery.citationCloser(bad,expand,sources),null);
+});
 const raw=()=>{const p=scenario('boundary','risk',false).answer('x');
   const f=p.findings[0],v=f.verification;delete f.verification;delete f.items; f.verification=v; f.items=[];
   f.trigger.then='Braces }} and escaped ","impact":" are content';

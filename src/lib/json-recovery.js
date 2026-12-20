@@ -206,15 +206,15 @@ function findingBoundary(raw,expand=null){
 // A literal code quote immediately followed by a numbered source cannot
 // be an object member. Prove the boundary by inserting a null slot in a
 // separate parse. Both original slots must validate on an expanded copy.
-function citationCloser(raw,expand){
+function citationCloser(raw,expand,sources=null){
   const s=String(raw||'').trim();
   if(!expand||!s.startsWith('{')||!s.endsWith('}')||s.length>500000)return null;
   try{JSON.parse(s);return null;}catch{/* syntax errors only */}
-  const boundary=/"quote"\s*:\s*"(?:[^"\\]|\\.)*"(?=\s*,\s*"[DB]\d+:\d+(?:-\d+)?"\s*[,\]])/g;
+  const boundary=/"quote"\s*:\s*"(?:[^"\\]|\\.)*["}](?=\s*,\s*"[DB]\d+:\d+(?:-\d+)?"\s*[,\]])/g;
   if(!boundary.test(s))return null;
-  const offset=boundary.lastIndex;
+  const end=boundary.lastIndex,missingQuote=s[end-1]==='}',offset=missingQuote?end-1:end;
   if(boundary.test(s))return null;
-  const left=s.slice(0,offset)+'}',right=s.slice(offset);
+  const left=s.slice(0,offset)+(missingQuote?'"}':'}'),right=s.slice(end);
   if(!uniqueKeys(left+right))return null;
   try{
     const value=JSON.parse(left+right),probe=JSON.parse(left+',null'+right);
@@ -230,6 +230,17 @@ function citationCloser(raw,expand){
       const checked=candidate.findings[i];
       if(checked.evidence?.[j]?.kind!=='code'||
         require('./schema').validateAgainst('review',checked,'finding').length)return null;
+      if(missingQuote){
+        // A brace can be code or syntax. Do not infer which on shape
+        // alone, or accept whitespace normalization or fuzzy boundaries.
+        const e=xs[j-1];
+        if(!sources||e.repo!==undefined||e.source_ref_id!==undefined||!e.quote.trim()||
+          e.start_line<1||e.end_line<e.start_line||e.end_line-e.start_line>=200||
+          /[\\:\0\r\n]/.test(e.path)||e.path.split('/').some(p=>!p||p==='.'||p==='..'))return null;
+        const lines=sources.code(e.path,e.revision);
+        if(!lines||e.end_line>lines.length||lines.slice(e.start_line-1,e.end_line).join('\n')!==e.quote)return null;
+        return {value,strategy:'close_code_quote',offset,inserted_chars:1,removed_chars:0};
+      }
       return {value,strategy:'close_code_citation',offset,inserted_chars:1,removed_chars:0};
     }
   }catch{return null;}

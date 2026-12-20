@@ -53,6 +53,23 @@ test('one extra citation brace can recover both original claims with no paid rew
   assert.equal(j.rows()[0].json_recovery.validation_passed,true);
 });
 
+// A complete second draft can have the same malformed evidence
+// separator as a first one. A delta never enters this path.
+for(const recovery of ['on','shadow','off'])test('a replacement draft uses the configured citation recovery mode '+recovery,async()=>{
+  const j=job((i,p)=>{
+    if(!i)return '{"coverage":[}';
+    if(i!==1)return JSON.stringify(p);
+    p.findings[0].evidence.push({...p.findings[0].evidence[0],start_line:3,end_line:3,quote:'dispatch(request);'});
+    return JSON.stringify(p).replace('},{"kind":"code"','}},{"kind":"code"');
+  },{recovery});
+  const r=await j.run(),row=j.rows()[1];
+  assert.equal(row.mode,'repair');
+  assert.equal(row.json_recovery?.strategy,recovery==='off'?undefined:'extra_citation_separator');
+  assert.equal(r.status,'EXECUTED_PASS');
+  assert.equal(j.executor.calls.length,recovery==='on'?2:3);
+  assert.equal(r.value.findings[0].evidence.length,recovery==='on'?2:1);
+  assert.deepEqual(r.value.findings.map(f=>f.id),j.good.findings.map(f=>f.id));
+});
 for (const change of ['missing','renamed','trigger','impact'])test('malformed draft cannot silently lose a claim via '+change,async()=>{
   const j=job((i,p)=>{
     if(!i)return truncated(p);

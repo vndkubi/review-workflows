@@ -1157,10 +1157,12 @@ async function runModelJob(env, spec) {
           };
           const fixed = recoveryMode !== 'off' && (recovery.recover(res.output) ||
             (request.numbered && !target && (recovery.citationOpeners(res.output,probe,true) ||
-              recovery.citationCloser(res.output,probe) ||
+              recovery.citationCloser(res.output,probe,env.sources) ||
               recovery.findingBoundary(res.output,probe))) ||
             (b74 && recovery.rebuttal(res.output,spec.rebuttalIdentity)) ||
-            ((env.reviewer || request.numbered) && targeted && !target && mode === 'full' &&
+            // A numbered repair without a patch target is another complete
+            // draft. Never apply whole-packet recovery to a scoped delta.
+            (targeted && !target && (env.reviewer ? mode === 'full' : request.numbered) &&
               recovery.reviewerEvidence(res.output,{allowMiddle:Boolean(request.numbered && !env.reviewer)})));
           if (!fixed) throw parseError;
           if (b74 && spec.rebuttalIdentity) {
