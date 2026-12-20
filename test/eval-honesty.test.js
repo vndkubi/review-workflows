@@ -6,13 +6,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { tmpDir } = require('./helpers');
+const { tmpDir, makeRepo } = require('./helpers');
 
 process.env.ARW_EVAL_DIR = tmpDir('arw-honesty-eval-');
 process.env.ARW_ENV_FILE = path.join(tmpDir('arw-honesty-env-'), '.env');
 const evals = require('../src/lib/eval');
 const measure = require('../src/lib/eval-measure');
-const git = require('../src/lib/git');
 
 const LABEL = { id: 'N1', path: 'a.py', keywords: ['style'], why: 'not a defect' };
 const FINDING = {
@@ -117,13 +116,16 @@ test('raw review has no validator, but scoring marks quotes it could not check',
   }]);
   assert.deepEqual(q, { quotes: 1, fabricated: 0, unchecked: 1, rate: null });
 
-  const root = path.join(__dirname, '..');
-  const head = git.git(root, ['rev-parse', 'HEAD']).trim();
-  const base = git.git(root, ['rev-parse', 'HEAD~1']).trim();
-  const ev = (over) => ({ evidence: [{ kind: 'code', path: 'README.md', start_line: 1, end_line: 1, quote: 'agent-review-workflows', ...over }] });
-  assert.equal(measure.quoteStats({ dir: root, base, head }, [ev({ start_line: null, end_line: null })]).unchecked, 1);
-  assert.equal(measure.quoteStats({ dir: root, base, head }, [ev({ start_line: 999999, end_line: 999999 })]).unchecked, 1);
-  const mismatch = measure.quoteStats({ dir: root, base, head }, [ev({ quote: 'definitely-not-in-readme' })]);
+  // CI checks out a single commit. Give the scorer its own two revisions
+  // with distinct, readable text at the same path and line.
+  const repo = makeRepo();
+  const ev = (over) => ({ evidence: [{ kind: 'code', path: 'billing/fees.py', start_line: 1, end_line: 1, quote: 'def late_fee(days, rate=0.5):', ...over }] });
+  const old = 'def late_fee(days):';
+  assert.deepEqual(measure.quoteStats(repo, [ev(), ev({ revision: 'base', quote: old })]),
+    { quotes: 2, fabricated: 0, unchecked: 0, rate: 0 });
+  assert.equal(measure.quoteStats(repo, [ev({ start_line: null, end_line: null })]).unchecked, 1);
+  assert.equal(measure.quoteStats(repo, [ev({ start_line: 999999, end_line: 999999 })]).unchecked, 1);
+  const mismatch = measure.quoteStats(repo, [ev({ quote: old })]);
   assert.equal(mismatch.fabricated, 1);
   assert.equal(mismatch.unchecked, 0);
 });
