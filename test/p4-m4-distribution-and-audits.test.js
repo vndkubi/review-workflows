@@ -57,6 +57,29 @@ test('hook refuses user hooks, overrides and non-repos; installs LF and removes 
   assert.notEqual(manage('--install').status, 0);
   assert.ok(!fs.existsSync(target));
 });
+test('hook management accepts an alias of the root but rejects a different Git directory', t => {
+  const { dir } = fixture(t);
+  const other = temp(t);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: other, env });
+  const target = repo => path.join(repo, '.git/hooks/pre-commit');
+  const manage = (op, repo, extra) => cli(hook, [op, '--repo', repo], root, extra);
+  const foreign = manage('--install', dir, { GIT_DIR: path.join(other, '.git'), GIT_WORK_TREE: dir });
+  assert.notEqual(foreign.status, 0);
+  assert.ok(!fs.existsSync(target(dir)));
+  assert.ok(!fs.existsSync(target(other)));
+
+  // Git for Windows can report a different spelling of the same directory
+  // (including a long name for a runner's 8.3 temporary directory).
+  const alias = process.platform === 'win32'
+    ? path.join(path.dirname(dir), path.basename(dir).toUpperCase())
+    : path.join(other, 'alias');
+  if (process.platform !== 'win32') fs.symlinkSync(dir, alias, 'dir');
+  const installed = manage('--install', alias);
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.ok(fs.existsSync(target(dir)));
+  assert.equal(manage('--uninstall', dir).status, 0);
+  assert.ok(!fs.existsSync(target(dir)));
+});
 test('staged secret with partial coverage blocks only explicit strict mode', t => {
   const { dir, git } = fixture(t);
   const r = cli(hook, ['--run'], dir);

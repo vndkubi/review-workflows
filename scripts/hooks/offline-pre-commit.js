@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('node:util');
+const { samePath } = require('../../src/lib/util');
 const marker = '# managed-by: arw-offline-pre-commit';
 
 function hookExit(result, strict) {
@@ -14,13 +15,13 @@ function hookExit(result, strict) {
 }
 
 function manage(repo, install) {
-  const cwd = fs.realpathSync(repo);
+  const cwd = fs.realpathSync.native(repo);
   const git = (...args) => spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
   const top = git('rev-parse', '--show-toplevel');
   const gitDir = path.join(cwd, '.git');
   const actual = git('rev-parse', '--absolute-git-dir');
   if (top.status !== 0 || actual.status !== 0 || !fs.lstatSync(gitDir, { throwIfNoEntry: false })?.isDirectory()
-      || fs.realpathSync(top.stdout.trim()) !== cwd || fs.realpathSync(actual.stdout.trim()) !== gitDir
+      || !samePath(top.stdout.trim(), cwd) || !samePath(actual.stdout.trim(), gitDir)
       || process.env.GIT_COMMON_DIR || fs.existsSync(path.join(gitDir, 'commondir'))) {
     throw new Error('Expected a standalone Git worktree root with a local .git directory');
   }
