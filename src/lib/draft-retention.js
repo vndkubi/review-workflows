@@ -24,6 +24,7 @@ function fragments(raw) {
   if (text.length>2000000) return [null];
   const stack=[];
   let inList=false, seen=false, start=-1, partial=null;
+  let triggerStart=-1, sawTrigger=false;
   for(let i=0;i<text.length;i++) {
     const ch=text[i];
     if(ch==='"') {
@@ -40,6 +41,10 @@ function fragments(raw) {
       if(stack.length===1 && key==='findings' && text[j]==='[') {
         if(seen)return [...rows,null];
         seen=inList=true;
+      } else if(partial && key==='trigger') {
+        if(sawTrigger)return [...rows,null];
+        sawTrigger=true;
+        if(text[j]==='{')triggerStart=j;
       } else if(partial && ['id','title','impact'].includes(key) && text[j]==='"') {
         let end=j+1;
         while(end<text.length && text[end]!=='"'){if(text[end]==='\\')end++;end++;}
@@ -50,10 +55,23 @@ function fragments(raw) {
       }
     } else if(ch==='{'||ch==='[') {
       if(stack.length>=128)return [...rows,null];
-      if(inList && stack.length===2 && ch==='{') {start=i;partial={};}
+      if(inList && stack.length===2 && ch==='{') {
+        start=i;partial={};triggerStart=-1;sawTrigger=false;
+      }
       stack.push(ch);
     } else if(ch==='}'||ch===']') {
       if(stack.at(-1)!==(ch==='}'?'{':'['))break;
+      // A later truncation of evidence must not erase an already closed
+      // trigger. A nested namesake or a fragment cannot supply its fields.
+      if(partial && stack.length===4 && triggerStart!==-1) {
+        const block=text.slice(triggerStart,i+1);
+        if(!uniqueKeys(block))return [...rows,null];
+        try {
+          const core=identity({trigger:JSON.parse(block)});
+          if(core.trigger)partial.trigger=core.trigger;
+        } catch {return [...rows,null];}
+        triggerStart=-1;
+      }
       if(inList && stack.length===3 && partial) {
         const item=text.slice(start,i+1);
         try {

@@ -75,6 +75,45 @@ for (const change of ['missing','renamed','trigger','impact'])test('malformed dr
   assert.ok(!rows.some(row=>row.mode==='fresh'));
 });
 
+test('a closed trigger in a truncated finding cannot be replaced during retry',async()=>{
+  const j=job((i,p)=>{
+    const f=p.findings[1];
+    if(!i){
+      const {id,title,impact,trigger}=f;
+      return '{"findings":['+JSON.stringify(p.findings[0])+','+
+        JSON.stringify({id,title,impact,trigger}).slice(0,-1)+',"evidence":[';
+    }
+    f.trigger.when='A different condition starts the incident';
+    return JSON.stringify(p);
+  },{recovery:'off'});
+  assert.equal((await j.run()).status,'INCONCLUSIVE');
+  assert.equal(fs.existsSync(j.packet),false);
+  const blocked=j.rows().flatMap(r=>r.draft_retention||[]).find(r=>r.state==='CHANGED');
+  assert.equal(blocked.id,'T1-technical-F2');
+  assert.deepEqual(blocked.changed,['trigger']);
+});
+
+test('partial identity uses only a complete direct trigger with unambiguous keys',()=>{
+  const {fragments}=require('../src/lib/draft-retention');
+  const f={id:'T1-technical-F1',title:'Bad outcome'};
+  const trigger={given:'A "quoted" value',when:'Read {a} and ]',then:'Unexpected result'};
+  const prefix='{"findings":['+JSON.stringify(f).slice(0,-1);
+  const text=JSON.stringify(trigger);
+  assert.deepEqual(fragments(prefix+',"other":{"trigger":'+text+'}'),[f]);
+  assert.deepEqual(fragments(prefix+',"trigger":'+text.slice(0,-1)),[f]);
+  assert.deepEqual(fragments(prefix+',"trigg\\u0065r":'+text+',"meta":{'),[{...f,trigger}]);
+  assert.deepEqual(fragments(prefix+',"trigger":{"given":"first",'+text.slice(1)),[null]);
+  assert.deepEqual(fragments(prefix+',"trigger":'+text+',"trigger":'+text),[null]);
+  const end=prefix+',"trigger":'+text;
+  const raw=end+',"evidence":[{"quote":"embedded { } \\"trigger\\": []"}]}]}';
+  JSON.parse(raw);
+  for(let n=prefix.length;n<=raw.length;n++){
+    const rows=fragments(raw.slice(0,n));
+    assert.equal(rows.length,1);
+    assert.deepEqual(rows[0].trigger,n>=end.length?trigger:undefined,'offset '+n);
+  }
+});
+
 test('a fresh retry can keep claims from damaged JSON but still needs normal validation',async()=>{
   const j=job((i,p,prompt)=>{
     if(i===0||prompt.startsWith('REPAIR'))return truncated(p);
