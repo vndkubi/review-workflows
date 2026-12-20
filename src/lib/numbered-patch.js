@@ -150,4 +150,16 @@ function expand(table,packet,sources,flows=[]){
   }
   return changes;
 }
-module.exports={prepare,allow,expand,displayed};
+// Navigation hints only. Return host-generated locations, never file
+// text, evidence, a finding, or a decision that the contract applies.
+function deliveryReferences(table){
+  const out=[];
+  const terms=/\b(?:(?:at[ -]+(?:most|least)|exactly)[ -]+once|once[ -]+per)\b/i;
+  for(const [key,file] of table.byKey){
+    if(file.revision!=='reviewed'||!/^D[1-9]\d*$/.test(key))continue;
+    for(const [line,text] of file.lines)
+      if(Number.isSafeInteger(line)&&line>0&&terms.test(text))out.push(key+':'+line);
+  }
+  return out;
+}
+module.exports={prepare,allow,expand,displayed,deliveryReferences};

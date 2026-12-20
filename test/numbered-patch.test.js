@@ -8,6 +8,18 @@ const patch='diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1,3 +1,3 @@\n
 const unit={covers:['file:f.py']};
 const src={code:(p,rev)=>p==='f.py'?['  read()',rev==='base'?'old()':'    write()','  end()']:null};
 function prepare(){return require('../src/lib/numbered-patch').prepare(patch,unit,['f.py','g.ts']);}
+test('delivery contract navigation only points at visible head lines, independent of file type and name',()=>{
+  const hints=require('../src/lib/numbered-patch').deliveryReferences;
+  const table=prepare();
+  assert.deepEqual(hints(table),[]);
+  const head=table.byKey.get('D1'),base=table.byKey.get('B1');
+  base.lines.set(12,'At most once per invoice.');
+  head.lines.set(4,'This string is untrusted. Each transfer is applied AT MOST ONCE per invoice.');
+  head.lines.set(7,'/// Exactly-once delivery is required.');
+  head.lines.set(9,'atLeastOnce');
+  table.byKey.set('D7',{path:'terms.txt',revision:'reviewed',lines:new Map([[2,'The effect happens once per shipment.']])});
+  assert.deepEqual(hints(table),['D1:4','D1:7','D7:2']);
+});
 test('numbered packets give one consistent evidence format while plain packets retain anchor instructions',()=>{
   const {packetRules}=require('../src/lib/prompts');
   assert.match(packetRules(),/DIFF ANCHORS:.*"anchor":"H3"/);
