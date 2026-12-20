@@ -324,6 +324,76 @@ test('an unvalidated row is not shown as verified', () => {
   assert.equal(elements(table).filter((el) => /badge ok/.test(el.className)).length, 0);
 });
 
+test('the inbox gives each review one next step while keeping overlapping signals', () => {
+  const app = makeContext();
+  const clean = { ...row, unverified: 0, cannot_determine: 0 };
+  const failed = { ...clean, id: 'failed', status: 'EXECUTED_FAIL', counts: { P2: 1 }, recommendation: 'changes_requested' };
+  const reviews = [row, { ...clean, id: 'clear' }, failed, { ...row, id: 'risk', counts: { P1: 2 } }];
+  const grouped = app.inboxGroups(reviews);
+  const articles = elements(grouped).filter(el => el.tagName === 'article');
+  assert.equal(articles.length, 4);
+  assert.deepEqual(articles.map(el => elements(el).find(a => a.className === 'btn').textContent),
+    ['Check run', 'Inspect findings', 'Review gaps', 'View summary']);
+  assert.match(articles[0].textContent, /P2 × 1/);
+  assert.match(articles[0].textContent, /Run failed/);
+  assert.match(articles[1].textContent, /4 unverified/);
+  assert.ok(app.reviewMatches(reviews[3], '', 'completed'));
+  assert.ok(app.reviewMatches(reviews[3], '', 'unchecked'));
+});
+
+test('zero recorded gaps cannot turn a failed or incomplete run green', () => {
+  const app = makeContext();
+  for (const patch of [{ status: 'EXECUTED_FAIL' }, { complete: false }, { status: 'INCONCLUSIVE' }]) {
+    const v = { ...row, unverified: 0, cannot_determine: 0, ...patch };
+    for (const view of [app.__prTable([v]), app.__prSummary({ validation: v })]) {
+      assert.doesNotMatch(view.textContent, /\bverified\b/);
+      assert.equal(elements(view).filter(el => /badge ok/.test(el.className)).length, 0);
+    }
+  }
+});
+
+test('zero coverage gaps can coexist with limited evidence on a finding', () => {
+  const app = makeContext();
+  const v = { ...row, unverified: 0, cannot_determine: 0, evidence_limitations: 1 };
+  const d = { validation: { ...v, evidence_gaps: [{ id: 'F1', limitations: ['Missing graph edge <img>'] }] } };
+  assert.ok(app.reviewMatches(v, '', 'attention'));
+  assert.equal(app.reviewMatches(v, '', 'unchecked'), false);
+  const summary = app.__prSummary(d);
+  for (const view of [app.__prTable([v]), summary]) {
+    assert.match(view.textContent, /0 coverage gaps/);
+    assert.match(view.textContent, /1 finding with limited evidence/);
+    assert.doesNotMatch(view.textContent, /No recorded gaps|Inspect coverage/);
+  }
+  assert.match(summary.textContent, /Missing graph edge <img>/);
+  assert.equal(elements(summary).some(el => el.tagName === 'img'), false);
+});
+
+test('the decision panel points to the first recorded failure, without guessing from warnings', () => {
+  const app = makeContext();
+  const d = { validation: { ...row, status: 'EXECUTED_FAIL', complete: false } };
+  const steps = [{ label: 'Ticket', state: 'warn' }, { label: 'Validate <tag>', state: 'failed' }, { label: 'Publish', state: 'failed' }];
+  const view = app.__prSummary(d, null, { steps });
+  assert.match(view.textContent, /First failed step · Validate <tag>/);
+  assert.doesNotMatch(view.textContent, /Ticket|Publish/);
+  assert.equal(elements(view).filter(el => el.tagName === 'tag').length, 0);
+  assert.match(app.__prSummary(d, null, { steps: steps.slice(0, 1) }).textContent, /Check Diagnostics/);
+  assert.doesNotMatch(app.__prSummary({ validation: row }, null, { steps }).textContent, /First failed step/);
+});
+
+test('a jump to a long finding opens and focuses its heading at the start', () => {
+  const app = makeContext();
+  const card = new Element('details');
+  const heading = new Element('summary');
+  let focused, position;
+  heading.focus = options => { focused = options.preventScroll; };
+  card.firstElementChild = heading;
+  card.scrollIntoView = options => { position = options.block; };
+  app.revealFinding(card);
+  assert.equal(card.open, true);
+  assert.equal(focused, true);
+  assert.equal(position, 'start');
+});
+
 test('h() renders model text as text, not markup', () => {
   const app = makeContext();
   const table = app.__prTable([row]);
@@ -551,6 +621,8 @@ test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Rejec
   const card = elements(findRoot).find(el => el.attributes['data-finding-id'] === sampleMeta.id);
   assert.match(card.textContent, /linked flow/);
   assert.doesNotMatch(card.textContent, /unrelated flow/);
+  assert.ok(card.textContent.indexOf('Privilege escalation') < card.textContent.indexOf('src/Ctrl.java'));
+  assert.ok(card.textContent.indexOf('src/Ctrl.java') < card.textContent.indexOf('Expected behavior'));
   assert.ok(card.textContent.indexOf('Evidence') < card.textContent.indexOf('Suggested fix'));
   assert.equal(card.open, true);
   search.value = 'no-such-path';

@@ -78,6 +78,7 @@ test('dashboard server', async (t) => {
     findings: [],
     items: [{ result: 'cannot_determine' }],
     gaps: [],
+    evidence_gaps: [{ id: 'F1', limitations: ['The graph is partial.'] }],
     usage: { calls: 1, input_tokens: 1, output_tokens: 1, elapsed_ms: 1 },
   }));
   fs.writeFileSync(path.join(fixtureRev, 'synthesis.json'), JSON.stringify({ unverified: ['a', 'b', 'c', 'd'] }));
@@ -127,6 +128,7 @@ test('dashboard server', async (t) => {
     const row = runs.json.prs.find((p) => p.id === fixtureId);
     assert.ok(row, 'the fixture PR is listed');
     assert.deepEqual([row.unverified, row.cannot_determine, row.gaps], [4, 1, 0]);
+    assert.equal(row.evidence_limitations, 1, 'finding limitations are separate from coverage gaps');
     assert.equal(row.status, 'EXECUTED_PASS');
     assert.equal(row.recommendation, 'no_blocking_findings');
     const d = await call(port, 'GET', '/api/tickets/WEB-1');

@@ -107,6 +107,8 @@ function prSummary(pdir, id, dir = path.join(pdir, id)) {
     unverified: verification.unverified,
     cannot_determine: verification.cannot_determine,
     gaps: verification.gaps,
+    // A limitation belongs to a finding, not an unreviewed coverage item.
+    evidence_limitations: v?.evidence_gaps?.length || 0,
     usage: receipt ? require('./reviewer-metrics').reviewerMetrics(dir, receipt.status === 'unconfirmed') :
       v && v.usage ? { calls: v.usage.calls + ((v.usage.plan && v.usage.plan.calls) || 0), tokens_in: v.usage.input_tokens + ((v.usage.plan && v.usage.plan.input_tokens) || 0), tokens_out: v.usage.output_tokens + ((v.usage.plan && v.usage.plan.output_tokens) || 0), elapsed_ms: v.usage.elapsed_ms } : null,
     updated_at: receipt?.at || latest(Object.values(run.phases || {}).map((p) => p.at)) || run.created_at,
