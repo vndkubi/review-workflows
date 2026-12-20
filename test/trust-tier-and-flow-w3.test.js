@@ -294,6 +294,13 @@ test('2. Smart W3 prioritizes SINGLE_PASS first, skips redundant multi+tool clus
     assert.equal(mMultiTool.state, 'stands');
     assert.equal(mMultiTool.rebuttal_skipped, 'corroborated:multi+tool');
     assert.equal(mMultiTool.trust_tier, 'CORROBORATED');
+    // Seen on apache/camel#31818. A skipped rebuttal must not read as a
+    // successful challenge, even if another cluster member was challenged.
+    const md = renderReport(runDir, validation, { repo:'acme/shop', pr:1, title:'test', head_sha:repo.head });
+    const line = md.split('\n').find(s=>s.includes('T1-technical-F1') && s.includes('confidence'));
+    assert.ok(line);
+    assert.match(line,/rebuttal skipped.*reviewers.*tool/i);
+    assert.doesNotMatch(line,/red-team defense failed/);
   } finally {
     if (prevSmart === undefined) delete process.env.ARW_SMART_W3; else process.env.ARW_SMART_W3 = prevSmart;
     if (prevStream === undefined) delete process.env.ARW_STREAM_W3; else process.env.ARW_STREAM_W3 = prevStream;

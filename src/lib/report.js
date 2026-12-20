@@ -86,7 +86,10 @@ function renderFinding(f, meta, rebuttal) {
   out.push('');
   const tier = meta.trust_tier || require('./outcome').trustTierOf(meta);
   const tierTag = tier ? ` · [${tier}]` : meta.corroborated ? ' · corroborated' : '';
-  out.push(`\`${f.id}\` · confidence ${f.confidence} · votes ${meta.votes}${meta.cluster_id ? ` (${meta.cluster_id})` : ''}${tierTag} · ${STATE_TEXT[meta.state] || meta.state}`);
+  const state = meta.state === 'stands' && meta.rebuttal_skipped === 'corroborated:multi+tool'
+    ? 'rebuttal skipped — corroborated by multiple reviewers and a tool'
+    : STATE_TEXT[meta.state] || meta.state;
+  out.push(`\`${f.id}\` · confidence ${f.confidence} · votes ${meta.votes}${meta.cluster_id ? ` (${meta.cluster_id})` : ''}${tierTag} · ${state}`);
   out.push('');
   out.push(`**Evidence**: ${f.evidence.filter((e) => e.kind === 'code').map((e) => `\`${e.repo ? e.repo + (e.source_ref_id ? '@'+e.source_ref_id.slice(0,12) : '')+' ' : ''}${e.path}:${e.start_line}-${e.end_line}\`${e.revision === 'base' ? ' (base)' : ''}`).join(', ')}`);
   out.push('', `**ASIS** — ${f.asis}`, '', `**TOBE** — ${f.tobe}`);
