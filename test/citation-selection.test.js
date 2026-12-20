@@ -118,6 +118,72 @@ test('a malformed source and its E reference require both confirmations and the 
   assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
 });
 
+test('a repair can see the harm, trigger and checked sibling sources without gaining write access',()=>{
+  const {planRepair,f,site,packet,spec,context}=setup();
+  f.impact='An accepted transfer can be reported as paid.';
+  packet.summary='An unrelated summary outside this decision';
+  const t=planRepair();
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  const text=completion.instructions(t);
+  assert.ok(text.includes(f.impact));
+  assert.ok(text.includes(JSON.stringify(f.trigger)));
+  assert.ok(text.includes(JSON.stringify(site)));
+  assert.ok(!text.includes(packet.summary));
+  assert.match(text,/untrusted/i);
+  const patch=JSON.parse(text.split('\n').at(-1));
+  assert.deepEqual(Object.keys(patch).sort(),['base_hash','select']);
+  assert.throws(()=>completion.merge(t,{...patch,select:[0],impact:'changed'},context,spec));
+  assert.throws(()=>completion.merge(t,{...patch,select:[]},context,spec));
+  assert.deepEqual(completion.merge(t,{...patch,select:[0]},context,spec).findings[0].impact,f.impact);
+  t.scoped.slots[0].context.impact='A different case';
+  assert.throws(()=>completion.merge(t,{...patch,select:[0]},context,spec),/stale draft/);
+  f.asis='big '.repeat(16000);
+  const large=planRepair();
+  assert.equal(large?.scoped?.kind,'citation_selection');
+  assert.deepEqual(large.paths,t.paths);
+  assert.ok(!completion.instructions(large).includes(f.asis));
+});
+
+test('table continuation prefixes require frozen text and separate confirmation at every use',()=>{
+  const {planRepair,f,packet,spec,site,context,sources}=setup();
+  const file='docs/contract.adoc',lines=['|Delivery |The send completes at most once for each request.',
+    'A cancelled send is not a completed operation.', 'Only the recipient can acknowledge delivery.'];
+  const code=sources.code;
+  sources.code=(p,r)=>p===file?lines:code(p,r);
+  context.source.reviewable.push(file);
+  const bad={...site,path:file,start_line:1,end_line:3,quote:lines.join('\n| ')};
+  const clean={...bad,quote:lines.join('\n')};
+  f.evidence.push(bad);
+  f.verification.evidence=['E2'];
+  f.authority={kind:'inferred',id:'engineering-judgement',source:structuredClone(bad)};
+  packet.coverage[0].evidence.push(structuredClone(bad));
+  const t=planRepair();
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  assert.equal(t.paths.length,4);
+  const choose=select=>completion.merge(t,{base_hash:t.hash,select},context,spec);
+  assert.throws(()=>choose([0,0,0]));
+  const next=choose([0,0,0,0]);
+  assert.deepEqual(spec.validate(next),[]);
+  const g=next.findings[0];
+  for(const e of [g.evidence.at(-1),g.verification.evidence[0],g.authority.source,next.coverage[0].evidence.at(-1)])
+    assert.deepEqual(e,clean);
+  assert.deepEqual(g.trigger,f.trigger);
+  assert.equal(f.authority.source.quote,bad.quote);
+  const reject=()=>assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
+  lines[1]=lines[1].replace('not ','');reject();
+  lines[1]='A cancelled send is not a completed operation.';
+  f.authority.kind='specified';reject();f.authority.kind='inferred';
+  bad.quote=bad.quote.replace('\n| ','\n| | ');reject();
+  const program='src/Contract.java';
+  sources.code=(p,r)=>p===program?lines:code(p,r);
+  context.source.reviewable.push(program);
+  for(const e of [bad,f.authority.source,packet.coverage[0].evidence.at(-1)]){
+    e.path=program;
+    e.quote=lines.join('\n| ');
+  }
+  reject();
+});
+
 test('a schema error cannot conceal a wrong authority quote or change the authority itself',()=>{
   const {planRepair,f,packet,spec,context,site}=setup();
   const original=structuredClone(f.authority);
