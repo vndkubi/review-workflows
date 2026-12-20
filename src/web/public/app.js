@@ -305,6 +305,7 @@ async function refreshJobs() {
 }
 
 function targetHash(t) {
+  if (t.type === 'repository' || t.type === 'repository-preview') return '#/repository/' + (t.type === 'repository-preview' ? 'preview/' : '') + t.id;
   return t.type === 'pr' ? `#/pr/${t.id}` : t.type === 'ticket' ? `#/ticket/${t.key}` : t.type === 'eval' ? '#/evals' : '#/settings';
 }
 
@@ -376,6 +377,7 @@ async function render() {
     else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}?view=common`, undefined, signal));
     else if (view === 'benchmark') renderTaskBenchmark();
     else if (view === 'new-review') renderNewReview();
+    else if (view === 'repository' && !isDemoMode()) await renderRepository(arg,signal);
     else if (view === 'new-ticket') renderNewTicket();
     else if (view === 'insights') await renderInsights();
     else if (view === 'evals') await renderEvals(arg ? decodeURIComponent(arg) : null);
@@ -439,6 +441,7 @@ function renderHome() {
     h('div', { class: 'row' }, h('h1', {}, 'Review inbox'), totals, h('span', { class: 'spacer' }),
       summary),
     h('div',{class:'row my10'},h('a',{class:'btn',href:'#/new-ticket'},'+ New ticket'),
+      isDemoMode()?null:h('a',{class:'btn',href:'#/repository'},'Repository reviews'),
       isDemoMode()?null:h('a',{class:'btn',href:'#/benchmark'},'Task benchmark'),h('a',{href:'#/setup'},'Set up a repository')),
     !state.config.repos.length ? h('div', { class: 'notice' }, 'No repositories configured. ', h('a', { href: '#/setup' }, 'Open setup')) : null,
     h('div', { class: 'filters' }, search, buttons,
@@ -2259,6 +2262,167 @@ function reviewScope(raw, ticket, local) {
   return { numbers, batch, warn: batch && Boolean(ticket.trim()) };
 }
 
+const REPOSITORY_REVIEWS = '/api/repository-reviews';
+
+function repositoryForm() {
+  if (!state.config.repos.length) return h('p',{class:'notice'},
+    h('a',{href:'#/settings/workspace'},'Add a local checkout'), ' to preview it here. You can also run ',
+    h('code',{},'arw review --all-source --local <dir> --dry-run'), ' in a terminal.');
+  const repo = repoSelect(false);
+  const head = h('input',{type:'text',value:'HEAD',required:true,maxlength:256});
+  const exclude = h('textarea',{rows:3,placeholder:'vendor/\nfixtures/private.json',spellcheck:false});
+  const evidence = h('select',{},
+    h('option',{value:'literal'},'Exact line and quote (default)'),
+    h('option',{value:'quote'},'Correct line numbers for unique quotes (experimental)'),
+    h('option',{value:'id'},'Select a line ID (experimental)'));
+  const submit = h('button',{type:'submit',class:'btn primary'},'Preview scope');
+  return h('form',{class:'stack panel',onsubmit:async e => {
+    e.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    try {
+      await startJob(api('POST',REPOSITORY_REVIEWS+'/preview',{
+        repo:repo.value, head:head.value.trim(), exclude:exclude.value.split('\n').map(s=>s.trim()).filter(Boolean),
+        evidenceMode:evidence.value,
+      }),'Repository preview');
+    } finally { submit.disabled = false; }
+  }},
+  h('div',{class:'mode-grid'},h('label',{class:'field'},'Repository',repo),h('label',{class:'field'},'Local branch, tag or commit',head)),
+  h('label',{class:'field'},'Source evidence',evidence),
+  h('label',{class:'field'},'Exclude files or directories (optional)',exclude),
+  h('div',{class:'muted small'},'One exact path per line, relative to the repository root. Use forward slashes. No wildcards.'),
+  h('div',{class:'row'},submit,h('span',{class:'small muted'},'Reads local Git objects only. No model calls.')));
+}
+
+function repositoryStart(doc, preview) {
+  const pending = preview ? doc.coverage.eligible > 0 : doc.checks.some(c=>c.verdict==='not_answered') || doc.findings.some(f=>!f.assessment);
+  if (!pending) return preview ? h('p',{class:'notice'},'No eligible text to send. Change the scope and preview again.') : null;
+  if (!doc.project) return h('p',{class:'notice'},'Continue this local review from the CLI with the same scope and ',
+    h('code',{},'--continue-from '+doc.id+' --repository-evidence '+(doc.evidence_mode || 'literal')));
+  const workers = h('input',{type:'number',min:1,max:8,value:Math.max(1,Math.min(8,state.config.workers)),required:true});
+  const limit = h('input',{type:'number',min:1,placeholder:'No additional limit'});
+  const submit = h('button',{class:'btn primary',type:'submit'},preview?'Start repository review':'Continue remaining work');
+  return h('form',{class:'panel stack',onsubmit:async e=>{
+    e.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    try {
+      await startJob(api('POST',REPOSITORY_REVIEWS,{
+        ...(preview ? {previewId:doc.id} : {continueFrom:doc.id}),
+        workers:Number(workers.value), ...(limit.value ? {maxCalls:Number(limit.value)} : {}),
+      }),'Repository review');
+    } finally { submit.disabled = false; }
+  }},
+  h('strong',{},preview ? 'At least '+fmtNum(doc.minimum_calls)+' initial model '+(doc.minimum_calls===1?'call':'calls')+' for full coverage' : 'Continue unfinished units and assessments'),
+  h('div',{class:'small'},'Assessments and retries can add calls. A limit stops new calls and leaves a partial report.'),
+  h('div',{class:'mode-grid'},h('label',{class:'field'},'Parallel workers',workers),h('label',{class:'field'},'Call limit for this run (optional)',limit)),
+  h('div',{class:'notice'},'Starting sends eligible source to the configured model. Automatic filters can miss private data. Review the file list first. ',
+    h('span',{class:'small muted'},[state.config.repository_executor,state.config.repository_model,state.config.effort].filter(Boolean).join(' · '))),
+  h('div',{},submit));
+}
+
+// Only build the visible part of the inventory, even on very large trees.
+function repositoryInventory(doc) {
+  const checks = new Map();
+  for (const c of doc.checks || []) {
+    if (!checks.has(c.path)) checks.set(c.path,[]);
+    checks.get(c.path).push(c);
+  }
+  const search = h('input',{type:'search',placeholder:'Filter by path or reason','aria-label':'Filter repository files'});
+  const filter = h('select',{'aria-label':'File status'},h('option',{value:''},'All files'),
+    [...new Set(doc.files.map(f=>f.state))].map(key=>h('option',{value:key},key==='gap'?'withheld':key)),
+    h('option',{value:'warnings'},'Instruction-like text'));
+  const results = h('div',{class:'repo-files'});
+  let limit = 50;
+  function draw() {
+    const term = search.value.trim().toLowerCase();
+    const items = doc.files.filter(f => (filter.value==='warnings' ? f.warnings : !filter.value || f.state===filter.value) &&
+      (f.path+' '+(f.reason||'')).toLowerCase().includes(term));
+    put(results,h('p',{class:'small muted',role:'status'},fmtNum(items.length)+' files'),
+      items.slice(0,limit).map(file=>{
+        const rows = checks.get(file.path);
+        const label = [h('code',{},file.path),' · ',file.reason || file.state,
+          rows ? ' · '+file.reviewed+'/'+file.ranges+' ranges' : null,
+          file.warnings ? ' · '+file.warnings+' instruction-like lines' : null];
+        return rows ? h('details',{class:'fold'},h('summary',{},label),rows.map(row=>h('div',{},
+          h('p',{},row.unit+' · lines '+row.start+'–'+row.end+' · '+row.verdict+' · ',row.note || 'No accepted response'),
+          row.quote ? h('pre',{},'L'+row.line+'  '+row.quote) : null))) : h('div',{},label);
+      }), items.length>limit ? h('button',{class:'btn',onclick:()=>{limit+=50;draw();}},'Show more') : null);
+  }
+  search.oninput = filter.onchange = () => {limit=50;draw();};
+  draw();
+  return h('details',{class:'panel fold',open:!doc.checks},h('summary',{},'File inventory · '+fmtNum(doc.files.length)),
+    h('div',{class:'row my10'},search,filter),results);
+}
+
+function repositoryFindings(doc) {
+  const cites = refs => refs.map(e=>h('div',{},h('code',{},e.path+':'+e.line),h('pre',{},e.quote)));
+  return [
+    h('h2',{},'Findings · '+doc.findings.length),
+    !doc.findings.length ? h('p',{class:'muted'},'No accepted findings in completed units.') : null,
+    doc.findings.map(f=>h('article',{class:'panel'},
+      h('div',{class:'row'},h('span',{class:'badge '+f.severity},f.severity),h('strong',{},f.title),h('span',{class:'small muted'},f.id)),
+      h('p',{},h('strong',{},'Trigger · '),f.trigger),h('p',{},h('strong',{},'Impact · '),f.impact),cites(f.evidence),
+      h('p',{},h('strong',{},'Suggested correction · '),f.fix),
+      h('p',{},h('strong',{},'Independent assessment · '),f.assessment?.verdict || 'Pending'),
+      f.assessment ? [h('p',{},f.assessment.reason),cites(f.assessment.evidence)] : null)),
+    doc.gaps.length ? h('details',{class:'panel fold',open:doc.gaps.length<=10},h('summary',{},'Coverage gaps · '+doc.gaps.length),
+      doc.gaps.map(g=>h('p',{},[g.unit,g.range,g.finding,g.path,g.reason].filter(Boolean).join(' · ')))) : null,
+  ];
+}
+
+async function renderRepository(arg,signal) {
+  const back = h('a',{href:'#/repository'},'Repository reviews');
+  if (!arg) {
+    const history = await api('GET',REPOSITORY_REVIEWS,undefined,signal);
+    put($main,h('div',{class:'repo-review'},
+      h('h1',{},'Repository reviews'),
+      h('p',{},'Review the committed source at one revision, including existing code, tests and documentation. Uncommitted changes and untracked files stay outside scope.'),
+      repositoryForm(),h('h2',{},'Review history'),
+      history.length ? history.map(r=>h('div',{class:'panel row'},
+        h(r.status==='INVALIDATED'?'span':'a',r.status==='INVALIDATED'?{}:{href:'#/repository/'+r.id},
+          (r.project || 'Local checkout')+' · '+r.sha.slice(0,10)),statusBadge(r.status,true),
+        h('span',{},r.coverage.reviewed+'/'+r.coverage.eligible+' files · '+r.finding_count+(r.finding_count===1?' finding':' findings')+' · '+r.gap_count+(r.gap_count===1?' gap':' gaps')),
+        h('span',{class:'spacer'}),h('span',{class:'muted small'},fmtTime(r.finished_at)))) : h('p',{class:'muted'},'No repository reports yet.')));
+    return;
+  }
+  if (!/^(?:preview\/)?[a-f0-9]{32}$/.test(arg)) throw Error('Invalid repository review ID');
+  const preview = arg.startsWith('preview/');
+  const job = state.jobs.find(j => j.target && targetHash(j.target)==='#/repository/'+arg);
+  const log = job ? h('a',{class:'btn',href:'#/job/'+job.id},'View job log') : null;
+  if (job && !job.hasReport && !['succeeded','partial'].includes(job.status)) {
+    const busy = ['running','queued'].includes(job.status);
+    put($main,back,h('h1',{},job.title),h('div',{class:'row'},statusBadge(job.status),log),
+      h('p',{},busy ? 'This page updates when the job finishes. You can leave it open or return from Jobs.' : 'Open the job log to see where the run stopped.'));
+    return;
+  }
+  const doc = await api('GET',REPOSITORY_REVIEWS+'/'+arg,undefined,signal);
+  const c = doc.coverage;
+  put($main,h('div',{class:'repo-review'},
+    h('div',{class:'row'},back,h('span',{class:'spacer'}),log),
+    h('h1',{},preview?'Preview scope':'Repository review'),
+    h('div',{class:'row'},h('strong',{},doc.project || 'Local checkout'),h('code',{},doc.ref+' · '+doc.sha),
+      preview ? h('span',{class:'chip'},'0 model calls') : statusBadge(doc.status,true)),
+    h('p',{class:'small muted'},doc.exclude.length?'Excluded by request · '+doc.exclude.join(', '):'No manual exclusions'),
+    h('p',{class:'small muted'},'Source evidence · '+(doc.evidence_mode || 'literal'),
+      !preview && doc.evidence_mode==='quote' ? ' · '+doc.usage.relocated+' line corrections across attempts, '+doc.usage.accepted_relocated+' in accepted packets' : ''),
+    h('div',{class:'stats'},stat(c.tracked,'Tracked entries'),stat(c.eligible,'Eligible files'),
+      preview ? stat(c.units,'Review units') : stat(c.reviewed,'Files reviewed'),stat(c.excluded,'Excluded'),stat(c.withheld,'Withheld'),
+      stat(c.warnings,'Instruction-like lines')),
+    c.test_pairs ? h('p',{class:'small muted'},c.paired_in_unit+'/'+c.test_pairs+' unique test name matches fit in the same unit as their likely implementation.') : null,
+    (c.withheld || c.warnings) ? h('p',{class:'notice'},'Withheld files remain coverage gaps. Inspect flagged files in the inventory before relying on the review.') : null,
+    !preview && doc.findings.some(f=>!f.assessment) ? h('p',{class:'notice'},'Independent assessment pending for '+doc.findings.filter(f=>!f.assessment).length+' of '+doc.findings.length+' findings.') : null,
+    preview ? null : [h('p',{class:'small muted'},[doc.executor,doc.model,doc.effort].filter(Boolean).join(' · ')),
+      h('p',{},c.reviewed_ranges+'/'+c.ranges+' ranges reviewed · '+doc.usage.calls+' calls · '+fmtNum(doc.usage.input_tokens)+' input tokens · '+fmtNum(doc.usage.output_tokens)+' output tokens'),
+      doc.usage_source==='unverified' ? h('p',{class:'notice'},'Usage completeness is unknown. The historical receipts could not be verified.') :
+        doc.usage.missing ? h('p',{class:'notice'},doc.usage.missing+' calls with incomplete usage. Token totals are a lower bound.') : null,
+      doc.usage.by_status ? h('p',{class:'small muted'},doc.usage.completed_turns+' completed turns · '+doc.usage.reported_turns+' with usage · '+doc.usage.by_status.no_turn+' calls without a completed turn · '+doc.usage.not_dispatched+' jobs not dispatched') : null,
+      h('p',{class:'small muted'},'Static review only. Completion measures coverage and evidence validation. No build, runtime tests, security assessment or human approval.'),
+      doc.pending_claims ? h('p',{class:'notice'},fmtNum(doc.pending_claims)+' claims await validation in unfinished units.') : null,
+      repositoryFindings(doc)],
+    repositoryStart(doc,preview),repositoryInventory(doc)));
+}
+
 function renderNewReview() {
   const repo = repoSelect(false);
   // One PR, or several to queue ("12, 15, 20"): one review job each, run one after another.
@@ -2449,7 +2613,8 @@ function renderNewReview() {
     return send(() => startJob(api('POST', '/api/reviews', { ...body, pr: numbers[0], ticket: ticket.value.trim() || undefined }), 'Review'));
   };
   put($main,
-    h('h1', {}, 'New review'),
+    h('div', {class:'row'}, h('h1', {}, 'New review'), h('span',{class:'spacer'}),
+      isDemoMode() ? null : h('a',{class:'btn',href:'#/repository'},'Review entire repository')),
     !state.config.repos.length ? h('div', { class: 'notice' }, 'For GitHub reviews, ', h('a', { href: '#/settings/workspace' }, 'add a repository'), '. Local changes can be reviewed directly.') : null,
     h('form', { class: 'stack', onsubmit: submit },
       h('label', { class: 'field' }, 'Review', source),

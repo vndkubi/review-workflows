@@ -74,6 +74,7 @@ function systemInfo() {
   };
 }
 const { JobQueue } = require('./jobs');
+const repository = require('./repository-api');
 
 const PUBLIC = path.join(__dirname, 'public');
 const MAX_BODY = 1024 * 1024;
@@ -341,6 +342,8 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         repos: Object.keys(reposConfig().repos),
         checkouts: Object.values(reposConfig().repos).map((r) => r && r.checkout).filter(Boolean),
         model: cfg.model,
+        repository_model: process.env.CODEX_REVIEW_MODEL || cfg.model,
+        repository_executor: process.env.ARW_EXECUTOR_MODULE ? 'Custom executor' : process.env.ARW_EXECUTOR || 'codex',
         judge_model: cfg.judgeModel,
         effort: cfg.effort,
         language: process.env.ARW_OUTPUT_LANGUAGE || 'English',
@@ -472,6 +475,11 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         throw data.httpError(409,'A benchmark of this snapshot is already active');
       return queue.enqueue({kind:'benchmark',args,title:repo+'#'+pr+' · '+tasks.join(', '),target:{type:'system',benchmark:id}});
     }],
+    ['GET', /^\/api\/repository-reviews$/, () => repository.history()],
+    ['GET', /^\/api\/repository-reviews\/preview\/([0-9a-f]{32})$/, m => repository.getResult(m[1],true)],
+    ['GET', /^\/api\/repository-reviews\/([0-9a-f]{32})$/, m => repository.getResult(m[1])],
+    ['POST', /^\/api\/repository-reviews\/preview$/, (m,q,body) => queue.enqueue(repository.previewJob(body,knownRepo))],
+    ['POST', /^\/api\/repository-reviews$/, (m,q,body) => repository.enqueueReview(body,knownRepo,queue)],
     ['POST', /^\/api\/reviews$/, async (m, q, body) => {
       const repo = knownRepo(String(body.repo || ''));
       if (body.reviewer && !/^[1-9]\d*$/.test(String(body.pr))) throw data.httpError(400, 'Choose exactly one PR');

@@ -118,6 +118,13 @@ class JobQueue {
     // Exit 3: the review stopped at AWAITING_INTENT; a person confirms the
     // intent at its SPEC gate. That is a wait, not a failure.
     let partial = false;
+    if (job.kind === 'repository' && code === 1) {
+      try {
+        const report = require('../lib/repository-store').readReport(job.target.id);
+        job.hasReport = true;
+        partial = ['INCONCLUSIVE','BUDGET_EXCEEDED','ENVIRONMENT_BLOCKED'].includes(report.status);
+      } catch { /* No valid report to open. */ }
+    }
     if(job.kind==='benchmark' && code===1 && job.target?.benchmark) {
       try { partial=require('../lib/reviewer-benchmark').progress(job.target.benchmark).status==='incomplete'; }
       catch { /* retain failed status for missing or invalid data */ }
