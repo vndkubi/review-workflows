@@ -41,6 +41,23 @@ test('missing code object openers are recoverable only at consecutive evidence s
     bad({findings:[{verification:{evidence:[e,e,e,e]}}]}),broken.replaceAll('"quote":','"fake":')])
     assert.equal(recovery.citationOpeners(invalid),null);
 });
+for(const field of ['items','impact'])test('a surplus finding delimiter before '+field+' cannot create a phantom claim',()=>{
+  const p=JSON.parse(raw()),f=p.findings[0];
+  f.title='A quoted sequence }},"items":[] is just data';
+  const input=JSON.stringify(p),key=',"'+field+'":';
+  const broken=input.replace('}'+key,'}}'+key);
+  assert.throws(()=>JSON.parse(broken));
+  const fixed=recovery.findingBoundary(broken);
+  assert.equal(fixed?.removed_chars,1);
+  assert.deepEqual(fixed.value,p);
+  assert.equal(broken.slice(0,fixed.offset)+broken.slice(fixed.offset+1),input);
+  for(const other of [input,broken+'{}',broken.replace('}}'+key,'}}}'+key),
+    broken.replace('"summary":','"summary":"","summary":'),broken.replace('"trigger":','"other":'),
+    broken.replace('"given":','"then":"x","given":'),broken.replace('"title":','"title":null,"title":'),
+    broken.replace('"findings":[','"unrelated":['),broken.replace('"findings":[','"findings":[{},')+'[]',
+    broken.replace('}}'+key,'}},"different":')])assert.equal(recovery.findingBoundary(other),null);
+});
+
 test('boundary probe resolves draft citations on a copy, never adopts the probe or an invalid selection',()=>{
   const p=JSON.parse(raw()),f=p.findings[0];
   f.verification.evidence=['E0'];

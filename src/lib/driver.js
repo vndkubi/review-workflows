@@ -1168,7 +1168,8 @@ async function runModelJob(env, spec) {
               throw parseError;
           }
           const info = receipt.json_recovery = {mode:recoveryMode,strategy:fixed.strategy || 'trailing_closers',
-            ...(fixed.inserted_chars?{inserted_chars:fixed.inserted_chars,offset:fixed.offset}:{}),
+            ...(fixed.inserted_chars?{inserted_chars:fixed.inserted_chars}:{}),
+            ...(fixed.offset!==undefined?{offset:fixed.offset}:{}),
             ...(fixed.offsets?{offsets:fixed.offsets}:{}),
             removed_chars:fixed.removed_chars,parse_recovered:true,validation_passed:false,model_retry_avoided:false};
           if (recoveryMode === 'shadow') {

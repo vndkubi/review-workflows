@@ -176,12 +176,16 @@ function findingBoundary(raw,expand=null){
   let result=null,tries=0;
   for(const m of s.matchAll(/,\s*"(impact|items)"\s*:/g)){
     if(++tries>32)return null;
-    const left=s.slice(0,m.index),right=s.slice(m.index),joined=left+'}'+right;
+    const left=s.slice(0,m.index),right=s.slice(m.index);
+    // A duplicated closer can strand the rest of the finding in the
+    // findings array. Probe the very same field as for a missing closer.
+    const extra=left.endsWith('}}'),body=extra?left.slice(0,-2):left;
+    const joined=body+'}'+right;
     if(!uniqueKeys(joined))continue;
     let value,probe;
     try{
       value=JSON.parse(joined);
-      probe=JSON.parse(left+',"__arw_boundary":true}'+right);
+      probe=JSON.parse(body+',"__arw_boundary":true}'+right);
     }catch{continue;}
     const key=m[1]==='impact'?'trigger':'verification';
     if(!Array.isArray(value.findings)||probe.findings.at(-1)?.[key]?.__arw_boundary!==true)continue;
@@ -190,7 +194,8 @@ function findingBoundary(raw,expand=null){
     const f=candidate.findings.at(-1);
     if(!Object.hasOwn(f,m[1])||require('./schema').validateAgainst('review',f,'finding').length)continue;
     if(result)return null;
-    result={value,strategy:'close_finding_'+key,removed_chars:0,inserted_chars:1,offset:m.index};
+    result=extra?{value,strategy:'extra_finding_'+key,removed_chars:1,offset:m.index-1}:
+      {value,strategy:'close_finding_'+key,removed_chars:0,inserted_chars:1,offset:m.index};
   }
   return result;
 }
