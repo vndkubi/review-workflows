@@ -75,7 +75,7 @@ function allow(schema){
 function expand(table,packet,sources,flows=[]){
   // Findings may cite F*.change. Resolve those frozen pins before a
   // verification selects the corresponding local evidence slot.
-  const changes=flows.length?require('./consequences').expand(packet,flows,sources):[];
+  const changes=flows.length?require('./consequences').expand(packet,flows,sources,{numbered:!!table}):[];
   // A verification reference repeats one explicit local citation. Never
   // infer another path, repair a quote or follow chains of references.
   let remaining=128;

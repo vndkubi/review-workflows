@@ -24,6 +24,38 @@ for(const family of names)test('P2 evidence and independent review for '+family,
     assert.ok(r.unchanged);
   }
 });
+for(const withSpec of [false,true])test('numbered FLOW pins tolerate a redundant identical snapshot, spec='+withSpec,()=>{
+  const c=scenario('boundary','risk',withSpec),{packet,v,validate}=prepare(c);
+  const expand=p=>lib('numbered-patch').expand({byKey:new Map()},p,c.sources,c.unit.obligations);
+  const original=structuredClone(packet);
+  for(const check of v.checks){
+    const [i]=check.evidence_indices;
+    v.evidence[i]={...v.evidence[i],anchor:'F1.'+check.id};
+  }
+  const raw=structuredClone(packet);
+  assert.ok(validate().some(e=>e.includes('unknown field "anchor"')));
+  assert.equal(expand(packet).length,v.checks.length);
+  assert.deepEqual(packet,original);
+  assert.deepEqual(validate(),[]);
+  const legacy=structuredClone(raw);
+  assert.deepEqual(lib('consequences').expand(legacy,c.unit.obligations,c.sources),[]);
+  assert.deepEqual(legacy,raw);
+  for(const mutate of [
+    (e)=>{e.quote+=' ';},(e)=>{e.start_line++;},(e)=>{e.end_line++;},(e)=>{e.path='other';},
+    (e)=>{e.repo='other';},(e)=>{e.revision='reviewed';},(e)=>{e.kind='artifact';},
+    (e)=>{e.anchor='F1.change';},(e)=>{e.anchor='F2.invariant';},(e)=>{delete e.quote;},
+    (e,row)=>{row.id='other';},(e,row)=>{row.checks[0].evidence_indices=[1];},
+    (e,row)=>{row.checks[0].id='other';}
+  ]){
+    const altered=structuredClone(raw),row=altered.hypothesis_verdicts[0];
+    mutate(row.evidence[0],row);
+    const before=structuredClone(row.evidence[0]);
+    expand(altered);
+    assert.deepEqual(row.evidence[0],before);
+    assert.ok(lib('schema').validateAgainst('review',altered,'packet').length);
+  }
+});
+
 test('an unapproved, stale or conflicting SPEC cannot authorize a conclusion',()=>{
   for(const options of [{approved:false},{specDigest:'wrong'},{conflict:true}]){
     const c=scenario('boundary','guard',true);

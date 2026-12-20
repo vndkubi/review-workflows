@@ -120,7 +120,7 @@ function allow(schema,rows){
     a.items={anyOf:[a.items,{type:'object',required:['anchor'],additionalProperties:false,properties:{anchor:{enum:keys}}}]};
   }
 }
-function expand(packet,rows,sources){
+function expand(packet,rows,sources,{numbered=false}={}){
   if(!sources||!rows.length)return [];
   const table=pins(rows,sources),changed=[];
   if(!table.size)return changed;
@@ -129,6 +129,19 @@ function expand(packet,rows,sources){
     for(const [i,v] of packet[section].entries()){
       if(!Array.isArray(v?.evidence))continue;
       for(const [j,e] of v.evidence.entries()){
+        // A numbered reply can echo both representations of one pin.
+        // Compare the raw snapshot before any indentation normalization.
+        // An extra or conflicting field stays invalid for the validator.
+        if(numbered&&section==='hypothesis_verdicts'&&e&&Object.hasOwn(e,'anchor')&&Object.keys(e).length>1){
+          const {anchor,...snapshot}=e,ref=table.get(anchor);
+          if(ref&&v.id===ref.o.id&&Array.isArray(v.checks)&&v.checks.some(c=>c?.id===ref.key&&
+              Array.isArray(c.evidence_indices)&&c.evidence_indices.includes(j))&&
+              require('node:util').isDeepStrictEqual(snapshot,ref.evidence)){
+            v.evidence[j]=snapshot;
+            changed.push('$.'+section+'['+i+'].evidence['+j+']: exact duplicate '+anchor);
+          }
+          continue;
+        }
         // Legacy single-line citations sometimes omit indentation. Never
         // relocate, change a revision or infer indentation in other languages.
         if(section==='hypothesis_verdicts'&&e?.kind==='code'&&!e.repo&&
