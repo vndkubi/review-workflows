@@ -33,6 +33,42 @@ test('verification can repeat a pinned FLOW change only after resolving its exac
     }
   }
 });
+// Seen on apache/camel#31818. The draft repeated the same FLOW entry
+// and caller in a finding and selected both again in verification.
+for(const approved of [false,true])test('numbered findings can repeat checked FLOW code without changing a verdict, SPEC='+approved,()=>{
+  const r=sample('compatibility','risk',approved),f=r.packet.findings[0];
+  f.evidence.push({anchor:'F1.entry'},{anchor:'F1.caller'});
+  f.verification.evidence=['E1','E2'];
+  const before=structuredClone(r.packet);
+  const edits=require('../src/lib/numbered-patch').expand({byKey:new Map()},r.packet,r.sources,hyp.assigned(r.unit,'technical'));
+  assert.deepEqual(f.evidence.slice(1),r.expected.hypothesis_verdicts[0].evidence.slice(1,3));
+  assert.deepEqual(f.verification.evidence,f.evidence.slice(1));
+  assert.equal(edits.filter(e=>e.includes('repeated FLOW')).length,2);
+  assert.deepEqual(r.packet.hypothesis_verdicts,r.expected.hypothesis_verdicts);
+  assert.deepEqual(r.errors(),[]);
+  r.packet.findings[0].evidence=before.findings[0].evidence.slice(1);
+  require('../src/lib/numbered-patch').expand({byKey:new Map()},r.packet,r.sources,hyp.assigned(r.unit,'technical'));
+  assert.ok(r.errors().length,'the separate change pin is still required');
+});
+test('a FLOW repeat needs an assigned, supported, indexed code pin in this packet',()=>{
+  for(const mutate of [
+    r=>r.v.id='other',r=>r.v.checks[2].result='unknown',r=>r.v.checks[2].evidence_indices=[1],
+    r=>r.v.evidence[2]={anchor:'F1.entry'},r=>r.v.evidence[2]={anchor:'F1.caller',extra:true},
+    r=>r.v.checks.push({...r.v.checks[2]}),r=>r.packet.hypothesis_verdicts.push(structuredClone(r.v)),
+    r=>r.sources.code=()=>null,r=>r.o.refs.caller.hash='d'.repeat(64),
+    (r,e)=>e.anchor='F1.invariant',(r,e)=>e.anchor='F1.old_new',(r,e)=>e.anchor='F2.caller',
+    (r,e)=>e.other=1
+  ]){
+    const r=sample('compatibility','risk',true),f=r.packet.findings[0],e={anchor:'F1.caller'};
+    f.evidence.push(e);f.verification.evidence=['E1'];mutate(r,e);
+    require('../src/lib/numbered-patch').expand({byKey:new Map()},r.packet,r.sources,hyp.assigned(r.unit,'technical'));
+    assert.equal(f.evidence[1],e,String(mutate));
+    assert.deepEqual(f.verification.evidence,['E1']);assert.ok(r.errors().length);
+  }
+  const r=sample('compatibility','risk',false),e={anchor:'F1.caller'};
+  r.packet.findings[0].evidence.push(e);r.apply();
+  assert.equal(r.packet.findings[0].evidence[1],e);
+});
 for(const family of names)test('FLOW draft cites exact pinned lines or keeps gaps for '+family,()=>{
   for(const spec of [true,false])for(const variant of ['guard','risk','missing']){
     const r=sample(family,variant,spec);

@@ -120,12 +120,31 @@ function allow(schema,rows){
     a.items={anyOf:[a.items,{type:'object',required:['anchor'],additionalProperties:false,properties:{anchor:{enum:keys}}}]};
   }
 }
+// A numbered draft can repeat a citation already expanded in its own
+// FLOW. Only transport code from the supported execution path. Never
+// infer a new link, substitute the change pin or copy an authority.
+function repeatableCode(packet,table){
+  const repeats=new Set(),verdicts=packet.hypothesis_verdicts;
+  if(!Array.isArray(verdicts))return repeats;
+  for(const [anchor,{o,key,evidence}] of table){
+    if(!['entry','caller','write','receiver'].includes(key)||evidence.kind!=='code')continue;
+    const rows=verdicts.filter(v=>v?.id===o.id);
+    const v=rows[0];
+    if(rows.length!==1||!Array.isArray(v.checks)||!Array.isArray(v.evidence))continue;
+    const checks=v.checks.filter(c=>c?.id===key),c=checks[0];
+    if(checks.length!==1||c.result!=='supported'||!Array.isArray(c.evidence_indices))continue;
+    if(c.evidence_indices.some(j=>Number.isSafeInteger(j)&&j>=0&&
+      require('node:util').isDeepStrictEqual(v.evidence[j],evidence)))repeats.add(anchor);
+  }
+  return repeats;
+}
 function expand(packet,rows,sources,{numbered=false}={}){
   if(!sources||!rows.length)return [];
   const table=pins(rows,sources),changed=[];
   if(!table.size)return changed;
   for(const section of ['hypothesis_verdicts','findings']){
     if(!Array.isArray(packet?.[section]))continue;
+    const repeats=numbered&&section==='findings'?repeatableCode(packet,table):null;
     for(const [i,v] of packet[section].entries()){
       if(!Array.isArray(v?.evidence))continue;
       for(const [j,e] of v.evidence.entries()){
@@ -158,9 +177,10 @@ function expand(packet,rows,sources,{numbered=false}={}){
         }
         const ref=table.get(e?.anchor);
         if(!ref||Object.keys(e).length!==1)continue;
-        if(section==='findings'?ref.key!=='change':v.id!==ref.o.id)continue;
+        const repeat=repeats?.has(e.anchor);
+        if(section==='findings'?ref.key!=='change'&&!repeat:v.id!==ref.o.id)continue;
         v.evidence[j]={...ref.evidence};
-        changed.push('$.'+section+'['+i+'].evidence['+j+']: exact '+e.anchor);
+        changed.push('$.'+section+'['+i+'].evidence['+j+']: '+(repeat?'repeated FLOW ':'exact ')+e.anchor);
       }
     }
   }
