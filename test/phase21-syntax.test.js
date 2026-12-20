@@ -121,6 +121,10 @@ test('a missing final quote needs the entire literal at its frozen location',()=
   assert.deepEqual(fixed.value,p);
   assert.equal(bad.slice(0,fixed.offset)+'"'+bad.slice(fixed.offset),input);
   assert.equal(recovery.citationCloser(bad,expand),null);
+  const named=bad.replace('D3:7-8','D@Unit.java:7-8');
+  const resolve=q=>{const xs=q.findings[0].evidence;if(xs[1]==='D@Unit.java:7-8')xs[1]={...e};};
+  assert.equal(recovery.citationCloser(named,resolve,sources)?.strategy,'close_code_quote');
+  assert.equal(recovery.citationCloser(named,expand,sources),null);
   for(const other of [input,bad+'{}',bad.replace('bad name','bad  name'),bad.replace('open {','open'),
     bad.replace('"end_line":4,"quote":"open','"end_line":3,"quote":"open'),
     bad.replace('"D3:7-8"','"D3:7-9"'),bad.replace('"summary":','"summary":0,"summary":'),

@@ -210,7 +210,7 @@ function citationCloser(raw,expand,sources=null){
   const s=String(raw||'').trim();
   if(!expand||!s.startsWith('{')||!s.endsWith('}')||s.length>500000)return null;
   try{JSON.parse(s);return null;}catch{/* syntax errors only */}
-  const boundary=/"quote"\s*:\s*"(?:[^"\\]|\\.)*["}](?=\s*,\s*"[DB]\d+:\d+(?:-\d+)?"\s*[,\]])/g;
+  const boundary=/"quote"\s*:\s*"(?:[^"\\]|\\.)*["}](?=\s*,\s*"(?:[DB]\d+|D@[A-Za-z0-9_.-]{1,96}):\d+(?:-\d+)?"\s*[,\]])/g;
   if(!boundary.test(s))return null;
   const end=boundary.lastIndex,missingQuote=s[end-1]==='}',offset=missingQuote?end-1:end;
   if(boundary.test(s))return null;

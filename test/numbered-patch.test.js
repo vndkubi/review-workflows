@@ -8,6 +8,40 @@ const patch='diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1,3 +1,3 @@\n
 const unit={covers:['file:f.py']};
 const src={code:(p,rev)=>p==='f.py'?['  read()',rev==='base'?'old()':'    write()','  end()']:null};
 function prepare(){return require('../src/lib/numbered-patch').prepare(patch,unit,['f.py','g.ts']);}
+// A copied file number was wrong in two consecutive reviews. When a
+// basename is unique the reviewer can address the same visible head by
+// that name. No fuzzy resolution or fallback across revisions.
+test('unique head names select exactly the same source as their numbered keys',()=>{
+  const n=require('../src/lib/numbered-patch'),table=prepare();
+  const named={findings:[{evidence:['D@f.py:1-2'],verification:{evidence:['E0']}}]};
+  const ordinal=structuredClone(named);ordinal.findings[0].evidence=['D1:1-2'];
+  assert.equal(n.expand(table,named,src).length,2);
+  assert.equal(n.expand(table,ordinal,src).length,2);
+  assert.deepEqual(named,ordinal);
+  const guide=n.indexForDraft(table,unit);
+  assert.deepEqual(guide.names,[['D@f.py','D1']]);
+  const {names,...rest}=guide;
+  assert.deepEqual(n.indexForDraft(table,unit,Buffer.byteLength(JSON.stringify(rest))),rest);
+  const schema=require('../src/lib/packet-completion').template(unit,'technical');
+  n.allow(schema);
+  assert.ok(new RegExp(schema.$defs.finding.properties.evidence.items.anyOf.at(-1).pattern).test('D@f.py:2'));
+});
+test('named references reject ambiguity, wrong case, hidden lines, base and stale text',()=>{
+  const n=require('../src/lib/numbered-patch');
+  const select=(table,value,source=src)=>n.expand(table,{coverage:[{evidence:[value]}]},source);
+  for(const name of ['src/f.py','other/F.PY']){
+    const t=n.prepare(patch,unit,['f.py',name]);
+    assert.equal(select(t,'D@f.py:2').length,0);
+    assert.equal(select(t,'D1:2').length,1);
+  }
+  for(const key of ['D@F.py:2','B@f.py:2','D@g.ts:1','D@f.py:0','D@f.py:2-4',
+    'D@src/f.py:1','D@..:1','D@f.py:1:2','D@f.py:2-1','D@f.py:1-9999999999999999999']){
+    assert.equal(select(prepare(),key).length,0,key);
+  }
+  assert.equal(select(prepare(),'D@f.py:2',{code:()=>['  read()','stale']} ).length,0);
+  const t=prepare();t.byKey.get('D1').lines.delete(2);
+  assert.equal(select(t,'D@f.py:1-3').length,0);
+});
 test('the draft index shows gaps and assigned sites without mixing up base, head, or another file',()=>{
   const {indexForDraft}=require('../src/lib/numbered-patch'),table=prepare();
   const u={...unit,checks:['CK-A','CK-B'],check_sites:{
@@ -165,6 +199,8 @@ test('a numbered draft passes through the real review driver and retains complet
       assert.match(opts.prompt,/anchor.*full citation.*never both/i);
       assert.match(opts.prompt,/caller.*contract.*deployment/i);
       assert.match(opts.prompt,/missing fact.*change the verdict/i);
+      if(opts.prompt.includes('billing/fees.py'))assert.match(opts.prompt,/D@fees\.py/);
+      assert.match(opts.prompt,/unique head names/);
       assert.match(opts.prompt,/visible line intervals/);
       assert.match(opts.prompt,/evidence, fix, verification, items/);
       assert.match(opts.prompt,/remove only the line number and its first separator/);

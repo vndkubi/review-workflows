@@ -3,8 +3,26 @@
 // Opt-in transport for local, assigned hunks. The short form is never a
 // packet, a proof of review, nor authority to load another source.
 const {parsePatch}=require('./patch');
-const selection=/^([DB][1-9]\d*):([1-9]\d*)(?:-([1-9]\d*))?$/;
+const selection=/^([DB][1-9]\d*|D@[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}):([1-9]\d*)(?:-([1-9]\d*))?$/;
 const citation=/^E(0|[1-9]\d{0,3})$/;
+// Only abbreviate a visible head when no other reviewable file could
+// share that name, including on a case-insensitive checkout. Map to the
+// same table entry as a number. Never construct a path from a reply.
+function headNames(byKey,reviewable){
+  const counts=new Map(),names=new Map();
+  for(const path of reviewable){
+    if(typeof path!=='string')return names;
+    const name=path.split('/').at(-1).toLowerCase();
+    counts.set(name,(counts.get(name)||0)+1);
+  }
+  for(const [key,file] of byKey){
+    if(file.revision!=='reviewed'||!file.lines.size)continue;
+    const name=file.path.split('/').at(-1);
+    if(counts.get(name.toLowerCase())===1&&/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}$/.test(name))
+      names.set('D@'+name,key);
+  }
+  return names;
+}
 function prepare(patch,unit,reviewable,limit=160000,sources=null){
   if(!unit||unit.context_hunks||unit.plain||!Array.isArray(reviewable))return null;
   const allowed=new Set(reviewable),files=new Set(unit.covers.filter(k=>k.startsWith('file:')).map(k=>k.slice(5)));
@@ -51,7 +69,7 @@ function prepare(patch,unit,reviewable,limit=160000,sources=null){
     blocks.push(block);size+=block.length+1;
   }
   const anchors=new Map(require('./anchors').hunkAnchors(patch).map(a=>[a.id,a]));
-  return {byKey,anchors,text:blocks.join('\n')};
+  return {byKey,anchors,names:headNames(byKey,reviewable),text:blocks.join('\n')};
 }
 function displayed(table,path,lines,lo,hi){
   if(lo<1||hi<lo||hi>lines.length)return null;
@@ -112,8 +130,10 @@ function expand(table,packet,sources,flows=[]){
     if(typeof e!=='string')return;
     const m=selection.exec(e);
     if(!m)return;
-    const data=table.byKey.get(m[1]),lo=Number(m[2]),hi=Number(m[3]||m[2]);
+    const named=m[1].startsWith('D@');
+    const data=table.byKey.get(named?table.names?.get(m[1]):m[1]),lo=Number(m[2]),hi=Number(m[3]||m[2]);
     if(!data||!Number.isSafeInteger(hi)||hi<lo||hi-lo>=200||!data.lines.has(lo))return;
+    if(named&&(data.revision!=='reviewed'||data.path.split('/').at(-1)!==m[1].slice(2)))return;
     const {path,revision}=data,lines=sources.code(path,revision);
     if(!lines||hi>lines.length)return;
     for(let i=lo;i<=hi;i++)if(!data.lines.has(i)||data.lines.get(i)!==lines[i-1])return;
@@ -175,6 +195,10 @@ function indexForDraft(table,unit,limit=12000){
     checks.push([id,addresses,sites.length-addresses.length]);
   }
   const guide={files,checks};
+  if(table.names?.size){
+    const named={...guide,names:[...table.names]};
+    if(Buffer.byteLength(JSON.stringify(named))<=limit)return named;
+  }
   return Buffer.byteLength(JSON.stringify(guide))<=limit?guide:null;
 }
 
