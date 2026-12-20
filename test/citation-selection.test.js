@@ -53,6 +53,50 @@ for(const withSpec of [false,true])test('an unresolved verification slot require
   assert.throws(()=>apply(valid));
 });
 
+test('only a single pending requirement slot can append its own frozen checklist source',()=>{
+  const {f,spec,context,packet,sources,site}=setup();
+  const id='CK-NL-1',file='policy-policies-checklist',line=id+': A missing value is checked before use.';
+  const pin={kind:'input',path:file,start_line:1,end_line:1,quote:line};
+  sources.policyText=()=>line;sources.inputIds=()=>[file];sources.input=p=>p===file?[line]:null;
+  spec.unit.evidence_contract={mode:'required',refs:[]};
+  spec.unit.checks=[id];
+  packet.viewpoint_verdicts=[{viewpoint:id,verdict:'fail',note:'An unchecked value reaches a call.',evidence:[site]}];
+  context.execution.evidence_repair='targeted';
+  f.authority={kind:'curated_viewpoint',id,source:pin};f.verification.evidence=[site];
+  const pending={role:'requirement',evidence_index:f.evidence.length};
+  f.evidence_links={sources:[{role:'trigger',evidence_index:0},pending],
+    supports:[],counter_evidence:[],graph_status:'UNAVAILABLE',limitations:['No graph for this fixture.']};
+  const ask=()=>completion.target(packet,spec.validate(packet),context,spec,sources);
+  assert.deepEqual(spec.validate(packet),['$.findings[0].evidence_links: INVALID_EVIDENCE_INDEX']);
+  const t=ask();
+  assert.equal(t?.scoped?.kind,'confirmed_sources');
+  assert.deepEqual(t.paths,['/findings/0/evidence']);
+  assert.match(completion.instructions(t),/checklist/);
+  const apply=confirm=>completion.merge(t,{confirm,base_hash:t.hash},context,spec);
+  assert.throws(()=>apply([]));
+  const next=apply([0]),expected=structuredClone(packet);
+  expected.findings[0].evidence.push(pin);
+  assert.deepEqual(next,expected);
+  assert.deepEqual(spec.validate(next),[]);
+  next.findings[0].evidence[0].quote='changed';assert.throws(()=>completion.scopeDelta(t,next));
+  const no=()=>assert.notEqual(ask()?.scoped?.kind,'confirmed_sources');
+  pending.role='impact';no();pending.role='requirement';
+  pending.evidence_index++;no();pending.evidence_index--;
+  f.evidence_links.sources.push({...pending});no();f.evidence_links.sources.pop();
+  pin.quote='a different rule';no();pin.quote=line;
+  f.authority.kind='inferred';no();f.authority.kind='curated_viewpoint';
+  packet.viewpoint_verdicts[0].verdict='pass';no();packet.viewpoint_verdicts[0].verdict='fail';
+  sources.input=()=>['Draft: '+line];no();
+  sources.input=()=>['- '+line+' unless disabled'];no();
+  sources.input=()=>['- '+line];
+  const marked=ask();
+  assert.equal(marked?.scoped?.kind,'confirmed_sources');
+  const added=completion.merge(marked,{confirm:[0],base_hash:marked.hash},context,spec);
+  assert.equal(added.findings[0].evidence.at(-1).quote,'- '+line);
+  assert.deepEqual(added.findings[0].authority,f.authority);
+  context.execution.evidence_repair='off';no();
+});
+
 test('a masked FLOW error can add only an already pinned index with separate confirmation',()=>{
   const {flow,packet,planRepair,context,spec}=setup();
   const check=flow.checks[2], intended=check.evidence_indices[0];
