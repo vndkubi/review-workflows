@@ -6,7 +6,8 @@ the checkout unchanged. For pending edits, see [Local review](review.md#review-l
 
 ## Preview first
 
-In the dashboard choose **Repository reviews**, select a [mapped checkout](setup.md#map-the-repository-before-your-first-pr)
+In the inbox open **Tickets, repositories & tools → Repository reviews**,
+select a [mapped checkout](setup.md#map-the-repository-before-your-first-pr)
 and enter a local branch, tag or commit. The default is `HEAD`. **Preview scope**
 starts a local job with zero model calls. Inspect the full file inventory,
 withheld files, instruction warnings and call estimate. Update any exclusions

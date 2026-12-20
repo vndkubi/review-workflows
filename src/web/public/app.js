@@ -539,7 +539,7 @@ function prTable(prs) {
         job ? h('a', { class: 'btn', href: '#/job/' + job.id }, action) : h('a',{class:'btn',href:'#/pr/'+p.id,onclick:()=>{
           if (target === 'Findings') state.reviewRoute = null;
           state.inboxTarget = { id: p.id, target };
-          sessionStorage.setItem('pr-tab:'+p.id,target);
+          TabState.set('pr-tab:'+p.id,target);
         }},action),
         p.usage ? h('details', { class: 'small fold' }, h('summary', {}, fmtNum(p.usage.calls) + ' calls'),
           fmtNum(p.usage.tokens_in) + ' tokens in · ' + fmtNum(p.usage.tokens_out) + ' out') : null));
@@ -619,8 +619,8 @@ async function renderPr(id, signal) {
       h('a', {href:'#/jobs'}, 'View jobs')));
   let d;
   let progress;
-  const picked = resolvePrView(sessionStorage.getItem(`pr-tab:${id}`));
-  const saved = resolvePrView(sessionStorage.getItem('pr-tab'));
+  const picked = resolvePrView(TabState.get(`pr-tab:${id}`));
+  const saved = resolvePrView(TabState.get('pr-tab'));
   const tab = picked || saved;
   const view = ['Flows', 'Impact', 'Overview', 'Plan', 'Cost', 'Viewpoints', 'Behavior'].includes(tab?.[1])
     ? tab[1].toLowerCase() : !tab || tab[0] === 'Brief & Decide' ? 'summary' : tab[0] === 'Findings' ? 'findings' : 'common';
@@ -639,33 +639,41 @@ async function renderPr(id, signal) {
   if (signal.aborted || (location.hash !== '#/pr/' + encodeURIComponent(id) && location.hash !== '#/pr/' + id)) return;
   const v = d.validation;
   const idn = d.identity;
+  const reading = ReviewNotes.open(d);
+  const expiredLink = state.expiredReading === id;
+  state.expiredReading = null;
   const job = activeJobFor('pr', id);
   // The spec the review is graded by: its ticket's, or the intent derived
   // from the PR. The Spec tab is always there, and says when there is none.
   const intent = d.intent && d.intent.key ? d.intent : null;
   const awaiting = d.phases.ticket && d.phases.ticket.status === 'AWAITING_INTENT';
-  const resolved = picked || (awaiting && !job ? ['Spec & Coverage', 'Spec'] : null) || saved || (v ? ['Brief & Decide', null] : ['Findings', null]);
+  const resetPosition = (reading.stale || expiredLink) && v && !job;
+  if (resetPosition) TabState.set('pr-tab:' + id, 'Brief');
+  const resolved = resetPosition ? ['Brief & Decide', null] : picked || (awaiting && !job ? ['Spec & Coverage', 'Spec'] : null) || saved || (v ? ['Brief & Decide', null] : ['Findings', null]);
   const primary = ['Flows','Impact'].includes(resolved[1])?'Code & Impact':resolved[0];
   const viewSpec = PR_VIEWS.find((x) => x.id === primary) || PR_VIEWS[0];
-  const savedSub = sessionStorage.getItem(`pr-sub:${id}:${primary}`) || sessionStorage.getItem(`pr-sub:${primary}`);
+  const savedSub = TabState.get(`pr-sub:${id}:${primary}`) || TabState.get(`pr-sub:${primary}`);
   const sub = viewSpec.subs ? (viewSpec.subs.includes(resolved[1]) ? resolved[1] : viewSpec.subs.includes(savedSub) ? savedSub : viewSpec.subs[0]) : null;
   const selectView = (nextPrimary, nextSub = null) => {
     if(['Flows','Impact'].includes(nextSub))nextPrimary='Code & Impact';
     const target = PR_VIEWS.find((x) => x.id === nextPrimary) || PR_VIEWS[0];
-    const effSub = target.subs ? (target.subs.includes(nextSub) ? nextSub : sessionStorage.getItem(`pr-sub:${id}:${nextPrimary}`) || target.subs[0]) : null;
-    sessionStorage.setItem('pr-tab', effSub || nextPrimary);
-    sessionStorage.setItem(`pr-tab:${id}`, effSub || nextPrimary);
+    const effSub = target.subs ? (target.subs.includes(nextSub) ? nextSub : TabState.get(`pr-sub:${id}:${nextPrimary}`) || target.subs[0]) : null;
+    TabState.set('pr-tab', effSub || nextPrimary);
+    TabState.set(`pr-tab:${id}`, effSub || nextPrimary);
     if (effSub) {
-      sessionStorage.setItem(`pr-sub:${nextPrimary}`, effSub);
-      sessionStorage.setItem(`pr-sub:${id}:${nextPrimary}`, effSub);
+      TabState.set(`pr-sub:${nextPrimary}`, effSub);
+      TabState.set(`pr-sub:${id}:${nextPrimary}`, effSub);
     }
     render();
   };
   const firstOpen = v && workspaceStart(d.findings);
   const firstDetail = firstOpen || d.findings?.find(x => x.detail);
-  const inbox = state.inboxTarget?.id === id ? state.inboxTarget.target : null;
+  const inbox = !resetPosition && state.inboxTarget?.id === id ? state.inboxTarget.target : null;
   state.inboxTarget = null;
-  if (inbox === 'Findings' && firstOpen) state.focusFindingId = firstOpen.id;
+  if (inbox === 'Findings' && firstOpen) {
+    const last = d.findings.find(x => x.id === reading.last?.id && inFindingGroup(x));
+    state.focusFindingId = (last || firstOpen).id;
+  }
   if (inbox === 'Verification') state.jumpVerification = id;
   const openFindingsCount = v
     ? d.findings.filter(x => inFindingGroup(x)).length
@@ -687,15 +695,17 @@ async function renderPr(id, signal) {
       h('span', { class: 'mono' }, `head ${String(idn.head_sha || '').slice(0, 12)}`),
       h('span', { class: 'mono' }, `base ${String(idn.base_sha || '').slice(0, 12)}`),
       idn.ticket ? h('a', { href: `#/ticket/${idn.ticket}` }, idn.ticket) : h('span', {}, 'no ticket')),
+    expiredLink ? h('p', { class: 'notice' }, 'The reading link expired. Check the current review before continuing.') : null,
+    reading.banner,
     job ? livePanel(job, first => prProgressView(id, first ? progress : null)) : progress ? cliReviewPanel(id, progress) || h('details', { class: 'fold my10', open: !v },
       h('summary', {}, 'Execution timeline · ' + progress.steps.length + ' steps'), stepsView(progress.steps)) : null,
     !job && awaiting
-      ? h('div', { class: 'notice' }, 'This PR has no ticket. Its intent (business or technical) was derived from what the author wrote, and the review waits until you confirm it: open Coverage → Spec below, answer its open questions by approving or rejecting with a note, then review the PR with the confirmed spec.')
+      ? h('div', { class: 'notice' }, 'No ticket. Review is waiting for confirmation of the author’s intent. Open Coverage → Spec, approve it or reject with a note, then review the PR.')
       : null,
     !job && !awaiting && d.phases.ticket && d.phases.ticket.intent === 'unconfirmed'
       ? h('div', { class: 'notice' }, intent && intent.source === 'ticket'
-        ? `This PR was reviewed against the spec of ${intent.key}, which nobody has approved yet: open Coverage → Spec, approve it (or reject it with a note), then re-run to grade against the approved spec.`
-        : 'This PR has no ticket. It was reviewed against the intent derived from what its author wrote, which nobody has confirmed yet: open Coverage → Spec, approve it (or reject it with a note), then re-run to grade against the confirmed intent.')
+        ? `Review used an unapproved spec for ${intent.key}. Check Coverage → Spec and re-run after approval.`
+        : 'No ticket. Review used unconfirmed PR intent. Check Coverage → Spec and re-run after approval.')
       : null,
     d.intent && d.intent.error ? h('div', { class: 'notice' }, `No intent: ${d.intent.error}. The review graded the code without requirement items.`) : null,
     v && awaiting ? h('div', { class: 'notice' }, 'The results below are from an earlier review that did not use a confirmed intent. They are replaced when you review again after confirming it.') : null,
@@ -779,12 +789,15 @@ async function renderPr(id, signal) {
         state.filters.group = inFindingGroup(target) ? 'open' : 'all';
       }
     }
-    add(body, findingsView(d), advisorView(d), refactorView(d));
+    add(body, findingsView(d, reading), advisorView(d), refactorView(d));
     if (state.focusFindingId) {
       const targetId = state.focusFindingId;
       state.focusFindingId = null;
       const el = [...body.querySelectorAll('[data-finding-id]')].find(node => node.getAttribute('data-finding-id') === targetId);
-      if (el) revealFinding(el);
+      if (el) {
+        reading.remember(d.findings.find(x => x.id === targetId), undefined, false);
+        revealFinding(el);
+      }
     }
   } else if (current === 'Overview') add(body, overviewView(d));
   else if (current === 'Items') add(body, itemsView(d));
@@ -934,10 +947,6 @@ function prSummary(d, selectView, progress) {
       h('span', { class: 'status-pair' }, h('span', { class: 'small muted' }, 'Execution'), statusBadge(v.status, flagged),
         !v.complete ? h('span', { class: 'badge warn' }, 'incomplete') : pending ? h('span', { class: 'small muted' }, 'execution complete') : null),
       h('span', { class: 'status-pair' }, h('span', { class: 'small muted' }, 'Verification'), verificationBadge(verification))),
-    v.evidence_gaps?.length ? h('details', { class: 'fold small' },
-      h('summary', {}, limitedEvidence(v.evidence_gaps.length)),
-      v.evidence_gaps.map(g => h('p', {}, h('code', {}, g.id), ' · ',
-        Array.isArray(g.limitations) ? g.limitations.join(' ') : 'Details unavailable.'))) : null,
     h('p', { class: 'decision-hint' }, v.drift?.length ? 'The reviewed inputs changed. Refresh before deciding.'
       : firstFailure ? [h('strong', {}, 'First failed step · ', firstFailure), '. See Diagnostics for details.']
       : runProblem ? 'Check Diagnostics for unfinished or failed steps before deciding.'
@@ -952,6 +961,10 @@ function prSummary(d, selectView, progress) {
         state.jumpVerification = d.id;
         selectView('Spec & Coverage', 'Verification');
       } }, 'Inspect coverage · ' + verificationIssues(verification) + (verificationIssues(verification) === 1 ? ' record' : ' records')) : null),
+    v.evidence_gaps?.length ? h('details', { class: 'fold small mt8' },
+      h('summary', {}, limitedEvidence(v.evidence_gaps.length)),
+      v.evidence_gaps.map(g => h('p', {}, h('code', {}, g.id), ' · ',
+        Array.isArray(g.limitations) ? g.limitations.join(' ') : 'Details unavailable.'))) : null,
     h('details', { class: 'fold small mt8' }, h('summary', {}, 'Review details · validated ' + fmtTime(v.validated_at)),
       h('div', { class: 'mono' }, 'Context ' + v.context_id),
       levels.map(k => k + ' ' + (c[k] ?? '–')).join(' · '), ' · ', verificationIssues(verification), ' verification issues'),
@@ -1217,9 +1230,10 @@ async function copyText(text, okMsg = 'Copied to clipboard') {
       ta.value = text;
       document.body.append(ta);
       ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
+      try {
+        if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+      } finally { ta.remove(); }
+    } else throw new Error('Clipboard unavailable');
     toast(okMsg);
   } catch (err) {
     toast(`Copy failed: ${err.message}`);
@@ -1368,7 +1382,7 @@ function revealFinding(card) {
   card.scrollIntoView({ block: 'start' });
 }
 
-function findingsView(d) {
+function findingsView(d, reading = ReviewNotes.open(d)) {
   const f = state.filters;
   const briefBlockers = d.brief?.verdict?.blocking;
   const blockers = briefBlockers ? new Set(briefBlockers.map(row => row.source)) : null;
@@ -1415,10 +1429,10 @@ function findingsView(d) {
     for (const [bKey, bLbl] of BUCKET_META.slice(1)) {
       const group = list.filter((x) => groupOf(x) === bKey);
       if (!group.length) continue;
-      bodyNodes.push(h('h3', { class: 'bucket-heading' }, `${bLbl} (${group.length})`), ...group.map((x) => findingCard(d, x, dupesOf(x.id))));
+      bodyNodes.push(h('h3', { class: 'bucket-heading' }, `${bLbl} (${group.length})`), ...group.map((x) => findingCard(d, x, dupesOf(x.id), reading)));
     }
   } else {
-    bodyNodes = list.map((x) => findingCard(d, x, dupesOf(x.id)));
+    bodyNodes = list.map((x) => findingCard(d, x, dupesOf(x.id), reading));
   }
   const cards = bodyNodes.filter(node => node.getAttribute('data-finding-id'));
   if (!cards.length) return [bucketBar, filterBar, ...bodyNodes];
@@ -1429,17 +1443,17 @@ function findingsView(d) {
   const status = h('span', { class: 'small muted', role: 'status' });
   const mode = h('button', { class: 'btn', onclick: () => { split = !split; draw(); } });
   let split = window.matchMedia('(min-width: 1200px)').matches;
-  let selected = state.focusFindingId || state.inspected?.[d.id];
+  let selected = state.focusFindingId || reading.last?.id;
   const items = cards.map(card => {
     const id = card.getAttribute('data-finding-id');
     const x = entries.get(id);
     const path = x.detail?.evidence?.find(e => e.path)?.path || '';
     const button = h('button', { class: 'finding-pick', onclick: () => {
       selected = id;
-      state.inspected = { ...state.inspected, [d.id]: id };
+      reading.remember(x, undefined, false);
       draw();
       revealFinding(card);
-    } }, h('strong', {}, x.severity + ' · ' + x.title),
+    } }, h('strong', {}, x.severity + ' · ' + x.title), reading.badge(x),
     h('span', { class: 'small muted' }, (BUCKET_META.find(([key]) => key === groupOf(x))?.[1] || groupOf(x)) + ' · ' + (path || id)));
     index.append(button);
     return { id, card, button, text: [id, x.title, ...(x.detail?.evidence || []).map(e => e.path)].join(' ').toLowerCase() };
@@ -1542,14 +1556,15 @@ function refactorView(d) {
 
 const STATE_TEXT = { preliminary: 'preliminary — not validated yet', stands: 'defense failed — stands', disputed: 'disputed by red-team', withdrawn: 'withdrawn by red-team', unresolved: 'red-team undecided', unverified: 'no valid rebuttal', not_challenged: 'not challenged (P3/P4)' };
 
-function findingCard(d, meta, dupes) {
+function findingCard(d, meta, dupes, reading) {
   const f = meta.detail;
   const tier = trustTierOfMeta(meta);
   const bkt = findingBucketOf(meta);
   const card = h('details', { class: `finding${meta.state === 'withdrawn' ? ' withdrawn' : ''}`, 'data-finding-id': meta.id },
-    h('summary', {},
+    h('summary', { onclick: () => { if (!card.open) reading?.remember(meta, undefined, false); } },
       h('span', { class: `badge ${meta.severity}` }, meta.severity),
       h('span', { class: 'title' }, meta.title),
+      reading?.badge(meta),
       h('span', { class: `badge ${meta.state === 'stands' ? 'bad' : meta.state === 'withdrawn' ? 'ok' : 'warn'}` }, STATE_TEXT[meta.state] || meta.state),
       trustTierBadge(tier),
       bkt === 'needs_verification' ? h('span', { class: 'badge warn' }, 'needs verification') : null,
@@ -1566,9 +1581,9 @@ function findingCard(d, meta, dupes) {
     meta.rebuttal_alert || meta.rebuttal_calibration ? gateComparison(meta) : null,
     FindingReader.scenario(f),
     h('h3', {}, 'Evidence'),
-    FindingReader.evidence(d, f),
+    FindingReader.evidence(d, f, index => reading?.remember(meta, index, false)),
     h('div', { class: 'row mt8' },
-      d.validation ? h('a', { class: 'btn primary', href: workspaceLink(d, meta.id) }, 'Investigate finding') : null,
+      d.validation ? reading?.link(meta) || h('a', { class: 'btn primary', href: workspaceLink(d, meta.id) }, 'Investigate finding') : null,
       h('span', { class: 'muted small mono' }, meta.id),
       h('span', { class: 'muted small' }, `votes ${meta.votes}${meta.file_voters && meta.file_voters > 1 ? `/${meta.file_voters}` : ''}`)),
     FindingReader.checks(d, meta),
@@ -1583,6 +1598,7 @@ function findingCard(d, meta, dupes) {
     h('p', {}, f.asis),
     flows.length ? h('details', { class: 'fold small' }, h('summary', {}, 'Related flows (' + flows.length + ')'),
       flows.map(flow => h('p', {}, h('strong', {}, flow.flow), ' · ', flow.change))) : null,
+    reading?.tools(meta),
     h('div', { class: 'row mt12' },
       h('strong', {}, f.fix.kind === 'code_change' ? 'Suggested fix' : 'Decision needed'),
       h('span', { class: 'spacer' }),
@@ -1689,7 +1705,9 @@ function rejectPanel(d, meta) {
       toast(err.message);
     }
   };
-  return [note, h('div', { class: 'row mt8' }, kindSel, reason, h('button', { type: 'button', class: 'btn danger', disabled: isDemoMode(), onclick: reject }, 'Reject finding'))];
+  return [note, h('details', { class: 'mt8' }, h('summary', {}, 'Reject this finding'),
+    h('p', { class: 'small muted' }, 'ARW remembers the reason for future reviews. This can affect the publishing preview.'),
+    h('div', { class: 'row mt8' }, kindSel, reason, h('button', { type: 'button', class: 'btn danger', disabled: isDemoMode(), onclick: reject }, 'Reject finding')))];
 }
 
 function diffView(asis, tobe) {
@@ -1883,7 +1901,7 @@ function viewpointsView(d) {
   const m = d.viewpoints;
   if (!m) return [h('p', { class: 'muted' }, 'No viewpoint matrix: this run was reviewed before viewpoints were assigned per unit. Re-run (refresh) to get one.')];
   const detail = h('div', { class: 'vp-detail' });
-  const only = sessionStorage.getItem(`vp-only:${d.id}`) === '1';
+  const only = TabState.get(`vp-only:${d.id}`) === '1';
   const open = (cell, vp) => put(detail,
     h('h3', {}, `${cell.viewpoint} · ${cell.unit_id}`, cell.role ? h('span', { class: 'muted small' }, ` (${cell.role} reviewer)`) : null),
     h('p', { class: 'muted' }, vp.text),
@@ -1895,7 +1913,7 @@ function viewpointsView(d) {
   return [
     h('p', { class: 'muted small mt12' }, 'Viewpoints the runtime assigned from what each unit\'s changed lines touch. Every run answers the same cells, so two runs or two models compare cell by cell.'),
     h('div', { class: 'stats' }, order.filter((k) => m.tally[k]).map((k) => stat(m.tally[k], VP_LABEL[k]))),
-    h('label', { class: 'row small' }, h('input', { type: 'checkbox', checked: only, onchange: (e) => { sessionStorage.setItem(`vp-only:${d.id}`, e.target.checked ? '1' : '0'); render(); } }), 'only rows that need a look (fail, ?, —)'),
+    h('label', { class: 'row small' }, h('input', { type: 'checkbox', checked: only, onchange: (e) => { TabState.set(`vp-only:${d.id}`, e.target.checked ? '1' : '0'); render(); } }), 'only rows that need a look (fail, ?, —)'),
     h('div', { class: 'vp-wrap' }, h('table', { class: 'vp-grid' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Viewpoint'), m.units.map((u) => h('th', { class: 'mono' }, u)))),
       h('tbody', {}, rows.map((vp) => h('tr', {},
@@ -3628,9 +3646,9 @@ function diskPanel() {
 
 // ---------- insights: retrospective, checklist proposals, acceptance ----------
 async function renderInsights() {
-  const since = sessionStorage.getItem('retro-since') || '30';
+  const since = TabState.get('retro-since') || '30';
   const pick = h('select', { 'aria-label': 'period' }, [['7', 'last 7 days'], ['30', 'last 30 days'], ['90', 'last 90 days'], ['all', 'all runs']].map(([v, l]) => h('option', { value: v, selected: v === since }, l)));
-  pick.addEventListener('change', () => { sessionStorage.setItem('retro-since', pick.value); render(); });
+  pick.addEventListener('change', () => { TabState.set('retro-since', pick.value); render(); });
   const pctOf = (x) => (x == null ? '–' : `${Math.round(x * 100)}%`);
   // The page opens at once; each part fills in when its own answer arrives
   // (the parts are computed from the run directories, which can take a while).
@@ -4359,15 +4377,36 @@ function behaviorPanel(d,f){
     h('div',{class:'row'},search,h('label',{},reverse,' Reverse steps'),h('label',{},hide,' Hide candidates')),list,detail);
 }
 
+function revealReadingPosition(preview) {
+  const line = preview.querySelector('.ws-highlight');
+  const target = line || preview;
+  target.setAttribute('tabindex', '-1');
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: line ? 'center' : 'start', inline: 'nearest' });
+}
+
 async function renderWorkspace(arg, signal){
   const route=location.hash,[raw,q]=arg.split('?'),id=decodeURIComponent(raw),params=new URLSearchParams(q);
   const url='/api/prs/'+encodeURIComponent(id),d=await api('GET',url+'?view=workspace',undefined,signal);
   if(signal.aborted||location.hash!==route)return;
   const back=h('a',{href:'#/pr/'+raw},'← Review');
   const context=params.get('context'),meta=d.findings?.find(x=>x.id===params.get('finding'));
+  const reading = ReviewNotes.open(d);
+  const resume = params.has('resume');
+  // The resume flag is one-shot. A later reload can still have the original
+  // source index in its URL after revalidation within the same context.
+  const expired = resume && (!params.has('source') || context !== d.validation?.context_id ||
+    !reading.matches(meta, Number(params.get('source'))));
+  if (reading.stale || expired) {
+    state.expiredReading = id;
+    location.replace('#/pr/' + raw);
+    return;
+  }
+  params.delete('resume');
   if(!context||context!==d.validation?.context_id||!meta?.detail)return put($main,back,h('p',{class:'notice'},'Finding unavailable in this revision.'));
   const f=meta.detail,links=f.evidence_links;
   const nav=h('nav',{'aria-label':'Findings'}),source=h('section',{class:'panel'}),inspector=h('section',{class:'panel'});
+  const markers = new Map(d.findings.map(x => [x.id, reading.badge(x)]));
   const search=h('input',{class:'review-search',type:'search','aria-label':'Filter findings',placeholder:'File, symbol, ID, title',value:params.get('q')||''});
   const dimensions={severity:x=>x.severity,confidence:x=>x.detail?.confidence,authority:x=>x.detail?.authority?.kind,
     verification:x=>x.detail?.evidence_links?.graph_status||'Legacy',assessment:x=>d.judgements?.entries?.filter(e=>e.finding_id===x.id&&!e.stale).at(-1)?.label||'Pending'};
@@ -4396,7 +4435,7 @@ async function renderWorkspace(arg, signal){
       if (!x.detail) return h('p',{class:'small'},x.title,' · Details unavailable');
       const next=new URLSearchParams(params);next.set('finding',x.id);next.delete('source');next.delete('layout');
       return h('a',{class:'ws-row',href:route.split('?')[0]+'?'+next,'aria-current':x===meta?'page':null},
-        h('b',{},x.severity+' · '+(x.state || 'unknown').replaceAll('_',' ')),h('div',{},x.title),h('small',{},x.duplicate_of?'Duplicate of '+x.duplicate_of:x.id));
+        h('b',{},x.severity+' · '+(x.state || 'unknown').replaceAll('_',' ')),h('div',{},x.title),h('small',{},x.duplicate_of?'Duplicate of '+x.duplicate_of:x.id),markers.get(x.id));
     }));
   }
   search.addEventListener('input', filter);
@@ -4421,13 +4460,23 @@ async function renderWorkspace(arg, signal){
   async function load(i) {
     const token = ++epoch;
     const ev = refs[i];
-    if (!ev) return put(preview, h('p', { class: 'notice' }, 'No source for this selection.'));
+    if (!refs.length) reading.remember(meta, -1, codeFirst);
+    if (!ev) {
+      put(preview, h('p', { class: 'notice' }, 'No source for this selection.'));
+      if (resume && token === 1) revealReadingPosition(preview);
+      return;
+    }
     params.set('source', i);
+    reading.remember(meta, i, codeFirst);
     selector.value = String(i);
     save();
     layout.hidden = ev.kind !== 'code' || Boolean(ev.repo);
     const where = h('p', { class: 'mono' }, FindingReader.locationOf(ev));
-    if (ev.kind !== 'code') return put(preview, where, h('pre', { class: 'code' }, ev.quote));
+    if (ev.kind !== 'code') {
+      put(preview, where, h('pre', { class: 'code ws-input' }, ev.quote));
+      if (resume && token === 1) revealReadingPosition(preview);
+      return;
+    }
     const cited = ev.revision || 'reviewed';
     const compare = !ev.repo && layout.value !== 'cited';
     put(preview, where, h('p', { role: 'status' }, 'Reading pinned source…'));
@@ -4449,6 +4498,7 @@ async function renderWorkspace(arg, signal){
     put(preview, where, FindingReader.savedQuote(ev),
       compare ? h('p', { class: 'small muted' }, 'Same line numbers in each revision. Highlight marks the cited lines.') : null,
       h('div', { class: layout.value === 'split' && compare ? 'ws-split' : '' }, cols));
+    if (resume && token === 1) revealReadingPosition(preview);
   }
 
   const trace = h('div');
@@ -4466,6 +4516,7 @@ async function renderWorkspace(arg, signal){
     codeFirst = !codeFirst;
     if (codeFirst) params.set('reading', 'code');
     else params.delete('reading');
+    reading.remember(meta, Number(params.get('source')), codeFirst);
     drawMode();
     filter();
   } });
@@ -4473,19 +4524,21 @@ async function renderWorkspace(arg, signal){
     const expanded = workspace.classList.toggle('reading');
     put(expand, expanded ? 'Show panels' : 'Expand code');
   } }, 'Expand code');
+  const personal = reading.tools(meta);
   const workspace = h('div', { class: 'workspace' }, findings, source, inspector);
   const prompt = h('p', { class: 'small muted' }, 'What happens on this path? Read the cited lines before revealing the analysis.');
   function drawMode() {
     workspace.classList.toggle('code-first', codeFirst);
     workspace.classList.toggle('reading', false);
     findings.hidden = inspector.hidden = analysis.hidden = suggestions.hidden = expand.hidden = codeFirst;
+    if (personal) personal.hidden = codeFirst;
     prompt.hidden = !codeFirst;
     put(toggle, codeFirst ? 'Show analysis' : 'Read code first');
     put(expand, 'Expand code');
     sourceChoices();
   }
   put(source, h('div', { class: 'row' }, h('span', { class: 'badge' }, meta.severity + ' · ' + (meta.state || 'unknown').replaceAll('_', ' ')), toggle, expand),
-    prompt, analysis, h('div', { class: 'row mt8 ws-select' }, selector, layout), preview, suggestions);
+    prompt, analysis, h('div', { class: 'row mt8 ws-select' }, selector, layout), preview, reading.observation(meta), personal, suggestions);
   put(inspector, h('h2', {}, 'Evidence'), FindingReader.checks(d, meta),
     h('details', { class: 'fold mt8' }, h('summary', {}, 'Authority · ', f.authority?.kind || 'Unavailable'),
       h('p', {}, f.authority?.id), f.authority?.source ? h('ul', {}, evidenceItem(d, f.authority.source)) : null),

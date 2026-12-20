@@ -170,7 +170,7 @@ The dashboard lists runs, starts reviews and ticket runs as queued jobs (one at 
 commands and stream their logs. It shows findings with diffs, rebuttals and the cited source lines at the frozen
 commit, lets you approve or reject the spec (a rejection note rebuilds it), record gate decisions, and preview
 or create the pending GitHub review.
-**Settings** (top bar) edits everything that used to need a text editor: executor, review options
+**Settings** in the sidebar edits the executor, review options
 (written to `.env`, comments kept, applied to new jobs without a restart), the ticket source (an MCP server
 with a connection test, or Jira/Confluence REST), and the repository list. Secrets are write-only: the page
 only shows whether they are set, and MCP headers must reference them as `${NAME}`. Diagnostics runs
@@ -178,6 +178,38 @@ only shows whether they are set, and MCP headers must reference them as `${NAME}
 
 It binds to 127.0.0.1 only, rejects unexpected `Host`/`Origin` headers, requires a per-start token for every
 write, and sends a strict CSP. There is no login, so do not expose it beyond your machine.
+
+### Read a finding
+
+The **Review inbox** groups each review by its next action. Switch **Show** to
+**Most recent first** for a chronological list. Filters can overlap. **Run completed**
+describes execution. A completed run can still recommend changes or leave work
+unverified. Check the first failed step under **Diagnostics → Progress**. Coverage
+gaps and limitations on individual findings have separate counts.
+
+1. Open a finding to read the trigger, reported outcome and impact. **Read code first**
+   opens the cited source with the analysis hidden. **Show analysis** reveals the
+   scenario and the evidence. **Private observation** keeps your own note separate.
+2. In **Finding workspace**, choose a source and, if useful, compare revisions.
+   The comparison uses the same line numbers in each revision. Only the cited
+   revision is highlighted. Check the saved quote if the checkout is unavailable.
+3. Check how the claim was verified and what remains uncertain. Expand
+   **Counter-evidence** or choose a hypothesis. This is a reading aid. It runs
+   no test and leaves the finding, feedback and review decision unchanged.
+4. For a bound review, set **My progress** to mark a finding for yourself.
+   **Continue reading** on the PR returns to the selected citation. The dashboard
+   keeps positions and marks in this tab's session storage and clears stale
+   positions when the report changes. If storage is unavailable, they last until
+   reload. **Clear reading progress** removes the position and marks for this review.
+5. **Draft for author** lets you ask a question, request a test, suggest a change
+   or write your own message. Choose timing and check the reference. Each intent
+   keeps its own wording. **Copy comment** copies the preview as plain text.
+   Private observations and draft text stay in memory and disappear on reload.
+   Neither is sent to ARW or GitHub.
+
+**Developer feedback** records a local assessment. **Review actions** opens the
+decision controls and publishing preview where available. An approval or rejection
+still requires a separate confirmation. Copying a comment does not publish it.
 
 ## How caller evidence is collected
 

@@ -87,6 +87,7 @@ function makeContext() {
   });
   const root = path.join(__dirname, '..', 'src', 'web', 'public');
   vm.runInContext(fs.readFileSync(path.join(root, 'finding-reader.js'), 'utf8'), context, { filename: 'finding-reader.js' });
+  vm.runInContext(fs.readFileSync(path.join(root, 'review-notes.js'), 'utf8'), context, { filename: 'review-notes.js' });
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView; this.__briefView = briefView; this.__resolvePrView = resolvePrView; this.__flowsView = flowsView; this.__advisorView = advisorView; this.__findingsView = findingsView; this.__buildFixPrompt = buildFixPrompt; this.__handoffView = handoffView;`, context, { filename: 'app.js' });
   return context;
@@ -767,6 +768,177 @@ test('reported execution is distinct from a passing test and source links keep r
   assert.match(reader.scenario(m.detail).textContent, /Not run/);
   delete m.detail.verification;
   assert.match(reader.scenario(m.detail).textContent, /Verification unknown/);
+});
+
+// Reading progress belongs to a validated report in this browser tab. A
+// change to feedback or a gate version alone does not change the evidence.
+function readingTab(app) {
+  const data = new Map();
+  app.sessionStorage = { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k) };
+  const d = readingCase();
+  d.gate = { version: 'gate-v1' };
+  d.validation.validated_at = '2026-12-15T01:00:00Z';
+  d.judgements = { hashes: { F1: 'hash-one' }, entries: [], labels: [] };
+  return { data, d, notes: vm.runInContext('ReviewNotes', app) };
+}
+
+function openDraft(panel) {
+  const draft = elements(panel).find(el => el.className === 'fold compose');
+  draft.open = true;
+  draft.listeners.toggle();
+  return panel;
+}
+
+test('resume moves keyboard focus and the viewport to the cited line or the saved quote', () => {
+  const app = makeContext();
+  for (const hasLine of [true, false]) {
+    const preview = new Element('div'), line = new Element('span');
+    preview.querySelector = q => hasLine && q === '.ws-highlight' ? line : null;
+    const target = hasLine ? line : preview;
+    let focused = false, position;
+    target.focus = options => { focused = options.preventScroll; };
+    target.scrollIntoView = options => { position = options.block; };
+    app.revealReadingPosition(preview);
+    assert.equal(target.attributes.tabindex, '-1');
+    assert.equal(focused, true);
+    assert.equal(position, hasLine ? 'center' : 'start');
+  }
+});
+
+test('a resume link and a workspace reload both stop before reading a replaced source', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  const { d, notes } = readingTab(app);
+  const reading = notes.open(d);
+  const next = structuredClone(d);
+  next.judgements.hashes.F1 = 'different';
+  for (const resume of [true, false]) {
+    reading.remember(d.findings[0], 1);
+    const href = resume ? elements(reading.banner).find(el => el.tagName === 'a').attributes.href :
+      app.workspaceLink(d, 'F1', { source: 1 });
+    const fetches = [];
+    app.location = { hash: href, replace(value) { this.hash = value; } };
+    app.history = { replaceState() {} };
+    app.fetch = async path => { fetches.push(path); return { ok: true, json: async () => next }; };
+    await app.renderWorkspace(href.split('/workspace/')[1], new AbortController().signal);
+    assert.equal(app.location.hash, '#/pr/' + d.id);
+    assert.deepEqual(fetches, ['/api/prs/' + d.id + '?view=workspace']);
+  }
+});
+
+test('reading progress restores the exact source without storing code or draft content', () => {
+  const app = makeContext();
+  const { data, d, notes } = readingTab(app);
+  const one = notes.open(d), m = d.findings[0];
+  one.remember(m, 1, true);
+  const panel = openDraft(one.tools(m));
+  const marker = elements(panel).find(el => el.attributes['aria-label'] === 'My reading status');
+  marker.value = 'evidence';
+  marker.listeners.change();
+  const draft = elements(panel).find(el => el.tagName === 'textarea');
+  draft.value = 'A private draft <script>';
+  draft.listeners.input();
+  const raw = [...data.values()].join('');
+  assert.doesNotMatch(raw, /a & b\.js|second charge|A private draft|<script>|src=x/);
+  const next = notes.open({ ...d, gate: { version: 'gate-v2', decision: 'rejected' } });
+  assert.match(next.banner.textContent, /Continue reading.*a & b.js:8–9/);
+  assert.match(next.banner.textContent, /Need evidence/);
+  const href = elements(next.banner).find(el => el.tagName === 'a').attributes.href;
+  const params = new URLSearchParams(href.split('?')[1]);
+  for (const [key, expected] of Object.entries({ context: 'ctx', finding: 'F1', source: '1', reading: 'code', resume: '1' })) {
+    assert.equal(params.get(key), expected);
+  }
+  assert.equal(next.matches(m, 1), true);
+  assert.equal(next.matches(m, 0), false);
+  assert.equal(notes.open({ ...d, id: d.id + '~different' }).last, null);
+  const clear = elements(next.banner).find(el => el.tagName === 'button');
+  clear.listeners.click();
+  assert.equal(notes.open(d).last, null);
+  assert.equal(data.size, 0);
+});
+
+test('changed inputs, missing sources and new findings invalidate old reading positions', () => {
+  const app = makeContext();
+  const { d, notes } = readingTab(app);
+  for (const patch of [
+    r => { r.identity.head_sha = 'other'; },
+    r => { r.validation.context_id = 'different'; },
+    r => { r.validation.validated_at = 'later'; },
+    r => { r.validation.evidence_digest = 'new'; },
+    r => { r.judgements.hashes.F1 = 'replacement'; },
+    r => { r.findings[0].detail.evidence.length = 0; },
+    r => { r.findings.length = 0; },
+  ]) {
+    notes.open(d).remember(d.findings[0], 1);
+    const changed = structuredClone(d);
+    patch(changed);
+    const current = notes.open(changed);
+    assert.equal(current.last, null);
+    assert.match(current.banner.textContent, /reading position.*cleared/i);
+    assert.doesNotMatch(current.banner.textContent, /Continue reading/);
+    assert.equal(notes.open(d).last, null);
+  }
+});
+
+test('storage errors and malformed bookmarks cannot block review or restore an invalid source', () => {
+  const app = makeContext();
+  const { d, data, notes } = readingTab(app);
+  notes.open(d).remember(d.findings[0], 1);
+  const [key] = data.keys();
+  data.set(key, '{');
+  assert.equal(notes.open(d).last, null);
+  app.sessionStorage = { getItem() { throw Error('blocked'); }, setItem() { throw Error('blocked'); } };
+  const local = notes.open(d);
+  local.remember(d.findings[0], 1);
+  assert.match(local.banner.textContent, /until reload/i);
+  assert.equal(notes.open(d).last.source, 1);
+  assert.equal(notes.open({ ...d, legacyUnbound: true }).tools(d.findings[0]), null);
+  assert.equal(notes.open({ ...d, validation: null }).tools(d.findings[0]), null);
+  assert.equal(notes.open(d).tools({ ...d.findings[0], state: 'preliminary' }), null);
+});
+
+test('author preview copies only an explicit draft with selected intent and preserves custom wording', async () => {
+  const app = makeContext();
+  const { d, notes, data } = readingTab(app);
+  const before = JSON.stringify(d);
+  let copied;
+  app.copyText = text => { copied = text; };
+  const reading = notes.open(d);
+  const find = (root, label) => elements(root).find(el => el.attributes['aria-label'] === label);
+  const panel = reading.tools(d.findings[0]);
+  assert.equal(elements(panel).some(el => el.tagName === 'textarea'), false);
+  openDraft(panel);
+  const observation = find(reading.observation(d.findings[0]), 'Private observation');
+  observation.value = 'A private observation';
+  observation.listeners.input();
+  const intent = find(panel, 'Comment intent'), draft = find(panel, 'Comment text'), priority = find(panel, 'Requested timing');
+  const preview = find(panel, 'Author preview');
+  assert.match(preview.textContent, /Question · For discussion/);
+  draft.value = 'Why? <img onerror=x>';
+  draft.listeners.input();
+  assert.match(preview.textContent, /Why\? <img onerror=x>/);
+  intent.value = 'test';
+  intent.listeners.change();
+  priority.value = 'before';
+  priority.listeners.change();
+  assert.match(preview.textContent, /Test request · Before merge/);
+  assert.match(draft.value, /test/i);
+  assert.equal(copied, undefined);
+  const copy = elements(panel).find(el => el.textContent === 'Copy comment');
+  await copy.listeners.click();
+  assert.equal(copied, preview.textContent);
+  assert.doesNotMatch(copied, /Why\?|<img|gate-v1|A private observation/);
+  intent.value = 'question';
+  intent.listeners.change();
+  assert.equal(draft.value, 'Why? <img onerror=x>');
+  assert.equal(elements(panel).some(el => el.tagName === 'img'), false);
+  assert.equal(JSON.stringify(d), before);
+  const again = openDraft(notes.open(d).tools(d.findings[0]));
+  assert.equal(find(again, 'Comment text').value, draft.value);
+  assert.doesNotMatch([...data.values()].join(''), /Why\?|<img|private observation/);
+  const replacement = structuredClone(d);
+  replacement.judgements.hashes.F1 = 'new';
+  assert.doesNotMatch(openDraft(notes.open(replacement).tools(replacement.findings[0])).textContent, /Why\?|<img/);
 });
 
 test('workspace opens the most urgent open finding, preserving the full history', () => {

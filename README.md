@@ -51,7 +51,7 @@ For a pending review on GitHub, use the [standard PR workflow](docs/review.md).
 
 ### Review an entire repository
 
-Choose **Repository reviews** in the dashboard, or preview a local checkout
+Open **Tickets, repositories & tools → Repository reviews** in the inbox, or preview a local checkout
 without a model. This reads the committed Git tree at `HEAD`.
 
 ```bash
@@ -66,8 +66,9 @@ See [Repository review](docs/repository-review.md) for limits and continuation.
 
 1. Check the head commit and the report status. A partial review can contain
    useful findings and still leave entire files unchecked.
-2. Open a finding. Follow its quoted lines to the caller and look for a path
-   that contradicts the claim.
+2. Open a finding or choose **Read code first**. Follow the cited lines to the
+   caller and check what could contradict the claim. The [dashboard guide](docs/review.md#read-a-finding)
+   explains how to resume at the same line and draft a question for the author.
 3. Open **Review analysis** to inspect unresolved checks, record feedback or
    see which tasks consumed the most tokens. A feedback label leaves the
    approval decision unchanged.

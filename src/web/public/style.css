@@ -356,12 +356,26 @@ textarea { min-height: 160px; font-family: var(--mono); font-size: 12.5px; }
 .workspace .proof-columns { grid-template-columns: minmax(0,1fr); }
 .workspace .linkbtn { text-align: left; overflow-wrap: anywhere; }
 .workspace .ws-source > p { margin: 8px 0; }
+.workspace .ws-source .ws-input { white-space: pre-wrap; overflow-wrap: anywhere; }
 .workspace .ws-select select:first-child { flex: 1 1 180px; }
 .workspace .ws-select select { min-width: 0; }
 .workspace .ws-split > div { min-width: 0; }
 .workspace.code-first { display: block; }
 .workspace.code-first .ws-source pre { max-height: 60vh; }
 .workspace aside details > summary { margin-bottom: 8px; }
+.reading-banner .linkbtn { color: var(--muted); font-size: 12px; }
+.reading-marker .chip { color: var(--accent); font-size: 12px; }
+.ws-row .reading-marker { display: block; margin-top: 5px; }
+.personal-tools { margin: 12px 0; border-block: 1px solid var(--border); padding: 10px 0; }
+.personal-tools > .row { gap: 10px; }
+.personal-tools select { min-width: 0; }
+.personal-tools .compose { margin-top: 8px; }
+.compose-body { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); padding: 6px 0; }
+.compose-body .row { margin: 0; }
+.compose-body h3, .finding .compose-body p { margin: 0; }
+.compose-body textarea, .workspace textarea { width: 100%; min-height: 86px; font: inherit; resize: vertical; }
+.author-preview { background: var(--panel-2); border-inline-start: 3px solid var(--accent); padding: 12px;
+  overflow-wrap: anywhere; white-space: pre-wrap; }
 .finding-index { display: grid; gap: 6px; align-content: start; max-height: 65vh; overflow: auto; padding: 2px; }
 .finding-pick { font: inherit; font-size: 13px; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 10px; cursor: pointer; }
 .finding-pick span { display: block; margin-top: 6px; }
@@ -379,7 +393,7 @@ textarea { min-height: 160px; font-family: var(--mono); font-size: 12.5px; }
 }
 @media (max-width: 860px) {
   .proof-columns { grid-template-columns: minmax(0,1fr); }
-  .verification-center, .finding { scroll-margin-block-start: var(--header); }
+  .verification-center, .finding, .ws-source { scroll-margin-block-start: var(--header); }
   .finding .trail h3 { margin-top: 6px; }
   .finding .trail ul { margin: 4px 0; }
   .finding .trail > p { margin: 4px 0; }

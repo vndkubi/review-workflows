@@ -99,6 +99,8 @@ test('dashboard server', async (t) => {
     assert.ok(r.text.includes(TOKEN));
     assert.match(r.text, /src="\/finding-reader\.js"/);
     assert.equal((await call(port, 'GET', '/finding-reader.js')).status, 200);
+    assert.match(r.text, /src="\/review-notes\.js"/);
+    assert.equal((await call(port, 'GET', '/review-notes.js')).status, 200);
     assert.match(r.headers.get('content-security-policy'), /script-src 'self'/);
     assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
   });
