@@ -146,6 +146,54 @@ test('a coverage range crossing a gap in displayed lines stays on its named file
   }
 });
 
+// Seen on apache/camel#31818. Two references used a file key whose
+// file ended before either interval. A different file was already cited
+// by the same finding, with both intervals and the literal fix text.
+function misplaced(){
+  const a=setup(),{f,site,sources,context}=a,lookup=sources.code;
+  const lines=lookup(site.path),files=new Map([['src/Short.java',['header']]]);
+  context.source.reviewable.push('src/Short.java');
+  sources.code=(path,rev)=>files.get(path)||lookup(path,rev);
+  const entry=(path,rows)=>({path,revision:'reviewed',lines:new Map(rows.map((s,i)=>[i+1,s]))});
+  const table={byKey:new Map([['D1',entry('src/Short.java',files.get('src/Short.java'))],['D2',entry(site.path,lines)]])};
+  f.evidence=['D1:4','D1:6-7',f.evidence[1]];
+  f.verification.evidence=['E0','E1'];
+  return {...a,files,lines,table,entry};
+}
+test('a paired out-of-file reference requires a unique visible match and confirmation of every slot',()=>{
+  const {f,site,planRepair,table,context,spec,packet,lines}=misplaced();
+  const before=structuredClone(packet),t=planRepair(table);
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  assert.equal(t.paths.length,4);
+  assert.equal(t.scoped.slots[0].replacement_for,'src/Short.java');
+  assert.equal(t.scoped.slots[1].replacement_for,'src/Short.java');
+  for(const select of [[],[0],[0,0],[0,0,0,1]])assert.throws(()=>completion.merge(t,{base_hash:t.hash,select},context,spec));
+  assert.deepEqual(packet,before);
+  const next=completion.merge(t,{base_hash:t.hash,select:[0,0,0,0]},context,spec);
+  const expected=[[4,4],[6,7]].map(([start_line,end_line])=>({...site,start_line,end_line,
+    quote:lines.slice(start_line-1,end_line).join('\n'),revision:'reviewed'}));
+  assert.deepEqual(next.findings[0].evidence,[...expected,f.evidence[2]]);
+  assert.deepEqual(next.findings[0].verification.evidence,expected);
+  assert.deepEqual(spec.validate(next),[]);
+  t.scoped.slots[1].replacement_for='src/Swapped.java';
+  assert.throws(()=>completion.merge(t,{base_hash:t.hash,select:[0,0,0,0]},context,spec));
+});
+test('a wrong file is never selected by line number alone or outside the same finding',()=>{
+  for(const mutate of [
+    a=>a.f.evidence.pop(),a=>a.f.evidence[2].repo='external',a=>a.f.evidence[2].revision='base',
+    a=>a.files.set('src/Short.java',a.lines),a=>a.files.delete('src/Short.java'),
+    a=>a.table.byKey.get('D2').lines.delete(7),a=>a.table.byKey.get('D2').lines.set(6,'drift'),
+    a=>a.table.byKey.get('D2').revision='base',a=>a.context.source.reviewable.splice(0,1),
+    a=>a.f.fix.asis='return',a=>a.f.fix.asis=a.lines[4],
+    a=>a.f.evidence[1]='D1:4-6',a=>a.f.evidence[1]='B1:6',a=>a.f.evidence[1]='D9:6',
+    a=>{a.f.evidence.splice(1,1);a.f.verification.evidence.pop();},
+    a=>{const path='src/Other.java';a.files.set(path,a.lines);a.context.source.reviewable.push(path);
+      a.table.byKey.set('D3',a.entry(path,a.lines));}
+  ]){
+    const a=misplaced();mutate(a);
+    assert.notEqual(a.planRepair(a.table)?.scoped?.kind,'citation_selection',String(mutate));
+  }
+});
 test('a malformed source and its E reference require both confirmations and the same frozen lines',()=>{
   const {planRepair,f,packet,spec,site,context}=setup();
   const original=f.evidence[1];
