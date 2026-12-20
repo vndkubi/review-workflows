@@ -334,6 +334,31 @@ test('a quoted source one line away cannot move unless unique and explicitly con
   assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
 });
 
+test('an E selection cannot advertise a quote beyond its displayed end line',()=>{
+  const {planRepair,context,spec,site,f,sources}=setup();
+  const lines=sources.code(site.path),before=lines.length;
+  lines.push('    boolean enabled() {','        return active;','    }');
+  const source={...site,start_line:before+1,end_line:before+2,
+    quote:lines.slice(before,before+2).join('\n')+'\n}'};
+  f.evidence[1]=source;
+  f.verification.evidence=['E1'];
+  assert.deepEqual(validate.validateEvidence(source,sources,'$'),[]);
+  const t=planRepair();
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  assert.deepEqual(t.paths,['/findings/0/verification/evidence/0']);
+  assert.deepEqual(t.scoped.slots[0].options,[{...source,end_line:before+3,quote:lines.slice(before).join('\n')}]);
+  assert.deepEqual(t.scoped.slots[0].original_source,source);
+  assert.throws(()=>completion.merge(t,{base_hash:t.hash,select:[]},context,spec));
+  const p=completion.merge(t,{base_hash:t.hash,select:[0]},context,spec);
+  assert.deepEqual(spec.validate(p),[]);
+  assert.deepEqual(p.findings[0].evidence[1],source);
+  assert.equal(p.findings[0].verification.evidence[0].end_line,before+3);
+  source.quote=source.quote.replace('return active;','return inactive;');
+  assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
+  source.quote=lines.slice(before).join('\n');source.end_line--;
+  assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
+});
+
 test('an incomplete comment is proposed in full, while a different code expression cannot be substituted',()=>{
   const {planRepair,context,spec,f,flow,sources}=setup();
   const file=f.evidence[0].path, lines=sources.code(file);
