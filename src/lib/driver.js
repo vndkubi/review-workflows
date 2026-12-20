@@ -1157,6 +1157,7 @@ async function runModelJob(env, spec) {
           };
           const fixed = recoveryMode !== 'off' && (recovery.recover(res.output) ||
             (request.numbered && !target && (recovery.citationOpeners(res.output,probe,true) ||
+              recovery.citationCloser(res.output,probe) ||
               recovery.findingBoundary(res.output,probe))) ||
             (b74 && recovery.rebuttal(res.output,spec.rebuttalIdentity)) ||
             ((env.reviewer || request.numbered) && targeted && !target && mode === 'full' &&

@@ -87,6 +87,26 @@ test('boundary probe resolves draft citations on a copy, never adopts the probe 
   assert.deepEqual(recovery.findingBoundary(broken,expand)?.value,p);
   assert.equal(recovery.findingBoundary(broken.replace('"E0"','"E10"'),expand),null);
 });
+test('one missing citation closer before a numbered source keeps both slots and every quoted byte',()=>{
+  const p=JSON.parse(raw()),f=p.findings[0],e=f.evidence[0];
+  const {quote,...fields}=e;
+  f.evidence=[{...fields,quote:quote+' "quoted","D5:1" }'},'D3:7-8'];
+  const expand=q=>{for(const g of q.findings)if(g.evidence?.[1]==='D3:7-8')g.evidence[1]={...e};};
+  const input=JSON.stringify(p),broken=input.replace('},"D3:7-8"',',"D3:7-8"');
+  assert.throws(()=>JSON.parse(broken));
+  const fixed=recovery.citationCloser(broken,expand);
+  assert.equal(fixed?.inserted_chars,1);
+  assert.deepEqual(fixed.value,p);
+  assert.equal(broken.slice(0,fixed.offset)+'}'+broken.slice(fixed.offset),input);
+  for(const invalid of [input,broken+'{}',broken.replace('"summary":','"summary":0,"summary":'),
+    broken.replaceAll('"quote":','"other":'),broken.replaceAll('"kind":"code"','"kind":"input"'),
+    broken.replace('"D3:7-8"','"D4:1"'),broken.replace('"findings":','"coverage":'),
+    broken.replace('"evidence":','"other":'),broken.replace('"trigger":','"other":'),
+    broken.replace('"quote":','"qu\\u006fte":"a","quote":'),
+    JSON.stringify({findings:[f,f]}).replaceAll('},"D3:7-8"',',"D3:7-8"')])
+    assert.equal(recovery.citationCloser(invalid,expand),null);
+  assert.equal(recovery.citationCloser(broken),null);
+});
 const raw=()=>{const p=scenario('boundary','risk',false).answer('x');
   const f=p.findings[0],v=f.verification;delete f.verification;delete f.items; f.verification=v; f.items=[];
   f.trigger.then='Braces }} and escaped ","impact":" are content';

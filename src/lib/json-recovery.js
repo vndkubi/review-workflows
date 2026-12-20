@@ -203,6 +203,38 @@ function findingBoundary(raw,expand=null){
   }
   return result;
 }
+// A literal code quote immediately followed by a numbered source cannot
+// be an object member. Prove the boundary by inserting a null slot in a
+// separate parse. Both original slots must validate on an expanded copy.
+function citationCloser(raw,expand){
+  const s=String(raw||'').trim();
+  if(!expand||!s.startsWith('{')||!s.endsWith('}')||s.length>500000)return null;
+  try{JSON.parse(s);return null;}catch{/* syntax errors only */}
+  const boundary=/"quote"\s*:\s*"(?:[^"\\]|\\.)*"(?=\s*,\s*"[DB]\d+:\d+(?:-\d+)?"\s*[,\]])/g;
+  if(!boundary.test(s))return null;
+  const offset=boundary.lastIndex;
+  if(boundary.test(s))return null;
+  const left=s.slice(0,offset)+'}',right=s.slice(offset);
+  if(!uniqueKeys(left+right))return null;
+  try{
+    const value=JSON.parse(left+right),probe=JSON.parse(left+',null'+right);
+    if(!Array.isArray(value.findings))return null;
+    for(const [i,f] of value.findings.entries()){
+      const xs=f?.evidence,ys=probe.findings[i]?.evidence;
+      if(!Array.isArray(xs)||xs.includes(null)||ys?.length!==xs.length+1)continue;
+      const j=ys.indexOf(null);
+      if(j<1||j>=xs.length||xs[j-1]?.kind!=='code'||typeof xs[j]!=='string'||
+        require('./schema').validateAgainst('review',xs[j-1],'evidence').length)return null;
+      const candidate=structuredClone(value);
+      expand(candidate);
+      const checked=candidate.findings[i];
+      if(checked.evidence?.[j]?.kind!=='code'||
+        require('./schema').validateAgainst('review',checked,'finding').length)return null;
+      return {value,strategy:'close_code_citation',offset,inserted_chars:1,removed_chars:0};
+    }
+  }catch{return null;}
+  return null;
+}
 // A complete object followed by a bare "kind":"code" in an evidence
 // array. Only insert the omitted opener. A separate parse identifies the
 // exact affected slots without interpreting text inside quotes.
@@ -262,4 +294,4 @@ function citationOpeners(raw,expand=null,allowVerdicts=false){
   }catch{return null;}
   return null;
 }
-module.exports={mode,recover,reviewerEvidence,rebuttal,uniqueKeys,findingBoundary,citationOpeners};
+module.exports={mode,recover,reviewerEvidence,rebuttal,uniqueKeys,findingBoundary,citationOpeners,citationCloser};
