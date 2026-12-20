@@ -333,6 +333,35 @@ textarea { min-height: 160px; font-family: var(--mono); font-size: 12.5px; }
 .trail ul { padding-left: 18px; }
 .trail .row.mt12 { border-top: 1px solid var(--border); padding-top: 12px; }
 .trail .diff { max-width: 100%; }
+.scenario strong { color: var(--accent); font-size: 13px; }
+.scenario h3 > span { font-weight: 400; }
+.scenario p, .finding .scenario p { margin: 4px 0; }
+.finding-evidence ul { margin: 5px 0; }
+.finding-evidence li + li { margin-top: 8px; }
+.finding-evidence details > div { margin-top: 10px; }
+.saved-quote { margin: 3px 0; }
+.saved-quote .mono { overflow-wrap: anywhere; }
+.finding-checks { margin-block: 14px; }
+.proof-columns { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
+.proof-columns > div { border-top: 2px solid var(--border); padding-top: 10px; }
+.proof-columns > div + div { border-color: var(--warn); }
+.proof-columns h3, .trail .proof-columns h3 { margin: 0 0 6px; }
+.finding-checks p, .finding .finding-checks p { margin: 5px 0; }
+.finding-checks .chip { white-space: normal; }
+.finding-checks ul { padding-inline-start: 18px; }
+.challenge-panel { padding-block: 10px; }
+.challenge { padding: 12px; border-radius: var(--radius); background: var(--panel-2); }
+.challenge select { width: 100%; }
+.hypothesis:not(:empty) { margin-top: 10px; }
+.workspace .proof-columns { grid-template-columns: minmax(0,1fr); }
+.workspace .linkbtn { text-align: left; overflow-wrap: anywhere; }
+.workspace .ws-source > p { margin: 8px 0; }
+.workspace .ws-select select:first-child { flex: 1 1 180px; }
+.workspace .ws-select select { min-width: 0; }
+.workspace .ws-split > div { min-width: 0; }
+.workspace.code-first { display: block; }
+.workspace.code-first .ws-source pre { max-height: 60vh; }
+.workspace aside details > summary { margin-bottom: 8px; }
 .finding-index { display: grid; gap: 6px; align-content: start; max-height: 65vh; overflow: auto; padding: 2px; }
 .finding-pick { font: inherit; font-size: 13px; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 10px; cursor: pointer; }
 .finding-pick span { display: block; margin-top: 6px; }
@@ -349,6 +378,7 @@ textarea { min-height: 160px; font-family: var(--mono); font-size: 12.5px; }
   .split .finding-index { position: static; max-height: 28vh; }
 }
 @media (max-width: 860px) {
+  .proof-columns { grid-template-columns: minmax(0,1fr); }
   .verification-center, .finding { scroll-margin-block-start: var(--header); }
   .finding .trail h3 { margin-top: 6px; }
   .finding .trail ul { margin: 4px 0; }
@@ -517,11 +547,6 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 .cluster-alias-list { margin: 6px 0 2px 16px; padding: 0; }
 .cluster-alias-list li { margin: 4px 0; line-height: 1.45; word-break: break-word; }
 .rebuttal-row { margin: 6px 0; }
-.gate-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-.gate-pill { font-family: var(--mono); font-size: 11px; }
-.gate-yes { border-color: var(--bad); color: var(--bad); }
-.gate-no { border-color: var(--ok); color: var(--ok); }
-.gate-unknown { border-color: var(--warn); color: var(--warn); }
 
 @media (max-width: 768px) {
   .topbar { padding: 6px 10px; gap: 6px; }

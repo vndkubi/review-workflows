@@ -97,6 +97,8 @@ test('dashboard server', async (t) => {
     const r = await call(port, 'GET', '/');
     assert.equal(r.status, 200);
     assert.ok(r.text.includes(TOKEN));
+    assert.match(r.text, /src="\/finding-reader\.js"/);
+    assert.equal((await call(port, 'GET', '/finding-reader.js')).status, 200);
     assert.match(r.headers.get('content-security-policy'), /script-src 'self'/);
     assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
   });

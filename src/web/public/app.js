@@ -704,6 +704,8 @@ async function renderPr(id, signal) {
     v && firstDetail ? h('div',{class:'row my10'},
       firstOpen ? null : h('span', {class:'muted'}, 'No open findings with details.'),
       h('a',{class:'btn',href:workspaceLink(d,firstDetail.id,firstOpen ? {} : {group:'all'})},firstOpen ? 'Finding workspace' : 'View finding history'),
+      firstOpen?.detail?.evidence?.some(ev => ev.kind === 'code') ? h('a', { class: 'btn',
+        href: workspaceLink(d, firstOpen.id, { reading: 'code', source: firstOpen.detail.evidence.findIndex(ev => ev.kind === 'code') }) }, 'Read code first') : null,
       h('span',{class:'small muted'}, openFindingsCount+' open of '+d.findings.length+' total')) : null,
     prActions(d),
     tabBar, panel,
@@ -1330,9 +1332,11 @@ function reviewQuality(d, focus) {
 }
 
 function gateComparison(m) {
-  const g=m.rebuttal_gates;
-  return g ? h('div',{class:'row small'}, ['reachable','pr_introduced','in_repo_contract','concrete_harm'].map(k=>
-    h('span',{class:'chip'},k+' = '+g[k]))) : null;
+  const g = m.rebuttal_gates;
+  const labels = { reachable: 'Reachable', pr_introduced: 'Introduced by PR',
+    in_repo_contract: 'Repository contract', concrete_harm: 'Concrete harm' };
+  return g ? h('div', { class: 'row small' }, Object.entries(labels).map(([key, label]) =>
+    h('span', { class: 'chip', title: key }, label, ' · ', g[key] || 'unknown'))) : null;
 }
 
 function inFindingGroup(x, group = 'open') {
@@ -1560,18 +1564,14 @@ function findingCard(d, meta, dupes) {
   const body = h('div', { class: 'body trail' },
     meta.rebuttal_calibration ? h('p',{class:'notice'},'Original state '+meta.rebuttal_calibration.original_state+' → Needs verification. No confirmed repository contract.') : null,
     meta.rebuttal_alert || meta.rebuttal_calibration ? gateComparison(meta) : null,
-    h('h3', {}, 'Scenario & impact'),
-    h('p', {}, 'Given ', f.trigger.given, ', when ', f.trigger.when, ', then ', f.trigger.then, '.'),
-    h('p', {}, f.impact),
+    FindingReader.scenario(f),
     h('h3', {}, 'Evidence'),
-    f.evidence.length ? h('ul', {}, evidenceItem(d, f.evidence[0])) : h('p', {}, 'No evidence attached.'),
-    f.evidence.length > 1 ? h('details', { class: 'fold small' },
-      h('summary', {}, 'More evidence (' + (f.evidence.length - 1) + ')'),
-      h('ul', {}, f.evidence.slice(1).map(ev => evidenceItem(d, ev)))) : null,
+    FindingReader.evidence(d, f),
     h('div', { class: 'row mt8' },
       d.validation ? h('a', { class: 'btn primary', href: workspaceLink(d, meta.id) }, 'Investigate finding') : null,
       h('span', { class: 'muted small mono' }, meta.id),
       h('span', { class: 'muted small' }, `votes ${meta.votes}${meta.file_voters && meta.file_voters > 1 ? `/${meta.file_voters}` : ''}`)),
+    FindingReader.checks(d, meta),
     h('h3', {}, 'Expected behavior'),
     h('p', {}, f.tobe),
     h('details', { class: 'fold small' },
@@ -1583,14 +1583,6 @@ function findingCard(d, meta, dupes) {
     h('p', {}, f.asis),
     flows.length ? h('details', { class: 'fold small' }, h('summary', {}, 'Related flows (' + flows.length + ')'),
       flows.map(flow => h('p', {}, h('strong', {}, flow.flow), ' · ', flow.change))) : null,
-    h('div', { class: 'small muted' }, 'Reviewer confidence · ', f.confidence,
-      meta.rebuttal ? null : ' · No rebuttal attached'),
-    meta.rebuttal ? h('div', { class: 'rebuttal-row' },
-      h('p', {}, h('span', { class: 'label' }, `Rebuttal ${meta.rebuttal.verdict}${meta.rebuttal_from && meta.rebuttal_from !== meta.id ? ` (from ${meta.rebuttal_from})` : ''} `), `Tried: ${meta.rebuttal.defense_attempted} ${meta.rebuttal.reason}`),
-      meta.rebuttal_gates ? h('div', { class: 'gate-pills' },
-        [['R', meta.rebuttal_gates.reachable, 'reachable'], ['P', meta.rebuttal_gates.pr_introduced, 'pr_introduced'], ['C', meta.rebuttal_gates.in_repo_contract, 'in_repo_contract'], ['H', meta.rebuttal_gates.concrete_harm, 'concrete_harm']]
-          .map(([short, val, full]) => h('span', { class: `badge gate-pill gate-${val}`, title: `${full}: ${val}` }, `${short}:${val}`)),
-      ) : null) : null,
     h('div', { class: 'row mt12' },
       h('strong', {}, f.fix.kind === 'code_change' ? 'Suggested fix' : 'Decision needed'),
       h('span', { class: 'spacer' }),
@@ -1709,23 +1701,7 @@ function diffView(asis, tobe) {
 }
 
 function evidenceItem(d, ev) {
-  const holder = h('div', {});
-  const where = `${ev.repo ? ev.repo + (ev.source_ref_id ? '@'+ev.source_ref_id.slice(0,12) : '') + ' ' : ''}${ev.path}:${ev.start_line}-${ev.end_line}${ev.revision === 'base' ? ' (base)' : ''}`;
-  if (ev.kind !== 'code') return h('li', {}, h('span', { class: 'mono small' }, `${ev.kind} ${where}`), ' — ', h('q', {}, ev.quote));
-  const toggle = async () => {
-    if (holder.childNodes.length) return put(holder);
-    try {
-      const q = new URLSearchParams({ path: ev.path, start: ev.start_line, end: ev.end_line, revision: ev.revision || 'reviewed',repo:ev.repo||'',source_ref_id:ev.source_ref_id||'',context:d.validation?.context_id||'' });
-      const s = await api('GET', `/api/prs/${encodeURIComponent(d.id)}/source?${q}`);
-      put(holder, h('pre', { class: 'code' }, s.lines.map((line, i) => {
-        const n = s.from + i;
-        return h('span', { class: `src-line${n >= s.highlight[0] && n <= s.highlight[1] ? ' hl' : ''}` }, h('span', { class: 'ln' }, n), line);
-      })));
-    } catch (err) {
-      put(holder, h('div', { class: 'notice bad' }, err.message));
-    }
-  };
-  return h('li', {}, h('button', { type: 'button', class: 'linkbtn mono small', onclick: toggle }, where), ' ', h('code', {}, ev.quote.split('\n')[0].trim().slice(0, 120)), holder);
+  return FindingReader.citation(d, ev);
 }
 
 function overviewView(d) {
@@ -4392,7 +4368,7 @@ async function renderWorkspace(arg, signal){
   if(!context||context!==d.validation?.context_id||!meta?.detail)return put($main,back,h('p',{class:'notice'},'Finding unavailable in this revision.'));
   const f=meta.detail,links=f.evidence_links;
   const nav=h('nav',{'aria-label':'Findings'}),source=h('section',{class:'panel'}),inspector=h('section',{class:'panel'});
-  const search=h('input',{type:'search','aria-label':'Filter findings',placeholder:'File, symbol, ID, title',value:params.get('q')||''});
+  const search=h('input',{class:'review-search',type:'search','aria-label':'Filter findings',placeholder:'File, symbol, ID, title',value:params.get('q')||''});
   const dimensions={severity:x=>x.severity,confidence:x=>x.detail?.confidence,authority:x=>x.detail?.authority?.kind,
     verification:x=>x.detail?.evidence_links?.graph_status||'Legacy',assessment:x=>d.judgements?.entries?.filter(e=>e.finding_id===x.id&&!e.stale).at(-1)?.label||'Pending'};
   const controls=Object.entries(dimensions).map(([key,get])=>{
@@ -4400,7 +4376,7 @@ async function renderWorkspace(arg, signal){
       [...new Set(d.findings.map(get).filter(Boolean))].map(v=>h('option',{value:v},v)));
     select.value=params.get(key)||'';select.onchange=filter;return {key,get,select};
   });
-  const group = ['open','all','withdrawn','duplicates'].includes(params.get('group')) ? params.get('group') : 'open';
+  const group = ['open','all','withdrawn','duplicates','warnings'].includes(params.get('group')) ? params.get('group') : 'open';
   params.set('group',inFindingGroup(meta,group) ? group : 'all');
   const scope = findingScope(d.findings, params.get('group'), key => {
     params.set('group',key);
@@ -4408,58 +4384,127 @@ async function renderWorkspace(arg, signal){
   });
   const save=()=>history.replaceState(null,'',route.split('?')[0]+'?'+params);
   function filter(){
-    params.set('q',search.value);
-    for(const {key,select} of controls)params.set(key,select.value);
+    for (const { key, select } of [{ key: 'q', select: search }, ...controls]) {
+      if (select.value) params.set(key, select.value);
+      else params.delete(key);
+    }
     save();
     const rows=d.findings.filter(x=>inFindingGroup(x,params.get('group'))&&[x.title,x.id,...(x.detail?.evidence||[]).map(e=>e.path+' '+e.quote)].join(' ').toLowerCase().includes(search.value.toLowerCase())&&controls.every(c=>!c.select.value||c.get(x)===c.select.value));
-    put(nav,h('p',{class:'small muted'},rows.length+' findings'),
+    put(nav,h('p',{class:'small muted',role:'status'},rows.length+' of '+d.findings.length+' findings'),
       rows.includes(meta) ? null : h('p',{class:'notice'},'Current finding is outside this filter. Choose a result to switch.'),
       rows.map(x=>{
       if (!x.detail) return h('p',{class:'small'},x.title,' · Details unavailable');
-      const next=new URLSearchParams(params);next.set('finding',x.id);next.delete('source');
+      const next=new URLSearchParams(params);next.set('finding',x.id);next.delete('source');next.delete('layout');
       return h('a',{class:'ws-row',href:route.split('?')[0]+'?'+next,'aria-current':x===meta?'page':null},
-        h('b',{},x.severity+' · '+x.state),h('div',{},x.title),h('small',{},x.duplicate_of?'Duplicate of '+x.duplicate_of:x.id));
+        h('b',{},x.severity+' · '+(x.state || 'unknown').replaceAll('_',' ')),h('div',{},x.title),h('small',{},x.duplicate_of?'Duplicate of '+x.duplicate_of:x.id));
     }));
   }
-  const preview=h('div'),split=h('input',{type:'checkbox',checked:params.get('layout')==='split'});
-  let epoch=0;
-  async function load(i){
-    const ev=f.evidence?.[i];if(!ev)return put(preview,'No source for this selection.');
-    const token=++epoch;params.set('source',i);save();
-    if(ev.kind!=='code')return put(preview,h('pre',{},ev.quote));
-    put(preview,'Reading pinned source…');
-    const column=async revision=>{
-      const query=new URLSearchParams({context,revision,start:ev.start_line,end:ev.end_line,repo:ev.repo||'',source_ref_id:ev.source_ref_id||''});
-      try{
-        const s=await api('GET',url+'/source?'+query);
-        return h('div',{},h('strong',{},revision+' · '+s.sha.slice(0,10)),h('pre',{class:'code'},s.lines.map((line,j)=>{
-          const n=s.from+j,mark=revision===(ev.revision||'reviewed')&&n>=ev.start_line&&n<=ev.end_line;
-          return h('span',{class:'src-line'+(mark?' ws-highlight':'')},n+'  '+line+'\n');
-        })));
-      }catch(e){return h('div',{class:'notice'},revision+' · '+e.message,revision===(ev.revision||'reviewed')?h('pre',{},'Saved quote · '+ev.quote):null);}
-    };
-    const cols=await Promise.all((ev.repo?['reviewed']:['base','reviewed']).map(column));
-    if(token===epoch&&preview.isConnected)put(preview,h('p',{},ev.repo||'', ' ',ev.path),h('div',{class:split.checked?'ws-split':''},cols));
+  search.addEventListener('input', filter);
+  const refs = f.evidence || [];
+  const preview = h('div', { class: 'ws-source' });
+  const layout = h('select', { 'aria-label': 'Source layout', onchange: () => {
+    params.set('layout', layout.value);
+    load(Number(params.get('source')));
+  } }, h('option', { value: 'cited' }, 'Cited revision'),
+  h('option', { value: 'stack' }, 'Compare revisions'), h('option', { value: 'split' }, 'Side by side'));
+  layout.value = ['stack', 'split'].includes(params.get('layout')) ? params.get('layout') : 'cited';
+  const selector = h('select', { 'aria-label': 'Evidence source', onchange: () => load(Number(selector.value)) });
+  let codeFirst = params.get('reading') === 'code';
+  function sourceChoices() {
+    put(selector, refs.map((ev, i) => {
+      const role = !codeFirst && FindingReader.roleAt(f, i);
+      return h('option', { value: i }, (i + 1) + '/' + refs.length + ' · ', FindingReader.locationOf(ev, true), role ? ' · ' + role : '');
+    }));
+    selector.value = params.get('source') || '0';
   }
-  split.onchange=()=>{params.set('layout',split.checked?'split':'stack');load(Number(params.get('source')));};
-  put(source,h('div',{class:'row'},h('span',{class:'badge'},meta.severity+' · '+meta.state),
-    h('button',{class:'btn',onclick:e=>{
-      const expanded=workspace.classList.toggle('reading');
-      e.currentTarget.textContent=expanded?'Show panels':'Expand code';
-    }},'Expand code')),h('h2',{},f.title),h('h3',{},'Actual behavior'),h('p',{},f.asis),h('h3',{},'Expected behavior'),h('p',{},f.tobe),
-    h('div',{class:'row'},(f.evidence||[]).map((ev,i)=>h('button',{class:'btn',onclick:()=>load(i)},ev.path+':'+ev.start_line)),
-      h('label',{},split,' Side by side')),preview,h('h3',{},'Suggested change'),diffView(f.fix?.asis||f.asis,f.fix?.tobe||f.tobe));
-  const trace=h('div');
-  put(inspector,h('h2',{},'Evidence'),h('span',{class:'badge'},links?.graph_status||'Legacy evidence'),
-    h('h3',{},'Trigger'),h('p',{},Object.values(f.trigger||{}).join(' → ')),
-    h('h3',{},'Authority'),h('p',{},f.authority?.kind||'Unavailable',' · ',f.authority?.id),f.authority?.source?h('ul',{},evidenceItem(d,f.authority.source)):null,
-    h('h3',{},'Impact'),h('p',{},f.impact),trace,behaviorPanel(d,f),
-    h('h3',{},'Counter-evidence'),h('p',{},meta.rebuttal?.defense_attempted||'No recorded defense.'),
-    h('h3',{},'Limitations'),links?.limitations.map(x=>h('p',{class:'notice'},x)),
-    h('p',{},'Static evidence · execution unknown'),h('h3',{},'Verification'),h('p',{},f.verification?.detail),judgementPanel(d,meta));
-  const workspace=h('div',{class:'workspace'},h('aside',{class:'panel'},h('h2',{},'Findings'),scope,search,controls.map(c=>c.select),nav),source,inspector);
-  put($main,back,h('h1',{},'Finding workspace'),h('p',{class:'small muted'},d.identity.repo,' · ',d.identity.head_sha,' · ',context),workspace);
-  filter();load(Number(params.get('source')));
+  let epoch = 0;
+  async function load(i) {
+    const token = ++epoch;
+    const ev = refs[i];
+    if (!ev) return put(preview, h('p', { class: 'notice' }, 'No source for this selection.'));
+    params.set('source', i);
+    selector.value = String(i);
+    save();
+    layout.hidden = ev.kind !== 'code' || Boolean(ev.repo);
+    const where = h('p', { class: 'mono' }, FindingReader.locationOf(ev));
+    if (ev.kind !== 'code') return put(preview, where, h('pre', { class: 'code' }, ev.quote));
+    const cited = ev.revision || 'reviewed';
+    const compare = !ev.repo && layout.value !== 'cited';
+    put(preview, where, h('p', { role: 'status' }, 'Reading pinned source…'));
+    async function column(revision) {
+      try {
+        const s = await api('GET', FindingReader.sourceUrl(d, ev, revision), undefined, signal);
+        return h('div', {}, h('strong', {}, revision + ' · ' + s.sha.slice(0, 10)),
+          s.lines.length ? h('pre', { class: 'code' }, s.lines.map((line, j) => {
+            const n = s.from + j, mark = revision === cited && n >= ev.start_line && n <= ev.end_line;
+            return h('span', { class: 'src-line' + (mark ? ' ws-highlight' : '') }, n + '  ' + line + '\n');
+          })) : h('p', { class: 'notice' }, 'No lines at this position.'));
+      } catch (err) {
+        return h('div', { class: 'notice' }, revision, ' · ', err.message,
+          revision === cited ? [h('p', {}, 'Saved quote'), h('pre', { class: 'code' }, ev.quote)] : null);
+      }
+    }
+    const cols = await Promise.all((compare ? ['base', 'reviewed'] : [cited]).map(column));
+    if (signal.aborted || token !== epoch || !preview.isConnected) return;
+    put(preview, where, FindingReader.savedQuote(ev),
+      compare ? h('p', { class: 'small muted' }, 'Same line numbers in each revision. Highlight marks the cited lines.') : null,
+      h('div', { class: layout.value === 'split' && compare ? 'ws-split' : '' }, cols));
+  }
+
+  const trace = h('div');
+  const findings = h('aside', { class: 'panel' },
+    h('details', { class: 'fold', open: window.matchMedia('(min-width: 761px)').matches },
+      h('summary', {}, 'Browse findings'), scope, search,
+      h('details', { class: 'fold small', open: controls.some(c => c.select.value) },
+        h('summary', {}, 'More filters'), controls.map(c => c.select)), nav));
+  const analysis = h('div', {}, h('h2', {}, f.title), FindingReader.scenario(f));
+  const suggestions = h('details', { class: 'fold mt12' }, h('summary', {}, 'Behavior & suggested change'),
+    h('h3', {}, 'Current behavior'), h('p', {}, f.asis), h('h3', {}, 'Expected behavior'), h('p', {}, f.tobe),
+    h('h3', {}, f.fix?.kind === 'code_change' ? 'Suggested change' : 'Decision needed'), h('p', {}, f.fix?.reason),
+    diffView(f.fix?.asis || f.asis, f.fix?.tobe || f.tobe));
+  const toggle = h('button', { class: 'btn', onclick: () => {
+    codeFirst = !codeFirst;
+    if (codeFirst) params.set('reading', 'code');
+    else params.delete('reading');
+    drawMode();
+    filter();
+  } });
+  const expand = h('button', { class: 'btn', onclick: () => {
+    const expanded = workspace.classList.toggle('reading');
+    put(expand, expanded ? 'Show panels' : 'Expand code');
+  } }, 'Expand code');
+  const workspace = h('div', { class: 'workspace' }, findings, source, inspector);
+  const prompt = h('p', { class: 'small muted' }, 'What happens on this path? Read the cited lines before revealing the analysis.');
+  function drawMode() {
+    workspace.classList.toggle('code-first', codeFirst);
+    workspace.classList.toggle('reading', false);
+    findings.hidden = inspector.hidden = analysis.hidden = suggestions.hidden = expand.hidden = codeFirst;
+    prompt.hidden = !codeFirst;
+    put(toggle, codeFirst ? 'Show analysis' : 'Read code first');
+    put(expand, 'Expand code');
+    sourceChoices();
+  }
+  put(source, h('div', { class: 'row' }, h('span', { class: 'badge' }, meta.severity + ' · ' + (meta.state || 'unknown').replaceAll('_', ' ')), toggle, expand),
+    prompt, analysis, h('div', { class: 'row mt8 ws-select' }, selector, layout), preview, suggestions);
+  put(inspector, h('h2', {}, 'Evidence'), FindingReader.checks(d, meta),
+    h('details', { class: 'fold mt8' }, h('summary', {}, 'Authority · ', f.authority?.kind || 'Unavailable'),
+      h('p', {}, f.authority?.id), f.authority?.source ? h('ul', {}, evidenceItem(d, f.authority.source)) : null),
+    trace, h('details', { class: 'fold mt8' }, h('summary', {}, 'Behavior analysis'), behaviorPanel(d, f)), judgementPanel(d, meta));
+  const v = d.validation;
+  put($main, back, h('div', { class: 'row' }, h('h1', {}, 'Finding workspace'),
+    statusBadge(v.status, !v.complete || Boolean(v.drift?.length)),
+    !v.complete ? h('span', { class: 'badge warn' }, 'Incomplete review') : null,
+    verificationBadge(d.verification || v),
+    links?.limitations?.length ? h('span', { class: 'badge warn' }, 'Limited evidence') : null),
+    h('details', { class: 'fold small my10' }, h('summary', {}, d.identity.repo + '#' + d.identity.pr,
+      ' · ', String(d.identity.head_sha || '').slice(0, 10), ' · ', FindingReader.methodOf(f)),
+      h('div', { class: 'mono' }, 'Head ', d.identity.head_sha, ' · Context ', context)),
+    v.drift?.length ? h('div', { class: 'notice bad' }, 'Reviewed inputs changed. Refresh before deciding.') : null,
+    d.legacyUnbound ? h('div', { class: 'notice' }, 'Historical report · read only') : null,
+    workspace);
+  drawMode();
+  filter();
+  load(Number(params.get('source')));
   if(!d.validation.evidence_digest)return;
   try{
     const r=await api('GET',url+'/findings/'+encodeURIComponent(meta.id)+'/trace?context='+encodeURIComponent(context));
@@ -4467,7 +4512,7 @@ async function renderWorkspace(arg, signal){
     const refs=r.nodes.filter(n=>!['FINDING','SOURCE_LOCATION'].includes(n.kind));
     const methods=d.flow_graph?.graph_v4?.nodes||[];
     const matched=methods.filter(n=>(f.evidence||[]).some(e=>!e.repo&&e.revision!=='base'&&e.path===n.path&&n.line<=e.end_line&&(n.end||n.line)>=e.start_line));
-    put(trace,h('h3',{},'Linked evidence'),refs.map(n=>h('details',{},h('summary',{},links?.counter_evidence.includes(n.id)?'Counter · ':'',n.kind,' · ',n.category||n.symbol||n.reason||n.id,n.field?' · '+(n.object_key||'Unknown receiver')+' · '+n.field:''),h('pre',{},JSON.stringify(n,null,2)))),
+    put(trace,h('h3',{},'Linked evidence'),refs.map(n=>h('details',{},h('summary',{},links?.counter_evidence?.includes(n.id)?'Counter · ':'',n.kind,' · ',n.category||n.symbol||n.reason||n.id,n.field?' · '+(n.object_key||'Unknown receiver')+' · '+n.field:''),h('pre',{},JSON.stringify(n,null,2)))),
       r.nodes_total>r.nodes.length?h('p',{class:'notice'},'Partial view · '+r.nodes_total+' references. See CLI trace.'):null,
       r.paths?.map(p=>h('p',{},p.node.relation,' · ',(p.node.steps||[]).join(' → '))),
       matched.map(n=>h('button',{class:'btn',onclick:()=>{location.hash='#/explore/'+raw+'?'+new URLSearchParams({context,revision:d.identity.head_sha,symbol:n.id,returnTo:location.hash});}},'Explore impact · '+n.symbol)));

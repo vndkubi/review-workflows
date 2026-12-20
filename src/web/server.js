@@ -78,7 +78,7 @@ const repository = require('./repository-api');
 
 const PUBLIC = path.join(__dirname, 'public');
 const MAX_BODY = 1024 * 1024;
-const STATIC = { '/app.js': 'application/javascript', '/flow-view.js': 'application/javascript', '/compare.js': 'application/javascript', '/analysis.js':'application/javascript', '/style.css': 'text/css' };
+const STATIC = { '/app.js': 'application/javascript', '/flow-view.js': 'application/javascript', '/compare.js': 'application/javascript', '/analysis.js':'application/javascript', '/finding-reader.js': 'application/javascript', '/style.css': 'text/css' };
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',

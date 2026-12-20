@@ -79,12 +79,15 @@ function makeContext() {
     window,
     Node,
     URL,
+    URLSearchParams,
     Blob,
     setInterval: () => 0,
     clearInterval() {},
     fetch: () => Promise.reject(new Error('no dashboard server in this test')),
   });
-  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'public', 'app.js'), 'utf8');
+  const root = path.join(__dirname, '..', 'src', 'web', 'public');
+  vm.runInContext(fs.readFileSync(path.join(root, 'finding-reader.js'), 'utf8'), context, { filename: 'finding-reader.js' });
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   vm.runInContext(`${source}\nthis.__prTable = prTable; this.__prSummary = prSummary; this.__onboardView = onboardSessionView; this.__briefView = briefView; this.__resolvePrView = resolvePrView; this.__flowsView = flowsView; this.__advisorView = advisorView; this.__findingsView = findingsView; this.__buildFixPrompt = buildFixPrompt; this.__handoffView = handoffView;`, context, { filename: 'app.js' });
   return context;
 }
@@ -670,6 +673,100 @@ test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Rejec
   assert.match(hoRoot.textContent, /Copy handoff/);
   assert.ok(hoRoot.textContent.includes(evil));
 
+});
+
+function readingCase() {
+  const quote = '  a < b && c\n  <img src=x>  ';
+  const site = { kind: 'code', path: 'sub/a & b.js', start_line: 4, end_line: 5, quote };
+  const meta = { id: 'F1', severity: 'P2', state: 'stands', title: 'A report', votes: 1,
+    detail: { title: 'A report', trigger: { given: 'A retry.', when: 'The response is lost.', then: 'The client calls twice.' },
+      impact: 'A second charge is possible.', asis: 'Retries', tobe: 'One effect',
+      authority: { kind: 'inferred', id: 'A1' }, confidence: 'LIKELY', fix: { kind: 'code_change', asis: 'x', tobe: 'y', reason: 'Check first' },
+      evidence: [site, { ...site, start_line: 8, end_line: 9 }, { ...site, revision: 'base' },
+        { ...site, repo: 'other/app', source_ref_id: 'ref2' }, { ...site, path: 'other/a & b.js' }],
+      verification: { method: 'inspected', detail: 'Read the caller.', evidence: [site] },
+      evidence_links: { graph_status: 'PARTIAL', limitations: ['Unknown retry limit <img>'],
+        sources: [{ evidence_index: 0, role: 'trigger' }, { evidence_index: 1, role: 'counter' }] } },
+    rebuttal: { verdict: 'FINDING_STANDS', defense_attempted: 'Looked for a guard.', reason: 'A separate request is possible.', evidence: [site] } };
+  return { id: 'acme__app__1', identity: { repo: 'acme/app', pr: 1, head_sha: 'head' },
+    validation: { context_id: 'ctx', status: 'EXECUTED_PASS', complete: true, counts: { P2: 1 } }, findings: [meta] };
+}
+
+test('workspace requests the exact cited file, revision, context and line range by default', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  const d = readingCase();
+  const url = app.workspaceLink(d, 'F1', { source: '2' });
+  app.location = { hash: url };
+  app.history = { replaceState() {} };
+  const seen = [];
+  app.fetch = async (path, options) => {
+    assert.equal(options.method, 'GET');
+    if (path.includes('/source?')) seen.push(Object.fromEntries(new URL(path, 'http://localhost').searchParams));
+    return { ok: true, json: async () => path.includes('/source?') ? { sha: 'base', lines: [], from: 1 } : d };
+  };
+  await app.renderWorkspace(url.split('/workspace/')[1], new AbortController().signal);
+  assert.deepEqual(seen, [{ path: 'sub/a & b.js', start: '4', end: '5', context: 'ctx', revision: 'base', repo: '', source_ref_id: '' }]);
+});
+
+test('a finding distinguishes reported impact, inspection, contrary sources and missing proof', async () => {
+  const app = makeContext();
+  const d = readingCase(), m = d.findings[0];
+  const before = JSON.stringify(d);
+  const card = app.findingCard(d, m, []);
+  const text = card.textContent;
+  assert.match(text, /Code inspection/);
+  assert.match(text, /Expected behavior is inferred/);
+  assert.match(text, /Unknown retry limit <img>/);
+  assert.match(text, /Counter-evidence/);
+  assert.match(text, /Looked for a guard/);
+  assert.match(text, /2 references to sub\/a & b.js/);
+  assert.equal(elements(card).filter(el => el.tagName === 'img').length, 0);
+  const picker = elements(card).find(el => el.attributes['aria-label'] === 'Challenge the finding');
+  assert.ok(picker);
+  picker.value = 'guard';
+  picker.listeners.change();
+  assert.match(card.textContent, /Hypothesis only/);
+  assert.match(card.textContent, /8–9/);
+  assert.equal(JSON.stringify(d), before);
+  const citation = elements(card).find(el => el.tagName === 'button' && el.textContent.includes('a & b.js:4'));
+  app.fetch = async () => ({ ok: false, json: async () => ({ error: 'Source unavailable' }) });
+  await citation.listeners.click();
+  assert.match(card.textContent, /Source unavailable/);
+  assert.ok(elements(card).some(el => el.tagName === 'pre' && el.textContent === m.detail.evidence[0].quote));
+});
+
+test('missing or blocked checks never become a tested scenario or a made-up alternative', () => {
+  const app = makeContext(), d = readingCase(), m = d.findings[0];
+  delete m.detail.evidence_links;
+  delete m.rebuttal;
+  m.detail.evidence = [];
+  m.detail.trigger = {};
+  m.detail.authority = { kind: 'requirement', id: 'QA' };
+  m.detail.verification = { method: 'environment_blocked', detail: 'No fixture.' };
+  const card = app.findingCard(d, m, []);
+  assert.match(card.textContent, /Environment blocked/);
+  assert.match(card.textContent, /No fixture/);
+  assert.match(card.textContent, /No evidence attached/);
+  assert.doesNotMatch(card.textContent, /Hypothesis only|undefined|Test passed/);
+  assert.equal(elements(card).some(el => el.attributes['aria-label'] === 'Challenge the finding'), false);
+});
+
+test('reported execution is distinct from a passing test and source links keep related repo identity', () => {
+  const app = makeContext(), d = readingCase(), m = d.findings[0];
+  const reader = vm.runInContext('FindingReader', app);
+  m.detail.verification.method = 'executed';
+  const card = app.findingCard(d, m, []);
+  assert.match(card.textContent, /Execution reported/);
+  assert.doesNotMatch(card.textContent, /Test passed|Execution of this scenario is unconfirmed/);
+  const related = new URL(reader.sourceUrl(d, m.detail.evidence[3]), 'http://localhost');
+  assert.equal(related.searchParams.get('repo'), 'other/app');
+  assert.equal(related.searchParams.get('source_ref_id'), 'ref2');
+  assert.equal(related.searchParams.get('path'), 'sub/a & b.js');
+  m.detail.verification.method = 'not_run';
+  assert.match(reader.scenario(m.detail).textContent, /Not run/);
+  delete m.detail.verification;
+  assert.match(reader.scenario(m.detail).textContent, /Verification unknown/);
 });
 
 test('workspace opens the most urgent open finding, preserving the full history', () => {
