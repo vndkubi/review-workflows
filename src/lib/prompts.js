@@ -975,6 +975,10 @@ Causal citation rule: for any flow-level defect caused by a mismatch between cha
       wrapUntrusted('numbered patch',flowScope.numbered.text),
       'Return compact JSON. For every evidence array in coverage, impact, viewpoint, item, lead and findings use strings like ["D1:12-14","B1:9"] for visible lines. D selects head, B selects deleted lines. Every line must appear under that exact file key above. For other lines, including gaps between hunks, supply a full code object. FLOW uses its own F aliases. Within verification.evidence reuse your own checked code citations by zero-based index, e.g. ["E0","E2"] selects this finding’s first and third evidence. Include additional independent sources where needed. Omit no required evidence. Use short factual notes. Check JSON syntax, coverage and all assigned IDs once. No prose in graph ID lists.');
     if(callerKeys.length)lines.push('Caller locations in this patch. Verify the call and its contract yourself before citing: '+JSON.stringify(callerKeys));
+    const guide=require('./numbered-patch').indexForDraft(flowScope.numbered,unit);
+    if(guide)lines.push(
+      'Cross-check the file key AND visible line intervals before submitting. Each file row is [key,path,intervals]. Never bridge a gap. Use short exact selections for visible code. Each checklist row is [ID,visible head sites,number of other sites]. Answer each assigned ID once. Verify all sites and required guarantees independently. An address by itself never proves a decision.',
+      wrapUntrusted('citation index',JSON.stringify(guide)));
     const conflicts=(unit.impacts||[]).filter(c=>c.mismatch).map(c=>c.id);
     // Keep this additional comparison in the independent hunt. The
     // ordinary units still own the same checks, callers and flow contracts.

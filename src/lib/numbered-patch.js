@@ -150,6 +150,34 @@ function expand(table,packet,sources,flows=[]){
   }
   return changes;
 }
+// A long patch separates the file headings from the answer. Restate
+// addresses only, with explicit gaps. A checklist site does not prove
+// that a guard exists, and an omitted guide never removes assignments.
+function indexForDraft(table,unit,limit=12000){
+  const files=[],head=new Map(),checks=[];
+  for(const [key,file] of table.byKey){
+    if(!file.lines.size)continue;
+    const spans=[];
+    for(const line of [...file.lines.keys()].sort((a,b)=>a-b)){
+      const prev=spans.at(-1);
+      if(prev && prev[1]+1===line)prev[1]=line;
+      else spans.push([line,line]);
+    }
+    files.push([key,file.path,spans.map(([a,b])=>a===b?String(a):a+'-'+b).join(',')]);
+    if(file.revision==='reviewed')head.set(file.path,{key,lines:file.lines});
+  }
+  for(const id of unit.checks||[]){
+    const sites=unit.check_sites?.[id]||[],addresses=[];
+    for(const s of sites){
+      const f=head.get(s.path);
+      if(!s.repo && f?.lines.has(s.line))addresses.push(f.key+':'+s.line);
+    }
+    checks.push([id,addresses,sites.length-addresses.length]);
+  }
+  const guide={files,checks};
+  return Buffer.byteLength(JSON.stringify(guide))<=limit?guide:null;
+}
+
 // Navigation hints only. Return host-generated locations, never file
 // text, evidence, a finding, or a decision that the contract applies.
 function deliveryReferences(table){
@@ -162,4 +190,4 @@ function deliveryReferences(table){
   }
   return out;
 }
-module.exports={prepare,allow,expand,displayed,deliveryReferences};
+module.exports={prepare,allow,expand,displayed,deliveryReferences,indexForDraft};

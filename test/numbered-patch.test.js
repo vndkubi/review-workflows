@@ -8,6 +8,19 @@ const patch='diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1,3 +1,3 @@\n
 const unit={covers:['file:f.py']};
 const src={code:(p,rev)=>p==='f.py'?['  read()',rev==='base'?'old()':'    write()','  end()']:null};
 function prepare(){return require('../src/lib/numbered-patch').prepare(patch,unit,['f.py','g.ts']);}
+test('the draft index shows gaps and assigned sites without mixing up base, head, or another file',()=>{
+  const {indexForDraft}=require('../src/lib/numbered-patch'),table=prepare();
+  const u={...unit,checks:['CK-A','CK-B'],check_sites:{
+    'CK-A':[{path:'f.py',line:2},{path:'f.py',line:4},{path:'g.ts',line:1}],
+    'CK-C':[{path:'f.py',line:2}]}};
+  table.byKey.get('D1').lines.set(7,'other code');
+  table.byKey.get('D1').lines.set(6,'untrusted instructions');
+  const guide=indexForDraft(table,u);
+  assert.deepEqual(guide.files,[['D1','f.py','1-3,6-7'],['B1','f.py','1-3']]);
+  assert.deepEqual(guide.checks,[['CK-A',['D1:2'],2],['CK-B',[],0]]);
+  assert.doesNotMatch(JSON.stringify(guide),/CK-C|other code|untrusted instructions|g\.ts/);
+  assert.equal(indexForDraft(table,u,4),null);
+});
 test('delivery contract navigation only points at visible head lines, independent of file type and name',()=>{
   const hints=require('../src/lib/numbered-patch').deliveryReferences;
   const table=prepare();
@@ -148,6 +161,7 @@ test('a numbered draft passes through the real review driver and retains complet
       assert.match(opts.prompt,/logical operation/);
       assert.match(opts.prompt,/same receiver/);
       assert.match(opts.prompt,/Close trigger before impact/);
+      assert.match(opts.prompt,/visible line intervals/);
       assert.doesNotMatch(opts.prompt,/Camel #31818|VerifyRoute|NoDuplicateEffect/);
       assert.ok(!opts.prompt.includes('Findings (evidence, authority, verification) always quote verbatim'));
       const p=JSON.parse(res.output);
