@@ -152,12 +152,20 @@ test('scanStructuralLeads fires all 7 high-precision detectors and stays silent 
   });
   const structRec = statics.linters.find((l) => l.tool === 'structural');
   assert.ok(structRec && structRec.hits.length >= 7);
+  // Reproduce mixed providers even when no external linter is installed.
+  const sample = structRec.hits.find(h => h.on_added_line && h.path === 'src/validator.py');
+  assert.ok(sample);
+  statics.linters.unshift({tool:'example-linter', hits:[{ ...sample, rule:'example.check' }]});
   const units = [
     { id: 'B1', kind: 'business', roles: ['technical'], covers: ['file:src/Perms.java', 'file:src/validator.py'] },
   ];
   assignLeads(units, statics);
-  assert.ok(units[0].leads.length >= 7);
-  assert.ok(units[0].leads.every((l) => l.tool === 'structural'));
+  const structural = units[0].leads.filter(l => l.tool === 'structural');
+  const site = ({rule, path, line}) => [rule, path, line];
+  assert.ok(structural.length >= 7);
+  assert.deepEqual(structural.map(site), structRec.hits.map(site));
+  assert.deepEqual(units[0].leads.filter(l => l.tool === 'example-linter').map(site),
+    [['example.check', sample.path, sample.line]]);
 
   // Opt-out via ARW_STRUCTURAL_LEADS=off.
   const disabled = scanStructuralLeads({
