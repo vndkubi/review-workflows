@@ -1,6 +1,6 @@
 # Agent Review Workflows (ARW)
 
-ARW reviews a Git diff and writes a Markdown report. Each finding points to
+ARW reviews a Git diff or a committed repository snapshot and writes a Markdown report. Each finding points to
 the lines a reviewer should inspect. The report also lists checks that the
 review could not complete.
 
@@ -49,6 +49,19 @@ node src/cli/arw.js review --reviewer --repo your-org/payment-api --pr 123
 Reviewer mode saves a local decision. Each session starts when you request it.
 For a pending review on GitHub, use the [standard PR workflow](docs/review.md).
 
+### Review an entire repository
+
+Choose **Repository reviews** in the dashboard, or preview a local checkout
+without a model. This reads the committed Git tree at `HEAD`.
+
+```bash
+node src/cli/arw.js review --all-source --local ../payment-api --dry-run
+```
+
+Check the file inventory, exclusions and minimum number of calls before
+starting. A live review sends eligible source to the configured provider.
+See [Repository review](docs/repository-review.md) for limits and continuation.
+
 ### Read the result
 
 1. Check the head commit and the report status. A partial review can contain
@@ -75,6 +88,7 @@ The diff alone cannot tell you which threshold the business intended.
 | --- | --- |
 | Install ARW or connect a provider | [Setup](docs/setup.md) · [Assistant runbook](AI-SETUP.md) |
 | Check a commit or configure CI | [Offline checks](docs/offline-checks.md) |
+| Review all committed source at one revision | [Repository review](docs/repository-review.md) |
 | Review one PR and record a decision | [Reviewer mode](docs/reviewer-implementation.md) · [Compare sessions and assess findings](docs/review-analysis.md) |
 | Work from a ticket or prepare a GitHub draft | [Standard review](docs/review.md) |
 | Trace a finding back to the code | [Architecture](docs/architecture.md) · [Caller analysis](docs/flow-impact-explorer.md) |

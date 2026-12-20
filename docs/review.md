@@ -7,6 +7,8 @@ For a check without one, see [Offline checks](offline-checks.md).
 
 ## Review local changes
 
+For all committed source at a single revision, use [Repository review](repository-review.md).
+
 Run one command from the ARW checkout. Replace `../payment-api` with the
 path to your repository.
 

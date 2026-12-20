@@ -10,6 +10,7 @@ as `arw` use `node src/cli/arw.js` from the repository root.
 | Try a review without an account | [Demo](../README.md#quickstart) | An isolated dashboard with sample data |
 | Inspect staged changes without a model | [Offline checks](offline-checks.md) | Terminal, JSON or a GitHub Actions summary |
 | Review a local diff with a model | [Local review](review.md#review-local-changes) | A private report under `runs/prs/` |
+| Review an entire committed snapshot | [Repository review](repository-review.md) | A local report under `runs/repositories/` |
 | Pick one GitHub PR and decide locally | [Reviewer mode](reviewer-implementation.md) | A separate session for that PR |
 | Turn a ticket into checks or prepare a GitHub draft | [Standard PR review](review.md) | A ticket, local report or pending review |
 | Compare two sessions, explain gaps or rate a finding | [Review analysis](review-analysis.md) | Local comparisons and feedback |
