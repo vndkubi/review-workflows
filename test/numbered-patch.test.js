@@ -199,6 +199,7 @@ test('a numbered draft passes through the real review driver and retains complet
       assert.match(opts.prompt,/anchor.*full citation.*never both/i);
       assert.match(opts.prompt,/caller.*contract.*deployment/i);
       assert.match(opts.prompt,/missing fact.*change the verdict/i);
+      assert.match(opts.prompt,/short-circuit order.*base revision/i);
       if(opts.prompt.includes('billing/fees.py'))assert.match(opts.prompt,/D@fees\.py/);
       assert.match(opts.prompt,/unique head names/);
       assert.match(opts.prompt,/visible line intervals/);
