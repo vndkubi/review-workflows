@@ -292,6 +292,95 @@ test('a schema error cannot conceal a wrong authority quote or change the author
   assert.notEqual(planRepair()?.scoped?.kind,'citation_selection');
 });
 
+function extraCheck(){
+  const a=setup(),{packet,context,site,f,spec,sources}=a,short='src/Short.java';
+  const base=sources.code;sources.code=(p,rev)=>p===short?['short();']:base(p,rev);
+  const row={...packet.coverage[0],id:'file:'+short,evidence:[{...site,path:short,start_line:1,end_line:1,quote:'short();'}]};
+  context.source.reviewable.push(short);spec.unit.covers.push(row.id);packet.coverage.push(row);
+  f.verification.evidence=[site];
+  spec.unit.checks=['CK-CP-1'];spec.unit.impacts=[{id:'C1',from:{path:site.path,line:4},mismatch:'calls Other with 0 arguments'}];
+  packet.impact_verdicts=[{caller:'C1',verdict:'not_affected',note:'This may be a different class.',evidence:[site]}];
+  packet.viewpoint_verdicts=[{viewpoint:'CK-CP-1',verdict:'pass',note:'Inspected the declaration and call.',evidence:[site,'D2:5-6']}];
+  const patch=[site.path,short].map((p,i)=>[
+    'diff --git a/'+p+' b/'+p,'--- a/'+p,'+++ b/'+p,'@@ -1 +1 @@','-old();','+'+sources.code(p)[0],''
+  ].join('\n')).join('');
+  const table=require('../src/lib/numbered-patch').prepare(patch,spec.unit,context.source.reviewable,undefined,sources);
+  return {...a,patch,table,short};
+}
+test('extra check evidence can only select fully visible lines already supported independently in that row',()=>{
+  const a=extraCheck(),t=a.planRepair(a.table);
+  assert.equal(t?.scoped?.kind,'citation_selection');
+  assert.deepEqual(t.paths,['/viewpoint_verdicts/0/evidence/1']);
+  assert.equal(t.scoped.slots[0].options[0].path,a.site.path);
+  assert.deepEqual(t.scoped.slots[0].context?.checked,[a.site]);
+  const next=completion.merge(t,{base_hash:t.hash,select:[0]},a.context,a.spec);
+  assert.deepEqual(next.findings,a.packet.findings);
+  assert.deepEqual(next.impact_verdicts,a.packet.impact_verdicts);
+  assert.deepEqual(a.spec.validate(next),t.scoped.remaining);
+  assert.match(t.scoped.remaining[0],/C1 calls Other/);
+  t.scoped.remaining.length=0;
+  assert.throws(()=>completion.merge(t,{base_hash:t.hash,select:[0]},a.context,a.spec));
+  for(const change of [
+    b=>b.table.byKey.get('D1').lines.delete(6),b=>b.table.byKey.get('D1').lines.set(5,'different();'),
+    b=>b.packet.viewpoint_verdicts[0].evidence.shift(),
+    b=>b.packet.viewpoint_verdicts[0].evidence[0]=b.packet.coverage[1].evidence[0],
+    b=>b.packet.viewpoint_verdicts[0].evidence[1]='D2:1-6',
+    b=>b.packet.viewpoint_verdicts[0].verdict='fail',
+    b=>b.packet.viewpoint_verdicts[0].evidence.push('D2:4'),
+    b=>b.spec.unit.checks.push('CK-CP-2'),
+    b=>b.spec.unit.check_sites={'CK-CP-1':[{path:b.site.path,line:5}]},
+    b=>b.packet.findings[0].fix.asis='never shipped',
+    b=>b.table.byKey.get('D1').revision='base',
+    b=>b.context.source.reviewable.shift()
+  ]){
+    const b=extraCheck();change(b);
+    assert.notEqual(b.planRepair(b.table)?.scoped?.kind,'citation_selection',String(change));
+  }
+});
+test('a supplementary citation cannot change the verdict when there is no caller error',()=>{
+  const a=extraCheck();
+  a.packet.impact_verdicts[0].verdict='cannot_determine';
+  const t=a.planRepair(a.table);
+  assert.equal(t.scoped.kind,'citation_selection');
+  assert.equal(t.scoped.remaining,undefined);
+  const next=completion.merge(t,{base_hash:t.hash,select:[0]},a.context,a.spec);
+  assert.deepEqual(a.spec.validate(next),[]);
+  next.viewpoint_verdicts[0].verdict='cannot_determine';
+  assert.throws(()=>completion.scopeDelta(t,next));
+});
+for(const decline of [false,true])test('a caller mismatch is a separate locked question after extra citations, decline='+decline,async()=>{
+  const {context,packet,spec,sources,patch}=extraCheck(),prompts=[];
+  const runDir=tmpDir('arw-check-chain-'),dir=require('../src/lib/freeze').revisionDir(runDir,context.context_id);
+  require('node:fs').mkdirSync(dir,{recursive:true});
+  require('node:fs').writeFileSync(require('node:path').join(dir,'review.patch'),patch);
+  const executor=scriptedExecutor((p,opts,i)=>{
+    prompts.push(p);
+    if(!i)return JSON.stringify(packet);
+    const q=JSON.parse(p.trim().split('\n').at(-1));
+    if(i===1){
+      assert.deepEqual(q.select,[null]);assert.ok(!q.impact_verdicts);
+      q.select=decline?[]:[0];
+    }else{
+      assert.equal(q.select,undefined);assert.equal(q.impact_verdicts.length,1);
+      q.impact_verdicts[0].verdict='cannot_determine';q.impact_verdicts[0].note='The reference may bind to another type.';
+    }
+    return JSON.stringify(q);
+  });
+  const env={context,sources,runDir,executor,receipts:{},verify:()=>[],log:()=>{},flushReceipts:()=>{}};
+  const result=await require('../src/lib/driver').runModelJob(env,{...spec,label:'T1-technical',
+    outRel:'t1.json',model:'local',buildPrompt:()=>'ORIGINAL FULL REVIEW'});
+  assert.equal(prompts.length,decline?2:3);
+  assert.ok(prompts.slice(1).every(p=>!p.includes('ORIGINAL FULL REVIEW')));
+  assert.equal(result.status,decline?'INCONCLUSIVE':'EXECUTED_PASS');
+  if(!decline){
+    assert.deepEqual(spec.validate(result.value),[]);
+    assert.deepEqual(result.value.findings,packet.findings);
+    assert.deepEqual(result.value.hypothesis_verdicts,packet.hypothesis_verdicts);
+    assert.equal(result.value.viewpoint_verdicts[0].evidence.length,2);
+    assert.equal(result.value.impact_verdicts[0].verdict,'cannot_determine');
+    assert.deepEqual(env.receipts['t1.json'].slice(1).map(x=>x.scoped_repair.kind),['citation_selection','obligation_rows']);
+  }
+});
 test('an oversized invalid verification index sends one short question and preserves the finding',async()=>{
   const {context,packet,spec,sources}=setup();
   packet.summary='Private unrelated content '.repeat(3100);

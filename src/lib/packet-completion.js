@@ -1108,7 +1108,7 @@ function target(packet, errors, context, spec, sources = null, numbered = null) 
   }
   if(context.execution?.numbered_patch && errors.some(e=>e.includes(': expected object, got string'))){
     const plan=require('./citation-selection').plan(packet,errors,context,spec,sources,numbered,
-      {binding,read:readPointer,write:writePointer,flow:sourceTarget});
+      {binding,read:readPointer,write:writePointer,flow:sourceTarget,obligations:obligationRows});
     if(plan)return plan;
   }
   if(context.execution?.numbered_patch&&!validateAgainst('review',packet,'packet').length){
@@ -1265,7 +1265,7 @@ function safeKeys(value) {
 function merge(t, patch, context, spec) {
   if(t.scoped?.kind==='citation_selection'){
     const slots=t.scoped.slots;
-    const hash=require('./citation-selection').digest(binding(t.packet,context,spec),slots);
+    const hash=require('./citation-selection').digest(binding(t.packet,context,spec),slots,t.scoped.remaining);
     if(hash!==t.hash)throw Error('stale draft');
     if(!object(patch)||!safeKeys(patch)||Object.keys(patch).length!==2||
         patch.base_hash!==hash||!Array.isArray(patch.select)||patch.select.length!==slots.length)

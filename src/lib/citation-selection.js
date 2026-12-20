@@ -205,8 +205,40 @@ function corrected(e, files, sources, kind='source',inferred=false) {
   if (usable(next,sources)) return next;
 }
 
-function digest(binding,slots) {
-  return sha256Value(['citation_selection',binding,slots]);
+// A supplementary checklist citation can name a file that ends before
+// the cited line. Offer the identical interval from files already cited
+// by that check. A separate probe below proves the check was independently
+// grounded before any of these optional sources could be selected.
+function checkOptions(table,ref,row,files,sources){
+  const m=/^(D[1-9]\d*):([1-9]\d*)(?:-([1-9]\d*))?$/.exec(ref);
+  if(!m||!table?.byKey||row.verdict!=='pass')return;
+  const old=table.byKey.get(m[1]),lo=Number(m[2]),hi=Number(m[3]||m[2]);
+  if(!Number.isSafeInteger(hi)||lo>hi||hi-lo>=32||old?.revision!=='reviewed'||
+    !safePath(old.path)||!files.includes(old.path)||!old.lines.size)return;
+  const before=sources.code(old.path,'reviewed');
+  if(!before||lo<=before.length)return;
+  const options=[];
+  for(const [key,file] of table.byKey){
+    if(!/^D[1-9]\d*$/.test(key)||file.revision!=='reviewed'||!safePath(file.path)||
+       file.path===old.path||!files.includes(file.path)||!row.evidence.some(e=>e?.path===file.path&&
+        (!e.revision||e.revision==='reviewed')&&usable(e,sources)))continue;
+    if(row.evidence.some(e=>e?.path===file.path&&(!e.revision||e.revision==='reviewed')&&
+        e.start_line===lo&&e.end_line===hi))continue;
+    const lines=sources.code(file.path,'reviewed');
+    if(!lines||hi>lines.length)continue;
+    const span=lines.slice(lo-1,hi);
+    if(!span.every((s,i)=>file.lines.get(lo+i)===s))continue;
+    const e={kind:'code',path:file.path,revision:'reviewed',start_line:lo,end_line:hi,quote:span.join('\n')};
+    if(usable(e,sources))options.push(e);
+    if(options.length>MAX_SLOTS)return;
+  }
+  if(options.length)return {options,original:old.path};
+}
+
+function digest(binding,slots,remaining) {
+  const data=['citation_selection',binding,slots];
+  if(remaining)data.push(remaining);
+  return sha256Value(data);
 }
 
 // Include the unchanged decision and its already checked context once
@@ -216,8 +248,9 @@ function explainSlots(slots,packet,sources) {
   const seen=new Set();
   let budget=Math.min(16000,MAX_BYTES-Buffer.byteLength(JSON.stringify(slots)));
   for(const slot of slots) {
-    const m=/^\/(findings|coverage)\/(\d+)\//.exec(slot.path);
+    const m=/^\/(findings|coverage|viewpoint_verdicts)\/(\d+)\//.exec(slot.path);
     if(!m||seen.has(m[0]))continue;
+    if(m[1]==='viewpoint_verdicts'&&!slot.supplemental)continue;
     seen.add(m[0]);
     const row=packet[m[1]][m[2]];
     const context={row:m[0],trigger:row.trigger,impact:row.impact,asis:row.asis};
@@ -298,6 +331,14 @@ function plan(packet, errors, context, spec, sources, table, helpers) {
               detail.replacement_for=replacement.original;
               options=[replacement.e];
             }
+            else if(section==='viewpoint_verdicts'&&list(spec.unit.checks).includes(row.viewpoint)){
+              const choice=checkOptions(table,e,packet[section][i],files,sources);
+              if(choice){
+                options=choice.options;
+                detail.replacement_for=choice.original;
+                detail.supplemental=true;
+              }
+            }
           } else if ((section==='findings'||section==='coverage') && clean(e) && validateEvidence(e,sources,loc).includes(err)) {
             const fix=corrected(e,files,sources,section==='coverage'?'table':'source');
             if (fix) options=[fix];
@@ -333,7 +374,23 @@ function plan(packet, errors, context, spec, sources, table, helpers) {
       {id:row.id,claim:row.title,authority:row.authority.id})) return null;
     helpers.write(canonical,path,structuredClone(value),true);
   }
-  if (extra.length) {
+  let remaining;
+  if(slots.some(s=>s.supplemental)){
+    if(!slots.every(s=>s.supplemental))return null;
+    // Removing a required site or guarantee must block the proposal.
+    // This clone is never used as a repair or as an accepted packet.
+    const without=structuredClone(canonical);
+    for(const slot of [...slots].reverse()){
+      const [,section,i,,j]=slot.path.split('/');
+      without[section][i].evidence.splice(+j,1);
+    }
+    if(!equal(spec.validate(without),extra))return null;
+    if(extra.length){
+      const next=helpers.obligations(canonical,extra,context,spec);
+      if(!next||next.scoped.mismatches.length!==extra.length||slots.length+extra.length>MAX_SLOTS)return null;
+      remaining=extra;
+    }
+  }else if (extra.length) {
     if (!extra.every(e=>e.includes(': missing exact source for '))) return null;
     const flow=helpers.flow(canonical,extra,context,spec,sources);
     if (!flow || flow.scoped.edits.length+slots.length>MAX_SLOTS) return null;
@@ -346,9 +403,9 @@ function plan(packet, errors, context, spec, sources, table, helpers) {
   // Roll the probe back to its uncorrected slots. The immutable baseline
   // includes the same deterministic anchor expansion as an ordinary packet.
   for (const slot of slots) helpers.write(canonical,slot.path,structuredClone(slot.old),true);
-  const hash=digest(helpers.binding(canonical,context,spec),slots);
+  const hash=digest(helpers.binding(canonical,context,spec),slots,remaining);
   return {packet:canonical,hash,paths:slots.map(s=>s.path),missing:[],
-    scoped:{kind:'citation_selection',slots,anchors:changed.length}};
+    scoped:{kind:'citation_selection',slots,anchors:changed.length,...(remaining?{remaining}:{})}};
 }
 
 function instructions(t) {

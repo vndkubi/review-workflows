@@ -1389,7 +1389,14 @@ async function runModelJob(env, spec) {
       flushReceipts();
       if (errors.length) {
         lastErrors = errors;
-        if (target?.evidence || target?.scoped) {
+        // A fully confirmed citation selection may leave only predeclared
+        // caller mismatches. They require a separate hash and decision.
+        // Any other error, including a scope or retention violation, stays
+        // on the original draft. Never accept an intermediate packet.
+        const isolatedCallers=!malformed&&!placeholder&&target?.scoped?.kind==='citation_selection'&&
+          require('node:util').isDeepStrictEqual(errors,target.scoped.remaining)&&
+          completion.target(candidate,errors,context,spec,env.sources)?.scoped?.kind==='obligation_rows';
+        if ((target?.evidence || target?.scoped) && !isolatedCallers) {
           // Retry against the original protected draft, never a failed patch.
           target.rejected = receipt.errors;
           log(`rejected ${spec.label}: ${errors.length} error(s); first: ${errors[0]}`);
