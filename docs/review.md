@@ -166,6 +166,15 @@ They do not approve a review or change the runtime recommendation.
 npm start            # = node src/cli/arw.js ui  → http://127.0.0.1:8787/
 ```
 
+If you updated ARW while the dashboard was running, save any drafts, restart
+the dashboard and reload the tab. A server started before the update can return
+404 for new scripts even when the updated page is visible.
+
+Use **Theme** next to **Jobs** to choose **Light**, **Dark** or **System**.
+**System** follows your device by default. Tabs at the same dashboard address
+share the preference. The browser remembers it across reloads when local storage
+is available.
+
 The dashboard lists runs, starts reviews and ticket runs as queued jobs (one at a time) that run the same `arw`
 commands and stream their logs. It shows findings with diffs, rebuttals and the cited source lines at the frozen
 commit, lets you approve or reject the spec (a rejection note rebuilds it), record gate decisions, and preview

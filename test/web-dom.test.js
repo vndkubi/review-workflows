@@ -59,6 +59,92 @@ class Element extends Node {
   }
 }
 
+// Run the early theme script before the rest of the DOM exists, as on reload.
+function themePage(saved, { dark = false, blocked = false } = {}) {
+  const window = new Element('window'), document = new Element('document');
+  const media = new Element('media'), picker = new Element('select');
+  const root = document.documentElement = new Element('html');
+  media.matches = dark;
+  window.matchMedia = query => {
+    assert.equal(query, '(prefers-color-scheme: dark)');
+    return media;
+  };
+  const writes = [], notices = [];
+  const storage = {
+    getItem(key) { assert.equal(key, 'arw:theme'); return saved; },
+    setItem(key, value) { writes.push([key, value]); },
+  };
+  Object.defineProperty(window, 'localStorage', { get() {
+    if (blocked) throw new Error('Storage disabled');
+    return storage;
+  } });
+  const file = path.join(__dirname, '../src/web/public/theme.js');
+  vm.runInNewContext(fs.readFileSync(file, 'utf8'), { window, document, toast: message => notices.push(message) }, { filename: 'theme.js' });
+  const firstPaint = root.dataset.theme;
+  document.getElementById = id => id === 'theme' ? picker : null;
+  document.listeners.DOMContentLoaded();
+  return {
+    firstPaint, root, picker, writes, storage, notices,
+    choose(value) { picker.value = value; picker.listeners.change(); },
+    system(value) { media.matches = value; media.listeners.change(); },
+    sync(key, newValue, storageArea = storage) { window.listeners.storage({ key, newValue, storageArea }); },
+  };
+}
+
+test('theme follows system changes until overridden, and restores the override before first paint', () => {
+  const p = themePage(null, { dark: true });
+  assert.equal(p.firstPaint, 'dark');
+  assert.equal(p.picker.value, 'system');
+  p.system(false);
+  assert.equal(p.root.dataset.theme, 'light');
+  assert.deepEqual(p.writes, []);
+  p.choose('dark');
+  p.system(true);
+  p.system(false);
+  assert.equal(p.root.dataset.theme, 'dark');
+  assert.deepEqual(p.writes, [['arw:theme', 'dark']]);
+  assert.equal(themePage(p.writes[0][1]).firstPaint, 'dark');
+  p.choose('light');
+  p.system(true);
+  assert.equal(p.root.dataset.theme, 'light');
+  assert.equal(themePage(p.writes.at(-1)[1], { dark: true }).firstPaint, 'light');
+  p.choose('system');
+  assert.equal(p.root.dataset.theme, 'dark');
+  assert.deepEqual(p.writes.at(-1), ['arw:theme', 'system']);
+  assert.deepEqual(p.notices, []);
+  p.system(false);
+  assert.equal(p.root.dataset.theme, 'light');
+});
+
+test('theme updates across tabs without writing back or accepting arbitrary stored values', () => {
+  const p = themePage('<bad value>');
+  assert.equal(p.firstPaint, 'light');
+  assert.equal(p.picker.value, 'system');
+  p.sync('arw:theme', 'dark');
+  assert.equal(p.root.dataset.theme, 'dark');
+  assert.equal(p.picker.value, 'dark');
+  p.sync('unrelated', 'light');
+  p.sync('arw:theme', 'light', {});
+  assert.equal(p.root.dataset.theme, 'dark');
+  p.sync(null, null);
+  assert.equal(p.root.dataset.theme, 'light');
+  assert.equal(p.picker.value, 'system');
+  assert.deepEqual(p.writes, []);
+});
+
+test('the theme picker remains usable with blocked storage or a failed save', () => {
+  for (const blocked of [true, false]) {
+    const p = themePage(null, { blocked });
+    p.storage.setItem = () => { throw new Error('No space'); };
+    p.choose('dark');
+    assert.equal(p.root.dataset.theme, 'dark');
+    assert.equal(p.picker.value, 'dark');
+    assert.match(p.notices[0], /this page only/i);
+    p.choose('system');
+    assert.equal(p.root.dataset.theme, 'light');
+  }
+});
+
 function makeContext() {
   const byId = new Map();
   const body = new Element('body');

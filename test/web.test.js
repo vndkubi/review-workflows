@@ -105,6 +105,18 @@ test('dashboard server', async (t) => {
     assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
   });
 
+  await t.test('the theme loads before the stylesheet and the toolbar offers all three choices', async () => {
+    const { text } = await call(port, 'GET', '/');
+    assert.match(text, /<head>[\s\S]*<script src="\/theme\.js"><\/script>[\s\S]*href="\/style\.css"[\s\S]*<\/head>/);
+    const control = text.match(/<header\b[^>]*>[\s\S]*?<select id="theme"[^>]*>([\s\S]*?)<\/select>[\s\S]*?<\/header>/);
+    assert.ok(control);
+    assert.deepEqual([...control[1].matchAll(/<option value="(\w+)">(\w+)<\/option>/g)].map(m => m.slice(1)),
+      [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]);
+    const script = await call(port, 'GET', '/theme.js');
+    assert.equal(script.status, 200);
+    assert.match(script.headers.get('content-type'), /javascript/);
+  });
+
   await t.test('unexpected Host is refused (DNS rebinding)', async () => {
     // fetch() drops a custom Host header, so use a raw request.
     const status = await new Promise((resolve, reject) => {
