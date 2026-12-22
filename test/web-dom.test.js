@@ -484,6 +484,17 @@ test('a jump to a long finding opens and focuses its heading at the start', () =
   assert.equal(position, 'start');
 });
 
+test('range subjects stay readable and the original full revision stays searchable', () => {
+  const app = makeContext();
+  const range = {subject:evil,head:'b'.repeat(12),base:'a'.repeat(12)};
+  const local = {...row, title:evil+' ('+range.head+' vs '+'a'.repeat(40)+')', range};
+  const view = app.__prTable([local]);
+  assert.ok(view.textContent.includes(evil));
+  assert.ok(!view.textContent.includes('a'.repeat(40)));
+  assert.ok(view.textContent.includes(range.head) && view.textContent.includes(range.base));
+  assert.equal(elements(view).some(el=>el.tagName==='img'),false);
+  assert.ok(vm.runInContext('reviewMatches',app)(local,'a'.repeat(40),'all'));
+});
 test('h() renders model text as text, not markup', () => {
   const app = makeContext();
   const table = app.__prTable([row]);

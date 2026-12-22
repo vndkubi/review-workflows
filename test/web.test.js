@@ -14,6 +14,30 @@ process.env.ARW_REPOS_FILE = path.join(tmpDir('arw-web-repos-'), 'repos.json');
 process.env.ARW_EVAL_DIR = tmpDir('arw-web-evals-');
 
 const { createServer } = require('../src/web/server');
+
+test('the inbox separates only a proven local range suffix from the subject', () => {
+  const id='local__example__872151', dir=path.join(process.env.ARW_RUNS_DIR,'prs',id);
+  const head='b'.repeat(40),base='a'.repeat(40),subject='Fix (old vs new)';
+  const identity={repo:'local/example',pr:872151,head_sha:head,base_sha:base,base_ref:base,
+    title:subject+' ('+head.slice(0,12)+' vs '+base+')',local:{mode:'range',base}};
+  const items=[identity,{...identity,local:null},{...identity,head_sha:base},{...identity,base_sha:head},
+    {...identity,local:{mode:'branch',base}},{...identity,title:identity.title+' more'}];
+  try {
+    for (const [i,item] of items.entries()) {
+      const loc=dir+i;
+      fs.mkdirSync(loc,{recursive:true});
+      fs.writeFileSync(path.join(loc,'run.json'),JSON.stringify({identity:item,phases:{}}));
+    }
+    const prs=require('../src/web/data').listRuns().prs;
+    for (const [i,item] of items.entries()) {
+      const record=prs.find(r=>r.id===id+i);
+      assert.equal(record.title,item.title);
+      assert.deepEqual(record.range,i===0?{subject,head:head.slice(0,12),base:base.slice(0,12)}:undefined);
+    }
+  } finally {
+    for (const i of items.keys()) fs.rmSync(dir+i,{recursive:true,force:true});
+  }
+});
 const { advanceTicket } = require('../src/lib/ticket-pipeline');
 const { gateState, ticketDir, prDir } = require('../src/lib/runs');
 const { revisionDir } = require('../src/lib/freeze');

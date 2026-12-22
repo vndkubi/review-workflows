@@ -84,6 +84,19 @@ function ticketSummary(tdir, key) {
   };
 }
 
+// Only separate the exact suffix written by local-review for two immutable
+// revisions. Keep the original title for search, exports and named refs.
+function rangeSummary(identity) {
+  const {local, title, head_sha:head, base_sha:base, base_ref:ref} = identity || {};
+  const sha = s => typeof s === 'string' && /^[a-f0-9]{40}$/.test(s);
+  if (local?.mode !== 'range' || !sha(head) || !sha(base) || ref !== base ||
+      local.base !== base || typeof title !== 'string') return {};
+  const suffix = ' (' + head.slice(0,12) + ' vs ' + base + ')';
+  if (!title.endsWith(suffix)) return {};
+  const subject = title.slice(0,-suffix.length);
+  return subject.trim() ? {range:{subject,head:head.slice(0,12),base:base.slice(0,12)}} : {};
+}
+
 // One PR's row for the sidebar (null when it has no run.json or identity).
 function prSummary(pdir, id, dir = path.join(pdir, id)) {
   const run = readJsonIfExists(path.join(dir, 'run.json'));
@@ -98,6 +111,7 @@ function prSummary(pdir, id, dir = path.join(pdir, id)) {
     repo: run.identity.repo,
     pr: run.identity.pr,
     title: run.identity.title,
+    ...(!receipt && rangeSummary(run.identity)),
     ticket: run.identity.ticket || null,
     status: receipt ? (receipt.status === 'completed' ? 'EXECUTED_PASS' : receipt.status.toUpperCase()) : v ? v.status : (run.phases && run.phases.batch && run.phases.batch.status) || 'NOT_RUN',
     validated: Boolean(v),
@@ -469,6 +483,7 @@ function prDetail(id, view = null) {
   const out = {
     id,
     identity: run.identity,
+    ...(!receipt && rangeSummary(run.identity)),
     reviewer: receipt,
     reviewUsage: strict ? require('./reviewer-metrics').reviewerMetrics(dir, receipt.status === 'unconfirmed') : null,
     legacyUnbound: !strict && !!validation && !run.validation_sha256,

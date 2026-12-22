@@ -369,6 +369,7 @@ async function render() {
     if (changedRoute || !state.hasRuns) {
       const sidebar = refreshSidebar();
       if (['', 'tickets', 'explore'].includes(view)) {
+        if (!view && !state.hasRuns) put($main, h('p', { role: 'status' }, 'Loading reviews…'));
         await sidebar;
         if (signal.aborted || (location.hash || '#/') !== hash) return;
         if (!state.hasRuns) throw new Error('Review list unavailable.');
@@ -421,7 +422,8 @@ function reviewMatches(p, query, mode) {
 
 function renderHome() {
   const prefs = state.inbox || (state.inbox = { mode: 'all', query: '' });
-  const search = h('input', { type: 'search', class: 'review-search', 'aria-label': 'Search reviews', placeholder: 'Search repository, PR, title or ticket…', value: prefs.query });
+  const search = h('input', { type: 'search', class: 'review-search', 'aria-label': 'Search reviews',
+    placeholder: 'Search reviews…', title: 'Search repository, PR, title, revision or ticket', value: prefs.query });
   const results = h('div', {});
   const totals = h('span', { class: 'small muted', role: 'status' });
   const summary = h('div', { class: 'row small muted' });
@@ -456,7 +458,8 @@ function renderHome() {
         h('a', { href: '#/setup' }, 'Set up a repository'))),
     !state.config.repos.length ? h('div', { class: 'notice' }, 'No repositories configured. ', h('a', { href: '#/setup' }, 'Open setup')) : null,
     h('div', { class: 'row my10' }, search,
-      h('label', { class: 'row small' }, 'Show', h('select', { onchange: e => { prefs.recent = e.target.value === 'recent'; update(); } },
+      h('label', { class: 'row small' }, h('span', { class: 'sr-only' }, 'Order reviews'),
+        h('select', { onchange: e => { prefs.recent = e.target.value === 'recent'; update(); } },
         h('option', { value: 'action', selected: !prefs.recent }, 'By next action'),
         h('option', { value: 'recent', selected: prefs.recent }, 'Most recent first')))),
     h('div', { class: 'filters' }, buttons,
@@ -526,7 +529,11 @@ function prTable(prs) {
     const counts = ['P1', 'P2', 'P3', 'P4'].filter(key => p.counts?.[key]);
     return h('article', { class: 'inbox-item' },
       h('div', { class: 'row' },
-        h('a', { href: '#/pr/' + p.id }, h('strong', {}, p.repo + '#' + p.pr), ' · ', p.title || 'Open review'),
+        p.range ? h('a', { href: '#/pr/' + p.id, class: 'range-title' },
+          h('strong', {}, p.range.subject),
+          h('span', { class: 'small muted' }, p.repo + '#' + p.pr, ' · ',
+            h('span', { class: 'mono' }, p.range.base + ' → ' + p.range.head))) :
+          h('a', { href: '#/pr/' + p.id }, h('strong', {}, p.repo + '#' + p.pr), ' · ', p.title || 'Open review'),
         job ? statusBadge(job.status) : null,
         h('span', { class: 'muted small' }, fmtTime(p.updated_at))),
       h('div', { class: 'row' },
@@ -687,7 +694,7 @@ async function renderPr(id, signal) {
     subBar,body);
   put($main,
     h('a', { href: '#/', class: 'small' }, '← Review inbox'),
-    h('h1', {}, idn.title || `${idn.repo}#${idn.pr}`),
+    h('h1', {}, d.range?.subject || idn.title || `${idn.repo}#${idn.pr}`),
     h('div', { class: 'row muted small' },
       d.reviewer && id.includes('~') ? h('a',{href:'#/compare/'+id.split('~')[1]},'Compare reviews') : null,
       d.reviewer && id.includes('~') ? h('a',{href:'#/analysis/'+id.split('~')[1]},'Review analysis') : null,
@@ -695,6 +702,8 @@ async function renderPr(id, signal) {
       h('span', { class: 'mono' }, `head ${String(idn.head_sha || '').slice(0, 12)}`),
       h('span', { class: 'mono' }, `base ${String(idn.base_sha || '').slice(0, 12)}`),
       idn.ticket ? h('a', { href: `#/ticket/${idn.ticket}` }, idn.ticket) : h('span', {}, 'no ticket')),
+    d.range ? h('details', { class: 'fold small' }, h('summary', {}, 'Full revision IDs'),
+      h('div', { class: 'mono' }, 'Head ', idn.head_sha), h('div', { class: 'mono' }, 'Base ', idn.base_sha)) : null,
     expiredLink ? h('p', { class: 'notice' }, 'The reading link expired. Check the current review before continuing.') : null,
     reading.banner,
     job ? livePanel(job, first => prProgressView(id, first ? progress : null)) : progress ? cliReviewPanel(id, progress) || h('details', { class: 'fold my10', open: !v },
