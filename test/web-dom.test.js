@@ -458,6 +458,20 @@ test('zero coverage gaps can coexist with limited evidence on a finding', () => 
   assert.equal(elements(summary).some(el => el.tagName === 'img'), false);
 });
 
+test('failed batch summaries distinguish recorded unit job outcomes only for a matching closed review', () => {
+  const app = makeContext();
+  const d = { validation: { ...row, status: 'EXECUTED_FAIL', complete: false, context_id: 'ctx' } };
+  const progress = { context_id:'ctx', phases:{batch:{status:'EXECUTED_FAIL'}}, steps:[{state:'failed',label:'Validate'}],
+    units:['EXECUTED_PASS','INCONCLUSIVE','EXECUTED_FAIL'].map(status => ({status})), total_units:3 };
+  const show = (p, data=d) => app.__prSummary(data, null, {...progress,...p}).textContent;
+  assert.match(show({}), /Unit jobs · 1 failed · 1 inconclusive · 1 passed/);
+  assert.match(show({units:[{status:'EXECUTED_PASS'}],total_units:1}), /Unit jobs · 1 passed/);
+  for (const change of [{context_id:'old'}, {total_units:4}, {phases:{batch:{status:'RUNNING'}}},
+    {units:[{status:'UNKNOWN'}],total_units:1}, {units:[],total_units:0}]) assert.doesNotMatch(show(change), /Unit jobs/);
+  for (const change of [{drift:['changed']},{status:'EXECUTED_PASS'},{context_id:null}])
+    assert.doesNotMatch(show({}, {validation:{...d.validation,...change}}), /Unit jobs/);
+});
+
 test('the decision panel points to the first recorded failure, without guessing from warnings', () => {
   const app = makeContext();
   const d = { validation: { ...row, status: 'EXECUTED_FAIL', complete: false } };

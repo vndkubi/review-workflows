@@ -929,6 +929,20 @@ function verificationView(d) {
     h('div', { class: 'filters' }, choices.map(c => c.button)), results);
 }
 
+// Batch validation can fail even when every unit job passed.
+function failedBatchOutcomes(v, progress) {
+  if (v.status !== 'EXECUTED_FAIL' || v.drift?.length || !v.context_id ||
+      progress?.context_id !== v.context_id || progress.phases?.batch?.status !== 'EXECUTED_FAIL' ||
+      !progress.units?.length || progress.units.length !== progress.total_units) return null;
+  const counts = new Map([['EXECUTED_FAIL', 0], ['INCONCLUSIVE', 0], ['EXECUTED_PASS', 0]]);
+  for (const {status} of progress.units) {
+    if (!counts.has(status)) return null;
+    counts.set(status, counts.get(status) + 1);
+  }
+  const labels = { EXECUTED_FAIL: 'failed', INCONCLUSIVE: 'inconclusive', EXECUTED_PASS: 'passed' };
+  return 'Unit jobs · ' + [...counts].filter(([, n]) => n).map(([key, n]) => n + ' ' + labels[key]).join(' · ');
+}
+
 function prSummary(d, selectView, progress) {
   const v = d.validation;
   const c = v.counts;
@@ -956,6 +970,7 @@ function prSummary(d, selectView, progress) {
       h('span', { class: 'status-pair' }, h('span', { class: 'small muted' }, 'Execution'), statusBadge(v.status, flagged),
         !v.complete ? h('span', { class: 'badge warn' }, 'incomplete') : pending ? h('span', { class: 'small muted' }, 'execution complete') : null),
       h('span', { class: 'status-pair' }, h('span', { class: 'small muted' }, 'Verification'), verificationBadge(verification))),
+    failedBatchOutcomes(v, progress),
     h('p', { class: 'decision-hint' }, v.drift?.length ? 'The reviewed inputs changed. Refresh before deciding.'
       : firstFailure ? [h('strong', {}, 'First failed step · ', firstFailure), '. See Diagnostics for details.']
       : runProblem ? 'Check Diagnostics for unfinished or failed steps before deciding.'
