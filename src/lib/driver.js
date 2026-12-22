@@ -1331,6 +1331,11 @@ async function runModelJob(env, spec) {
         info.findings_after = candidate.findings.length;
         try {
           info.references = completion.evidenceDelta(target,candidate);
+          if (!errors.length && !malformed) {
+            const prior = changes.length;
+            candidate = completion.retainCodeCounters(target, candidate, p => spec.validate(p), changes);
+            if (changes.length > prior) info.retained_code_counters = changes.length - prior;
+          }
         } catch (err) {
           errors.push('invalid completion: '+err.message);
         }

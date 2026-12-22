@@ -142,6 +142,37 @@ test('cross-service diagnostics require both quoted endpoints',()=>{
   assert.deepEqual(graph.candidates(f,u)[0].endpoint_indices,[[1],[2]]);
 });
 
+test('a graph ID repair keeps omitted code counters without overriding explicit roles',()=>{
+  const counter={evidence_index:0,role:'counter'};
+  const src={evidence_index:1,role:'trigger'};
+  const p=structuredClone(packet);
+  const f=p.findings[0];
+  f.evidence_links={...links,sources:[src,counter],supports:['unknown prose']};
+  const t=target(p);
+  const replacement={...links,sources:[src]};
+  const next=completion.merge(t,{changes:[{...change,value:replacement}]},context,spec);
+  const kept=completion.retainCodeCounters(t,next,errors);
+  assert.deepEqual(kept.findings[0].evidence_links,{...replacement,sources:[src,counter]});
+  assert.deepEqual(next.findings[0].evidence_links.sources,[src]);
+  assert.deepEqual(replacement.sources,[src]);
+  assert.equal(completion.retainCodeCounters(t,kept,errors),kept);
+  assert.equal(completion.retainCodeCounters(t,next,()=>['rejected']),next);
+  const changed=structuredClone(next);
+  changed.findings[0].evidence_links.sources.push({...counter,role:'impact'});
+  assert.equal(completion.retainCodeCounters(t,changed,errors),changed);
+  for(const mutate of [
+    x=>x.evidence[0].errors.push('Unexpected'),
+    x=>x.evidence[0].preserve.sources=[counter],
+    x=>x.packet.findings[0].evidence[0].kind='input',
+    x=>x.packet.findings[0].evidence_links.sources[1].role='impact',
+    x=>x.packet.findings[0].evidence_links.sources.push({...counter,role:'impact'}),
+  ]){
+    const other=structuredClone(t);
+    mutate(other);
+    assert.equal(completion.retainCodeCounters(other,next,errors),next);
+  }
+});
+
 test('driver retries on the protected draft and never switches to fresh after invalid patches',async()=>{
   const u={...unit,hunt:true,kind:'viewpoint',checks:[],impacts:[],depends_on:[],covers:['viewpoint:V0','file:x.js']};
   const sources={context,code:()=>['return total;','return total;'],inputIds:()=>[],policyText:()=>''};
@@ -156,6 +187,34 @@ test('driver retries on the protected draft and never switches to fresh after in
       fix:{kind:'not_code',asis:'',tobe:'',reason:'policy decision'}}))};
   const validate=p=>validatePacket(p,{sources,unit:u,role:'technical',items:[],expectedDependencyRefs:[]});
   assert.deepEqual(validate(draft),errors(draft));
+  {
+    const first=structuredClone(draft);
+    const counter={evidence_index:0,role:'counter'},trigger={evidence_index:1,role:'trigger'};
+    first.findings[0].evidence_links={...links,sources:[trigger,counter],supports:['not an ID']};
+    const repair={changes:[{...change,value:{...links,sources:[trigger]}}]};
+    const executor=scriptedExecutor((prompt,opts,i)=>JSON.stringify(i?repair:first));
+    const env={runDir:tmpDir('arw-counter-'),context,executor,log:()=>{},receipts:{},flushReceipts:()=>{},sources,verify:()=>[]};
+    const result=await runModelJob(env,{...spec,unit:u,model:'flash',label:'T1-technical',outRel:'t.json',
+      outputSchema:outputSchema('review','packet'),buildPrompt:()=>'',validate});
+    assert.equal(result.status,'EXECUTED_PASS');
+    assert.equal(executor.calls.length,2);
+    assert.deepEqual(result.value.findings[0].evidence_links.sources,[trigger,counter]);
+    assert.equal(env.receipts['t.json'][1].evidence_repair.retained_code_counters,1);
+    // Dropping the only source covering EG-1 is invalid. Never let a
+    // retained counter supply the missing provenance for a rejected patch.
+    const rejected=structuredClone(first);
+    rejected.findings[0].evidence_links.sources=[
+      {evidence_index:0,role:'trigger'},{evidence_index:1,role:'counter'}
+    ];
+    const bad={changes:[{...change,value:links}]};
+    const fail=scriptedExecutor((prompt,opts,i)=>JSON.stringify(i?bad:rejected));
+    const attempt={...env,runDir:tmpDir('arw-missing-'),executor:fail,receipts:{}};
+    const invalid=await runModelJob(attempt,{...spec,unit:u,model:'flash',label:'T1-technical',outRel:'t.json',
+      outputSchema:outputSchema('review','packet'),buildPrompt:()=>'',validate});
+    assert.equal(invalid.status,'INCONCLUSIVE');
+    assert.match(attempt.receipts['t.json'][1].errors.join(' '),/UNSUPPORTED_GRAPH_CLAIM/);
+    assert.equal(attempt.receipts['t.json'][1].evidence_repair.retained_code_counters,undefined);
+  }
   for(const first of ['syntax','process','unsafe','recovered','index','oversize','exhaust']){
     const indexed=first==='index'||first==='oversize';
     const executor=scriptedExecutor((prompt,opts,i)=>{

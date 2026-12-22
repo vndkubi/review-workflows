@@ -260,6 +260,33 @@ function writePointer(root, ptr, value, allowReplace) {
   parent[key] = value;
 }
 
+// Run only after validation and evidenceDelta. An ID-only repair may omit
+// code counters that have no graph ID. Keep the draft's explicit role when
+// unambiguous, without adding references or overriding a new source role.
+function retainCodeCounters(t, next, validate, changes = []) {
+  let copy;
+  const notes = [];
+  for (const entry of t.evidence) {
+    if (entry.preserve.sources || entry.errors.length !== 1 || entry.errors[0] !== 'UNKNOWN_EVIDENCE_ID') continue;
+    const i = Number(entry.path.split('/')[2]);
+    const before = t.packet.findings[i];
+    const roles = before.evidence_links.sources;
+    const used = new Set(next.findings[i].evidence_links.sources.map(s => s.evidence_index));
+    const counts = new Map();
+    for (const {evidence_index: k} of roles) counts.set(k, (counts.get(k) || 0) + 1);
+    for (const {evidence_index: k, role} of roles) {
+      if (role !== 'counter' || used.has(k) || counts.get(k) !== 1 || before.evidence[k]?.kind !== 'code') continue;
+      copy ??= structuredClone(next);
+      copy.findings[i].evidence_links.sources.push({evidence_index:k, role});
+      notes.push(`${entry.path}: retained code counter at evidence index ${k}`);
+    }
+  }
+  if (!copy || validate(copy).length) return next;
+  evidenceDelta(t, copy);
+  changes.push(...notes);
+  return copy;
+}
+
 function evidenceDelta(t, next) {
   const totals = {kept:0,added:0,removed:0,status_changes:0};
   const copy = structuredClone(next);
@@ -1531,4 +1558,4 @@ function repairContext(target, deps = {}) {
   return { complete: false, kind: 'other', reason: 'unsupported_scope' };
 }
 
-module.exports = {rowTarget,repairReviewerDispatch,safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,scopeDelta,integrity,claimIntegrity,repairContext};
+module.exports = {rowTarget,repairReviewerDispatch,safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,retainCodeCounters,scopeDelta,integrity,claimIntegrity,repairContext};
