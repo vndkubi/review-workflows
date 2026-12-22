@@ -1204,6 +1204,33 @@ function target(packet, errors, context, spec, sources = null, numbered = null) 
   return { packet, hash, paths, missing };
 }
 
+// Only offer a smaller reply when the existing source roles already cover
+// every candidate. Endpoint or source repairs still need the full object.
+function frozenLinkSources(t) {
+  if (t.evidence?.length !== 1 || t.paths.length !== 1 || t.missing.length || t.scoped) return null;
+  const entry = t.evidence[0];
+  if (entry.path !== t.paths[0] || !entry.errors.includes('UNKNOWN_EVIDENCE_ID') ||
+      entry.errors.some(e => e !== 'UNKNOWN_EVIDENCE_ID' && e !== 'Unexpected')) return null;
+  const links = readPointer(t.packet, entry.path);
+  if (!links.limitations.length || !links.sources.length) return null;
+  const indices = new Set(links.sources.map(s => s.evidence_index));
+  return entry.candidates.every(c => !c.endpoint_indices &&
+    c.candidate_evidence_indices.some(i => indices.has(i))) ? links : null;
+}
+
+function linkDelta(t, value) {
+  const before = frozenLinkSources(t);
+  if (!before || Object.keys(value).length !== 4 ||
+      !['supports','counter_evidence','graph_status','additional_limitations'].every(k => Object.hasOwn(value,k)) ||
+      !Array.isArray(value.supports) ||
+      !Array.isArray(value.counter_evidence) || typeof value.graph_status !== 'string' ||
+      !Array.isArray(value.additional_limitations) ||
+      value.additional_limitations.some(s => typeof s !== 'string' || !s.trim()))
+    throw Error('invalid graph ID repair');
+  return {sources:structuredClone(before.sources), supports:value.supports, counter_evidence:value.counter_evidence,
+    graph_status:value.graph_status, limitations:[...before.limitations, ...value.additional_limitations]};
+}
+
 function instructions(t) {
   if(t.scoped?.kind==='missing_leads')return [
     'Investigate just the missing leads. Use triaged_out only with exact code evidence, confirmed_defect only for a supported existing finding on that path. Use cannot_determine with a concrete explanation for unresolved issues, including a new claim requiring independent review.',
@@ -1282,6 +1309,10 @@ function instructions(t) {
     result.coverage = t.missing.map(id => ({id, disposition:null, evidence:null, note:null}));
     lines.push('For this repair only, answer exactly the missing coverage IDs below. Keep all IDs unchanged.',
       'Inspect the relevant code. Use disposition "reviewed" with supporting evidence or "unverified" with a reason and an empty evidence array.');
+  }
+  if (frozenLinkSources(t)) {
+    lines.push('The host keeps sources and existing limitations verbatim. Supply only supports, counter_evidence, graph_status and additional_limitations in value. Use only relevant IDs supported by these frozen sources. For UNAVAILABLE or NOT_APPLICABLE both ID lists must be empty. Add only new limitations.');
+    result.changes[0].value = {supports:null,counter_evidence:null,graph_status:null,additional_limitations:null};
   }
   return [...lines, 'Replace each null with the required value. Return only this JSON object.', JSON.stringify(result)].join('\n');
 }
@@ -1369,7 +1400,9 @@ function merge(t, patch, context, spec) {
   for (const change of patch.changes || []) {
     if (!object(change) || Object.keys(change).length !== 2 || change.value == null ||
         typeof change.path !== 'string' || !pending.delete(change.path)) throw Error('invalid or duplicate repair path');
-    writePointer(next, change.path, change.value, allowReplace);
+    const value = t.evidence && object(change.value) && Object.hasOwn(change.value,'additional_limitations')
+      ? linkDelta(t, change.value) : change.value;
+    writePointer(next, change.path, value, allowReplace);
   }
   if (pending.size) throw Error('incomplete changes');
   if (t.evidence) evidenceDelta(t,next);

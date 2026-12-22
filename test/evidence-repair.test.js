@@ -23,6 +23,26 @@ const packet = {findings:[finding,{...finding,id:'T1-technical-F2',evidence_link
 const errors = (p,s=spec)=>p.findings.flatMap((f,i)=>graph.validate(f,s.unit).map(e=>'$.findings['+i+'].evidence_links: '+e));
 const target = (p=packet,s=spec)=>completion.target(p,errors(p,s),context,s);
 const change = {path:'/findings/0/evidence_links',value:fixed};
+test('a graph ID repair can keep every source role and limitation without restating them',()=>{
+  const before={...fixed,graph_status:'PARTIAL',supports:['prose'],limitations:['No runtime trace.']};
+  const draft={findings:[{...finding,evidence_links:before}]}, t=target(draft);
+  const original=structuredClone(draft);
+  assert.match(completion.instructions(t),/additional_limitations/);
+  const delta={supports:['EG-1'],counter_evidence:[],graph_status:'PARTIAL',additional_limitations:['Only static evidence.']};
+  const apply=(value,job=t)=>completion.merge(job,{changes:[{path:change.path,value}]},context,spec);
+  const next=apply(delta);
+  assert.deepEqual(next.findings[0].evidence_links,{...fixed,graph_status:'PARTIAL',limitations:['No runtime trace.','Only static evidence.']});
+  assert.deepEqual(errors(next),[]);
+  assert.deepEqual(draft,original);
+  for(const extra of [{sources:[]},{limitations:[]},{additional_limitations:'x'},{additional_limitations:[' ']},{bad:true}]){
+    assert.throws(()=>apply({...delta,...extra}));
+  }
+  const missing=target({findings:[{...finding,evidence_links:{...before,sources:links.sources}}]});
+  assert.doesNotMatch(completion.instructions(missing),/additional_limitations/);
+  assert.throws(()=>apply(delta,missing));
+  const unknown=apply({...delta,supports:['EG-unknown']});
+  assert.match(errors(unknown).join(' '),/UNKNOWN_EVIDENCE_ID/);
+});
 // Mindustry #12594, Phase 3 T1: prose in five reference slots, 86,923-byte repair.
 test('draft and patch references resolve in frozen order without changing quotes or source indices',()=>{
   const {decode}=require('../src/lib/evidence-format');
