@@ -3100,6 +3100,14 @@ function progressRead(id, endpoint) {
   return promise;
 }
 
+function progressTable(rows) {
+  const labels = ['Unit', 'Kind', 'Role', 'Last attempt', 'Validated result', 'Last error'];
+  return h('table', { class: 'progress-units' },
+    h('thead', {}, h('tr', {}, labels.map(label => h('th', {scope:'col'}, label)))),
+    h('tbody', {}, rows.map(row => h('tr', {}, row.map((cell,i) =>
+      h('td', {}, h('span', {class:'progress-label', 'aria-hidden':'true'}, labels[i]), cell))))));
+}
+
 async function prProgressView(id, snapshot) {
   const [p, live] = await Promise.all([
     snapshot || progressRead(id, 'progress'),
@@ -3158,7 +3166,7 @@ async function prProgressView(id, snapshot) {
     h('div', { class: 'row small' }, h('span', { class: 'muted' }, etaParts.join(' · '))),
     earlyPanel,
     p.units.length
-      ? table(['Unit', 'Kind', 'Role', 'Now', 'Validated result', 'Last error'], p.units.map((u) => [
+      ? progressTable(p.units.map((u) => [
         h('span', { class: 'mono' }, u.unit), u.kind, u.role,
         u.live ? h('span', { class: `badge ${LIVE_CLS[u.live] || ''}` }, `${u.live}${u.attempt ? ` #${u.attempt} ${u.mode}` : ''}`) : '—',
         // NOT_RUN next to "running" read as a contradiction: no result yet.

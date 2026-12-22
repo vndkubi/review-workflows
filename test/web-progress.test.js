@@ -15,6 +15,65 @@ const { reviewSteps } = require('../src/web/insights');
 const line = (msg, t = '10:00:00') => `2026-10-17T${t}.000Z pid=1 ${msg}`;
 const state = (steps) => Object.fromEntries(steps.map((s) => [s.id, s.state]));
 
+test('driver failures keep the whole label and a later attempt supersedes them', () => {
+  const { parseDriverLog } = require('../src/web/insights');
+  const start = line('start P0-technical attempt=1 mode=full');
+  for (const [msg, detail] of [
+    ['invalid JSON P0-technical', 'invalid JSON'],
+    ['process failure P0-technical: code: 1', 'code: 1'],
+    ['blocked P0-technical: quota', 'quota'],
+    ['stopped P0-technical before dispatch: budget', 'before dispatch: budget'],
+  ]) {
+    const log = start+'\n'+line(msg);
+    const failed = parseDriverLog(log).jobs;
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0].label, 'P0-technical');
+    assert.equal(failed[0].state, 'failed');
+    assert.equal(failed[0].error, detail);
+    const [{state,attempt,error}] = parseDriverLog(log+'\n'+line('start P0-technical attempt=2 mode=repair')+'\n'+line('accepted P0-technical')).jobs;
+    assert.deepEqual([state,attempt,error], ['accepted',2,undefined]);
+  }
+});
+
+test('an accepted plain draft does not mark a failed technical pass green', () => {
+  const run = {phases:{batch:{status:'EXECUTED_FAIL'}}};
+  const driverLog = ['batch start context=abc workers=1','W1 1 job(s)','start P0-plain attempt=1 mode=full',
+    'accepted P0-plain','start P0-technical attempt=4 mode=fresh','invalid JSON P0-technical',
+    'W2 0 seam, 0 flow job(s)','batch done'].map(s=>line(s)).join('\n');
+  const w1=reviewSteps({run,driverLog}).find(s=>s.id==='W1');
+  assert.equal(w1.state,'warn');
+  assert.match(w1.detail,/Draft: 1 accepted/);
+  assert.match(w1.detail,/Packets: 1 failed/);
+  assert.equal(require('../src/web/insights').parseDriverLog(
+    [line('start T1-technical attempt=1 mode=full'),line('batch done')].join('\n')).jobs[0].state,'unfinished');
+});
+
+test('a finished CLI batch cannot still be repairing or have a remaining time estimate', () => {
+  const { prProgress } = require('../src/web/insights');
+  const id='acme__demo__962395', dir=path.join(process.env.ARW_RUNS_DIR,'prs',id,'review');
+  const rev=path.join(dir,'revisions','abc');
+  fs.mkdirSync(rev,{recursive:true});
+  const save=(file,value)=>fs.writeFileSync(file,JSON.stringify(value));
+  save(path.join(dir,'..','run.json'),{phases:{batch:{status:'EXECUTED_FAIL'}},
+    review:{units:[{id:'P0',roles:['technical']},{id:'T2',roles:['business']}]}});
+  save(path.join(dir,'context.json'),{context_id:'abc'});
+  save(path.join(rev,'receipts.json'),{'packets/technical/P0.json':[{elapsed_ms:44000}]});
+  save(path.join(rev,'jobs.json'),{'P0/technical':{status:'EXECUTED_FAIL',at:'2026-10-17T10:00:01.000Z',errors:['invalid JSON at position 696']}});
+  const log=path.join(dir,'driver.log');
+  fs.writeFileSync(log,['batch start context=abc workers=1','W1 2 job(s)',
+    'start P0-technical attempt=4 mode=fresh','invalid JSON P0-technical',
+    'start T2-business attempt=1 mode=full','rejected T2-business: bad packet','batch done'].map(s=>line(s)).join('\n'));
+  const p=prProgress(id);
+  assert.equal(p.eta_ms,null);
+  assert.deepEqual(p.units.map(u=>u.live),['failed','failed']);
+  assert.equal(p.units[0].error,'invalid JSON at position 696');
+  assert.doesNotMatch(p.steps.find(s=>s.id==='W1').detail,/running|being repaired/);
+  fs.appendFileSync(log,'\n'+line('batch start context=abc workers=1')+'\n'+line('start P0-technical attempt=5 mode=repair'));
+  const q=prProgress(id,{active:true});
+  assert.equal(q.units[0].live,'running');
+  assert.ok(q.eta_ms>0);
+});
+
 test('steps of a review that is in W1, with an older batch in the same log', () => {
   const run = { phases: { prepare: { status: 'EXECUTED_PASS' }, ticket: { status: 'EXECUTED_PASS', ticket: 'PRSHOP-7', intent: 'unconfirmed', items: 9 }, plan: { status: 'EXECUTED_PASS', units: 4 }, freeze: { status: 'EXECUTED_PASS' }, batch: { status: 'RUNNING' } } };
   const log = [

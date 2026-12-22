@@ -473,6 +473,14 @@ section.panel h2 { margin-top: 0; }
 .step.waiting, .step.warn { border-color: var(--warn); }
 .step.waiting .step-icon, .step.warn .step-icon { color: var(--warn); }
 .step.skipped, .step.pending { opacity: .6; }
+.progress-label { display: none; }
+@media (max-width: 640px) {
+  .progress-units thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .progress-units tbody { display: block; }
+  .progress-units tr { display: block; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .progress-units td { display: grid; grid-template-columns: 42% minmax(0,1fr); gap: 8px; justify-items: start; border: 0; padding: 4px 0; }
+  .progress-label { display: inline; color: var(--muted); }
+}
 
 /* logs: errors only */
 .log-errors-only .log-line:not(.log-bad) { display: none; }

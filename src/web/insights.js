@@ -48,9 +48,21 @@ function parseDriverLog(text) {
     if ((x = msg.match(/^start (\S+) attempt=(\d+) mode=(\w+)/))) jobs.set(x[1], { label: x[1], state: 'running', attempt: Number(x[2]), mode: x[3], at });
     else if ((x = msg.match(/^accepted (\S+)/))) jobs.set(x[1], { ...(jobs.get(x[1]) || { label: x[1] }), state: 'accepted', at });
     else if ((x = msg.match(/^rejected (\S+): (.*)$/))) jobs.set(x[1], { ...(jobs.get(x[1]) || { label: x[1] }), state: 'rejected', error: x[2], at });
-    else if ((x = msg.match(/^(?:process failure|blocked|invalid JSON|stopped) (\S+?):? ?(.*)$/))) jobs.set(x[1], { ...(jobs.get(x[1]) || { label: x[1] }), state: 'failed', error: x[2], at });
+    else if ((x = msg.match(/^(process failure|blocked|invalid JSON|stopped) (\S+?)(?::(?:\s+|$)|\s+|$)(.*)$/))) {
+      const [, reason, label, detail] = x;
+      jobs.set(label, { ...(jobs.get(label) || { label }), state: 'failed', error: detail || reason, at });
+    }
     else if ((x = msg.match(/^(W\d) (.*)$/))) waves.push({ wave: x[1], text: x[2], at });
-    else if (/^batch (start|done)/.test(msg)) waves.push({ wave: msg.split(' ')[1] === 'start' ? 'start' : 'done', text: msg, at });
+    else if (/^batch (start|done)\b/.test(msg)) {
+      const done = msg.startsWith('batch done');
+      waves.push({ wave: done ? 'done' : 'start', text: msg, at });
+      // A rejected attempt can be repaired only until this batch closes.
+      // A start without a recorded outcome does not prove failure.
+      if (done) for (const j of jobs.values()) {
+        if (j.state === 'rejected') j.state = 'failed';
+        else if (j.state === 'running') j.state = 'unfinished';
+      }
+    }
   }
   return { jobs: [...jobs.values()], waves };
 }
@@ -108,7 +120,7 @@ function reviewSteps({ run, driverLog = '', active = false, jobStatus = null, ha
   const unitJobs = jobs.filter((j) => !/^(rebuttal-|synthesis|refactor$)/.test(j.label));
   const counts = (list) => {
     const n = (s) => list.filter((j) => j.state === s).length;
-    return [n('accepted') && `${n('accepted')} accepted`, n('running') && `${n('running')} running`, n('rejected') && `${n('rejected')} being repaired`, n('failed') && `${n('failed')} failed`].filter(Boolean).join(' · ');
+    return [n('accepted') && `${n('accepted')} accepted`, n('running') && `${n('running')} running`, n('rejected') && `${n('rejected')} being repaired`, n('failed') && `${n('failed')} failed`, n('unfinished') && `${n('unfinished')} unfinished`].filter(Boolean).join(' · ');
   };
   const order = ['W1', 'W2', 'W3'];
   order.forEach((w, i) => {
@@ -119,8 +131,15 @@ function reviewSteps({ run, driverLog = '', active = false, jobStatus = null, ha
       return;
     }
     const empty = /^0 /.test(seen.text);
-    const detail = [seen.text, w === 'W1' ? counts(unitJobs) : w === 'W3' ? counts(jobs.filter((j) => j.label.startsWith('rebuttal-'))) : ''].filter(Boolean).join(' · ');
-    set(w, later ? (empty ? 'skipped' : 'done') : 'running', detail);
+    const drafts = w === 'W1' ? unitJobs.filter(j => j.label.endsWith('-plain')) : [];
+    const packets = w === 'W1' ? unitJobs.filter(j => !j.label.endsWith('-plain')) :
+      w === 'W3' ? jobs.filter(j => j.label.startsWith('rebuttal-')) : [];
+    const detail = [seen.text, drafts.length && 'Draft: ' + counts(drafts),
+      packets.length && (drafts.length ? 'Packets: ' : '') + counts(packets)].filter(Boolean).join(' · ');
+    // The log groups units together. Do not attribute a later seam failure to W1.
+    const isolated = w === 'W3' || (w === 'W1' && !waves.some(x => x.wave === 'W2' && !/^0 (?:seam job|seam, 0 flow)/.test(x.text)));
+    const warning = batchDone && isolated && [...drafts, ...packets].some(j => ['failed','unfinished'].includes(j.state));
+    set(w, !later ? 'running' : empty ? 'skipped' : warning ? 'warn' : 'done', detail);
   });
   const synth = jobs.find((j) => j.label === 'synthesis');
   if (synth) set('W4', synth.state === 'accepted' ? 'done' : synth.state === 'running' ? 'running' : 'failed', synth.error || '');
@@ -195,7 +214,11 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
       const label = `${unit.id}-${role}`;
       const st = state[`${unit.id}/${role}`];
       const l = live.get(label);
-      out.units.push({ unit: unit.id, kind: unit.kind, role, status: st ? st.status : 'NOT_RUN', live: l ? l.state : null, attempt: l ? l.attempt : null, mode: l ? l.mode : null, error: (l && l.error) || (st && st.errors && st.errors[0]) || null });
+      const stored = st?.errors?.[0];
+      const detailed = l?.error === 'invalid JSON' && st?.status === 'EXECUTED_FAIL' &&
+        Date.parse(st.at) >= Date.parse(l.at) && typeof stored === 'string' && stored.includes('invalid JSON');
+      const error = detailed ? stored : l?.error || stored || null;
+      out.units.push({ unit: unit.id, kind: unit.kind, role, status: st ? st.status : 'NOT_RUN', live: l ? l.state : null, attempt: l ? l.attempt : null, mode: l ? l.mode : null, error });
     }
   }
   out.other = parsed.jobs.filter((j) => /^(rebuttal-|synthesis)/.test(j.label));
@@ -230,7 +253,10 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
     const workersMatch = startWave && /workers=(\d+)/.exec(startWave.text || '');
     const workers = Math.max(1, Number((workersMatch && workersMatch[1]) || process.env.ARW_WORKERS || 4));
     const remaining = Math.max(0, out.total_units - out.done_units);
-    out.eta_ms = remaining > 0 ? Math.round((remaining * out.avg_unit_ms) / workers) : 0;
+    const stopped = !active && ['failed','cancelled','interrupted'].includes(jobStatus);
+    if (!stopped && lastWave?.wave !== 'done') {
+      out.eta_ms = remaining > 0 ? Math.round((remaining * out.avg_unit_ms) / workers) : 0;
+    }
   }
   if (id.includes('~')) {
     Object.assign(out, require('./reviewer-metrics').reviewerMetrics(dir, active, finishedAt));
