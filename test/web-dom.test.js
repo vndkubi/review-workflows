@@ -202,6 +202,31 @@ test('a queued reviewer cancellation has no report, a started one still loads it
   assert.ok(reads>0);
 });
 
+test('changing reviews removes the previous decision while loading, unlike a same-route refresh', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  const main = app.document.getElementById('main');
+  main.contains = () => true;
+  app.window.scrollTo = () => {};
+  app.location = { hash: '#/pr/a__b__2' };
+  app.AbortController = AbortController;
+  app.sessionStorage = { getItem: () => null };
+  app.fetch = async () => ({ ok:false, json:async () => ({error:'unavailable'}) });
+  vm.runInContext("state.route='#/pr/a__b__1'; state.hasRuns=true; state.sidebarRead=Promise.resolve()", app);
+  const render = vm.runInContext('render', app);
+  main.replaceChildren(new Text('Run succeeded'), new Element('button'));
+  const pending = render();
+  assert.match(main.textContent, /Loading review.*a__b__2/);
+  assert.doesNotMatch(main.textContent, /Run succeeded/);
+  assert.equal(elements(main).some(el => el.tagName === 'button'), false);
+  await pending;
+  assert.match(main.textContent, /unavailable/);
+  main.replaceChildren(new Text('Current review'));
+  const refresh = render();
+  assert.equal(main.textContent, 'Current review');
+  await refresh;
+});
+
 test('a stale PR response cannot overwrite a newer tab on the same route', async () => {
   const app = makeContext();
   await new Promise(resolve => setImmediate(resolve));

@@ -379,7 +379,11 @@ async function render() {
     else if(view==='workspace')await renderWorkspace(arg, signal);
     else if(view==='kb') put($main,h('p',{},'Knowledge Bank has been retired. ',h('a',{href:'#/'},'Back to reviews')));
     else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
-    else if (view === 'pr') await renderPr(decodeURIComponent(arg), signal);
+    else if (view === 'pr') {
+      const id = decodeURIComponent(arg);
+      if (changedRoute) put($main, h('p', { role: 'status', class: 'muted' }, 'Loading review… ', h('bdi', { class: 'mono' }, id)));
+      await renderPr(id, signal);
+    }
     else if (view === 'compare') await renderReviewComparison(arg,signal);
     else if (view === 'analysis') await renderReviewAnalysis(arg,signal);
     else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
