@@ -4,6 +4,7 @@
 
 const CHANGED_FILES_HEADER = /^## Changed files \(\d+\)$/;
 const PACK_TRAILING_TAG = / \[[a-z0-9_-]+\]$/;
+const MODIFIED_ROW = /^M \S+ \(\+\d+ -\d+\) \[\d+ lines at head\] \[[a-z0-9_-]+\]$/;
 const PACK_FILE_PREFIX = /^[AMDRC]\s+\S+ \(\+\d+ -\d+\) \[\d+ lines at head\]/;
 const ANNOTATED_EG_RE = /^(EG-[a-f0-9]{24}) at ([A-Za-z0-9_.$/-]+):([1-9]\d*)$/;
 
@@ -48,10 +49,23 @@ function materializePackQuote(ev, packLines) {
     const row = packLines[bounds.from - 1];
     const prefix = start === bounds.from - 1 && ev.quote.startsWith('## Changed files (1)\n')
       ? '## Changed files (1)\n' : '';
-    if (/^M \S+ \(\+\d+ -\d+\) \[\d+ lines at head\] \[[a-z0-9_-]+\]$/.test(row) &&
+    if (MODIFIED_ROW.test(row) &&
         ev.quote === prefix + '- ' + row) {
       return { applied: true, value: prefix + row, rule: 'PACK_LIST_BULLET',
         proof: { restored_lines: 1, start_line: start, end_line: end } };
+    }
+  }
+  // For a range spanning the whole list, preserve whether the heading was
+  // quoted. A single row without its final tag already matches as a substring.
+  if (bounds && bounds.from < bounds.to && start === bounds.from - 1 && end === bounds.to && packLines[end] === '' &&
+      packLines[start - 1] === `## Changed files (${end - start})`) {
+    const rows = packLines.slice(start, end);
+    const heading = packLines[start - 1] + '\n';
+    const prefix = ev.quote.startsWith(heading) ? heading : '';
+    if (rows.every(row => MODIFIED_ROW.test(row)) &&
+        ev.quote === prefix + rows.map(row => row.replace(PACK_TRAILING_TAG, '')).join('\n')) {
+      return { applied: true, value: prefix + rows.join('\n'), rule: 'PACK_LIST_LANGUAGE_TAGS',
+        proof: { restored_lines: rows.length, start_line: start, end_line: end } };
     }
   }
   if (!bounds || start < bounds.from || end > bounds.to) {

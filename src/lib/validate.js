@@ -379,8 +379,9 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     if (!lines) return;
     if (ev.kind === 'input' && ev.path === 'evidence-pack') {
       const mat = materializer.materializePackQuote(ev, lines);
+      if (mat.applied && (mat.rule === 'PACK_LIST_BULLET' || mat.rule === 'PACK_LIST_LANGUAGE_TAGS') &&
+          options.preserveEvidence && (!allowSet || !isAllowedPtr(atToPtr(at) + '/quote'))) return;
       if (mat.applied && mat.rule === 'PACK_LIST_BULLET') {
-        if (options.preserveEvidence && (!allowSet || !isAllowedPtr(atToPtr(at) + '/quote'))) return;
         ev.quote = mat.value;
         changes.push(at + ': removed list bullet from exact evidence-pack row');
         return;
