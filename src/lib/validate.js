@@ -305,8 +305,8 @@ function findingOverlapsViewpoint(f, v, unit) {
 
 // Canonicalize before validate: re-anchor a quote that occurs at exactly one
 // place in the cited file, drop sha256 values models invent for code/input
-// evidence, and strip decorations around requirement ids. Quote text itself
-// is never altered. Returns the list of changes made.
+// evidence, and strip decorations around requirement ids. Frozen input formatting can be restored
+// before literal validation. Returns the list of changes made.
 function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
   const changes = [];
   const groundedPreQuotes = new Map();
@@ -379,6 +379,12 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     if (!lines) return;
     if (ev.kind === 'input' && ev.path === 'evidence-pack') {
       const mat = materializer.materializePackQuote(ev, lines);
+      if (mat.applied && mat.rule === 'PACK_LIST_BULLET') {
+        if (options.preserveEvidence && (!allowSet || !isAllowedPtr(atToPtr(at) + '/quote'))) return;
+        ev.quote = mat.value;
+        changes.push(at + ': removed list bullet from exact evidence-pack row');
+        return;
+      }
       if (mat.applied) {
         ev.quote = mat.value;
         changes.push(`${at}: materialized evidence-pack trailing tags (${mat.proof.restored_lines} line(s))`);

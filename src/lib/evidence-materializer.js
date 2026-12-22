@@ -41,6 +41,19 @@ function materializePackQuote(ev, packLines) {
     return { applied: false, reason: 'INVALID_RANGE' };
   }
   const bounds = changedFilesBounds(packLines);
+  // Only a generated single-file row. Never trim a diff marker or search outside the cited range.
+  if (bounds && bounds.from === bounds.to && start >= bounds.from - 1 && start <= bounds.from &&
+      end >= bounds.from && end <= bounds.from + 1 && packLines[bounds.from] === '' &&
+      packLines[bounds.from - 2] === '## Changed files (1)') {
+    const row = packLines[bounds.from - 1];
+    const prefix = start === bounds.from - 1 && ev.quote.startsWith('## Changed files (1)\n')
+      ? '## Changed files (1)\n' : '';
+    if (/^M \S+ \(\+\d+ -\d+\) \[\d+ lines at head\] \[[a-z0-9_-]+\]$/.test(row) &&
+        ev.quote === prefix + '- ' + row) {
+      return { applied: true, value: prefix + row, rule: 'PACK_LIST_BULLET',
+        proof: { restored_lines: 1, start_line: start, end_line: end } };
+    }
+  }
   if (!bounds || start < bounds.from || end > bounds.to) {
     return { applied: false, reason: 'OUTSIDE_CHANGED_FILES_SECTION' };
   }
