@@ -1244,9 +1244,19 @@ function target(packet, errors, context, spec, sources = null, numbered = null) 
 // Only offer a smaller reply when the existing source roles already cover
 // every candidate. Endpoint or source repairs still need the full object.
 function frozenLinkSources(t) {
-  if (t.evidence?.length !== 1 || t.paths.length !== 1 || t.missing.length || t.scoped) return null;
-  const entry = t.evidence[0];
-  if (entry.path !== t.paths[0] || !entry.errors?.includes('UNKNOWN_EVIDENCE_ID') ||
+  if (!t.evidence?.length || t.evidence.length !== t.paths.length || t.missing.length || t.scoped) return null;
+  const byPath = new Map();
+  for (const [i,entry] of t.evidence.entries()) {
+    if (entry.path !== t.paths[i] || byPath.has(entry.path)) return null;
+    const links = eligibleLinks(t,entry);
+    if (!links) return null;
+    byPath.set(entry.path,links);
+  }
+  return byPath;
+}
+
+function eligibleLinks(t,entry) {
+  if (!entry.errors?.includes('UNKNOWN_EVIDENCE_ID') ||
       entry.errors.some(e => e !== 'UNKNOWN_EVIDENCE_ID' && e !== 'Unexpected')) return null;
   const links = readPointer(t.packet, entry.path);
   if (!links?.sources?.length || !Array.isArray(links.limitations) ||
@@ -1264,8 +1274,7 @@ function linkReply(t) {
   };
 }
 
-function linkDelta(t, value) {
-  const before = frozenLinkSources(t);
+function linkDelta(before, value) {
   if (!before || Object.keys(value).length !== 4 ||
       !['supports','counter_evidence','graph_status','additional_limitations'].every(k => Object.hasOwn(value,k)) ||
       !Array.isArray(value.supports) ||
@@ -1364,7 +1373,7 @@ function instructions(t) {
   const reply = linkReply(t);
   if (reply) {
     lines.push(reply.instruction);
-    result.changes[0].value = reply.value;
+    for (const change of result.changes) change.value = reply.value;
   }
   return [...lines, 'Replace each null with the required value. Return only this JSON object.', JSON.stringify(result)].join('\n');
 }
@@ -1448,12 +1457,13 @@ function merge(t, patch, context, spec) {
     next.coverage = list(next.coverage).concat(t.missing.map(id => structuredClone(byId.get(id))));
   }
   const allowReplace = Boolean(t.evidence || t.scoped);
+  const frozen = frozenLinkSources(t);
   const pending = new Set(t.paths);
   for (const change of patch.changes || []) {
     if (!object(change) || Object.keys(change).length !== 2 || change.value == null ||
         typeof change.path !== 'string' || !pending.delete(change.path)) throw Error('invalid or duplicate repair path');
     const value = t.evidence && object(change.value) && Object.hasOwn(change.value,'additional_limitations')
-      ? linkDelta(t, change.value) : change.value;
+      ? linkDelta(frozen?.get(change.path), change.value) : change.value;
     writePointer(next, change.path, value, allowReplace);
   }
   if (pending.size) throw Error('incomplete changes');

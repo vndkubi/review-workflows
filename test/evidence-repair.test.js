@@ -54,6 +54,36 @@ test('a graph ID repair can keep every source role and limitation without restat
   const unknown=apply({...delta,supports:['EG-unknown']});
   assert.match(errors(unknown).join(' '),/UNKNOWN_EVIDENCE_ID/);
 });
+// Batch replies can reorder paths. Never carry one finding's sources to another.
+test('batch ID repairs retain each finding’s sources and limitations by path in either reply order',()=>{
+  const draft=structuredClone(packet);
+  for(const [i,f] of draft.findings.entries()){
+    f.evidence_links={...fixed,sources:[{evidence_index:1,role:i?'impact':'trigger'}],
+      graph_status:'PARTIAL',supports:['unknown'],limitations:['scope '+i]};
+  }
+  const t=target(draft), format=require('../src/lib/evidence-format');
+  for(const prompt of [completion.instructions(t),format.repair(t,unit,false),
+    format.renderClosure(completion.repairContext(t,{unit}),unit,true)]){
+    assert.equal((prompt.match(/"additional_limitations":null/g)||[]).length,2);
+  }
+  const changes=t.paths.map((path,i)=>({path,value:{supports:['EG-1'],counter_evidence:[],
+    graph_status:'PARTIAL',additional_limitations:['new '+i]}})).reverse();
+  const apply=()=>completion.merge(t,{changes},context,spec);
+  const next=apply();
+  assert.deepEqual(errors(next),[]);
+  for(const [i,f] of next.findings.entries()){
+    assert.deepEqual(f.evidence_links.sources,draft.findings[i].evidence_links.sources);
+    assert.deepEqual(f.evidence_links.limitations,['scope '+i,'new '+i]);
+    assert.deepEqual(draft.findings[i].evidence_links.limitations,['scope '+i]);
+  }
+  const partial=structuredClone(draft);
+  partial.findings[1].evidence_links.sources=links.sources;
+  const mixed=target(partial);
+  assert.equal(completion.linkReply(mixed),null);
+  assert.throws(()=>completion.merge(mixed,{changes},context,spec),/invalid graph ID repair/);
+  changes[1].path=changes[0].path;
+  assert.throws(apply,/duplicate repair path/);
+});
 // Mindustry #12594, Phase 3 T1: prose in five reference slots, 86,923-byte repair.
 test('draft and patch references resolve in frozen order without changing quotes or source indices',()=>{
   const {decode}=require('../src/lib/evidence-format');
