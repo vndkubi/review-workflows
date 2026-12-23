@@ -274,6 +274,24 @@ function locateWithin(lines, quote, from, to) {
   return { hits, height };
 }
 
+// A whitespace match can span more source lines than the model copied.
+// Count occurrences in the same bounded window, including ones of different heights.
+function locateSlack(lines, ev, how) {
+  const from = ev.start_line, to = ev.end_line + END_SLACK;
+  if (ev.kind !== 'code' || how !== 'whitespace+end_slack') {
+    return locateWithin(lines, ev.quote, from, to);
+  }
+  const { text, lineAt } = collapseWithLineMap(lines.slice(from - 1, to).join('\n'));
+  const q = collapse(ev.quote);
+  const first = text.indexOf(q);
+  if (first < 0) return { hits: [] };
+  const start = lineAt[first], end = lineAt[first + q.length - 1];
+  const hits = [from + start];
+  const next = text.indexOf(q, first + 1);
+  if (next >= 0) hits.push(from + lineAt[next]);
+  return { hits, height: end - start + 1 };
+}
+
 function linesFor(ev, sources) {
   if (ev.kind === 'code') return ev.repo ? sources.code(ev.path, 'reviewed', ev.repo, ev.source_ref_id) : sources.code(ev.path, ev.revision);
   if (ev.kind === 'input') return sources.input(ev.path);
@@ -415,8 +433,9 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     // gets its real lines; more than one is left for the validator to reject.
     // Occurrences outside the window do not matter: the citation excludes them.
     if (match.ok && String(match.how || '').includes('end_slack')) {
-      const { hits, height } = locateWithin(lines, ev.quote, ev.start_line, ev.end_line + END_SLACK);
-      if (hits.length === 1 && (hits[0] !== ev.start_line || hits[0] + height - 1 !== ev.end_line)) {
+      const { hits, height } = locateSlack(lines, ev, match.how);
+      if (hits.length === 1 && height - 1 <= MAX_RANGE &&
+          (hits[0] !== ev.start_line || hits[0] + height - 1 !== ev.end_line)) {
         changes.push(`${at}: re-anchored ${ev.start_line}-${ev.end_line} -> ${hits[0]}-${hits[0] + height - 1} (canonicalized)`);
         ev.start_line = hits[0];
         ev.end_line = hits[0] + height - 1;
@@ -842,7 +861,8 @@ function validateEvidence(ev, sources, at) {
     // The text exists, but only because the end line was stretched. If it
     // occurs more than once inside that stretched window, the citation does
     // not name one place: reject and repair rather than silently pick one.
-    const { hits } = locateWithin(lines, ev.quote, ev.start_line, ev.end_line + END_SLACK);
+    const { hits, height } = locateSlack(lines, ev, match.how);
+    if (height - 1 > MAX_RANGE) errors.push(`${at}: quote exceeds ${MAX_RANGE} lines; cite a narrower range`);
     if (hits.length > 1) errors.push(`${at}: quote is ambiguous in ${ev.kind} "${ev.path}" (it occurs more than once); cite lines that identify one occurrence`);
   }
   return errors;

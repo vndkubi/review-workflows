@@ -22,6 +22,32 @@ test('schema: reports precise paths and prunes to reachable $defs', () => {
   assert.equal(pruned.$defs.packet, undefined);
 });
 
+test('a missing blank line in a code quote does not hide its true end or a repeated span', () => {
+  const { canonicalizeCandidate, validateEvidence } = require('../src/lib/validate');
+  const quote = 'first();\nsecond();';
+  const ev = () => ({ kind: 'code', path: 'A.java', start_line: 1, end_line: 2, quote });
+  const lines = ['first();', '', 'second();'];
+  const sources = { code: () => lines };
+  const single = ev();
+  canonicalizeCandidate({ evidence: [single] }, sources);
+  assert.deepEqual(single, { ...ev(), end_line: 3 });
+  assert.deepEqual(validateEvidence(single, sources, '$'), []);
+  const long = ['first();', ...Array(200).fill(''), 'second();'];
+  const over = { ...ev(), end_line: 201 };
+  canonicalizeCandidate({ evidence: [over] }, { code: () => long });
+  assert.equal(over.end_line, 201);
+  assert.match(validateEvidence(over, { code: () => long }, '$').join(' '), /narrower range/);
+  lines.push(...lines);
+  const repeated = ev();
+  canonicalizeCandidate({ evidence: [repeated] }, sources);
+  assert.deepEqual(repeated, ev());
+  assert.match(validateEvidence(repeated, sources, '$').join(' '), /ambiguous/);
+  lines.splice(4, 1);
+  canonicalizeCandidate({ evidence: [repeated] }, sources);
+  assert.deepEqual(repeated, ev());
+  assert.match(validateEvidence(repeated, sources, '$').join(' '), /ambiguous/);
+});
+
 test('quoteMatchesAt: exact, whitespace, ellipsis, end slack, and rejections', () => {
   const lines = splitLines('a\n    if (orderTotal > 100) {\n        applyDiscount(orderTotal);\n    }\nfoo(bar,\n    baz);\n');
   assert.equal(quoteMatchesAt(lines, 2, 2, 'if (orderTotal > 100) {').how, 'exact');
