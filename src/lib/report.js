@@ -79,6 +79,21 @@ function reachability(f, impact, source) {
   return `\`${anchor.symbol}\` is reached from ${Object.entries(by).map(([k, n]) => `${n} ${k}`).join(', ')} site(s)${sample.length ? `, e.g. ${sample.join('; ')}` : ''}.`;
 }
 
+// The first citation may describe a caller or the symptom. Resolve the
+// replacement from reviewed quotes without reopening a mutable checkout.
+function suggestedFixFile(f) {
+  const before = f.fix.asis?.replace(/\r\n/g, '\n').trim();
+  const files = new Set();
+  if (before) {
+    for (const e of f.evidence) {
+      if (e.kind !== 'code' || e.revision === 'base' || e.repo || !e.path) continue;
+      if (e.quote?.replace(/\r\n/g, '\n').includes(before)) files.add(e.path);
+    }
+  }
+  if (files.size === 1) return files.values().next().value;
+  return files.size ? 'matches multiple files' : 'file unconfirmed';
+}
+
 function renderFinding(f, meta, rebuttal) {
   const code = f.evidence.find((e) => e.kind === 'code');
   const out = [];
@@ -97,7 +112,7 @@ function renderFinding(f, meta, rebuttal) {
   out.push('', '**Trigger scenario**', `1. Given ${f.trigger.given}`, `2. When ${f.trigger.when}`, `3. Then ${f.trigger.then}`);
   out.push('', `**Impact** — ${f.impact}`);
   if (f.fix.kind === 'code_change') {
-    out.push('', `**Suggested fix** (${code ? code.path : ''}) — ${f.fix.reason}`, '', diffBlock(f.fix.asis, f.fix.tobe));
+    out.push('', `**Suggested fix** (${suggestedFixFile(f)}) — ${f.fix.reason}`, '', diffBlock(f.fix.asis, f.fix.tobe));
   } else {
     out.push('', `**Fix**: not a code change — ${f.fix.reason}`);
   }

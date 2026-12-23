@@ -19,6 +19,23 @@ function run(t, options) {
   return x;
 }
 
+test('suggested fix names only the file whose reviewed quote contains the old code', t => {
+  const x = run(t);
+  const packet = path.join(x.dir, 'packets/technical/T1.json');
+  const f = JSON.parse(fs.readFileSync(packet, 'utf8')).findings[0];
+  f.fix = {kind:'code_change', asis:'  check();\r\nreturn fee;', tobe:'return tax;', reason:'Check the fee'};
+  const match = {...f.evidence[0], path:'Fee.java', quote:'check();\nreturn fee;'};
+  const label = (...extra) => {
+    writeJsonAtomic(packet, {findings:[{...f, evidence:[...f.evidence,...extra]}]});
+    return x.render().split('\n').find(line => line.startsWith('**Suggested fix**'));
+  };
+  assert.equal(label(match, match), '**Suggested fix** (Fee.java) — Check the fee');
+  assert.match(label(match, {...match,path:'Other.java'}), /multiple files/i);
+  assert.match(label({...match,revision:'base'}), /unconfirmed/i);
+  assert.match(label({...match,repo:'other/project'}), /unconfirmed/i);
+  assert.match(label(), /unconfirmed/i);
+});
+
 test('report keeps decisions and reads a bound snapshot once for both sections', t => {
   const x = run(t);
   const original = fs.readFileSync;
