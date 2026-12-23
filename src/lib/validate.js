@@ -178,14 +178,24 @@ function garbledMatches(region, quote) {
 // ("-" for "—", "Gia" for "Giá"), or the console already showed "?" for a
 // letter its codepage lacks ("C?ng" for "Cổng"). Where the cited lines hold
 // non-ASCII text, letters and digits (accents removed) must still appear in
-// order, a "?" or non-ASCII character standing for at most two of them;
-// punctuation and spacing are not compared.
+// order, a "?" or non-ASCII character standing for at most two of them.
+// Keep ASCII operators: a nearby non-ASCII comment must not make a
+// reversed comparison or amount sign pass. Ignore other punctuation.
 function fold(s) {
   return s.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
 }
-function foldedMatches(region, quote) {
-  if (!/[^\x00-\x7f]/.test(region)) return false;
-  const r = fold(region).replace(/[^A-Za-z0-9]/g, '');
+// Preserve the original alphanumeric threshold even when operators separate
+// wildcard runs. Only the second pass may reject an otherwise eligible match.
+function foldedStatus(region, quote) {
+  if (!foldedMatches(region, quote, false)) return null;
+  return foldedMatches(region, quote, true) ? 'folded' : 'operator_conflict';
+}
+function foldedMatches(region, quote, keepOperators) {
+  const operator = /[!%&*+\-/<=>^|~]/;
+  const text = fold(region);
+  const compact = s => keepOperators
+    ? s.replace(/[^A-Za-z0-9!%&*+\-/<=>^|~]/g, '')
+    : s.replace(/[^A-Za-z0-9]/g, '');
   let pattern = '';
   let literals = 0;
   let wild = 0;
@@ -193,12 +203,18 @@ function foldedMatches(region, quote) {
     if (/[A-Za-z0-9]/.test(ch)) {
       pattern += ch;
       literals += 1;
+    } else if (keepOperators && operator.test(ch)) {
+      pattern += escapeRegExp(ch);
     } else if ((ch === '?' || ch > '\x7f') && !pattern.endsWith('}')) {
       pattern += '[A-Za-z0-9]{0,2}';
       wild += 1;
     }
   }
-  return literals >= 8 && literals >= 3 * wild && new RegExp(pattern).test(r);
+  if (literals < 8 || literals < 3 * wild) return false;
+  const re = new RegExp(pattern);
+  if (re.test(compact(text))) return true;
+  // Common text approximations of a Unicode dash or arrow.
+  return /[–—→]/.test(text) && re.test(compact(text.replace(/[–—]/g, '-').replace(/→/g, '->')));
 }
 
 function regionMatches(region, quote) {
@@ -208,7 +224,7 @@ function regionMatches(region, quote) {
   if (q && r.includes(q)) return 'whitespace';
   if (fragmentsInOrder(region, quote)) return 'ellipsis';
   if (garbledMatches(r, q)) return 'mojibake';
-  if (foldedMatches(r, q)) return 'folded';
+  if (/[^\x00-\x7f]/.test(r) && foldedStatus(r, q) === 'folded') return 'folded';
   return null;
 }
 
@@ -436,6 +452,14 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     if (grounderEnabled() && ev.kind === 'code' && !ev.repo) {
       const grounded = groundCodeEvidence(ev, lines);
       if (grounded.ok) {
+        // Matching identifiers alone cannot justify replacing a conflicting
+        // expression. Leave the quote intact for validation and repair.
+        const quote = collapse(ev.quote);
+        const conflicts = source => foldedStatus(collapse(source), quote) === 'operator_conflict';
+        // The token match may have selected only a prefix of the cited span.
+        const end = Math.min(ev.end_line, ev.start_line + MAX_RANGE) + END_SLACK;
+        const cited = lines.slice(ev.start_line - 1, end).join('\n');
+        if (conflicts(cited) || conflicts(grounded.quote)) return;
         const oldQuote = ev.quote;
         const oldStart = ev.start_line;
         const oldEnd = ev.end_line;

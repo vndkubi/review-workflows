@@ -35,6 +35,46 @@ test('quoteMatchesAt: exact, whitespace, ellipsis, end slack, and rejections', (
   assert.deepEqual(locateQuote(lines, 'applyDiscount(orderTotal);').hits, [3]);
 });
 
+// A sign-flipped copy of a Luna translation quote passed folded matching.
+// Even an unrelated non-ASCII line in the end slack enabled the fallback.
+test('quote folding preserves ASCII operators in source and localization strings', () => {
+  const lines = ['yield.value = Yield: +{0}%', 'label = Tiếng Việt'];
+  assert.equal(quoteMatchesAt(lines, 1, 1, 'yield.value = Yield: -{0}%').ok, false);
+  assert.equal(quoteMatchesAt(lines, 1, 2, 'yield.value = Yield: +{0}%\nlabel = Tieng Viet').how, 'folded');
+  for (const [original, changed] of [['>', '<'], ['>=', '>'], ['==', '!='], ['&&', '||'],
+    ['+', '-'], ['-', '+'], ['-', ''], ['/', '*'], ['%', '+'], ['|', '&'], ['^', '~']]) {
+    const code = [`if (currentValue ${original} maxValue) return; // límite`];
+    const bad = `if (currentValue ${changed} maxValue) return;`;
+    assert.equal(quoteMatchesAt(code, 1, 1, bad).ok, false, bad);
+    assert.deepEqual(locateQuote(code, bad).hits, [], bad);
+    assert.equal(quoteMatchesAt(code, 1, 1, code[0].replace('límite', 'limite')).how, 'folded');
+  }
+});
+
+test('token grounding does not silently replace an operator conflict with the source', (t) => {
+  const saved = process.env.ARW_RUNTIME_GROUNDER;
+  t.after(() => {
+    if (saved === undefined) delete process.env.ARW_RUNTIME_GROUNDER;
+    else process.env.ARW_RUNTIME_GROUNDER = saved;
+  });
+  process.env.ARW_RUNTIME_GROUNDER = 'on';
+  const { canonicalizeCandidate, validateEvidence } = require('../src/lib/validate');
+  for (const [src, changed] of [
+    ['yield.value = Giá: +{0}%', 'yield.value = Gia: -{0}%'],
+    ['if (totalValue > maxValue) return;', 'if (totalValue < maxValue) return;'],
+    // Token selection can favor a shorter prefix of a multi-line quote.
+    ['longProperty.keyName = longValue.tokenName\nabc = é', 'longProperty.keyName != longValue.tokenName\nabc = é'],
+  ]) {
+    const lines = src.split('\n');
+    const sources = { code: () => [...lines, '// límite'] };
+    const ev = { kind: 'code', path: 'example', start_line: 1, end_line: lines.length, quote: changed };
+    const packet = { findings: [{ evidence: [ev] }] };
+    canonicalizeCandidate(packet, sources);
+    assert.equal(ev.quote, changed);
+    assert.ok(validateEvidence(ev, sources, 'citation').length);
+  }
+});
+
 // Incident (vndkubi/trading#1, code-graph#1/#2): Windows PowerShell 5.1
 // Get-Content reads BOM-less UTF-8 as ANSI, so the model saw "—" as "�?\"" and
 // every quote of a line with non-ASCII text failed, leaving reviews incomplete.
