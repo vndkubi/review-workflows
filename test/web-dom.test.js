@@ -321,6 +321,18 @@ test('settings cover the registry, separate file values from overrides and searc
   assert.equal(settingChangeText({ type: 'secret' }, null), 'Clear secret');
 });
 
+test('Evidence repair shows known graph membership separately for each role',()=>{
+  const {evidenceRepairPanel}=vm.runInContext('({evidenceRepairPanel})',makeContext());
+  const {summary}=require('../src/lib/evidence-integrity');
+  const evidenceRepair=summary([{id:'F1',integrity_version:2,before:0,after:2,
+    supports_before:3,counter_before:1,supports:2,counter:1,candidates:1,
+    diagnostics:[{code:'INVALID_ID_REMOVED',level:'info',count:4}]}]);
+  const text=evidenceRepairPanel({findings:[],evidenceRepair},()=>{}).textContent;
+  assert.match(text,/Support IDs in graph0 of 3\? of 2/);
+  assert.match(text,/Counter IDs in graph0 of 1\? of 1/);
+  assert.match(text,/count is unknown/);
+});
+
 test('Evidence repair separates legacy losses, corrections, and unavailable finding links',()=>{
   const {evidenceRepairPanel}=vm.runInContext('({evidenceRepairPanel})',makeContext());
   const {summary}=require('../src/lib/evidence-integrity');

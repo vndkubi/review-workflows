@@ -10,6 +10,19 @@ function finding(supports=[],counter_evidence=[]){
 }
 const row=(a,b)=>integrity([a],[b],unit)[0];
 const codes=r=>r.diagnostics.map(d=>d.code);
+test('repair reports distinguish submitted text from IDs in the graph',()=>{
+  const r=row(finding(['first claim','second claim','third claim'],['counter claim']),finding());
+  const original=structuredClone(r);
+  const report=markdown([r]).join('\n');
+  assert.match(report,/Support IDs in graph: 0 of 3 → 0 of 0/);
+  assert.match(report,/Counter IDs in graph: 0 of 1 → 0 of 0/);
+  assert.doesNotMatch(report,/first claim|counter claim/);
+  assert.deepEqual(r,original);
+  const mixed=row(finding(['EG-1','EG-2'],['bad']),finding(['EG-1','EG-2']));
+  assert.match(markdown([mixed]).join('\n'),/Support IDs in graph: \? of 2 → 2 of 2/);
+  const legacy={id:'F',warning:'KNOWN_REFERENCE_LOST',supports:1,candidates:0};
+  assert.match(markdown([legacy]).join('\n'),/Support IDs in graph: \? → \? of 1/);
+});
 test('legacy and v2 reports count findings separately from diagnostics',()=>{
   const r=row(finding(['EG-1'],['EG-2']),finding());
   const legacy={id:'V0',warning:'KNOWN_REFERENCE_LOST',known_removed:2,invalid_removed:0,supports:1};

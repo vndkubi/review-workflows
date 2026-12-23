@@ -145,6 +145,21 @@ const reasons={
   LOCAL_EVIDENCE_ONLY:'Local issue without a graph claim'
 };
 
+// V2 records the total number of known IDs, but the two role counts include
+// unknown strings. Split the total only when there is a unique allocation.
+function graphCounts(version,known,support,counter) {
+  const count=n=>Number.isSafeInteger(n)&&n>=0;
+  let s='?',c='?';
+  if(version===2&&[known,support,counter].every(count)&&known<=support+counter){
+    if(!known){s=0;c=0;}
+    else if(known===support+counter){s=support;c=counter;}
+    else if(!support){s=0;c=known;}
+    else if(!counter){s=known;c=0;}
+  }
+  const label=(value,total)=>count(total)?value+' of '+total:'?';
+  return {support:label(s,support),counter:label(c,counter)};
+}
+
 function summary(rows=[]) {
   const groups=new Map();
   let affected=0,issues=0,removed=0;
@@ -163,7 +178,12 @@ function summary(rows=[]) {
     if(row.integrity_version===2 && row.limitations)notes.push('Limitations recorded: '+row.limitations);
     if(!row.integrity_version&&row.known_removed!=null)notes.push('Known IDs removed: '+row.known_removed);
     if(row.invalid_removed&&!row.integrity_version)notes.push('Invalid IDs removed: '+row.invalid_removed);
-    groups.get(name).push({...row,notes});
+    const entry={...row,notes};
+    if(row.supports!=null){
+      entry.graphBefore=graphCounts(row.integrity_version,row.before,row.supports_before,row.counter_before);
+      entry.graphAfter=graphCounts(row.integrity_version,row.after,row.supports,row.counter);
+    }
+    groups.get(name).push(entry);
   }
   return {affected,issues,removed,groups:[...groups].map(([name,items])=>({name,items,info:name==='Repair details'}))
     .sort((a,b)=>Number(a.info)-Number(b.info))};
@@ -173,13 +193,14 @@ function markdown(rows) {
   const s=summary(rows);
   if(!s.groups.length)return [];
   const out=['## Evidence repair','',s.affected+' findings to inspect · '+s.issues+' diagnostics requiring attention · '+s.removed+' invalid IDs removed',
-    '', 'Candidate locations alone do not prove a claim. Check the cited code and graph separately.', ''];
+    '', 'Counts show IDs in the graph out of entries submitted for each role. ? means the count is unknown.',
+    'Graph membership and candidate locations alone do not prove a claim. Check the cited code separately.', ''];
   for(const group of s.groups) {
     out.push('### '+group.name,'');
     for(const e of group.items) {
       out.push('- '+e.id+' · '+e.notes.join(' · '));
-      if(e.supports!=null)out.push('  - Supports '+(e.supports_before??'?')+' → '+e.supports+
-        ' · Counter evidence '+(e.counter_before??'?')+' → '+(e.counter??'?')+' · '+e.candidates+' candidates');
+      if(e.graphBefore)out.push('  - Support IDs in graph: '+e.graphBefore.support+' → '+e.graphAfter.support+
+        ' · Counter IDs in graph: '+e.graphBefore.counter+' → '+e.graphAfter.counter+' · '+e.candidates+' candidates');
       for(const c of e.changes||[])out.push('  - '+c.reference+' · '+c.from+' → '+(c.to||'removed'));
     }
     out.push('');

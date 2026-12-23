@@ -1329,13 +1329,14 @@ function evidenceRepairPanel(d, selectView) {
     const inspect = ids.has(e.id) && e.warning !== 'FINDING_REMOVED';
     const compare = e.supports == null ? null : table(['Evidence', 'Before', 'After'], [
       ['Known IDs', e.before ?? '–', e.after ?? '–'],
-      ['Supports', e.supports_before ?? '–', e.supports],
-      ['Counter evidence', e.counter_before ?? '–', e.counter ?? '–'],
+      ['Support IDs in graph', e.graphBefore?.support ?? '?', e.graphAfter?.support ?? '?'],
+      ['Counter IDs in graph', e.graphBefore?.counter ?? '?', e.graphAfter?.counter ?? '?'],
       ['Graph status', e.from ?? '–', e.to ?? '–']
     ]);
     return h('details', {class:'repair-entry'},
       h('summary', {}, h('strong', {}, e.id),
-        e.supports != null && ' · '+e.supports+' supports · '+e.candidates+' candidate locations',
+        e.supports != null && ' · Support IDs in graph after repair '+(e.graphAfter?.support ?? '?')+
+          ' · '+e.candidates+(e.candidates === 1 ? ' candidate location' : ' candidate locations'),
         h('span', {class:'muted'}, compare ? ' · Compare' : ' · Details')),
       h('ul', {}, e.notes.map(note => h('li', {}, note))), compare,
       (e.changes || []).map(c => h('p', {class:'small'}, c.reference+' · '+c.from+' → '+(c.to || 'removed')+
@@ -1346,7 +1347,7 @@ function evidenceRepairPanel(d, selectView) {
   return h('section', {class:'panel evidence-repair'},
     h('h3', {}, 'Evidence repair'),
     h('p', {}, s.affected+' findings to inspect · '+s.issues+' diagnostics requiring attention · '+s.removed+' invalid IDs removed'),
-    h('p', {class:'muted small'}, 'Candidate locations alone do not prove a claim. Check the cited code and graph separately.'),
+    h('p', {class:'muted small'}, 'Counts show IDs in the graph out of entries submitted for each role. ? means the count is unknown. Graph membership and candidate locations alone do not prove a claim. Check the cited code separately.'),
     s.groups.map(g => h(g.info ? 'details' : 'div', {},
       h(g.info ? 'summary' : 'h4', {}, g.name+' ('+g.items.length+')'), g.items.map(entry))));
 }
