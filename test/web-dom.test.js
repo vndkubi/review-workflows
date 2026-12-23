@@ -339,6 +339,16 @@ test('Evidence repair separates legacy losses, corrections, and unavailable find
   assert.equal(panel.textContent.match(/Repair history/g).length,3);
 });
 
+test('Calls separates requested and returned quote overlaps and marks missing results',()=>{
+  const {toolResults}=vm.runInContext('({toolResults})',makeContext());
+  const tool={name:'arw_read_batch',calls:11,bytes:84816,repeated:0,overlap:22,quoted_reads:17};
+  const s={tools:[tool],quotes_available:true,cross_reads:0,incomplete_logs:0};
+  const r={ranges:52,lines:2205,cross_reads:0,tools:[{...tool,quoted_reads:16}]};
+  assert.match(toolResults(s).textContent,/Quote overlaps17–/);
+  assert.match(toolResults({...s,returned:r}).textContent,/Quote overlaps1716/);
+  assert.match(toolResults({...s,returned:r,quotes_available:false}).textContent,/Quote overlaps––/);
+});
+
 test('Calls groups input once for each axis and renders missing usage and untrusted labels safely',()=>{
   const {callBreakdown}=vm.runInContext('({callBreakdown})',makeContext());
   const {summarize}=require('../src/lib/token-attribution');

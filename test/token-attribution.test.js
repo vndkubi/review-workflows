@@ -7,6 +7,37 @@ const { tmpDir } = require('./helpers');
 const { sha256 } = require('../src/lib/util');
 const { eventStats, toolSummary, attribution } = require('../src/lib/token-attribution');
 
+test('returned ranges exclude an unread tail even if another worker quotes it', () => {
+  const { returnedSummary } = require('../src/lib/token-attribution');
+  const q = {path:'private.java',revision:'base',start:9,end:14};
+  const text = 'private.java (base) lines 9-10 of 25:\n 9| secret\n10| x';
+  function log(tool,args,body) {
+    const event = JSON.parse(mcpEvent(tool,args,{content:[{type:'text',text:body}]}));
+    event.item.status = 'completed';
+    return eventStats(JSON.stringify(event)).tools;
+  }
+  const batch = rows => log('arw_read_batch',{requests:[q,q]},JSON.stringify({results:rows}));
+  const ok = {index:1,status:'TRUNCATED',next_start:11,text};
+  const tools = batch([ok,{index:0,status:'ERROR'}]);
+  const quotes = [{file:tools[0].reads[0].file,start:12,end:13}];
+  const single = body => log('arw_read_lines',q,body);
+  const entries = [{stage:'Technical',tools},{stage:'Free review',tools:single(text.replace(':\n 9| secret\n10| x',': [N|code]\n9|secret\n10|x'))}];
+  assert.equal(toolSummary(entries,quotes).tools.find(t=>t.name==='arw_read_batch').quoted_reads,2);
+  const got = returnedSummary(entries,quotes);
+  assert.equal(got.cross_reads,1);
+  assert.equal(got.ranges,2);
+  assert.equal(got.lines,4);
+  assert.equal(got.error,1);
+  assert.deepEqual(got.tools.map(t=>t.quoted_reads),[0,0]);
+  assert.doesNotMatch(JSON.stringify([entries,got]),/private|secret/);
+  for (const bad of [text.replace('10|','11|'),text.replace('base','head'),text.replace('private','wrong'),text+'\n11| extra','ok']) {
+    assert.equal(returnedSummary([{tools:single(bad)}]).unknownItems,1);
+  }
+  assert.equal(returnedSummary([{tools:batch([ok,ok])}]).unknownCalls,1);
+  const empty = {index:0,status:'TRUNCATED',next_start:9,text:''};
+  assert.equal(returnedSummary([{tools:batch([empty,ok])}]).empty,1);
+});
+
 function mcpEvent(tool, args, result = { content: [{ type: 'text', text: 'ok' }] }) {
   return JSON.stringify({
     type: 'item.completed',

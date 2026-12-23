@@ -73,6 +73,61 @@ function normPath(p){
 function mcpFailed(t){
   return t?.status==='failed'||t?.result?.isError===true||t?.result?.is_error===true||t?.error!=null;
 }
+// Keep offsets into the existing hashed requests. A number reuses the whole
+// range, [index,start,end] records a different interval. Never cache source text.
+function receivedRange(q,item,index,batch){
+  if(item?.status==='ERROR')return 'ERROR';
+  if(index==null||q.repo||typeof item?.text!=='string')return null;
+  if(batch&&item.status==='TRUNCATED'&&item.text===''&&item.next_start===q.start)return 'EMPTY';
+  const text=item.text,cut=text.indexOf('\n');
+  if(cut<0)return null;
+  const m=/^(.+) \((head|base)\) lines (\d+)-(\d+) of (\d+):( \[N\|code\])?$/.exec(text.slice(0,cut));
+  if(!m||normPath(q.path)!==m[1]||(q.revision===undefined?'head':q.revision)!==m[2])return null;
+  const [start,end,total]=m.slice(3,6).map(Number);
+  if(![start,end,total].every(Number.isSafeInteger)||start<1||start>end||end>total||end-start>=150)return null;
+  if((batch&&q.start>total)||start!==Math.min(total,q.start))return null;
+  const target=Math.min(total,q.end);
+  if(end>target)return null;
+  if(batch&&(end<target?item.status!=='TRUNCATED'||item.next_start!==end+1:item.status!=='OK'||item.next_start!==undefined))return null;
+
+  // Validate every line prefix without allocating a string per source line.
+  let offset=cut+1;
+  for(let line=start;line<=end;line++){
+    let bar=offset+m[4].length;
+    if(m[6]){
+      bar=offset;
+      while(bar-offset<16&&text.charCodeAt(bar)>=48&&text.charCodeAt(bar)<=57)bar++;
+    }
+    if(text[bar]!=='|'||(!m[6]&&text[bar+1]!==' '))return null;
+    let j=bar,num=line;
+    do{
+      if(--j<offset||text.charCodeAt(j)!==48+num%10)return null;
+      num=Math.floor(num/10);
+    }while(num);
+    if(m[6]&&j!==offset)return null;
+    while(j>offset)if(text[--j]!==' ')return null;
+    const next=text.indexOf('\n',offset);
+    if((next<0)!==(line===end))return null;
+    offset=next+1;
+  }
+  return start===q.start&&end===q.end?index:[index,start,end];
+}
+function receivedRanges(t,slots){
+  const text=t.result?.content?.[0]?.text;
+  if(t.server!=='arw_graph'||t.status!=='completed'||mcpFailed(t)||typeof text!=='string')return null;
+  if(t.tool==='arw_read_lines')return [receivedRange(t.arguments,{text},slots[0],false)];
+  const qs=t.arguments.requests;
+  let rows;
+  try{rows=JSON.parse(text)?.results;}catch{return null;}
+  if(!Array.isArray(rows)||rows.length!==qs.length)return null;
+  const ordered=[];
+  for(const row of rows){
+    const i=row?.index;
+    if(!Number.isInteger(i)||i<0||i>=qs.length||ordered[i])return null;
+    ordered[i]=row;
+  }
+  return qs.map((q,i)=>receivedRange(q,ordered[i],slots[i],true));
+}
 function eventStats(text){
   const tools=[];
   let partial=false;
@@ -90,21 +145,24 @@ function eventStats(text){
         const p=normPath(args.path);
         const read=!failed&&p.length>0&&valid(args.start)&&args.start>0&&valid(args.end)&&args.end>=args.start;
         const entry=read?{file:sha256(JSON.stringify([args.repo||'',normRev(args.revision),p])),start:args.start,end:args.end}:null;
-        tools.push({name,key,bytes,logical_reads:read?1:0,reads:entry?[entry]:[],...(entry||{})});
+        const received=receivedRanges(t,read?[0]:[]);
+        tools.push({name,key,bytes,received,logical_reads:read?1:0,reads:entry?[entry]:[],...(entry||{})});
       }else if(name==='arw_read_batch'){
         const validEnv=!failed&&Object.keys(args).every(k=>k==='requests')&&Array.isArray(args.requests)&&args.requests.length>=1&&args.requests.length<=4;
-        const reads=[];
+        const reads=[],slots=[];
         if(validEnv){
-          for(const r of args.requests){
+          for(const [i,r] of args.requests.entries()){
             if(!r||typeof r!=='object'||Array.isArray(r))continue;
             if(!Object.keys(r).every(k=>k==='path'||k==='start'||k==='end'||k==='revision'))continue;
             const p=normPath(r.path);
             if(!p||!valid(r.start)||r.start<=0||!valid(r.end)||r.end<r.start)continue;
             if(r.revision!==undefined&&r.revision!=='head'&&r.revision!=='base')continue;
+            slots[i]=reads.length;
             reads.push({file:sha256(JSON.stringify(['',normRev(r.revision),p])),start:r.start,end:r.end});
           }
         }
-        tools.push({name,key,bytes,logical_reads:validEnv?args.requests.length:0,reads});
+        const received=validEnv?receivedRanges(t,slots):null;
+        tools.push({name,key,bytes,received,logical_reads:validEnv?args.requests.length:0,reads});
       }else{
         tools.push({name,key,bytes,logical_reads:0});
       }
@@ -159,6 +217,30 @@ function toolSummary(entries,quotes=[]){
   }
   return {tools:[...groups.values()].sort((a,b)=>b.bytes-a.bytes),cross_reads:cross};
 }
+function returnedSummary(entries,quotes=[]){
+  const counts={unknownCalls:0,unknownItems:0,empty:0,error:0,ranges:0,lines:0},received=[];
+  for(const {stage,tools} of entries){
+    const items=[];
+    for(const t of tools){
+      if(t.name!=='arw_read_lines'&&t.name!=='arw_read_batch')continue;
+      if(!t.received){counts.unknownCalls++;continue;}
+      const reads=[];
+      for(const v of t.received){
+        if(v==null){counts.unknownItems++;continue;}
+        if(v==='ERROR'){counts.error++;continue;}
+        if(v==='EMPTY'){counts.empty++;continue;}
+        const r=Array.isArray(v)?{file:t.reads[v[0]].file,start:v[1],end:v[2]}:t.reads[v];
+        reads.push(r);
+        counts.ranges++;
+        counts.lines+=r.end-r.start+1;
+      }
+      if(reads.length)items.push({name:t.name,reads});
+    }
+    if(items.length)received.push({stage,tools:items});
+  }
+  const {tools,cross_reads}=toolSummary(received,quotes);
+  return {...counts,cross_reads,tools:tools.map(({name,repeated,overlap,quoted_reads})=>({name,repeated,overlap,quoted_reads}))};
+}
 function attribution(dir,revision){
   const flat=p=>Object.values(readJsonIfExists(path.join(p,'receipts.json'),{})).flat();
   const plan=path.join(dir,'plan-work');
@@ -180,6 +262,6 @@ function attribution(dir,revision){
     for(const f of packet.findings||[])for(const e of f.evidence||[])if(e.kind==='code')
       quotes.push({file:sha256(JSON.stringify([e.repo||'',normRev(e.revision),normPath(e.path)])),start:e.start_line,end:e.end_line});
   }
-  return {...report,...toolSummary(entries,quotes),incomplete_logs:missing,quotes_available:!!v.artifacts};
+  return {...report,...toolSummary(entries,quotes),returned:returnedSummary(entries,quotes),incomplete_logs:missing,quotes_available:!!v.artifacts};
 }
-module.exports={attribution,summarize,eventStats,toolSummary};
+module.exports={attribution,summarize,eventStats,toolSummary,returnedSummary};

@@ -3234,6 +3234,41 @@ function fileToggle(url, label) {
   return [btn, holder];
 }
 
+function toolResults(s) {
+  const r = s.returned;
+  const seen = new Map((r?.tools || []).map(t => [t.name, t]));
+  const reads = s.tools.filter(t => ['arw_read_lines','arw_read_batch'].includes(t.name));
+  const metrics = (t, returned) => [
+    ['Exact repeats', 'repeated'], ['Other overlaps', 'overlap'], ['Quote overlaps', 'quoted_reads']
+  ].map(([label, field]) => {
+    const known = field !== 'quoted_reads' || s.quotes_available;
+    return [label, known ? fmtNum(t[field]) : '–', known && returned ? fmtNum(returned[field]) : '–'];
+  });
+  return h('section', {class:'tool-results'},
+    h('h3', {}, 'Observed tool results'),
+    h('p', {class:'small'}, `${s.incomplete_logs} incomplete logs`,
+      r?.ranges ? ` · ${fmtNum(r.ranges)} returned ranges · ${fmtNum(r.lines)} lines including repeats` :
+        ' · No returned line ranges could be verified from these logs.'),
+    r && (r.unknownCalls || r.unknownItems || r.error || r.empty) ?
+      h('p', {class:'notice'}, `Excluded from returned counts · ${r.unknownCalls} unreadable calls · ${r.unknownItems} unknown items · ${r.error} item errors · ${r.empty} empty items`) : null,
+    reads.length ? [
+      h('p', {class:'small'}, 'One call can request several ranges. Returned counts use numbered lines in responses. Requested repeats include identical calls with no usable range. Quote overlaps match locations across jobs and do not prove use. A dash means unavailable.'),
+      h('p', {}, 'Identical ranges across technical and free review · ',
+        h('strong', {}, `${fmtNum(s.cross_reads)} requested · ${r?.ranges ? fmtNum(r.cross_reads) : '–'} returned`)),
+      h('div', {class:'range-comparison'}, reads.map(t =>
+        h('div', {}, h('strong', {class:'mono'}, t.name),
+          table(['Range metric','Requested','Returned'], metrics(t, seen.get(t.name))))))
+    ] : null,
+    h('h4', {}, 'Tool calls and result sizes'),
+    h('p', {class:'muted small'}, 'Bytes measure serialized results. Token splits for tools, system instructions and history are unknown. Repeats here count identical requests for tools without line ranges.'),
+    h('div', {class:'tool-sizes'}, s.tools.map(t => h('div', {},
+      h('strong', {class:'mono'}, t.name),
+      h('span', {}, fmtNum(t.calls)+(t.calls === 1 ? ' call' : ' calls')),
+      h('span', {}, fmtNum(t.bytes)+' known bytes'),
+      t.unknown_bytes ? h('span', {}, fmtNum(t.unknown_bytes)+' unknown sizes') : null,
+      reads.includes(t) ? null : h('span', {}, fmtNum(t.repeated)+(t.repeated === 1 ? ' repeat' : ' repeats'))))));
+}
+
 function callBreakdown(s) {
   const time = n => n == null ? '–' : fmtMs(n);
   const groups = (title, data) => table([title, 'Calls', 'Input', 'Share', 'Cached', 'Uncached', 'Output', 'Reasoning', 'Model time'],
@@ -3250,10 +3285,7 @@ function callBreakdown(s) {
       c.recovery ? c.recovery.mode + (c.recovery.validation_passed ? ' validated' : ' rejected') : '–',
       c.evidence.filter(e => e.warning).map(e => e.id+' '+(e.diagnostics
         ? e.diagnostics.filter(d => d.level !== 'info').map(d => d.code).join(' + ') : e.warning)).join(', ')])),
-    h('h3', {}, 'Observed tool results'),
-    h('p', {class:'muted small'}, `${s.incomplete_logs} incomplete logs · ${s.cross_reads} identical reads across technical and free review. Bytes measure serialized results. Token splits for tools, system instructions and history are unknown. Quote overlap only indicates location.`),
-    table(['Tool','Calls','Known bytes','Unknown sizes','Repeats','Other overlaps','Quote overlaps'], s.tools.map(t =>
-      [t.name,t.calls,fmtNum(t.bytes),t.unknown_bytes,t.repeated,t.overlap,s.quotes_available ? t.quoted_reads : '–'])));
+    toolResults(s));
 }
 
 function contextSummary(c) {
