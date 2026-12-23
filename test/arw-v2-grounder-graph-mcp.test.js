@@ -152,6 +152,25 @@ test('A1.1 & A1.3: runtime grounder recovers UTF-8 mojibake/truncated finding qu
   });
 });
 
+test('token grounding keeps an impact quote on its assigned caller line', () => {
+  const lines = ['widget.update(callback);', '}', '', 'screen.getWidth() + screen.getHeight();'];
+  const sources = { code: () => lines };
+  const unit = { impacts: [{ id: 'C1', from: { path: 'Menu.java', line: 1 } }] };
+  const original = { kind: 'code', path: 'Menu.java', start_line: 1, end_line: 2,
+    quote: 'screen.getWidth() - screen.getHeight() + missingValue;' };
+  function run(ev, caller = 'C1') {
+    const copy = { ...ev };
+    withEnv({ ARW_RUNTIME_GROUNDER: 'on' }, () =>
+      canonicalizeCandidate({ impact_verdicts: [{ caller, evidence: [copy] }] }, sources, unit));
+    return copy;
+  }
+  assert.deepEqual(run(original), original);
+  assert.equal(run(original, 'C2').end_line, 4);
+  assert.equal(run({ ...original, path: 'Other.java' }).end_line, 4);
+  assert.equal(run({ ...original, revision: 'base' }).end_line, 4);
+  assert.equal(run({ ...original, quote: 'widget.update(callback, typo);' }).quote, lines[0]);
+});
+
 test('A1.2: runtime grounder refuses fabricated or ambiguous quotes so validatePacket still rejects them', () => {
   const { context, sources } = freezeSimpleRepo({
     base: { 'src/calc.ts': 'export const a = 1;\n' },

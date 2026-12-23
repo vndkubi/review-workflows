@@ -189,6 +189,78 @@ test('isolated mismatch repair does not repeat the first task or request already
   assert.deepEqual(result.value?.viewpoint_verdicts,complete.viewpoint_verdicts);
   assert.equal(result.value?.impact_verdicts[0].verdict,'cannot_determine');
 });
+test('an invalid quote covering the assigned caller can only be repaired at its original range',()=>{
+  const {packet,spec,context,sources,errors}=setup();
+  const row=packet.impact_verdicts[0],c=spec.unit.impacts[0];
+  delete c.mismatch;
+  spec.validate=errors;
+  const e=row.evidence[0];
+  packet.viewpoint_verdicts=[{viewpoint:'CK-PF-1',verdict:'pass',note:'The limit applies.',evidence:[{...e}]}];
+  assert.deepEqual(errors(packet),[]);
+  const original=structuredClone(packet);
+  e.quote='wrong source quote';
+  const plan=()=>repair.target(packet,errors(packet),context,spec,sources);
+  const t=plan();
+  assert.equal(t?.scoped?.kind,'confirmed_sources');
+  const confirm=t=>({base_hash:t.hash,confirm:[0]});
+  assert.deepEqual(t.paths,['/impact_verdicts/0/evidence/0/quote']);
+  assert.deepEqual(repair.merge(t,confirm(t),context,spec),original);
+  assert.throws(()=>repair.merge(t,{...confirm(t),confirm:[]},context,spec));
+  e.revision='base';
+  assert.notEqual(plan()?.scoped?.kind,'confirmed_sources');
+  delete e.revision;
+  const before=structuredClone(packet);
+  for(const key of ['boundary','mismatch','repo']){
+    c[key]='unavailable';
+    assert.notEqual(plan()?.scoped?.kind,'confirmed_sources');
+    delete c[key];
+  }
+  assert.deepEqual(packet,before);
+  const at=errors(packet)[0];
+  assert.notEqual(repair.target(packet,[at,'unrelated'],context,spec,sources)?.scoped?.kind,'confirmed_sources');
+  assert.notEqual(repair.target(packet,[at],{...context,context_digest:'stale'},spec,sources)?.scoped?.kind,'confirmed_sources');
+  assert.throws(()=>repair.merge(t,{...confirm(t),base_hash:'other'},context,spec));
+  const lines=sources.code(e.path,'reviewed');
+  e.start_line=1;
+  const full=plan();
+  assert.equal(full?.scoped?.kind,'confirmed_sources');
+  const fixed=repair.merge(full,confirm(full),context,spec);
+  assert.deepEqual(errors(fixed),[]);
+  assert.equal(fixed.impact_verdicts[0].evidence[0].quote,lines.slice(0,e.end_line).join('\n'));
+  assert.throws(()=>repair.merge(full,confirm(t),context,spec));
+  c.from.line=99;
+  assert.notEqual(plan()?.scoped?.kind,'confirmed_sources');
+});
+
+test('caller range repair requires a complete batch of assigned quotes',()=>{
+  const {packet,spec,context,sources,errors}=setup();
+  const row=packet.impact_verdicts[0],c=spec.unit.impacts[0];
+  delete c.mismatch;
+  spec.validate=errors;
+  const e=row.evidence[0];
+  packet.viewpoint_verdicts=[{viewpoint:'CK-PF-1',verdict:'pass',note:'Checked.',evidence:[{...e}]}];
+  const lines=sources.code(e.path,'reviewed');
+  const other={...e,start_line:1,end_line:e.end_line,quote:lines.slice(0,e.end_line).join('\n')};
+  spec.unit.impacts.push({...c,id:'C2'});
+  packet.impact_verdicts.push({...row,caller:'C2',evidence:[other]});
+  const original=structuredClone(packet);
+  assert.deepEqual(errors(original),[]);
+  e.quote=other.quote='invalid quotation';
+  const plan=()=>repair.target(packet,errors(packet),context,spec,sources);
+  const t=plan();
+  assert.equal(t?.scoped?.kind,'confirmed_sources');
+  assert.deepEqual(t.paths,['/impact_verdicts/0/evidence/0/quote','/impact_verdicts/1/evidence/0/quote']);
+  const answer={base_hash:t.hash,confirm:[0,1]};
+  assert.deepEqual(repair.merge(t,answer,context,spec),original);
+  assert.throws(()=>repair.merge(t,{...answer,confirm:[0]},context,spec));
+  assert.throws(()=>repair.merge(t,{...answer,confirm:[1,0]},context,spec));
+  assert.throws(()=>repair.merge(t,{...answer,verdict:'compatible'},context,spec));
+  t.scoped.edits[0].value='tampered';
+  assert.throws(()=>repair.merge(t,answer,context,spec));
+  other.revision='base';
+  assert.notEqual(plan()?.scoped?.kind,'confirmed_sources');
+});
+
 test('a rejected numbered caller reference allows only one exact source replacement',()=>{
   const {packet,spec,context}=setup(),sources=scenario('boundary','guard',false).sources;
   const row=packet.impact_verdicts[0],c=spec.unit.impacts[0];

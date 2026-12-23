@@ -353,7 +353,7 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     const ptr = atToPtr(at);
     return isAllowedPtr(ptr) || (isAllowedPtr(ptr + '/start_line') && isAllowedPtr(ptr + '/end_line'));
   };
-  const fixEvidence = (ev, at) => {
+  const fixEvidence = (ev, at, callerId) => {
     if (!ev || typeof ev !== 'object') return;
     if ((ev.kind === 'code' || ev.kind === 'input') && 'sha256' in ev) {
       delete ev.sha256;
@@ -471,6 +471,14 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     if (grounderEnabled() && ev.kind === 'code' && !ev.repo) {
       const grounded = groundCodeEvidence(ev, lines);
       if (grounded.ok) {
+        // Shared tokens in nearby code cannot justify dropping a cited call site.
+        if (callerId && ev.revision !== 'base') {
+          const caller = unit?.impacts?.find(c => c.id === callerId);
+          const site = caller?.from;
+          if (site && !caller.repo && site.path === ev.path &&
+              ev.start_line <= site.line && site.line <= ev.end_line &&
+              (grounded.start_line > site.line || grounded.end_line < site.line)) return;
+        }
         // Matching identifiers alone cannot justify replacing a conflicting
         // expression. Leave the quote intact for validation and repair.
         const quote = collapse(ev.quote);
@@ -490,12 +498,12 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
       }
     }
   };
-  const list = (arr, at) => (Array.isArray(arr) ? arr.forEach((ev, i) => fixEvidence(ev, `${at}[${i}]`)) : null);
+  const list = (arr, at, callerId) => (Array.isArray(arr) ? arr.forEach((ev, i) => fixEvidence(ev, `${at}[${i}]`, callerId)) : null);
   // Coverage and verdict evidence may cite a diff hunk; the frozen source
   // supplies path, line and quote. An anchor that does not resolve is left
   // for the validator to name.
   const anchors = sources && sources.anchors ? sources.anchors() : null;
-  const anchored = (arr, at) => {
+  const anchored = (arr, at, callerId) => {
     if (Array.isArray(arr) && anchors) {
       arr.forEach((ev, i) => {
         if (!ev || typeof ev !== 'object' || typeof ev.anchor !== 'string') return;
@@ -506,7 +514,7 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
         Object.assign(ev, r.evidence);
       });
     }
-    list(arr, at);
+    list(arr, at, callerId);
   };
   if (!candidate || typeof candidate !== 'object') return changes;
   list(candidate.evidence, '$.evidence');
@@ -553,7 +561,7 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
   });
   if (Array.isArray(candidate.hypothesis_verdicts)) candidate.hypothesis_verdicts.forEach((v,i)=>anchored(v?.evidence, 'hypothesis_verdicts['+i+'].evidence'));
   (candidate.viewpoint_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.viewpoint_verdicts[${i}].evidence`));
-  (candidate.impact_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.impact_verdicts[${i}].evidence`));
+  (candidate.impact_verdicts || []).forEach((v, i) => anchored(v?.evidence, `$.impact_verdicts[${i}].evidence`, v?.caller));
   (candidate.lead_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.lead_verdicts[${i}].evidence`));
   (candidate.overview || []).forEach((f, i) => list(f && f.evidence, `$.overview[${i}].evidence`));
   (candidate.findings || []).forEach((f, i) => {
