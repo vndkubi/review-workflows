@@ -128,6 +128,26 @@ function makeIncidentDraft() {
   };
 }
 
+test('a failed multiline fix quote prompts for companion edits without widening the patch',()=>{
+  const draft=makeIncidentDraft();
+  const f=makeFinding(1,{evLinks:{sources:[{evidence_index:0,role:'trigger'}],
+    supports:['EG-1001'],counter_evidence:[],graph_status:'LINKED',limitations:[]}});
+  draft.findings=[f];
+  function prompt(asis){
+    f.fix.asis=asis;
+    const errors=validatePacket(draft,{unit,role:'technical',sources});
+    const t=completion.target(draft,errors,contextOff,spec,sources);
+    assert.deepEqual(t.paths,['/findings/0/fix']);
+    return completion.instructions(t);
+  }
+  const guidance=/do not apply this snippet alone/i;
+  const multi=prompt(srcLines[1]+'\n'+srcLines[3]);
+  assert.match(multi,guidance);
+  const changes=JSON.parse(multi.split('\n').at(-1)).changes;
+  assert.deepEqual(changes,[{path:'/findings/0/fix',value:{kind:null,asis:null,tobe:null,reason:null}}]);
+  assert.doesNotMatch(prompt('missing();'),guidance);
+  assert.doesNotMatch(prompt('missing();\n'),guidance);
+});
 test('P3B-3 G4-1: reproduces 3-finding 7-diagnostic incident with exact 5 repair paths, accepts valid patch, and locks all protected fields', () => {
   const draft = makeIncidentDraft();
   const errs = validatePacket(draft, { unit, role: 'technical', sources });
