@@ -1271,8 +1271,13 @@ async function copyText(text, okMsg = 'Copied to clipboard') {
 function buildFixPrompt(d, meta) {
   const f = (meta && meta.detail) || {};
   const idn = (d && d.identity) || {};
-  const loc = (f.evidence || []).filter((e) => e && e.kind === 'code').map((e) => `${e.path}:${e.start_line}-${e.end_line}`).join(', ');
-  const quotes = (f.evidence || []).filter((e) => e && e.kind === 'code').slice(0, 3).map((e) => `// ${e.path}:${e.start_line}-${e.end_line}\n${e.quote || ''}`).join('\n\n');
+  const code = (f.evidence || []).filter(e => e?.kind === 'code');
+  const location = e => {
+    const repo = e.repo ? e.repo + (e.source_ref_id ? '@' + e.source_ref_id : '') + ' ' : '';
+    return `[${e.revision || 'reviewed'}] ${repo}${e.path}:${e.start_line}-${e.end_line}`;
+  };
+  const loc = code.map(location).join(', ');
+  const quotes = code.slice(0, 3).map(e => `// ${location(e)}\n${e.quote || ''}`).join('\n\n');
   const lines = [
     `Fix finding ${meta.id} [${meta.severity} · ${trustTierOfMeta(meta)}]${idn.repo ? ` in ${idn.repo}#${idn.pr || ''}` : ''}:`,
     `Title: ${meta.title || f.title || ''}`,
@@ -1631,6 +1636,8 @@ function findingCard(d, meta, dupes, reading) {
       h('strong', {}, f.fix.kind === 'code_change' ? 'Suggested fix' : 'Decision needed'),
       h('span', { class: 'spacer' }),
       h('button', { type: 'button', class: 'btn', onclick: () => copyText(buildFixPrompt(d, meta), 'Fix prompt copied') }, 'Copy Fix Prompt')),
+    (f.evidence || []).some(e => e?.kind === 'code' && e.revision === 'base')
+      ? h('p', { class: 'small muted' }, 'The prompt labels earlier code as [base].') : null,
     h('p', { class: 'small' }, f.fix.reason),
     f.fix.kind === 'code_change' ? diffView(f.fix.asis, f.fix.tobe) : null,
     dupes.length

@@ -778,6 +778,15 @@ test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Rejec
   assert.ok(['false_positive', 'wontfix_style', 'out_of_scope', 'duplicate'].every((k) => optVals.includes(k)), `missing REJECTION_KINDS options in ${optVals}`);
 
   const fixPrompt = app.__buildFixPrompt(prObj, sampleMeta);
+  const src = sampleMeta.detail.evidence[0];
+  const mixed = app.__buildFixPrompt(prObj, { ...sampleMeta, detail: { ...sampleMeta.detail, evidence: [
+    src, { ...src, revision: 'base' }, { ...src, repo: 'acme/api', source_ref_id: 'ref1' },
+    { ...src, revision: 'base', quote: 'not copied' },
+  ] } });
+  assert.ok(mixed.includes('Location: [reviewed] src/Ctrl.java:12-12, [base] src/Ctrl.java:12-12'));
+  assert.ok(mixed.includes('// [base] src/Ctrl.java:12-12\nold()'));
+  assert.ok(mixed.includes('// [reviewed] acme/api@ref1 src/Ctrl.java:12-12'));
+  assert.doesNotMatch(mixed, /not copied/);
   assert.match(fixPrompt, /src\/Ctrl\.java:12-12/);
   assert.match(fixPrompt, /old\(\)/);
   assert.match(fixPrompt, /new\(\)/);
