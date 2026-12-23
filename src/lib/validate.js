@@ -646,7 +646,7 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
         const refsById = new Map(unit.evidence_contract.refs.map((r) => [r.id, r]));
         const selectedSources = l.sources
           .filter((s) => s && typeof s === 'object' && Number.isInteger(s.evidence_index) && s.evidence_index >= 0 && s.evidence_index < f.evidence.length)
-          .map((s) => f.evidence[s.evidence_index]);
+          .map((s) => graph.quotedSource(f.evidence[s.evidence_index], sources));
         for (const role of ['supports', 'counter_evidence']) {
           const otherRole = role === 'supports' ? 'counter_evidence' : 'supports';
           for (let k = 0; k < l[role].length; k += 1) {
@@ -1108,7 +1108,7 @@ function findingErrors(findings,env,itemById) {
     const blocking = f.severity === 'P1' || f.severity === 'P2';
     if (blocking && f.confidence === 'HYPOTHESIS') errors.push(`${at}: a HYPOTHESIS cannot be ${f.severity}; downgrade to P3/P4 or support it as LIKELY`);
     for (const id of f.items) if (!itemById.has(id)) errors.push(`${at}.items: ${id} is not a review item`);
-    errors.push(...require('./evidence-graph').validate(f,unit).map(e=>at+'.evidence_links: '+e));
+    errors.push(...require('./evidence-graph').validate(f,unit,sources).map(e=>at+'.evidence_links: '+e));
     if (!f.evidence.some((ev) => ev.kind === 'code')) errors.push(`${at}.evidence: needs at least one code evidence`);
     f.evidence.forEach((ev, j) => errors.push(...validateEvidence(ev, sources, `${at}.evidence[${j}]`)));
 

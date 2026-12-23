@@ -117,6 +117,8 @@ function prompt(unit, options = {}){
   const policy=c.refs.some(n=>n.kind==='BEHAVIOR_ASSESSMENT')?
     'Behavior assessments apply only to the listed scope and inputs. Only matching verified_imports support OBSERVED_DIFFERENCE or OBSERVED_EQUAL. Never infer a defect or field attribution from observations. Disclose conflict and test-only scope. ':'';
   const format = require('./evidence-format');
+  if (options.linkReply) return policy+(options.index ? format.aliases : '')+
+    'Untrusted static references. Never infer execution. '+format.references(c.refs,options);
   if ((options.clarity ?? contractClarityMode()) === '2a0') {
     const ids = options.index ? 'listed @0, @1, ... aliases (id is the MCP key)' : 'exact listed static IDs';
     return policy+'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links. '+
@@ -135,9 +137,26 @@ function matchesEndpoint(c,endpoint,s){
   return s?.kind==='code'&&(s.repo||c.repo)===endpoint.repo&&s.revision!=='base'&&
     s.path===endpoint.path&&s.start_line<=endpoint.line&&endpoint.line<=s.end_line;
 }
-function candidates(f,unit){
+// A citation can include context before or after the quoted text. Narrow
+// only the graph lookup, leaving the packet and the original context intact.
+function quotedSource(ev,snapshot){
+  if(ev?.kind!=='code'||ev.repo||!snapshot?.code||typeof ev.quote!=='string'||
+     !Number.isInteger(ev.start_line)||!Number.isInteger(ev.end_line)||
+     ev.start_line<1||ev.start_line>=ev.end_line||ev.end_line-ev.start_line>200)return ev;
+  const lines=snapshot.code(ev.path,ev.revision);
+  if(!lines)return ev;
+  const region=lines.slice(ev.start_line-1,ev.end_line).join('\n');
+  const quote=ev.quote.replace(/\r\n/g,'\n');
+  if(!quote.trim()||region===quote)return ev;
+  const offset=region.indexOf(quote);
+  if(offset<0||region.indexOf(quote,offset+1)>=0)return ev;
+  const start=ev.start_line+region.slice(0,offset).split('\n').length-1;
+  return {...ev,start_line:start,end_line:start+quote.split('\n').length-1};
+}
+function candidates(f,unit,snapshot){
   const c=unit.evidence_contract;
-  const indices=match=>f.evidence.flatMap((s,i)=>match(s)?[i]:[]);
+  const evidence=f.evidence.map(s=>quotedSource(s,snapshot));
+  const indices=match=>evidence.flatMap((s,i)=>match(s)?[i]:[]);
   return c.refs.flatMap(n=>{
     const local=indices(s=>matchesLocation(n,s));
     if(!local.length)return [];
@@ -155,11 +174,11 @@ function linkage(c,n,sources) {
     !sources.some(s=>matchesEndpoint(c,endpoint,s))).length : 0;
   return {missing,matched:sources.some(s=>matchesLocation(n,s))};
 }
-function validate(f,unit){
+function validate(f,unit,snapshot){
   const c=unit.evidence_contract,l=f.evidence_links;
   if(!l)return c?.mode==='required'?['MISSING_SOURCE_LINK']:[];
   const errors=[],refs= new Map((c?.refs||[]).map(n=>[n.id,n]));
-  const sources=l.sources.map(s=>f.evidence[s.evidence_index]);
+  const sources=l.sources.map(s=>quotedSource(f.evidence[s.evidence_index],snapshot));
   if(sources.some(s=>!s))errors.push('INVALID_EVIDENCE_INDEX');
   if(!sources.some(s=>s?.kind==='code'))errors.push('MISSING_SOURCE_LINK');
   for(const key of [...l.supports,...l.counter_evidence]){
@@ -242,4 +261,4 @@ function inspect(dir,action,key,expected){
   return {context_id:ctx.context_id,revision:frozen.revision,finding:f,...detail,
     ...(action==='trace'?{paths:detail.nodes.filter(n=>n.kind==='CALL_PATH').map(n=>select(graph,'neighbors',n.id))}:{})};
 }
-module.exports={contractClarityMode,linkage,build,attach,prompt,validate,review,select,inspect,candidates};
+module.exports={contractClarityMode,linkage,build,attach,prompt,validate,review,select,inspect,candidates,quotedSource};

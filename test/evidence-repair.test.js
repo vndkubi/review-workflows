@@ -28,6 +28,16 @@ test('a graph ID repair can keep every source role and limitation without restat
   const draft={findings:[{...finding,evidence_links:before}]}, t=target(draft);
   const original=structuredClone(draft);
   assert.match(completion.instructions(t),/additional_limitations/);
+  const format=require('../src/lib/evidence-format');
+  const closure=completion.repairContext(t,{unit});
+  for(const prompt of [format.repair(t,unit,false),format.renderClosure(closure,unit,true)]) {
+    assert.match(prompt,/additional_limitations/);
+    assert.doesNotMatch(prompt,/Value schema /);
+  }
+  const behavior={...unit,evidence_contract:{...unit.evidence_contract,refs:[{...ref,kind:'BEHAVIOR_ASSESSMENT'}]}};
+  const indexed=format.repair(t,behavior,true);
+  assert.match(indexed,/Only matching verified_imports/);
+  assert.match(indexed,/ref strings @0/);
   const delta={supports:['EG-1'],counter_evidence:[],graph_status:'PARTIAL',additional_limitations:['Only static evidence.']};
   const apply=(value,job=t)=>completion.merge(job,{changes:[{path:change.path,value}]},context,spec);
   const next=apply(delta);
@@ -39,6 +49,7 @@ test('a graph ID repair can keep every source role and limitation without restat
   }
   const missing=target({findings:[{...finding,evidence_links:{...before,sources:links.sources}}]});
   assert.doesNotMatch(completion.instructions(missing),/additional_limitations/);
+  assert.doesNotMatch(format.repair(missing,unit,false),/additional_limitations/);
   assert.throws(()=>apply(delta,missing));
   const unknown=apply({...delta,supports:['EG-unknown']});
   assert.match(errors(unknown).join(' '),/UNKNOWN_EVIDENCE_ID/);

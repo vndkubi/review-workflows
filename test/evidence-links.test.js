@@ -10,6 +10,27 @@ function finding(){
  return {id:'F1',evidence:[{kind:'code',path:'P.java',start_line:2,end_line:2}],
  evidence_links:{sources:[{role:'trigger',evidence_index:0}],supports:[key],counter_evidence:[],graph_status:'LINKED',limitations:[]}};
 }
+test('links and repair candidates use the unique quoted lines within a wider range',()=>{
+ const f=finding(),ev=f.evidence[0];
+ Object.assign(ev,{start_line:1,end_line:3,quote:'first();'});
+ const sources={code:()=>['first();','other();','last();']};
+ const original=structuredClone(f);
+ assert.deepEqual(eg.validate(f,unit,sources),['UNSUPPORTED_GRAPH_CLAIM '+key]);
+ assert.deepEqual(eg.candidates(f,unit,sources),[]);
+ assert.deepEqual(f,original);
+ f.evidence_links.supports=[];
+ f.evidence_links.counter_evidence=[key];
+ f.evidence_links.graph_status='PARTIAL';
+ f.evidence_links.limitations=['Static only'];
+ assert.deepEqual(eg.validate(f,unit,sources),['UNSUPPORTED_GRAPH_CLAIM '+key]);
+ ev.quote='other();\r\nlast();';
+ assert.deepEqual(eg.validate(f,unit,sources),[]);
+ assert.deepEqual(eg.candidates(f,unit,sources)[0].candidate_evidence_indices,[0]);
+ ev.quote='first();';
+ assert.deepEqual(eg.validate(f,unit,{code:()=>['first();','first();','last();']}),[]);
+ assert.deepEqual(eg.validate(f,unit),[]);
+});
+
 test('schema modes are isolated across packets',()=>{
  for(const mode of ['required','off','optional','required']){
  const schema=outputSchema('review','packet',false,mode);

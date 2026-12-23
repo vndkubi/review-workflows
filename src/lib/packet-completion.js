@@ -154,7 +154,7 @@ function linkStudy(packet,context,spec) {
     packet.context_digest===context.context_digest && packet.unit_id===spec.unit.id && packet.role===spec.packetRole;
 }
 
-function evidenceTarget(packet, errors, context, spec) {
+function evidenceTarget(packet, errors, context, spec, sources) {
   const {unit} = spec;
   const narrow=linkStudy(packet,context,spec);
   const contract = unit?.evidence_contract;
@@ -168,12 +168,13 @@ function evidenceTarget(packet, errors, context, spec) {
     if (!Array.isArray(f.evidence) || !object(links) || !Array.isArray(links.sources) ||
         !Array.isArray(links.supports) || !Array.isArray(links.counter_evidence) ||
         !Array.isArray(links.limitations)) return null;
-    const issues = graph.validate(f,unit);
+    const issues = graph.validate(f,unit,sources);
     if (!issues.length) continue;
-    const candidates = graph.candidates(f,unit);
+    const candidates = graph.candidates(f,unit,sources);
     const candIds = new Set(candidates.map(c => c.reference));
     const known = new Set(contract.refs.map(n=>n.id));
-    const cls = materializer.classifyReferences({contract, finding: f, linkage: graph.linkage});
+    const quoted = {...f, evidence: f.evidence.map(ev=>graph.quotedSource(ev,sources))};
+    const cls = materializer.classifyReferences({contract, finding: quoted, linkage: graph.linkage});
     const linkedSet = {
       supports: new Set(cls.linkedValid.supports),
       counter_evidence: new Set(cls.linkedValid.counter_evidence),
@@ -607,11 +608,11 @@ function scopedTarget(packet, errors, context, spec, sources = null) {
     for (const idx of [...evErrsByIdx.keys()].sort((a, b) => a - b)) {
       const f = packet.findings[idx];
       if (!hasValidEvidenceLinksShape(f)) return null;
-      const issues = graph.validate(f, unit);
+      const issues = graph.validate(f, unit, sources);
       if (!issues.length || !issues.every(SAFE_MIXED_EVIDENCE_ERR)) return null;
       const expected = issues.map((issue) => '$.findings[' + idx + '].evidence_links: ' + issue);
       if (!multisetEqual(evErrsByIdx.get(idx), expected)) return null;
-      const candidates = graph.candidates(f, unit);
+      const candidates = graph.candidates(f, unit, sources);
       const candIds = new Set(candidates.map((c) => c.reference));
       const preserveSupports = f.evidence_links.supports.filter((id) => known.has(id) && candIds.has(id));
       const preserveCounter = f.evidence_links.counter_evidence.filter((id) => known.has(id) && candIds.has(id));
@@ -842,7 +843,7 @@ function callerTarget(packet, errors, context, spec, sources) {
   let evidence = [];
   if (pending.size) {
     if (context.execution?.evidence_repair !== 'targeted') return null;
-    const linked = evidenceTarget(packet,[...pending],context,spec);
+    const linked = evidenceTarget(packet,[...pending],context,spec,sources);
     if (!linked || linked.evidence.some(e=>!e.candidates.length)) return null;
     evidence = linked.evidence;
   }
@@ -880,7 +881,7 @@ function repairReviewerDispatch(packet, errors, context, spec, sources) {
         aliases.push({from:id,to:hits[0].id});
       }
     }
-    if (aliases.length===beforeCount || graph.validate({...f,evidence_links:links},unit).length) return null;
+    if (aliases.length===beforeCount || graph.validate({...f,evidence_links:links},unit,sources).length) return null;
     changes.push({path:e.path,value:links});
   }
   for (const {path,row,line,file} of t.scoped.callers) {
@@ -1214,7 +1215,7 @@ function target(packet, errors, context, spec, sources = null, numbered = null) 
   }
   if ((context.execution?.evidence_repair==='targeted'||linkStudy(packet,context,spec)) &&
       errors.every(e=>/^\$\.findings\[\d+\]\.evidence_links: /.test(e))) {
-    return evidenceTarget(packet,errors,context,spec);
+    return evidenceTarget(packet,errors,context,spec,sources);
   }
   const scoped = scopedTarget(packet, errors, context, spec, sources);
   if (scoped) return scoped;
@@ -1245,13 +1246,22 @@ function target(packet, errors, context, spec, sources = null, numbered = null) 
 function frozenLinkSources(t) {
   if (t.evidence?.length !== 1 || t.paths.length !== 1 || t.missing.length || t.scoped) return null;
   const entry = t.evidence[0];
-  if (entry.path !== t.paths[0] || !entry.errors.includes('UNKNOWN_EVIDENCE_ID') ||
+  if (entry.path !== t.paths[0] || !entry.errors?.includes('UNKNOWN_EVIDENCE_ID') ||
       entry.errors.some(e => e !== 'UNKNOWN_EVIDENCE_ID' && e !== 'Unexpected')) return null;
   const links = readPointer(t.packet, entry.path);
-  if (!links.limitations.length || !links.sources.length) return null;
+  if (!links?.sources?.length || !Array.isArray(links.limitations) ||
+      (!links.limitations.length && links.graph_status !== 'NOT_APPLICABLE')) return null;
   const indices = new Set(links.sources.map(s => s.evidence_index));
   return entry.candidates.every(c => !c.endpoint_indices &&
     c.candidate_evidence_indices.some(i => indices.has(i))) ? links : null;
+}
+
+function linkReply(t) {
+  if (!frozenLinkSources(t)) return null;
+  return {
+    instruction: 'The host keeps sources and existing limitations verbatim. Supply only supports, counter_evidence, graph_status and additional_limitations in value. Use only relevant IDs supported by these frozen sources. For UNAVAILABLE or NOT_APPLICABLE both ID lists must be empty. Add only new limitations.',
+    value: {supports:null,counter_evidence:null,graph_status:null,additional_limitations:null},
+  };
 }
 
 function linkDelta(t, value) {
@@ -1351,9 +1361,10 @@ function instructions(t) {
     lines.push('For this repair only, answer exactly the missing coverage IDs below. Keep all IDs unchanged.',
       'Inspect the relevant code. Use disposition "reviewed" with supporting evidence or "unverified" with a reason and an empty evidence array.');
   }
-  if (frozenLinkSources(t)) {
-    lines.push('The host keeps sources and existing limitations verbatim. Supply only supports, counter_evidence, graph_status and additional_limitations in value. Use only relevant IDs supported by these frozen sources. For UNAVAILABLE or NOT_APPLICABLE both ID lists must be empty. Add only new limitations.');
-    result.changes[0].value = {supports:null,counter_evidence:null,graph_status:null,additional_limitations:null};
+  const reply = linkReply(t);
+  if (reply) {
+    lines.push(reply.instruction);
+    result.changes[0].value = reply.value;
   }
   return [...lines, 'Replace each null with the required value. Return only this JSON object.', JSON.stringify(result)].join('\n');
 }
@@ -1519,6 +1530,7 @@ function repairContext(target, deps = {}) {
     return {
       complete: true,
       kind: 'evidence',
+      reply: linkReply(target),
       paths: [...target.paths],
       missing: [],
       affected,
@@ -1632,4 +1644,4 @@ function repairContext(target, deps = {}) {
   return { complete: false, kind: 'other', reason: 'unsupported_scope' };
 }
 
-module.exports = {rowTarget,repairReviewerDispatch,safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,retainCodeCounters,scopeDelta,integrity,claimIntegrity,repairContext};
+module.exports = {linkReply,rowTarget,repairReviewerDispatch,safeKeys,template,fillDraft,diagnostics,reason,isPlaceholder,target,instructions,merge,evidenceDelta,retainCodeCounters,scopeDelta,integrity,claimIntegrity,repairContext};
