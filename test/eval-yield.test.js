@@ -91,7 +91,7 @@ test('stage yield: cost, true findings and the labels only one stage found', () 
   assert.deepEqual([row('business').tp, row('business').labels_found, row('business').labels_only], [1, 2, 1]);
   assert.deepEqual([row('plain').labels_found, row('plain').labels_only], [1, 0], 'E2 was also found by business');
   const md = renderYield(res, ['run1']);
-  assert.match(md, /\| business \| 1 \| 2 \(\d+%\) \| 1 \| 0\.0M \(\d+%\) \| 2 \| 1 \| 1 \| 0 \| 0 \| 2 \| 1 \|/);
+  assert.match(md, /\| business \| 1 \| 2 \(\d+%\) \| 1 \| 0\.0M \(\d+%\) \| 2 \| - \| 1 \| 1 \| 0 \| 0 \| 2 \| 1 \|/);
 });
 
 test('stage yield: a raw-prompt run is one stage', () => {
@@ -106,4 +106,26 @@ test('stages: a checklist sweep of older runs (viewpoint unit without hunt) is i
   const old = new Map([['V1', { id: 'V1', kind: 'viewpoint' }]]);
   assert.equal(jobStage('packets/business/V1.json', old), 'sweep');
   assert.equal(findingStage('V1-business-F1', old, false), 'sweep');
+});
+
+test('yield distinguishes recorded shell and MCP activity per call, including repairs', () => {
+  const dir = tmpDir('arw-yield-tools-');
+  const receipts = [
+    { mode: 'full', commands: 2, mcp_calls: 6 },
+    { mode: 'repair', commands: 1, mcp_calls: 4 },
+    { mode: 'repair', commands: 1, mcp_calls: 0 },
+    { mode: 'repair', commands: 2, exit_code: 1 },
+    { mode: 'rate_limited', commands: 99, mcp_calls: 99 },
+  ];
+  function render(rows) {
+    write(dir, 'raw/raw-review.json', JSON.stringify({ receipts: rows }));
+    const card = { cases: [{ status: 'EXECUTED_FAIL', run_dir: 'raw' }] };
+    return renderYield(stageYield([{ card, dir }]), ['sample']);
+  }
+  const md = render(receipts);
+  assert.match(md, /Shell commands\/call p50 \| MCP calls\/call p50/);
+  assert.doesNotMatch(md, /Reads\/job/);
+  assert.match(md, /0\.0M \(-\) \| 1 \| 4 \(3\/4\) \|/);
+  assert.match(render([{ commands: 0, mcp_calls: 8 }]), /0\.0M \(-\) \| 0 \| 8 \|/);
+  assert.match(render([{ commands: 0 }, {}]), /0\.0M \(-\) \| 0 \(1\/2\) \| - \|/);
 });

@@ -68,7 +68,7 @@ function median(values) {
 // cards: scorecards scored on the current labels (eval.scoredNow), with the
 // directory each was stored in. Returns { stages: [row, ...], cases }.
 function stageYield(cards) {
-  const rows = new Map(STAGES.map((s) => [s, { stage: s, jobs: 0, calls: 0, repairs: 0, input_tokens: 0, reads: [], findings: 0, tp: 0, fp: 0, unlabelled: 0, labels: new Set(), only: new Set() }]));
+  const rows = new Map(STAGES.map((s) => [s, { stage: s, jobs: 0, calls: 0, repairs: 0, input_tokens: 0, reads: [], mcp: [], findings: 0, tp: 0, fp: 0, unlabelled: 0, labels: new Set(), only: new Set() }]));
   let cases = 0;
   for (const { card, dir } of cards) {
     for (const s of card.cases) {
@@ -84,6 +84,7 @@ function stageYield(cards) {
           if (r.mode === 'repair') row.repairs += 1;
           row.input_tokens += (r.usage && r.usage.input_tokens) || 0;
           if (typeof r.commands === 'number') row.reads.push(r.commands);
+          if (typeof r.mcp_calls === 'number') row.mcp.push(r.mcp_calls);
         }
       }
       const tag = `${card.id}/${s.id}${s.repeat > 1 ? `#${s.repeat}` : ''}`;
@@ -106,11 +107,18 @@ function stageYield(cards) {
   }
   const stages = [...rows.values()]
     .filter((r) => r.jobs || r.findings)
-    .map(({ reads, labels, only, ...r }) => ({ ...r, reads_p50: median(reads), reads_jobs: reads.length, labels_found: labels.size, labels_only: only.size }));
+    .map(({ reads, mcp, labels, only, ...r }) => ({
+      ...r,
+      // Legacy reads_* fields count shell commands per model call.
+      reads_p50: median(reads), reads_jobs: reads.length,
+      mcp_calls_p50: median(mcp), mcp_samples: mcp.length,
+      labels_found: labels.size, labels_only: only.size,
+    }));
   return { stages, cases };
 }
 
 function renderYield({ stages, cases }, runIds) {
+  const sample = (value, n, calls) => value == null ? '-' : n < calls ? `${value} (${n}/${calls})` : String(value);
   const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : '-');
   const calls = stages.reduce((n, r) => n + r.calls, 0);
   const tokens = stages.reduce((n, r) => n + r.input_tokens, 0);
@@ -119,11 +127,15 @@ function renderYield({ stages, cases }, runIds) {
     '',
     `${cases} case run(s), scored on the current labels. "only" = labels no other stage found: what dropping the stage would lose on these cases.`,
     '',
-    '| Stage | Jobs | Calls | Repairs | Input tokens | Reads/job p50 | Findings | TP | FP | Unlabelled | Labels found | only |',
-    '|---|---|---|---|---|---|---|---|---|---|---|---|',
+    'Tool counts use the lower median per model call, including repairs. A fraction shows how many calls recorded the counter. A dash means no samples.',
+    '',
+    '| Stage | Jobs | Calls | Repairs | Input tokens | Shell commands/call p50 | MCP calls/call p50 | Findings | TP | FP | Unlabelled | Labels found | only |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|',
   ];
   for (const r of stages) {
-    out.push(`| ${r.stage} | ${r.jobs} | ${r.calls} (${pct(r.calls, calls)}) | ${r.repairs} | ${(r.input_tokens / 1e6).toFixed(1)}M (${pct(r.input_tokens, tokens)}) | ${r.reads_p50 == null ? '-' : r.reads_p50} | ${r.findings} | ${r.tp} | ${r.fp} | ${r.unlabelled} | ${r.labels_found} | ${r.labels_only} |`);
+    const shell = sample(r.reads_p50, r.reads_jobs, r.calls);
+    const mcp = sample(r.mcp_calls_p50, r.mcp_samples, r.calls);
+    out.push(`| ${r.stage} | ${r.jobs} | ${r.calls} (${pct(r.calls, calls)}) | ${r.repairs} | ${(r.input_tokens / 1e6).toFixed(1)}M (${pct(r.input_tokens, tokens)}) | ${shell} | ${mcp} | ${r.findings} | ${r.tp} | ${r.fp} | ${r.unlabelled} | ${r.labels_found} | ${r.labels_only} |`);
   }
   return out.join('\n');
 }
