@@ -19,7 +19,107 @@ const dir=path.join(root,'repo');
 const issue='\twriteTwice("Đơn hàng 😁")  ';
 const block=(s,name)=>JSON.parse(s.split('<<<UNTRUSTED '+name+' ')[1].split('\n')[1]);
 const opts={dir,workers:1,model:'gpt-6-luna',effort:'max'};
+test('dense payment gaps preserve Git windows and reject evidence at omitted positions', async t => {
+  const saved=process.env.ARW_PAYMENT_DATA;
+  t.after(()=>{ if(saved===undefined) delete process.env.ARW_PAYMENT_DATA; else process.env.ARW_PAYMENT_DATA=saved; });
+  process.env.ARW_PAYMENT_DATA='restricted';
+  const dir=path.join(root,'dense');
+  const source=Array.from({length:961},(_,i)=>i%2===0 || i===479 ? '// cvv=369' : 'item('+i+'); // π');
+  write(dir,'items.js',source.join('\r\n'));
+  sh(dir,['init','-q']); sh(dir,['-c','core.autocrlf=false','add','items.js']);
+  sh(dir,['commit','-qm','mixed']);
+  const p=planRepository({dir});
+  assert.equal(p.units.length,1);
+  const ranges=readUnit(p,p.units[0]);
+  assert.equal(ranges.length,2);
+  const seen=new Set();
+  for(const r of ranges){
+    assert.equal(Math.floor((r.start-1)/480),Math.floor((r.end-1)/480));
+    assert.ok(!r.before && !r.after);
+    r.lines.forEach((text,i)=>{
+      const line=r.start+i;
+      if(source[line-1].includes('cvv')){
+        assert.ok(r.omitted.includes(line));
+        assert.equal(text,'');
+      } else {
+        assert.equal(text,source[line-1]);
+        assert.ok(!seen.has(line));
+        seen.add(line);
+      }
+    });
+  }
+  assert.equal(seen.size,479);
+  for(const evidenceMode of ['literal','quote','id']){
+    const prompts=[];
+    const executor=execFor((prompt,options,i)=>{
+      prompts.push(prompt);
+      const obj=answer(prompt),part=block(prompt,'REPOSITORY')[0];
+      if(!i){
+        const line=part.omitted[0];
+        if(evidenceMode==='id') obj.rows[0].ref=part.lines[line-part.start][0];
+        else Object.assign(obj.rows[0],{line,quote:''});
+      }
+      return obj;
+    });
+    const result=await reviewRepository({...opts,dir,evidenceMode,executor});
+    assert.equal(prompts.length,2);
+    assert.ok(prompts.every(p=>!p.includes('cvv=369') && p.includes('omitted')));
+    assert.equal(result.status,'INCONCLUSIVE');
+    assert.equal(result.coverage.reviewed,0);
+    assert.equal(result.coverage.reviewed_ranges,2);
+    assert.equal(result.usage.repair_calls,1);
+    assert.ok(result.checks.every(c=>c.omitted.length && !c.omitted.includes(c.line)));
+    assert.equal(result.gaps.reduce((n,g)=>n+g.end-g.start+1,0),482);
+  }
+});
 const execFor=handler=>scriptedExecutor((p,o,i)=>JSON.stringify(handler(p,o,i)));
+
+// A gap every 60 lines used to turn two byte-bounded jobs into eight.
+test('interleaved protected lines keep Git windows and cite a repeated line after a gap by ID', async t=>{
+  const saved=process.env.ARW_PAYMENT_DATA;
+  t.after(()=>{ if(saved===undefined) delete process.env.ARW_PAYMENT_DATA; else process.env.ARW_PAYMENT_DATA=saved; });
+  process.env.ARW_PAYMENT_DATA='restricted';
+  const dir=path.join(root,'interleaved');
+  const quote='\tact("π");  ';
+  const rows=Array.from({length:3840},(_,i)=>(i+1)%60 ? quote : '// cvv=369');
+  write(dir,'items.js',rows.join('\n'));
+  sh(dir,['init','-q']); sh(dir,['-c','core.autocrlf=false','add','items.js']);
+  sh(dir,['commit','-qm','interleaved']);
+  const plan=planRepository({dir});
+  assert.equal((Buffer.byteLength(JSON.stringify(quote))+1)*3776,71744);
+  assert.equal(plan.units.length,2);
+  assert.equal(plan.units.flatMap(u=>u.ranges).length,8);
+  assert.ok(plan.units.every(u=>u.bytes<=65536));
+  const refs=[];
+  const executor=execFor((prompt,options,i)=>{
+    assert.ok(!prompt.includes('cvv=369'));
+    const range=block(prompt,'REPOSITORY')[0];
+    assert.deepEqual(range.lines[59],['','']);
+    const [ref,text]=range.lines[60];
+    assert.equal(text,quote);
+    assert.ok(ref);
+    refs.push(ref);
+    const obj=answer(prompt);
+    if(!i) obj.rows[0].ref='';
+    else if(obj.rows && range.start!==1) return obj;
+    else if(obj.rows) obj.findings=[{severity:'P2',title:'Repeated action',trigger:'Run this script',
+      impact:'Duplicate action',fix:'Call once',evidence:[{id:range.id,ref}]}];
+    else assert.equal(obj.assessments[0].evidence[0].ref,ref);
+    return obj;
+  });
+  const r=await reviewRepository({...opts,dir,evidenceMode:'id',executor});
+  assert.equal(refs.length,4);
+  assert.equal(r.coverage.reviewed_ranges,8);
+  assert.equal(refs[0],refs[1]);
+  assert.notEqual(refs[1],refs[2]);
+  assert.equal(r.usage.repair_calls,1);
+  assert.equal(r.status,'INCONCLUSIVE');
+  assert.equal(r.gaps.length,64);
+  for(const item of [r.findings[0],r.findings[0].assessment]){
+    assert.equal(item.evidence[0].line,61);
+    assert.equal(item.evidence[0].quote,quote);
+  }
+});
 function receipts(r) {
   return JSON.parse(fs.readFileSync(path.join(r.dir,'review','revisions',r.context_id,'receipts.json')));
 }

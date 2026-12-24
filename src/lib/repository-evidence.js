@@ -44,8 +44,10 @@ function lineTable(job,runId,contextDigest) {
   const seed=sha256Value({version:1,runId,contextDigest,job});
   const byRef=new Map(), byId=new Map();
   const ranges=job.ranges.map(part=>{
+    const omitted=new Set(part.omitted);
     const lines=part.lines.map((quote,i)=>{
       const line=part.start+i;
+      if (omitted.has(line)) return ['', ''];
       const ref=Buffer.from(sha256(seed+'\0'+part.id+'\0'+line),'hex').subarray(0,9).toString('base64url');
       if (byRef.has(ref)) throw Error('Duplicate repository line ID');
       byRef.set(ref,{id:part.id,line,quote});

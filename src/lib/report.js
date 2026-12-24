@@ -259,6 +259,16 @@ function renderReport(runDir, validation, identity) {
     out.push(`- repo profile: ${bits.join(' · ')}`);
   }
   out.push(`- runtime recommendation: **${validation.recommendation}** (${validation.complete ? 'complete' : 'INCOMPLETE'}) — not an approval`);
+  if (validation.payment_review?.length && !validation.drift?.length) {
+    const lines = spans => spans.map(([a,b]) => a === b ? String(a) : a+'–'+b).join(', ');
+    out.push('- **Local inspection required.** Payment masking limited coverage. Locate each file and hunk in `review.patch` and check the indicated source lines locally.');
+    for (const row of validation.payment_review) {
+      const sides = [];
+      if (row.base.length) sides.push('base lines '+lines(row.base));
+      if (row.head.length) sides.push('head lines '+lines(row.head));
+      out.push('  - File '+row.file+', hunk '+row.hunk+' · '+sides.join(' · '));
+    }
+  }
   if (identity.intent) out.push(`- intent: derived from the PR as ${identity.ticket} — **${identity.intent === 'confirmed' ? 'confirmed at the SPEC gate' : 'NOT confirmed: review items may grade against a misreading; check the spec'}**`);
   out.push(`- human gate REVIEW: **${validation.human_gate.recorded}**${validation.human_gate.bound_to_current_context ? '' : ' (not bound to this context)'}`);
   const counts = ['P1', 'P2', 'P3', 'P4'].map((s) => `${s}: ${metas.filter((m) => m.severity === s && m.state !== 'withdrawn' && !aliased.has(m.id) && !m.suggestion && m.bucket !== 'needs_verification').length}`);

@@ -53,7 +53,20 @@ test('B2 returns exact ordered frozen diffs, explicit errors and lossless bounde
   const gone='diff --git a/a b/a\n--- a/a\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n';
   const moved='diff --git a/old b/new\nrename from old\nrename to new\n';
   fs.writeFileSync(file,large+gone+moved);
-  const handler=require('../src/lib/mcp-graph-server').createHandler({patch_file:file,reviewer_diffs:true});
+  const {sh,write}=require('./helpers'),checkout=tmpDir('diff-repo-');
+  sh(checkout,['init','-q']);
+  write(checkout,'a','x\n');
+  write(checkout,'old','same\n');
+  sh(checkout,['add','--','a','old']);
+  sh(checkout,['commit','-qm','Base']);
+  const base_sha=sh(checkout,['rev-parse','HEAD']);
+  sh(checkout,['rm','-q','a']);
+  sh(checkout,['mv','old','new']);
+  write(checkout,'abc','🙂"\\'.repeat(20000)+'\r\n');
+  sh(checkout,['add','--','abc']);
+  sh(checkout,['commit','-qm','Head']);
+  const head_sha=sh(checkout,['rev-parse','HEAD']);
+  const handler=require('../src/lib/mcp-graph-server').createHandler({patch_file:file,reviewer_diffs:true,checkout,base_sha,head_sha});
   const get=(...items)=>{
     const reply=handler({id:3,method:'tools/call',params:{name:'arw_diff_batch',arguments:{items}}});
     assert.ok(Buffer.byteLength(JSON.stringify(reply))<=32768);

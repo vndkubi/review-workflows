@@ -26,10 +26,10 @@ function isTestOnlyFinding(f) {
   return true;
 }
 
-function changedLinesByPath(patch) {
+function changedLinesByPath(patch, files = null) {
   if (!patch) return null;
   const map = new Map();
-  for (const f of parsePatch(patch)) {
+  for (const f of files || parsePatch(patch)) {
     const added = new Set();
     const removedAnchors = new Set();
     for (const h of f.hunks || []) {
@@ -176,7 +176,8 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   const nonDefects = new Set();
   const clusterOf = new Map();
   for (const c of clusters) for (const id of c.members) clusterOf.set(id, c);
-  const changedMap = changedLinesByPath(patch);
+  const patchFiles = patch ? parsePatch(patch) : [];
+  const changedMap = changedLinesByPath(patch, patchFiles);
   const rtAction = redteamAction(env);
   const unresBlocks = unresolvedBlocks(env);
   const testNonBlock = testPathNonBlocking(env);
@@ -307,7 +308,19 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
     }
   }
 
-  const gaps = [];
+  // Recompute from frozen input even during offline validation. Packet success
+  // cannot restore content withheld by the payment policy. Keep paths and
+  // source values out of the notice. File and hunk ordinals follow review.patch.
+  const gaps = [], paymentReview = [];
+  for (const [i,file] of patchFiles.entries()) {
+    for (const [j,hunk] of file.hunks.entries()) {
+      const ranges = require('./payment-data').paymentRanges(hunk);
+      if (ranges) {
+        paymentReview.push({file:i+1,hunk:j+1,...ranges});
+        gaps.push(`Payment masking limits coverage in review.patch file ${i+1}, hunk ${j+1}. Check this hunk locally.`);
+      }
+    }
+  }
   for (const job of jobs) {
     if (job.required && job.status !== 'EXECUTED_PASS') gaps.push(`${job.unit_id}/${job.role} is ${job.status}`);
   }
@@ -388,6 +401,7 @@ function computeOutcome({ packets, jobs, clusters, rebuttals, items, reviewable 
   else if (gaps.length) recommendation = 'needs_investigation';
 
   return { ...(quality?{quality}:{}), ...(result.diagnostics ? {rebuttal_calibration:result.diagnostics} : {}),
+    ...(paymentReview.length ? {payment_review:paymentReview} : {}),
     ...(productRules.length?{product_rules:productRules}:{}),findings, hypotheses, gaps, complete: gaps.length === 0,
     recommendation, items: itemResults, checks, impacts: impactMatrix(units, packets), leads: leadRows };
 }

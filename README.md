@@ -83,6 +83,31 @@ You can approve or reject the spec before using it to review a change.
 If you start with a diff alone, the reviewer can flag the changed comparison.
 The diff alone cannot tell you which threshold the business intended.
 
+## Payment data in reviews
+
+Use `ARW_PAYMENT_DATA=restricted` before starting ARW on a checkout that may
+contain card data. This applies to every model job, including clean-looking
+prompts. It requires fresh Codex sessions with tools disabled. Images, session
+resume, custom executor modules, user configuration and Copilot are rejected.
+For PR review and rebuttal, ARW may supply numbered excerpts from related
+source and tests at the frozen Git revision. It considers up to 12 additional
+files per dossier, skips files over 128 KiB or containing recognized sensitive
+values, and uses the remaining dossier budget. A name match alone does not
+prove a call is reachable.
+Missing context can leave checks incomplete. Keep this setting when restarting
+a PR or local review in the same run directory. ARW refuses to reopen a
+restricted run in auto mode, including after a refresh or a new push.
+
+The default `auto` mode filters recognized text in prompts and graph tool
+responses and restricts prompts with payment markers. A normal tool-enabled
+worker can still read an unfiltered file. Never rely on detection alone for a
+payment repository. The filter recognizes common PAN formats, track data and
+named fields such as CVV, PIN, expiry and cardholder name. It can miss encoded,
+split or unlabelled values and can mask long numeric identifiers. Keep live
+account data out of review inputs and local evidence. This filter does not
+sanitize Git history or existing artifacts and does not establish PCI DSS
+compliance.
+
 ## Documentation
 
 | Task | Guide |

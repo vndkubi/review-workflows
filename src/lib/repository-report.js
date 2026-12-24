@@ -25,7 +25,8 @@ function preview(plan, project, evidenceMode = 'literal') {
     evidence_mode:evidenceMode,
     scope_digest:plan.digest, exclude:plan.exclude, coverage:scope(plan),
     minimum_calls:plan.units.length, calls:0,
-    files:plan.files.map(f => ({path:f.path, state:f.state, reason:f.reason, bytes:f.bytes, warnings:f.warnings || 0})),
+    files:plan.files.map(f => ({path:f.path, state:f.state, reason:f.reason, bytes:f.bytes, warnings:f.warnings || 0,
+      ...(f.withheld ? {withheld:f.withheld} : {})})),
   };
 }
 
@@ -72,6 +73,7 @@ function summary({ id, dir, context, plan, results, receipts, started, project }
   let pendingClaims = 0;
   const files = plan.files.map(f => {
     if (f.state === 'gap') gaps.push({path:f.path, reason:f.reason});
+    for (const span of f.withheld || []) gaps.push({path:f.path, reason:f.reason, ...span});
     return {path:f.path, state:f.state, reason:f.reason, warnings:f.warnings || 0, ranges:0, reviewed:0};
   });
   for (const unit of plan.units) {
@@ -93,6 +95,7 @@ function summary({ id, dir, context, plan, results, receipts, started, project }
         file.reviewed++;
       } else gaps.push({unit:unit.id, range:part.id, path:file.path, reason:row?.note || status});
       checks.push({unit:unit.id, id:part.id, path:file.path, start:part.start, end:part.end,
+        ...(part.omitted ? {omitted:part.omitted} : {}),
         verdict:row?.verdict || 'not_answered', note:row?.note || null, line:row?.line || null, quote:row?.quote || null});
     }
     for (const [i, claim] of (entry.packet?.findings || []).entries()) {
@@ -107,7 +110,7 @@ function summary({ id, dir, context, plan, results, receipts, started, project }
   }
   for (const file of files) {
     if (file.state !== 'included') continue;
-    file.state = file.reviewed === file.ranges && file.ranges > 0 ? 'reviewed' : 'incomplete';
+    file.state = !file.reason && file.reviewed === file.ranges && file.ranges > 0 ? 'reviewed' : 'incomplete';
     if (file.state === 'reviewed') coverage.reviewed++;
   }
   if (!coverage.eligible) gaps.push({reason:'No reviewable text in this scope'});
@@ -162,7 +165,8 @@ function markdown(r) {
   }
   lines.push('## Coverage gaps', '');
   if (!r.gaps.length) lines.push('No open coverage gaps in the eligible scope.');
-  for (const g of r.gaps) lines.push('- ' + [g.unit,g.range,g.finding,g.path,g.reason].filter(Boolean).map(plain).join(' · '));
+  for (const g of r.gaps) lines.push('- ' + [g.unit,g.range,g.finding,g.path,
+    g.start && 'lines ' + g.start + '-' + g.end,g.reason].filter(Boolean).map(plain).join(' · '));
   lines.push('', '## Tracked entries', '');
   for (const file of r.files) {
     lines.push('- ' + plain(file.path) + ' · ' + (file.reason || file.state) + (file.ranges ? ` · ${file.reviewed}/${file.ranges} ranges` : '') +

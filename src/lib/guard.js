@@ -23,8 +23,9 @@ const SECRET_PATTERNS = [
 
 // Returns { text, redactions: [{ kind, count }] }.
 function redactSecrets(input) {
-  let text = String(input == null ? '' : input);
-  const counts = new Map();
+  const payment = require('./payment-data').redactPayment(input);
+  let text = payment.text;
+  const counts = new Map(payment.redactions.map(r => [r.kind, r.count]));
   for (const [kind, re] of SECRET_PATTERNS) {
     text = text.replace(re, (...m) => {
       // "password: required for login" is prose, not a credential.

@@ -294,7 +294,11 @@ test('a schema error cannot conceal a wrong authority quote or change the author
 
 function extraCheck(){
   const a=setup(),{packet,context,site,f,spec,sources}=a,short='src/Short.java';
-  const base=sources.code;sources.code=(p,rev)=>p===short?['short();']:base(p,rev);
+  const base=sources.code;
+  sources.code=(p,rev)=>{
+    const lines=p===short?['short();']:base(p,rev);
+    return rev==='base'&&(p===short||p===site.path)?['old();',...lines.slice(1)]:lines;
+  };
   const row={...packet.coverage[0],id:'file:'+short,evidence:[{...site,path:short,start_line:1,end_line:1,quote:'short();'}]};
   context.source.reviewable.push(short);spec.unit.covers.push(row.id);packet.coverage.push(row);
   f.verification.evidence=[site];

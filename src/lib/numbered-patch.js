@@ -23,7 +23,7 @@ function headNames(byKey,reviewable){
   }
   return names;
 }
-function prepare(patch,unit,reviewable,limit=160000,sources=null){
+function prepare(patch,unit,reviewable,limit=160000,sources=null,verification=null){
   if(!unit||unit.context_hunks||unit.plain||!Array.isArray(reviewable))return null;
   const allowed=new Set(reviewable),files=new Set(unit.covers.filter(k=>k.startsWith('file:')).map(k=>k.slice(5)));
   const byKey=new Map(),blocks=[];
@@ -31,6 +31,10 @@ function prepare(patch,unit,reviewable,limit=160000,sources=null){
   const parsed=parsePatch(patch);
   for(const [i,file] of parsed.entries()){
     if(!files.has(file.path)||!allowed.has(file.path)||file.binary||!file.hunks.length)continue;
+    if(verification && !require('./payment-data').allowDiff(file,verification)){
+      verification.onWithheld?.();
+      return null;
+    }
     const head='D'+(i+1),base='B'+(i+1);
     const a={path:file.path,revision:'reviewed',lines:new Map()},b={path:file.old_path,revision:'base',lines:new Map()};
     const text=[head+' '+JSON.stringify(file.path)+' / '+base+' '+JSON.stringify(file.old_path)];

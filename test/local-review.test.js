@@ -21,6 +21,18 @@ function changedFiles(dir, base, head) {
   return sh(dir, ['diff', '--name-only', base, head]).split('\n').filter(Boolean).sort();
 }
 
+test('range titles preserve the full Git identity without exempting numeric subjects', () => {
+  const {dir,base,head}=makeRepo();
+  const {prepared}=prepareLocal({dir,base,head});
+  assert.ok(prepared.info.title.endsWith('('+head+' vs '+base+')'));
+  const {redactPayment}=require('../src/lib/payment-data');
+  const digits='1'.repeat(12);
+  const numericHead=digits+'a'.repeat(28);
+  const title=prepared.info.title.replace(head,numericHead);
+  assert.deepEqual(redactPayment(title).redactions,[]);
+  assert.ok(redactPayment(digits+' '+title).redactions.length);
+});
+
 test('branch mode: commits since the merge-base with the base branch', () => {
   const repo = makeRepo();
   sh(repo.dir, ['checkout', '-q', '-b', 'feature', repo.base]);

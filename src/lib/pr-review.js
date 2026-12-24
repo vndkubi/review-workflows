@@ -17,7 +17,7 @@ const { assignChecks } = require('./viewpoint-checks');
 const { assignImpacts } = require('./impact-checks');
 const { assignLeads } = require('./lead-checks');
 const { markBoost } = require('./effort');
-const { freezeContext, loadContext, verifyContext } = require('./freeze');
+const { freezeContext, loadContext, verifyContext, reviewDir } = require('./freeze');
 const { loadProject } = require('./project-policy');
 const { runLooseJob } = require('./loose-job');
 const { redactSecrets, scanInjection, addedLines, textLines } = require('./guard');
@@ -65,6 +65,17 @@ function recordPreflight(runDir, pf) {
 // Phase 0. `prepared` lets tests inject a ready checkout instead of GitHub.
 function prepare({ repo, pr, prepared, session }) {
   const runDir = ensureDir(session?.dir || prDir(repo, pr));
+  const runFile = path.join(runDir, 'run.json');
+  const previous = readJsonIfExists(runFile);
+  const restricted = require('./payment-data').restricted();
+  // Drift normally triggers a fresh plan. A fresh plan must not restore
+  // tool access, even after a new push or an explicit refresh. Older runs
+  // recorded this setting only in their frozen execution manifest.
+  if (!restricted && (previous?.payment_data === 'restricted' ||
+      (fs.existsSync(path.join(reviewDir(runDir),'context.json')) &&
+       loadContext(runDir).execution?.payment_data === 'restricted'))) {
+    throw Error('This review requires ARW_PAYMENT_DATA=restricted. Restore it before restarting.');
+  }
   let info;
   let wt;
   if (prepared) {
@@ -74,9 +85,8 @@ function prepare({ repo, pr, prepared, session }) {
     info = github.prView(repo, pr);
     wt = github.preparePrWorktree({ repo, pr, info, worktree: worktreeDir(repo, pr) });
   }
-  const runFile = path.join(runDir, 'run.json');
-  const previous = readJsonIfExists(runFile);
   const run = previous && previous.identity && previous.identity.head_sha === wt.head ? previous : { schema_version: '1.0', kind: 'pr-review', created_at: nowIso(), phases: {} };
+  if (restricted) run.payment_data = 'restricted';
   if (previous && previous !== run) run.previous_head = previous.identity && previous.identity.head_sha;
   run.identity = {
     repo,
@@ -241,6 +251,9 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const statics = collectStatic({ repo: run.identity.repo, checkout, base, head, changed, reviewable: pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path), parsed, local: run.identity.local, repoCfg, api: ciApi, impact: pack.impact, callees: pack.callees, flows: pack.flows, dbSchema: pack.db_schema, implicitSpec: pack.implicit_spec, log });
   const { markdown: staticMarkdown, ...staticRecord } = statics;
   staticRecord.impact = pack.impact; // call graph of the changed declarations, for reachability hints
+  // Keep the structured lookup for local selection. Never parse file names
+  // out of the untrusted, human-readable evidence pack.
+  if (require('./payment-data').restricted()) staticRecord.source_references = pack.symbols || [];
   if (pack.callees) staticRecord.callees = pack.callees;
   if (pack.db_schema) staticRecord.db_schema = pack.db_schema;
   if (pack.implicit_spec) staticRecord.implicit_spec = pack.implicit_spec;

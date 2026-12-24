@@ -336,13 +336,14 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     log('[EVIDENCE_REPAIR] '+spec.label+' finding='+e.finding_id+' errors='+e.errors.join(',')+' candidates='+e.candidates.length);
   }
   const packetSchema = targeted ? completion.template(spec.unit,spec.packetRole) : null;
-  let numbered=null;
+  let numbered=null, withheldDiff=false;
   if(context.execution?.numbered_patch && targeted && !target && !env.reviewer && spec.packetRole==='technical'){
     const file=path.join(revisionDir(env.runDir,context.context_id),'review.patch');
     if(fs.existsSync(file)){
       const transport=require('./numbered-patch');
       numbered=transport.prepare(fs.readFileSync(file,'utf8'),spec.unit,context.source.reviewable,
-        undefined,context.execution.numbered_patch==='context'?env.sources:null);
+        undefined,context.execution.numbered_patch==='context'?env.sources:null,
+        {code:(file,rev)=>env.sources?.code?.(file,rev),onWithheld:()=>{withheldDiff=true;}});
       if(numbered)transport.allow(packetSchema);
     }
   }
@@ -371,9 +372,11 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
     spec.unit.evidence_contract?.refs?.length > 0;
   const repairFormat = targeted && compact && Boolean(target);
   const format = graphFormat ? {index,compact} : null;
+  // The output template must remain the final block, including on repairs.
+  const warning = withheldDiff ? '[REDACTED:payment] Numbered patch unavailable. Record a coverage gap for missing evidence.\n' : '';
   const basePrompt = ['obligation_rows','caller_range','confirmed_sources','citation_selection','missing_leads'].includes(target?.scoped?.kind)
     ? prompts.obligationRepair(env.runDir,context,spec.unit,target)
-    : outputPolicy.promptScope.run({ native: nativeSchema, compactRebuttal:spec.compactRebuttal, packetSchema, excerpts, numbered, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
+    : warning + outputPolicy.promptScope.run({ native: nativeSchema, compactRebuttal:spec.compactRebuttal, packetSchema, excerpts, numbered, patch: Boolean(target), coverageOnly, evidenceFormat:format }, () =>
     spec.buildPrompt(target ? null : repair, { inlineSchema: !nativeSchema })) +
     (target ? '\n'+completion.instructions(target) : '') + (followup ? '\n'+followup : '');
   let callPrompt = basePrompt;
@@ -429,6 +432,11 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
 }
 
 async function runModelJob(env, spec) {
+  return require('./payment-data').withPaymentJob(spec.unit?.evidence_contract?.refs,
+    () => runScopedModelJob(env, spec));
+}
+
+async function runScopedModelJob(env, spec) {
   const { runDir, context, executor, log, receipts, flushReceipts } = env;
   const verify = env.verify || verifyContext;
   const breaker = env.breaker || new ProviderBreaker();
@@ -1836,6 +1844,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // A crash between receipt persistence and child scheduling resumes the same tree.
     while (advance()) {}
     const passed = new Set(state.jobs.filter((j) => j.status === STATUS.PASS).map((j) => `${j.unit_id}/${j.role}`));
+    const staticDoc = readJsonIfExists(evidenceFile(runDir,context,'static'), {}) || {};
+    const staticImpactEdges = Array.isArray(staticDoc.impact?.edges) ? staticDoc.impact.edges : [];
     function packetJob(unit, role, depRefs = [], depPaths = [], extra = {}) {
       return {
       unit,
@@ -1847,7 +1857,10 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       effort: effortFor(unit.vote ? 'vote' : unit.plain ? 'plain_convert' : 'packet', unit, models.effort),
       outputSchema: outputSchema('review', 'packet', require('./hypotheses').assigned(unit,role).length > 0,unit.evidence_contract?.mode),
       fill: fillKnown({ schema_version: '1.0', context_digest: context.context_digest, unit_id: unit.id, role, dependency_refs: depRefs }),
-      buildPrompt: (repair, opts = {}) => prompts.packetPrompt(runDir, context, { unit, role, dependencyRefs: depRefs, packetPaths: depPaths, repair, ...opts, ...extra }),
+      buildPrompt: (repair, opts = {}) => prompts.packetPrompt(runDir, context, {
+        unit, role, dependencyRefs: depRefs, packetPaths: depPaths, repair, ...opts, ...extra,
+        sourceCallers: unit.hunt && require('./payment-data').sourceOnlyJob() ? staticImpactEdges : undefined,
+      }),
       validate: (candidate) => validatePacket(candidate, { sources: env.sources, unit, role, requirements: grading.requirements, items: grading.items, expectedDependencyRefs: depRefs }),
       salvage: (candidate) => salvagePacket(candidate, env.sources),
       };
@@ -1861,7 +1874,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       if (!estimates.has(key)) {
         const paths=(unit.depends_on||[]).flatMap(id=>review.units.find(u=>u.id===id)?.roles
           .map(r=>path.join(dir,packetRel(id,r)))||[]);
-        const req=renderRequest(env,packetJob(unit,role,[],paths),{preview:true});
+        const req=require('./payment-data').withPaymentJob(unit.evidence_contract?.refs,
+          () => renderRequest(env,packetJob(unit,role,[],paths),{preview:true}));
         estimates.set(key,contextBudget.measure(req.callPrompt,req.requestOptions));
       }
       return estimates.get(key);
@@ -1891,10 +1905,8 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
     // share the exact same pre-existing and caller-hint inputs.
     const patchText = readOrNull(path.join(dir, 'review.patch'));
     const changedMap = changedLinesByPath(patchText);
-    const staticDoc = readJsonIfExists(evidenceFile(runDir,context,'static'), {}) || {};
     const flowGraph = readJsonIfExists(evidenceFile(runDir,context,'flow-graph'), null);
     const staticLinters = staticDoc.linters || null;
-    const staticImpactEdges = (staticDoc.impact && Array.isArray(staticDoc.impact.edges) ? staticDoc.impact.edges : []);
     const sevLimit = process.env.ARW_REBUTTAL_SEVERITY === 'P2' ? 'P2' : 'P3';
     const streamW3 = !require('./quality').verifyAll(context) && !review.context_data && !skipRebuttals && process.env.ARW_STREAM_W3 !== 'off';
     const useSmartW3 = smartW3Enabled();
@@ -2446,6 +2458,7 @@ function finish(runDir, optOuts = {}) {
     ...(reviewerCoverage ? { reviewer_coverage: reviewerCoverage } : {}),
     recommendation: outcome.recommendation,
     gaps: outcome.gaps,
+    ...(outcome.payment_review ? {payment_review:outcome.payment_review} : {}),
     artifacts,
     items: outcome.items,
     hypotheses: outcome.hypotheses,

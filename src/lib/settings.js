@@ -135,6 +135,7 @@ const ENV_SETTINGS = [
   ["ARW_CONTEXT_SPLIT","review","enum","off","Split oversized review units",["off","auto"]],
   ["ARW_CONTEXT_SPLIT_MAX_DEPTH","review","number","3","Maximum split depth",null,[1,8]],
   ["ARW_CONTEXT_SPLIT_MAX_CHILDREN","review","number","8","Maximum split leaves per root",null,[2,64]],
+  ['ARW_PAYMENT_DATA','review','enum','auto','Mask recognized payment data in text. Use restricted for all jobs on repositories that may contain card data. Requires text-only Codex sessions without tools.',['auto','restricted']],
   ['ARW_CONTEXT_COMPACTION','review','enum','off','Factor shared graph fields and isolate targeted evidence repairs.',['off','compact']],
   ['ARW_NUMBERED_PATCH','review','enum','off','Show assigned hunks for technical drafts. Context also includes unchanged lines of assigned files within the same size limit.',['off','on','context']],
   ['ARW_MCP_COMPACTION','review','enum','off','Group repeated grep paths or compact numbered read prefixes after existing limits.',['off','grep','read','both']],

@@ -1,5 +1,28 @@
 'use strict';
 const test = require('node:test');
+test('restricted partial ranges keep Git line numbers and never inherit protected context', t => {
+  const saved=process.env.ARW_PAYMENT_DATA;
+  t.after(()=>{ if(saved===undefined) delete process.env.ARW_PAYMENT_DATA; else process.env.ARW_PAYMENT_DATA=saved; });
+  const dir=fixture(t,{
+    'order.js':'// cvv=123\r\nconst first = "π";\r\n// cvv=456\r\nconst last = 2;\r\n// cvv=789\r\n',
+    'all.js':'// cvv=123\n', 'mixed.js':'safe();\n// cvv=123\n// password="synthetic123"\n',
+    'table.csv':'safe\ncardholder_name,cvv\nHIDDEN_CUSTOMER,123\n'
+  });
+  process.env.ARW_PAYMENT_DATA='auto';
+  assert.equal(planRepository({dir}).units.length,0);
+  process.env.ARW_PAYMENT_DATA='restricted';
+  const p=planRepository({dir});
+  const rows=p.units.flatMap(u=>readUnit(p,u));
+  assert.deepEqual(rows.map(r=>[r.path,r.start,r.end,r.lines]),[
+    ['order.js',2,2,['const first = "π";']],['order.js',4,4,['const last = 2;']],['table.csv',1,1,['safe']]]);
+  assert.doesNotMatch(JSON.stringify(rows),/cvv|HIDDEN_CUSTOMER|synthetic123/);
+  for (const r of p.units.flatMap(u=>u.ranges)) {
+    const [only]=readUnit(p,{ranges:[r]});
+    assert.equal(only.before,undefined);
+    assert.equal(only.after,undefined);
+  }
+  assert.equal(p.files.filter(f=>f.state==='gap').length,2);
+});
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

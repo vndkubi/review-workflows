@@ -75,8 +75,9 @@ function prepareLocal({ dir, base = 'main', mode = 'branch', head: headRev = nul
   git.git(top, ['worktree', 'add', '--detach', wt, head]);
 
   const log = git.git(top, ['log', '--format=- %s%n%b', `${baseSha}..${mode === 'range' ? head : headCommit}`], { allowFail: true }) || '';
+  // A 12-digit abbreviation can look like payment data in the planner prompt.
   const title = mode === 'range'
-    ? `${(git.git(top, ['log', '-1', '--format=%s', head], { allowFail: true }) || headRev).trim()} (${head.slice(0, 12)} vs ${baseRef})`
+    ? `${(git.git(top, ['log', '-1', '--format=%s', head], { allowFail: true }) || headRev).trim()} (${head} vs ${baseRef})`
     : mode === 'branch' ? `${branch} (local branch vs ${baseRef})` : `${branch} (${mode} changes)`;
   return {
     repo,

@@ -78,6 +78,7 @@ function executionManifest() {
   }
   return {
     assurance:process.env.ARW_ASSURANCE || 'shadow',
+    payment_data:require('./payment-data').restricted() ? 'restricted' : 'auto',
     assurance_escalate:process.env.ARW_ASSURANCE_ESCALATE==='on',
     evidence_links:process.env.ARW_EVIDENCE_LINKS||'required',
     evidence_chars:Number(process.env.ARW_EVIDENCE_CONTEXT_CHARS||6000),

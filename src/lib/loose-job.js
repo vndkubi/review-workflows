@@ -8,7 +8,11 @@ const path = require('node:path');
 const { parseModelJson, writeJsonAtomic, readJsonIfExists, envInt, nowIso, ensureDir } = require('./util');
 const { stripNulls } = require('./schema');
 
-async function runLooseJob({ executor, label, workDir, cwd, model, effort, buildPrompt, validate, outputSchema, images = [], log = () => {}, budget = null }) {
+async function runLooseJob(options) {
+  return require('./payment-data').withPaymentJob([], () => runScopedLooseJob(options));
+}
+
+async function runScopedLooseJob({ executor, label, workDir, cwd, model, effort, buildPrompt, validate, outputSchema, images = [], log = () => {}, budget = null }) {
   // All ticket stages share one work/receipts.json, including resumed attempts.
   if (!budget && ['research','requirements','requirements-audit','spec','analysis'].includes(label))
     budget = { calls:envInt('ARW_TICKET_MAX_CALLS',0), input:envInt('ARW_TICKET_MAX_INPUT_TOKENS',0) };

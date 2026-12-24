@@ -10,12 +10,17 @@ const {runModelJob}=require('../src/lib/driver');
 const {scenario}=require('./fixtures/phase2');
 const {validatePacket}=require('../src/lib/validate');
 
-function job(fn,{legacy=false,recovery='on',validate=null}={}){
+function job(fn,{legacy=false,recovery='on',validate=null,badBase=false,restricted=false}={}){
   const {unit,sources,answer}=scenario('boundary','risk',false);
   const context=sources.context;
   context.context_id='0000000000000001';
   context.execution={json_recovery:recovery,...(legacy?{}:{numbered_patch:'context'})};
+  if(restricted)context.execution.payment_data='restricted';
   context.source.reviewable=['src/Service.java'];
+  const code=sources.code;
+  sources.code=(file,rev)=>file==='src/Service.java'&&rev==='base'&&!badBase
+    ?code(file,rev).map((line,i)=>i===3?'return total >= 100;':line)
+    :code(file,rev);
   const runDir=tmpDir('arw-retain-job-'),dir=require('../src/lib/freeze').revisionDir(runDir,context.context_id);
   fs.mkdirSync(dir,{recursive:true});
   fs.writeFileSync(path.join(dir,'review.patch'),'diff --git a/src/Service.java b/src/Service.java\n--- a/src/Service.java\n+++ b/src/Service.java\n@@ -4 +4 @@\n-return total >= 100;\n+return total > 100;\n');
@@ -32,6 +37,14 @@ function job(fn,{legacy=false,recovery='on',validate=null}={}){
   return {run:()=>runModelJob(env,spec),packet:path.join(dir,'t1.json'),good,executor,rows:()=>env.receipts['t1.json']};
 }
 
+test('unverified base withholds numbered evidence without displacing the final output template',async()=>{
+  let seen;
+  const j=job((i,p,prompt)=>{seen=prompt;return JSON.stringify(p);},{badBase:true});
+  await j.run();
+  assert.match(seen,/\[REDACTED:payment\].*coverage gap/);
+  assert.match(seen,/REVIEW$/);
+});
+
 function damaged(packet) {
   const s=JSON.stringify(packet);
   const text=JSON.stringify(packet.findings[1].evidence);
@@ -42,6 +55,17 @@ function damaged(packet) {
 }
 function truncated(packet) {
   return JSON.stringify(packet).slice(0,-3);
+}
+for(const [restricted,recovery] of [[true,'on'],[true,'shadow'],[true,'off'],[false,'on']]){
+  test('unnumbered technical citation recovery restricted='+restricted+' mode='+recovery,async()=>{
+    const j=job((i,p)=>i?JSON.stringify(p):damaged(p),{legacy:true,restricted,recovery});
+    const r=await j.run();
+    const row=j.rows()[0];
+    // Isolation must not enable an additional parser recovery strategy.
+    assert.equal(row.json_recovery?.strategy,undefined);
+    assert.equal(j.executor.calls.length,2);
+    assert.deepEqual(r.value.findings,j.good.findings);
+  });
 }
 test('one extra citation brace can recover both original claims with no paid rewrite',async()=>{
   const j=job((i,p)=>{if(!i)return damaged(p);p.findings.pop();return JSON.stringify(p);});

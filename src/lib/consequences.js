@@ -82,7 +82,10 @@ function attach(units,parsed,manifest,identity){
     if(!owner.covers.includes('file:'+site.path))delete refs.change;
     if(identity.conflict||s.conflict||refs.invariant?.spec&&(!identity.approved||identity.specDigest!==s.spec_digest))
       delete refs.invariant;
-    const id='FLOW-'+s.id+'-'+sha256Value([identity.head_sha,s]).slice(0,16);
+    // A decimal run in the generated suffix can mask the entire obligation.
+    // Split only these suffixes, keeping every digit and normal IDs stable.
+    const suffix=sha256Value([identity.head_sha,s]).slice(0,16);
+    const id='FLOW-'+s.id+'-'+(/\d{12}/.test(suffix) ? suffix.slice(0,8)+'_'+suffix.slice(8) : suffix);
     (owner.obligations||=[]).push({id,rule:'CONSEQUENCE',family:s.family,priority:s.priority,
       path:site.path,line:site.line,refs,spec_digest:s.spec_digest,independent:s.independent===true,excluded:s.excluded||[],
       ...(s.surface?{surface:s.surface}:{}),required_checks:[...chain,...effects[s.family]]});

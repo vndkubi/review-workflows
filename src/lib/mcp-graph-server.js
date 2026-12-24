@@ -334,11 +334,28 @@ function createHandler(manifest, totals = {}) {
   const gitShow = (sha, rel) => {
     if (!checkout) return null;
     try {
-      return execFileSync('git', ['-C', checkout, 'show', `${sha}:${rel}`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      const raw = execFileSync('git', ['-C', checkout, 'show', `${sha}:${rel}`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      return require('./payment-data').redactPayment(raw).text;
     } catch {
       return null;
     }
   };
+
+  const verifiedDiffs = new Map();
+  function allowedDiff(text) {
+    if (!text) return true;
+    if (verifiedDiffs.has(text)) return verifiedDiffs.get(text);
+    const files = require('./patch').parsePatch(text);
+    const payment = require('./payment-data');
+    const ok = files.length === 1 && !payment.redactPayment(text).redactions.length &&
+      payment.allowDiff(files[0], {code(file, rev) {
+        if (!safeRelPath(file)) return null;
+        const sha = rev === 'base' ? manifest.base_sha : manifest.head_sha;
+        return sha ? gitShow(sha,file)?.replace(/\r\n/g,'\n').split('\n') : null;
+      }});
+    verifiedDiffs.set(text,ok);
+    return ok;
+  }
 
   function callTool(name, args = {}, ctx = {}) {
     if(history && name==='arw_read_history') {
@@ -365,6 +382,8 @@ function createHandler(manifest, totals = {}) {
     if(manifest.reviewer_diffs && name==='arw_diff_batch') {
       const diffs=require('./reviewer-diffs');
       diffIndex ||= diffs.index(getPatch());
+      if (Array.isArray(args.items) && args.items.length <= 4 &&
+          args.items.some(item => !allowedDiff(diffIndex.get(item?.path)))) return {error:'[REDACTED:payment]'};
       return diffs.batch(diffIndex,args.items,ctx.id,safeRelPath);
     }
     if (manifest.reviewer_checkpoints && name === 'arw_checkpoint')
@@ -418,7 +437,7 @@ function createHandler(manifest, totals = {}) {
         strictRange: false,
       });
       if (r.status === 'ERROR') return { error: `Line exceeds ${MAX_READ_ITEM_BYTES}-byte limit at ${rel}:${r.start || 1}` };
-      if(history) remember(r.text);
+      if(history) ctx.delivered.push(r.text);
       return { text: r.text };
     }
 
@@ -596,7 +615,7 @@ function createHandler(manifest, totals = {}) {
       }
 
       const wireJson = JSON.stringify({ results: wireResults });
-      if(history) for(const row of rawResults) if(row.text) remember(row.text);
+      if(history) for(const row of rawResults) if(row.text) ctx.delivered.push(row.text);
       if (readCompact) {
         const rawJson = JSON.stringify({ results: rawResults });
         const reason = anyCompacted
@@ -618,13 +637,12 @@ function createHandler(manifest, totals = {}) {
       if (!rel) return { error: `Invalid repository-relative path: ${JSON.stringify(args.path)}` };
       const patch = getPatch();
       if (!patch) return { text: '(no diff patch available)' };
-      const sections = patch.split(/^diff --git /m).slice(1);
-      const hit = sections.find((sec) => {
-        const firstLine = sec.split('\n', 1)[0] || '';
-        return firstLine.includes(` b/${rel}`) || firstLine.includes(` a/${rel}`);
-      });
+      diffIndex ||= require('./reviewer-diffs').index(patch);
+      const hit = diffIndex.get(rel);
+      if (hit === null) return {error:'Ambiguous diff. Record a coverage gap.'};
       if (!hit) return { text: `(no diff hunks for ${rel})` };
-      return { text: clampBytes(`diff --git ${hit}`, 16384) };
+      if (!allowedDiff(hit)) return {error:'[REDACTED:payment]'};
+      return { text: clampBytes(hit, 16384) };
     }
 
     if (name === 'arw_find_callers') {
@@ -716,9 +734,13 @@ function createHandler(manifest, totals = {}) {
       }
       const gitArgs = ['-C', checkout, 'grep', '-n', '-I', args.regex ? '-E' : '-F', ...(ctx > 0 ? [`-C${ctx}`] : []), '--', pattern, headSha];
       if (scope) gitArgs.push('--', scope);
-      let out = '';
+      let out = '', tagged = '';
       try {
-        out = execFileSync('git', gitArgs, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+        const options = { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] };
+        // NUL delimiters disambiguate paths such as module-42-test. With
+        // context, retain Git's original distinction between hits and context.
+        tagged = execFileSync('git', [...gitArgs.slice(0,3), '-z', ...gitArgs.slice(3)], options);
+        out = ctx ? execFileSync('git', gitArgs, options) : tagged.replace(/\0/g, ':');
       } catch (err) {
         if (err && err.status === 1) return { text: '(no matches)' };
         return { error: `git grep failed: ${(err && err.stderr) || err.message}` };
@@ -726,6 +748,26 @@ function createHandler(manifest, totals = {}) {
       const prefix = `${headSha}:`;
       const lineCap = ctx > 0 ? Math.min(250, cap * (ctx * 2 + 2)) : cap;
       const hitLines = out.replace(/\r\n/g, '\n').split('\n').filter(Boolean).slice(0, lineCap).map((l) => (l.startsWith(prefix) ? l.slice(prefix.length) : l));
+      // Git returns only matching rows. Verify each against the filtered
+      // whole file, including context rows, before returning any of them.
+      const taggedRows = tagged.replace(/\r\n/g, '\n').split('\n').filter(Boolean);
+      let lastPath, lines;
+      for (const [i,row] of hitLines.entries()) {
+        const entry = taggedRows[i];
+        if (row === '--' && entry === '--') continue;
+        const [key, n, body] = (entry || '').split('\0');
+        const file = key.startsWith(prefix) && key.slice(prefix.length);
+        const rel = file && safeRelPath(file);
+        if (!rel || rel !== file || !/^[1-9]\d*$/.test(n) ||
+            (row !== rel+':'+n+':'+body && row !== rel+'-'+n+'-'+body)) {
+          return { error: 'Cannot verify grep source. Record a coverage gap.' };
+        }
+        if (lastPath !== rel) {
+          lastPath = rel;
+          lines = gitShow(headSha, rel)?.replace(/\r\n/g, '\n').split('\n');
+        }
+        if (!lines || lines[Number(n)-1] !== body) return {error:'[REDACTED:payment]'};
+      }
       return { text: clampBytes(hitLines.join('\n') || '(no matches)', 12288) };
     }
 
@@ -830,7 +872,19 @@ function createHandler(manifest, totals = {}) {
           error: { code: -32600, message: `Request id exceeds ${MAX_BATCH_ID_BYTES}-byte limit for ${name}` },
         };
       }
-      const out = callTool(name, (params && params.arguments) || {}, { id });
+      const payment = require('./payment-data');
+      const delivered = [];
+      const out = payment.restricted() ? null : callTool(name, (params && params.arguments) || {}, { id, delivered });
+      // Batch responses can carry offsets, lengths and digests of the source.
+      // Do not ship stale metadata or a partial JSON document after masking.
+      if (!out || (out.error || out.text || '').includes('[REDACTED:payment]') ||
+          payment.redactPayment(out.error || out.text).redactions.length) {
+        return { jsonrpc: '2.0', id, result: {
+          content: [{ type: 'text', text: '[REDACTED:payment] Source unavailable. Record a coverage gap.' }],
+          isError: true,
+        } };
+      }
+      for (const text of delivered) remember(text);
       if (mode !== 'off' && !out.compactionHandled && (name === 'arw_read_lines' || name === 'arw_scoped_grep')) {
         const start = process.hrtime.bigint();
         const original = out.error || out.text;

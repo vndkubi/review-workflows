@@ -1,5 +1,32 @@
 'use strict';
 const test = require('node:test');
+test('restricted repository review keeps verified lines but never completes a partial file', async t => {
+  const saved = process.env.ARW_PAYMENT_DATA;
+  t.after(()=>{ if (saved === undefined) delete process.env.ARW_PAYMENT_DATA; else process.env.ARW_PAYMENT_DATA=saved; });
+  process.env.ARW_PAYMENT_DATA='restricted';
+  const opts=fixture(t,{'receipt.js':['const item = "BLUE_RECEIPT";','// cardNumber='+'4111'.padEnd(16,'1'),
+    '// cvv=369','// cardholder_name="FAKE SOURCE HOLDER"',''].join('\n'), 'normal.js':'const other = "NORMAL_ANCHOR";\n'});
+  const seen=[];
+  const executor=scriptedExecutor((prompt,request,i)=>{
+    seen.push(prompt);
+    if (!i) return '{"cardholderName":"FAKE REPAIR NAME"}';
+    return JSON.stringify(answer(prompt));
+  });
+  const r=await reviewRepository({...opts,executor});
+  assert.equal(seen.length,2);
+  for (const prompt of seen) {
+    assert.ok(prompt.includes('BLUE_RECEIPT') && prompt.includes('NORMAL_ANCHOR'));
+    assert.doesNotMatch(prompt,/4111111111111111|cvv=369|FAKE SOURCE HOLDER|FAKE REPAIR NAME/);
+  }
+  assert.equal(r.status,'INCONCLUSIVE');
+  assert.equal(r.coverage.reviewed,1);
+  assert.equal(r.coverage.eligible,2);
+  assert.equal(r.files.find(f=>f.path==='receipt.js').state,'incomplete');
+  assert.deepEqual(r.checks.filter(c=>c.path==='receipt.js').map(c=>[c.start,c.end,c.line,c.quote]),
+    [[1,1,1,'const item = "BLUE_RECEIPT";']]);
+  assert.ok(r.gaps.some(g=>g.path==='receipt.js' && g.reason==='protected_content' && g.start===2 && g.end===4));
+  assert.match(require('../src/lib/repository-report').markdown(r),/receipt\.js.*lines 2-4/);
+});
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -7,6 +34,38 @@ const { tmpDir, sh, write, scriptedExecutor } = require('./helpers');
 const { answer } = require('./fixtures/fake-repository-executor');
 const { reviewRepository } = require('../src/lib/repository-review');
 const { codexArgs } = require('../src/lib/codex');
+
+test('a truncated answer cannot send CSV data back through the parse-error repair', async t => {
+  const opts=fixture(t,{'main.js':'ordinary();\n'});
+  const seen=[];
+  const executor=scriptedExecutor((prompt,request,i)=>{
+    seen.push(prompt.includes('SYNTHETIC_ONLY'));
+    if (!i) return '{"note":"cardholder_name,cvv\\nSYNTHETIC_ONLY';
+    return JSON.stringify(answer(prompt));
+  });
+  const r=await reviewRepository({...opts,executor});
+  assert.equal(r.usage.repair_calls,1);
+  assert.deepEqual(seen,[false,false]);
+  assert.equal(r.status,'EXECUTED_PASS');
+});
+
+test('rejected repository output cannot relay serialized CSV to the next attempt', async t => {
+  const opts=fixture(t,{'main.js':'ordinary();\n'});
+  const seen=[];
+  const executor=scriptedExecutor((prompt,request,i)=>{
+    seen.push({visible:prompt.includes('SYNTHETIC_ONLY'),clean:prompt.includes('ordinary();')});
+    const obj=answer(prompt);
+    if(i===0) {
+      obj.rows[0].note='cardholder_name,cvv\nSYNTHETIC_ONLY,000';
+      obj.rows[0].id='wrong';
+    }
+    return JSON.stringify(obj);
+  });
+  const r=await reviewRepository({...opts,executor});
+  assert.equal(r.usage.repair_calls,1);
+  assert.deepEqual(seen,[{visible:false,clean:true},{visible:false,clean:true}]);
+  assert.equal(r.status,'EXECUTED_PASS');
+});
 
 function fixture(t, files = { 'main.js':'writeTwice(input)\n', 'lib/order.go':'package order\n' }) {
   const root = tmpDir('arw-repo-');

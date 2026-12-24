@@ -88,6 +88,149 @@ function callRpc(handle, name, args, id = 1) {
   return handle({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
 }
 
+test('COPY rows outside the diff stay private through selected ranges and grep', () => {
+  const {dir}=makeRepo();
+  const git=(...args)=>execFileSync('git',['-C',dir,...args],{encoding:'utf8'}).trim();
+  const control='COPY items (id, title) FROM stdin;\n1\tORDINARY\n\\.\nSELECT 42;';
+  const cases=[
+    'COPY public.cards (id, cardholder_name) FROM stdin;\n1\tMARK',
+    'copy cards ("cardHolderName", id) from STDIN WITH (FORMAT csv);\n"MARK",2',
+    'COPY cards (\n id,\n cvv\n) FROM\n stdin;\nMARK\t000',
+    'COPY cards FROM stdin;\nMARK\t000',
+    'COPY cards (name_on_card) FROM stdin;\nMARK',
+    control+'\nCOPY cards (id, pin_block) FROM stdin;\n2\tMARK'
+  ];
+  const samples=cases.map((body,i)=>{
+    const marker='SYNTHETIC_ROW_'+i, name='archive'+i+'.sql';
+    const raw=(body.replace('MARK',marker)+(i===4?'':'\n\\.\n'+control)).replace(/\n/g,'\r\n');
+    fs.writeFileSync(path.join(dir,name),raw);
+    git('add','--',name);
+    return {marker,name,raw,n:body.split('\n').length};
+  });
+  git('commit','-qm','Synthetic archive');
+  const base_sha=git('rev-parse','HEAD');
+  fs.writeFileSync(path.join(dir,'other.txt'),'ordinary');
+  git('add','--','other.txt');
+  git('commit','-qm','Unrelated edit');
+  const handle=mcp.createHandler({checkout:dir,base_sha,head_sha:git('rev-parse','HEAD')});
+  const leaks=[];
+  for(const {marker,name,raw,n} of samples){
+    const req={path:name,start:n,end:n};
+    const rpc=(tool,args)=>callRpc(handle,tool,args).result.content[0].text;
+    const prompt=require('../src/lib/payment-data').paymentRequest({prompt:raw}).prompt;
+    assert.equal(prompt.split('\r\n').length,raw.split('\r\n').length);
+    if(raw.includes('ORDINARY')) assert.ok(prompt.includes(control.replace(/\n/g,'\r\n')));
+    const views={prompt,single:rpc('arw_read_lines',req),batch:rpc('arw_read_batch',{requests:[req]}),
+      grep:rpc('arw_scoped_grep',{pattern:marker})};
+    for(const [kind,text] of Object.entries(views)){
+      if(text.includes(marker)||!text.includes('[REDACTED:payment]')) leaks.push(name+' '+kind);
+    }
+  }
+  assert.deepEqual(leaks,[]);
+});
+
+test('payment labels outside a diff protect both revisions and numbered aliases', () => {
+  const {dir}=makeBatchRepo(), name='rows.csv', clean='unrelated.txt';
+  const git=(...args)=>execFileSync('git',['-C',dir,...args],{encoding:'utf8'}).trim();
+  function revision(marker) {
+    fs.writeFileSync(path.join(dir,name),'cardholder_name,cvv\n'+'TEST,000\n'.repeat(8)+marker+',000\n');
+    fs.writeFileSync(path.join(dir,clean),'ordinary '+marker.slice(-1)+'\n');
+    git('add','--',name,clean);
+    git('commit','-qm','Synthetic rows');
+    return git('rev-parse','HEAD');
+  }
+  const base=revision('SYNTHETIC_A'), head=revision('SYNTHETIC_B');
+  const patch=git('diff','-U1',base,head)+'\n';
+  assert.ok(!patch.includes('cardholder_name'));
+  const file=path.join(dir,'frozen.patch');
+  fs.writeFileSync(file,patch);
+  const manifest={checkout:dir,head_sha:head,base_sha:base,patch_file:file,reviewer_diffs:true};
+  const h=mcp.createHandler(manifest);
+  const get=(handler,p)=>callRpc(handler,'arw_diff_hunk',{path:p}).result.content[0].text;
+  const batch=p=>callRpc(h,'arw_diff_batch',{items:[{path:p}]}).result.content[0].text;
+  const numbered=require('../src/lib/numbered-patch');
+  const sources={code:(p,r)=>git('show',(r==='base'?base:head)+':'+p).split('\n')};
+  const prepare=(p,src=sources)=>numbered.prepare(patch,{covers:['file:'+p]},[p],undefined,null,src);
+  const table=prepare(name);
+  const sent={single:get(h,name),batch:batch(name),numbered:table?.text||''};
+  const filter=s=>require('../src/lib/payment-data').paymentRequest({prompt:s}).prompt;
+  assert.deepEqual(Object.keys(sent).filter(k=>filter(sent[k]).includes('SYNTHETIC_')),[]);
+  assert.equal(table,null);
+  assert.match(sent.single,/REDACTED:payment/);
+  assert.match(sent.batch,/REDACTED:payment/);
+  assert.match(get(h,clean),/ordinary B/);
+  assert.match(batch(clean),/ordinary B/);
+  assert.match(prepare(clean).text,/ordinary B/);
+  assert.equal(prepare(clean,{code:()=>null}),null);
+  for(const side of ['base','reviewed']) {
+    let blocked=0;
+    const verify={code(p,r) {
+      const lines=sources.code(p,r);
+      return r===side ? [...lines, 'cardholder_name,cvv','TEST,000'] : lines;
+    },onWithheld(){blocked++;}};
+    assert.equal(numbered.prepare(patch,{covers:['file:'+clean]},[clean],undefined,verify,verify),null);
+    assert.equal(blocked,1);
+  }
+  assert.equal(prepare(clean,{code:()=>['unrelated']}),null);
+  assert.match(callRpc(h,'arw_diff_batch',{items:[{path:name,offset:4}]}).result.content[0].text,/coverage gap/);
+  assert.match(get(mcp.createHandler({...manifest,checkout:null}),name),/coverage gap/);
+  assert.equal(fs.readFileSync(file,'utf8'),patch);
+});
+
+test('payment labels outside a selected range still protect the value', () => {
+  const {dir,head} = makeBatchRepo();
+  const name = 'rows.csv';
+  const marker = 'SYNTHETIC_ONLY';
+  const lines = ['cardholder_name,cvv',marker+',000','', 'clean_reference', '', '', '', 'invoke();'];
+  fs.writeFileSync(path.join(dir,name), lines.join('\r\n')+'\r\n');
+  const git = (...args) => execFileSync('git',['-C',dir,...args],{encoding:'utf8'}).trim();
+  git('add','--',name);
+  git('commit','-qm','Synthetic rows');
+  const source={checkout:dir,base_sha:head,head_sha:git('rev-parse','HEAD')};
+  const handle=mcp.createHandler({...source,reviewer_study:'B7.5'});
+  const req={path:name,start:2,end:2};
+  const unit={kind:'technical',roles:['technical'],covers:['file:'+name],
+    impacts:[{id:'C1',from:{path:name,line:8},to:{path:name}}]};
+  const send=prompt=>require('../src/lib/payment-data').paymentRequest({prompt}).prompt;
+  const snippets={
+    head:send(prompts.codeAtHead({source},name+':2',{window:0}).join('\n')),
+    caller:send(prompts.buildUnitDossier(dir,{source},unit,'technical',[])),
+    single:callRpc(handle,'arw_read_lines',req).result.content[0].text,
+    batch:callRpc(handle,'arw_read_batch',{requests:[req]}).result.content[0].text,
+    grep:callRpc(handle,'arw_scoped_grep',{pattern:marker}).result.content[0].text,
+  };
+  assert.deepEqual(Object.keys(snippets).filter(k=>snippets[k].includes(marker)),[]);
+  for(const s of Object.values(snippets)) assert.match(s,/REDACTED:payment/);
+  assert.match(snippets.caller,/8\| invoke/);
+  const history=callRpc(handle,'arw_read_history',req).result.content[0].text;
+  assert.deepEqual(JSON.parse(history).read,[]);
+  assert.match(callRpc(handle,'arw_scoped_grep',{pattern:'invoke',context_lines:1}).result.content[0].text,/rows.csv-7-/);
+  const clean=callRpc(handle,'arw_read_lines',{path:name,start:4,end:4}).result;
+  assert.match(clean.content[0].text,/clean_reference/);
+  assert.match(callRpc(handle,'arw_scoped_grep',{pattern:'clean_reference'}).result.content[0].text,/rows.csv:4:clean_reference/);
+  assert.match(callRpc(handle,'arw_scoped_grep',{pattern:'clean_reference',context_lines:2}).result.content[0].text,/REDACTED:payment/);
+});
+
+test('single and batch reads withhold payment fields before the MCP response', () => {
+  const {dir,head} = makeBatchRepo();
+  const pan = '4111'.padEnd(16, '1');
+  fs.writeFileSync(path.join(dir,'payment.txt'), JSON.stringify({pan,cvv:'369',cardholderName:'SAMPLE PERSON'}) + '\n');
+  const git = (...args) => execFileSync('git', ['-C',dir,...args], {encoding:'utf8'}).trim();
+  git('add','--','payment.txt');
+  git('commit','-qm','Synthetic payment fixture');
+  const handle = mcp.createHandler({checkout:dir,base_sha:head,head_sha:git('rev-parse','HEAD')});
+  const req = {path:'payment.txt',start:1,end:1};
+  for (const result of [
+    callRpc(handle,'arw_read_lines',req).result,
+    callRpc(handle,'arw_read_batch',{requests:[req]}).result,
+  ]) {
+    const text = result.content[0].text;
+    assert.equal(result.isError, true);
+    assert.match(text,/REDACTED:payment/);
+    for (const v of [pan,'369','SAMPLE PERSON']) assert.ok(!text.includes(v));
+  }
+});
+
 test('1. batch_registration_and_prompt_routing: registers 9 read-only tools with strict schema and MCP-only prompt routing', () => {
   assert.equal(mcp.TOOLS.length, 9);
   const handle = mcp.createHandler({});

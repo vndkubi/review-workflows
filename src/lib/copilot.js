@@ -217,6 +217,9 @@ function checkoutChanges(before, after) {
 
 // Returns the runCodex result shape. Never throws for model-side failures.
 async function runCopilot({ prompt: rawPrompt, cwd, attemptDir, model, effort, timeoutMs, images = [] }) {
+  if (require('./payment-data').paymentRequest({prompt:rawPrompt, images}).paymentRestricted) {
+    throw Error('Payment data cannot be sent to a tool-enabled Copilot session');
+  }
   ensureDir(attemptDir);
   const { text: prompt, redactions } = redactSecrets(rawPrompt);
   const outFile = path.join(attemptDir, 'last-message.txt');

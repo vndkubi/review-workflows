@@ -52,7 +52,7 @@ function normalize(res) {
 
 async function execute(executor,args) {
   try {
-    return normalize(await executor(args));
+    return normalize(await executor(require('./payment-data').paymentRequest(args)));
   } catch (err) {
     const res=normalize({ok:false,error_code:err?.code || err?.error?.code,error_message:err?.message,usage:null});
     if (res.error_class!=='context_overflow') throw err;

@@ -99,6 +99,77 @@ function buildFixture() {
   return { repo, runDir, context, units };
 }
 
+test('inline synthesis keeps packet contents without exposing numeric internal paths', t => {
+  const fs=require('node:fs');
+  const {runDir,context}=buildFixture();
+  const {revisionDir}=require('../src/lib/freeze');
+  const {redactPayment}=require('../src/lib/payment-data');
+  const copy={...context,context_id:'7'.repeat(16)};
+  const dir=revisionDir(runDir,copy.context_id);
+  fs.cpSync(revisionDir(runDir,context.context_id),dir,{recursive:true});
+  const ref={unit_id:'T1',role:'technical',path:'packets/technical/T1.json'};
+  const packet=path.join(dir,ref.path);
+  const render=()=>prompts.synthesisPrompt(runDir,copy,{packetRefs:[ref],clusters:[],gaps:[],rebuttalOutcomes:[]});
+  const old=process.env.ARW_SYNTHESIS_PACKET_CHARS;
+  t.after(()=>{if(old===undefined)delete process.env.ARW_SYNTHESIS_PACKET_CHARS;else process.env.ARW_SYNTHESIS_PACKET_CHARS=old;});
+  process.env.ARW_SYNTHESIS_PACKET_CHARS='10000';
+  const priorMode=process.env.ARW_PAYMENT_DATA;
+  t.after(()=>{if(priorMode===undefined)delete process.env.ARW_PAYMENT_DATA;else process.env.ARW_PAYMENT_DATA=priorMode;});
+  const clean={...context,context_id:'abcdeffedcbaabcd'};
+  const cleanDir=revisionDir(runDir,clean.context_id);
+  fs.cpSync(revisionDir(runDir,context.context_id),cleanDir,{recursive:true});
+  const cleanPath=path.join(cleanDir,ref.path);
+  writeJsonAtomic(cleanPath,{summary:'verified summary'});
+  const cleanRender=()=>prompts.synthesisPrompt(runDir,clean,{packetRefs:[ref],clusters:[],gaps:[],rebuttalOutcomes:[]});
+  process.env.ARW_PAYMENT_DATA='auto';
+  assert.ok(cleanRender().includes('('+cleanPath+')'));
+  process.env.ARW_PAYMENT_DATA='restricted';
+  assert.ok(cleanRender().includes('('+ref.path+')'));
+  process.env.ARW_PAYMENT_DATA='auto';
+  writeJsonAtomic(packet,{summary:'verified summary'});
+  const inline=render();
+  assert.ok(!inline.includes(packet));
+  assert.ok(inline.includes(ref.path)&&inline.includes('verified summary'));
+  assert.deepEqual(redactPayment(inline).redactions,[]);
+  writeJsonAtomic(packet,{summary:'cvv=000 SYNTHETIC_PRIVATE'});
+  assert.doesNotMatch(redactPayment(render()).text,/SYNTHETIC_PRIVATE/);
+  process.env.ARW_SYNTHESIS_PACKET_CHARS='1';
+  assert.ok(render().includes(packet+' (not inline: read it)'));
+});
+
+test('restricted review provides frozen source and relevant callers without directing tool use', () => {
+  const old = process.env.ARW_PAYMENT_DATA;
+  try {
+    process.env.ARW_PAYMENT_DATA='restricted';
+    const {repo,runDir,context,units}=buildFixture();
+    require('fs').appendFileSync(path.join(repo.dir, ORDER), '\nWORKING_TREE_ONLY\n');
+    const edges=[units[0].impacts[0],{id:'C99',from:{path:FEES,line:2},to:{path:CALLER}},
+      {id:'C98',repo:'other',from:{path:FEES,line:2},to:{path:ORDER}}];
+    const unit={id:'V0',kind:'viewpoint',hunt:true,covers:['viewpoint:V0','file:'+ORDER],roles:['technical'],depends_on:[]};
+    const prompt=prompts.packetPrompt(runDir,context,{unit,role:'technical',dependencyRefs:[],packetPaths:[],sourceCallers:edges});
+    assert.match(prompt,/SOURCE ONLY/);
+    assert.doesNotMatch(prompt,/TOOL ROUTING|read head files directly|arw_read_lines|WORKING_TREE_ONLY/);
+    assert.match(prompt,/CODE AT HEAD .*OrderService\.java/);
+    assert.match(prompt,/CALLER .*CheckoutController\.java/);
+    assert.doesNotMatch(prompt,/CALLER .*fees\.py/);
+    const finding={id:'V0-technical-F1',title:'fixture',fix:{kind:'code_change',asis:'example'},
+      evidence:[{kind:'code',path:ORDER,start_line:9,end_line:9}]};
+    const rebuttal=prompts.rebuttalPrompt(runDir,context,{finding,callers:[edges[0]]});
+    assert.match(rebuttal,/CODE AT BASE .*OrderService\.java/);
+    assert.match(rebuttal.split('CODE AT BASE')[1],/9\| +return BigDecimal\.ZERO;/);
+    assert.doesNotMatch(rebuttal,/CODE AT BASE .*fees\.py/);
+    const baseBlocks=prompt.split('\n').filter(line=>line.startsWith('CODE AT BASE — '));
+    assert.deepEqual(baseBlocks,['CODE AT BASE — '+ORDER+' lines 6-11']);
+    assert.match(prompt.split(baseBlocks[0])[1].split('<<<END')[0],/9\| +return BigDecimal\.ZERO;/);
+    assert.doesNotMatch(prompt,/CODE AT BASE .*?(?:fees\.py|CheckoutController\.java)/);
+    assert.match(rebuttal,/CALLER .*CheckoutController\.java/);
+    assert.doesNotMatch(rebuttal,/TOOL ROUTING|read head files directly|arw_read_lines|WORKING_TREE_ONLY/);
+  } finally {
+    if (old===undefined) delete process.env.ARW_PAYMENT_DATA;
+    else process.env.ARW_PAYMENT_DATA=old;
+  }
+});
+
 test('5C.1 streaming W1 || W3 starts blind rebuttal while slower W1 straggler is still running, bounded to workers, no duplicate rebuttals', async () => {
   const { repo, runDir, context } = buildFixture();
   const orderEv = evidenceAt(repo.dir, repo.head, ORDER, 'total.compareTo(THRESHOLD) > 0');

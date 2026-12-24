@@ -28,6 +28,32 @@ function withEnv(vars, fn) {
   }
 }
 
+test('Codex cannot publish a payment-bearing working directory as session context', async () => {
+  const dir = tmpDir('arw-worker-');
+  const fake = path.join(dir,'fake.js'), started = path.join(dir,'started');
+  fs.writeFileSync(fake, "require('fs').writeFileSync("+JSON.stringify(started)+",'yes')");
+  const unsafe = path.join(dir,'4111'.padEnd(16,'1'));
+  fs.mkdirSync(unsafe);
+  const alias = path.join(dir,'alias');
+  fs.symlinkSync(unsafe,alias,process.platform === 'win32' ? 'junction' : 'dir');
+  const vars = {CODEX_BIN:fake,CODEX_HOME:path.join(dir,'empty'),CODEX_ARW_HOME:path.join(dir,'home'),CODEX_USE_USER_CONFIG:null};
+  for (const [mode,cwd,attemptDir] of [
+    ['auto',unsafe,path.join(dir,'attempt')],
+    ['auto',alias,path.join(dir,'alias-attempt')],
+    ['restricted',dir,path.join(unsafe,'restricted')],
+    ['restricted',dir,path.join(dir,'cvv','000')],
+    ['restricted',dir,path.join(dir,'4111','1111','1111','1111')],
+    ['restricted',dir,path.join(dir,'cvv=000','nested')]
+  ]) {
+    fs.mkdirSync(attemptDir,{recursive:true});
+    const temp = {TEMP:attemptDir,TMP:attemptDir,TMPDIR:attemptDir};
+    await withEnv({...vars,...temp,ARW_PAYMENT_DATA:mode},()=>assert.rejects(
+      runCodex({prompt:'ordinary',cwd,attemptDir,timeoutMs:10000}),
+      {message:'Payment data in worker directory'}));
+    assert.equal(fs.existsSync(started),false);
+  }
+});
+
 function userHome() {
   const src = tmpDir('arw-codex-user-');
   fs.writeFileSync(path.join(src, 'auth.json'), '{"tokens":"user"}');
@@ -91,6 +117,38 @@ test('a copy codex refreshed in the private home is not overwritten by an older 
   fs.utimesSync(path.join(source, 'auth.json'), newer, newer);
   prepareCodexHome({ source, home, userConfig: false });
   assert.equal(fs.readFileSync(priv, 'utf8'), '{"tokens":"relogin"}');
+});
+
+test('payment data reaches only a fresh filtered worker without repository tools', async t => {
+  const dir = tmpDir('arw-payment-');
+  t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+  const fake = path.join(dir,'fake.js');
+  fs.writeFileSync(fake, [
+    "const a = process.argv.slice(2);",
+    "let prompt = ''; process.stdin.on('data', s => prompt += s);",
+    "process.stdin.on('end', () => {",
+    "  require('fs').writeFileSync(a[a.indexOf('-o')+1],JSON.stringify({a,prompt,cwd:process.cwd()}));",
+    "  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1}}));",
+    "});",
+  ].join('\n'));
+  const vars = {CODEX_BIN:fake,CODEX_HOME:userHome(),CODEX_ARW_HOME:path.join(dir,'home'),CODEX_USE_USER_CONFIG:null};
+  for (const mode of ['auto','restricted']) {
+    const attemptDir = path.join(dir,mode,'abba'+'1'.repeat(16)+'abcdefabcdef');
+    const prompt = mode==='auto' ? 'cvv=368' : 'ordinary code';
+    const res = await withEnv({...vars,ARW_PAYMENT_DATA:mode},()=>runCodex({
+      cwd:dir,attemptDir,prompt,model:'gpt-6-luna',mcpServer:{name:'unsafe',command:'unsafe'},
+    }));
+    assert.ok(res.ok,res.error_message);
+    const out=JSON.parse(res.output);
+    assert.equal(out.prompt,mode==='auto'?'[REDACTED:payment]':prompt);
+    assert.equal(fs.readFileSync(path.join(attemptDir,'prompt.txt'),'utf8'),out.prompt);
+    assert.ok(!out.a.join(' ').includes('unsafe'));
+    for(const flag of ['--ephemeral','--ignore-user-config','features.shell_tool=false','mcp_servers={}']) assert.ok(out.a.includes(flag));
+    assert.equal(out.cwd.includes('1'.repeat(16)),false);
+    assert.equal(fs.existsSync(out.cwd),false);
+    assert.match(path.basename(out.cwd),/^arw-worker-/);
+    assert.equal(res.thread_id,null);
+  }
 });
 
 test('a repository worker cannot submit a result after a reported tool event', async t => {

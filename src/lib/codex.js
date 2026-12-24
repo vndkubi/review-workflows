@@ -276,13 +276,39 @@ function degenerateEvent(line) {
   return /max_output_tokens/.test(String(message));
 }
 
-async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, onCheckpoint, onRead, watchInput, stallMs = null, ephemeral, mcpServer = null, promptOnly = false }) {
+async function runCodex(options) {
+  const {prompt,images,resumeThreadId,outputSchema} = options;
+  const payment = require('./payment-data').paymentRequest({prompt,images,resumeThreadId,outputSchema});
+  if (!payment.paymentRestricted) return runWorker(options, payment);
+  // Do not put checkout paths, run IDs or prior attempts in session metadata.
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'arw-worker-'));
+  try {
+    return await runWorker({...options,cwd,promptOnly:true,mcpServer:null,ephemeral:true}, payment);
+  } finally {
+    // Never recursively remove files left by a subprocess.
+    try { fs.rmdirSync(cwd); } catch (err) {
+      if (err.code !== 'ENOENT') throw Error('Cannot clean up private worker directory');
+    }
+  }
+}
+
+async function runWorker({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, onCheckpoint, onRead, watchInput, stallMs = null, ephemeral, mcpServer = null, promptOnly = false }, payment) {
   if (promptOnly && (resumeThreadId || mcpServer || sandbox !== 'read-only' || images.length || process.env.CODEX_USE_USER_CONFIG === '1')) {
     throw Error('Source-only jobs require a fresh read-only session without custom config or tools');
   }
   if (promptOnly && (samePath(codexHome(),userCodexHome()) ||
       ['AGENTS.md','AGENTS.override.md'].some(name => fs.existsSync(path.join(codexHome(),name))))) {
     throw Error('Repository review requires a private Codex home without instructions');
+  }
+  // Codex adds its working directory to session context outside stdin.
+  // Check both the supplied path and junction targets after isolation.
+  const { redactPayment } = require('./payment-data');
+  for (const location of new Set([cwd, path.resolve(cwd), fs.realpathSync.native(cwd)])) {
+    // A label and value or groups of digits can occupy adjacent components.
+    const parts = location.split(/[\\/]+/);
+    if ([...parts, parts.join(' ')].some(part => redactPayment(part).redactions.length)) {
+      throw Error('Payment data in worker directory');
+    }
   }
   ensureDir(attemptDir);
   const { text: prompt, redactions } = redactSecrets(rawPrompt);
@@ -481,7 +507,7 @@ async function runCodex({ prompt: rawPrompt, cwd, attemptDir, model, effort, san
           missing_usage: summary.missing_usage,
           commands: summary.commands,
           mcp_calls: summary.mcp_calls || 0,
-          thread_id: summary.thread_id || liveThreadId || null,
+          thread_id: payment.paymentRestricted ? null : summary.thread_id || liveThreadId || null,
           error_class: errorClass,
           error_message: errorMessage,
           model: model || null,
@@ -510,7 +536,7 @@ async function preflight({ cwd, attemptDir, model }) {
   const canaryDir = ensureDir(path.join(attemptDir, 'canary'));
   fs.writeFileSync(path.join(canaryDir, 'canary.txt'), `${token}\n`);
   const res = await runCodex({
-    prompt,
+    prompt: require('./payment-data').restricted() ? 'Reply with exactly ' + token : prompt,
     cwd: canaryDir,
     attemptDir,
     model,
@@ -522,6 +548,9 @@ async function preflight({ cwd, attemptDir, model }) {
     elapsed_ms:res.elapsed_ms,commands:res.commands,mcp_calls:res.mcp_calls,prompt_bytes:Buffer.byteLength(prompt)};
   if (!res.ok) return { ...counters,ok: false, error_class: res.error_class, error_message: res.error_message };
   if (!res.output.includes(token)) {
+    if (require('./payment-data').restricted()) {
+      return { ...counters, ok:false, error_class:'integrity', error_message:'Payment text-only preflight did not return its canary' };
+    }
     return { ...counters,ok: false, error_class: 'tools', error_message: `the worker could not read a file with a shell command (replied: ${res.output.trim().slice(0, 160)}); check the codex sandbox (CODEX_WINDOWS_SANDBOX) or approval settings` };
   }
   return { ...counters,ok:true };

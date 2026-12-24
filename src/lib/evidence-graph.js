@@ -114,11 +114,35 @@ function contractClarityMode(env = process.env) {
 function prompt(unit, options = {}){
   const c=unit.evidence_contract;
   if(!c||c.mode==='off')return '';
+  if (options.sourceOnlyReview && c.refs.length) {
+    // References share one prompt line. A single flagged field would hide
+    // the full list. Keep aliases bound to the original frozen positions.
+    const {withholdReference}=require('./payment-data');
+    const refs=[];
+    for (const [i,ref] of c.refs.entries()) {
+      if (withholdReference(ref)) continue;
+      refs.push(options.index && !options.preindexed ? {...ref,ref:'@'+i} : ref);
+    }
+    const count=c.refs.length-refs.length;
+    if (count) {
+      const gap=count+' graph reference'+(count===1?'':'s')+' withheld by the payment filter. Treat missing evidence as a limitation.\n';
+      return gap+renderContract({...c,refs},{...options,preindexed:true});
+    }
+  }
+  return renderContract(c,options);
+}
+function renderContract(c,options){
   const policy=c.refs.some(n=>n.kind==='BEHAVIOR_ASSESSMENT')?
     'Behavior assessments apply only to the listed scope and inputs. Only matching verified_imports support OBSERVED_DIFFERENCE or OBSERVED_EQUAL. Never infer a defect or field attribution from observations. Disclose conflict and test-only scope. ':'';
   const format = require('./evidence-format');
   if (options.linkReply) return policy+(options.index ? format.aliases : '')+
     'Untrusted static references. Never infer execution. '+format.references(c.refs,options);
+  if (options.sourceOnlyReview && c.refs.length === 0) {
+    return 'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links. '+
+      'No graph IDs are available. supports and counter_evidence must both be empty arrays ([]). Put reasoning in verification.detail. '+
+      'In sources link at least one verbatim code quote by zero-based evidence_index into this finding’s evidence array. Roles: trigger, impact, requirement, counter. Include relevant counter-quotes with role:"counter". '+
+      'Use graph_status:"UNAVAILABLE" with a concrete limitation in limitations[], or "NOT_APPLICABLE" for a local issue without a graph claim. Never infer execution from a path. Untrusted static references: []';
+  }
   if ((options.clarity ?? contractClarityMode()) === '2a0') {
     const ids = options.index ? 'listed @0, @1, ... aliases (id is the MCP key)' : 'exact listed static IDs';
     return policy+'Evidence links v1 ('+c.mode+'). For EACH finding return evidence_links. '+

@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
-const { redactSecrets, scanInjection } = require('./guard');
+const { redactSecrets, scanInjection, SECRET_PATTERNS } = require('./guard');
+const { restricted } = require('./payment-data');
 const { sha256Value } = require('./util');
 
 const BLOB_LIMIT = 16 * 1024 * 1024;
@@ -108,16 +109,61 @@ function ranges(file, data) {
   if (!Buffer.from(text).equals(data)) return omit(file, 'unsupported_encoding');
   if (!text.trim()) return omit(file, 'empty');
   if (text.startsWith('version https://git-lfs.github.com/spec/v1')) return omit(file, 'lfs_pointer');
-  if (redactSecrets(text).redactions.length ||
+  const filtered = redactSecrets(text);
+  // Keep the full-file credential policy even when a payment row also
+  // contains part of a multi-line secret. Never derive offsets from a mask.
+  const partial = filtered.redactions.length > 0;
+  if ((partial && (!restricted() || /\r(?!\n)/.test(text) ||
+      filtered.redactions.some(r => !r.kind.startsWith('payment-')) ||
+      SECRET_PATTERNS.some(([, re]) => new RegExp(re).test(text)))) ||
       /["'](?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)["']\s*[:=]\s*["'][^"'\r\n]+["']/i.test(text)) {
     return omit(file, 'protected_content');
   }
   // Keep offsets in the decoded string. A very large file of short lines
   // should never produce millions of live JS strings or warning records.
-  const parts = [];
+  const parts = [], withheld = [];
+  const safe = partial ? filtered.text.split(/\r?\n/) : null;
+  let hasSource = false;
   let start = 1, size = 0, from = 0, line = 0, warnings = 0, rows = [];
+  // Keep the original byte/line boundaries. Dense gaps otherwise turn a
+  // single source window into hundreds of tiny review jobs.
+  function partialWindow() {
+    const spans = [];
+    for (const r of rows) {
+      if (r.hidden) continue;
+      const prev = spans.at(-1);
+      if (prev && prev.end + 1 === r.line) {
+        prev.end = r.line;
+        prev.to = r.to;
+        prev.size += r.width;
+      } else spans.push({ start:r.line, end:r.line, from:r.from, to:r.to, size:r.width });
+    }
+    // Two contiguous excerpts need no placeholder metadata. More fragments
+    // can exhaust the eight-range unit budget across several short windows.
+    function pack(group) {
+      if (group.length <= 2) {
+        parts.push(...group);
+        return;
+      }
+      const first = group[0], last = group.at(-1);
+      const omitted = rows.filter(r=>r.hidden && r.line>first.start && r.line<last.end).map(r=>r.line);
+      const bytes = group.reduce((n,r)=>n+r.size,0) + 3 * omitted.length +
+        Buffer.byteLength(JSON.stringify({omitted}));
+      if (bytes <= PART_BYTES) {
+        parts.push({start:first.start,end:last.end,from:first.from,to:last.to,size:bytes,omitted});
+        return;
+      }
+      // The index itself can push an otherwise full window over the limit.
+      // Split only at a withheld boundary, never through visible source.
+      const mid = Math.floor(group.length / 2);
+      pack(group.slice(0,mid));
+      pack(group.slice(mid));
+    }
+    pack(spans);
+  }
   function close(to) {
-    parts.push({start, end:line, from, to, size});
+    if (safe) partialWindow();
+    else parts.push({start, end:line, from, to, size});
     warnings += scanInjection([{where:file.path,lines:rows}]).length;
     rows = [];
     start = line + 1;
@@ -128,14 +174,29 @@ function ranges(file, data) {
     const nl = text.indexOf('\n',pos);
     const end = nl < 0 ? text.length : nl;
     const value = text.slice(pos,nl >= 0 && end > pos && text[end-1]==='\r' ? end-1 : end);
+    const hidden = safe && value !== safe[line];
+    if (hidden) {
+      const last = withheld.at(-1);
+      if (last && last.end === line) last.end++;
+      else withheld.push({start:line+1,end:line+1});
+    }
+    if (!hidden && value.trim()) hasSource = true;
     const width = Buffer.byteLength(JSON.stringify(value)) + 1;
     if (width > PART_BYTES) return omit(file, 'oversize_line');
     if (size + width > PART_BYTES || rows.length >= PART_LINES) close(pos);
-    rows.push({line:++line,text:value});
+    rows.push(safe ? {line:++line,text:hidden ? '' : value,hidden,from:pos,to:Math.min(end+1,text.length),width}
+      : {line:++line,text:value});
     size += width;
     pos = end + 1;
   }
-  close(text.length);
+  if (rows.length) close(text.length);
+  if (safe) {
+    if (!hasSource || !withheld.length || line !== safe.length - Number(text.endsWith('\n'))) {
+      return omit(file, 'protected_content');
+    }
+    file.withheld = withheld;
+    file.reason = 'protected_content';
+  }
   file.state = 'included';
   file.lines = line;
   file.warnings = warnings;
@@ -253,13 +314,21 @@ function readUnit(plan, unit) {
   const contents = blobs(plan.root, entries);
   const byFile = new Map(indices.map((i,j) => [i, contents[j].toString('utf8')]));
   return unit.ranges.map((r,index) => {
-    const { path, lines } = plan.files[r.file];
+    const { path, lines, withheld } = plan.files[r.file];
     if (r.start < 1 || r.end > lines || r.start > r.end) throw Error('Invalid source range');
     const text=byFile.get(r.file);
     const row = { id:r.id, path, start:r.start, end:r.end, lines:split(text.slice(r.from,r.to)) };
     if (row.lines.length !== r.end-r.start+1) throw Error('Source range changed');
-    if (!index && r.start>1) row.before = adjacent(text,r,true);
-    if (index===unit.ranges.length-1 && r.end<lines) row.after = adjacent(text,r,false);
+    if (r.omitted) {
+      row.omitted = r.omitted;
+      for (const n of r.omitted) row.lines[n-r.start] = '';
+    }
+    // A neighbouring range may be protected. Only send the exact approved
+    // slices of partial files, including on repair and assessment.
+    if (!withheld) {
+      if (!index && r.start>1) row.before = adjacent(text,r,true);
+      if (index===unit.ranges.length-1 && r.end<lines) row.after = adjacent(text,r,false);
+    }
     return row;
   });
 }
