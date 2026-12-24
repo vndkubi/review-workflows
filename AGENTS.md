@@ -5,6 +5,8 @@ Setting ARW up on a machine (a user asks to install or set it up): follow `AI-SE
 For agents working on ARW itself. Review workers never read this file, nor any instruction or
 skill from the checkout they review or from the user's setup (how: `src/lib/AGENTS.md`).
 
+For controlled improvement loops, start with the [Engineering Charter](docs/autonomous/ENGINEERING_CHARTER.md).
+
 ## Module notes (read before editing there)
 - `src/lib/`, `src/cli/`: `src/lib/AGENTS.md` (tool digest, require cycle, worker isolation, gates).
 - `src/web/`: `src/web/AGENTS.md` (jobs, dashboard guards, browser check).
