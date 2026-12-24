@@ -15,7 +15,7 @@ init POLICY | put OBJECT | history
 register ID CONTRACT | freeze ID | scratch ID | reserve ID BUDGET | measure ID DATA
 status ID | resume ID | compare ID | report ID | gate ID | authorize ID SIGNATURES
 commit ID | push ID | verify-remote ID | invalidate ID | cleanup ID [--dry-run|--apply]
-JSON output. Exit 0 completed, 2 blocked, 1 error. See docs/autonomous/CONTROLLER.md`);
+JSON output. Exit 0 completed, 2 blocked, 1 error.`);
     return;
   }
   const repo = args[0] === '--repo' ? path.resolve(args.splice(0,2)[1]) : path.resolve(__dirname,'..');

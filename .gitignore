@@ -3,6 +3,8 @@ node_modules/
 # run data: frozen contexts, packets, reports (may contain reviewed-project code)
 runs/
 wt/
+# Local engineering notes and experiment policies
+/docs/autonomous/
 # personal study notes derived from another private repo
 _study/
 *.log
