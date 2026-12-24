@@ -38,6 +38,17 @@ function relocateQuotes(packet,job) {
   return changes;
 }
 
+// A hyphen can delimit a field name such as "-CVC" before the source
+// string. Generate another handle instead of exempting input from masking.
+function lineRef(key) {
+  for (let i=0; i<32; i++) {
+    const digest=sha256(i ? key+'\0'+i : key);
+    const ref=Buffer.from(digest,'hex').subarray(0,9).toString('base64url');
+    if (!ref.includes('-') && !/^\d+$/.test(ref)) return ref;
+  }
+  throw Error('Cannot allocate repository line ID');
+}
+
 // Opaque handles are scoped to the frozen job, including role, claims and
 // primary source. Reissuing a repair of the same job keeps the handles stable.
 function lineTable(job,runId,contextDigest) {
@@ -48,7 +59,7 @@ function lineTable(job,runId,contextDigest) {
     const lines=part.lines.map((quote,i)=>{
       const line=part.start+i;
       if (omitted.has(line)) return ['', ''];
-      const ref=Buffer.from(sha256(seed+'\0'+part.id+'\0'+line),'hex').subarray(0,9).toString('base64url');
+      const ref=lineRef(seed+'\0'+part.id+'\0'+line);
       if (byRef.has(ref)) throw Error('Duplicate repository line ID');
       byRef.set(ref,{id:part.id,line,quote});
       return [ref,quote];
