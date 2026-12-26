@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { git, boundedRead } = require('../../src/lib/git');
+const { git, boundedRead, readBlobs } = require('../../src/lib/git');
+const { sha256 } = require('../../src/lib/util');
 
 function check(ok, reason) {
   if (!ok) throw new Error('G20 ' + reason);
@@ -14,6 +15,7 @@ function check(ok, reason) {
 
 // Mirrors scripts/hooks/pre-commit.js even when hooks are not installed.
 function privatePath(file) {
+  if (/^docs\/autonomous\//i.test(file)) return true;
   return /^(?:Sổ tay làm việc với AI\.md$|\.claude\/(?!(?:skills|agents)\/)|(?:runs|wt|evals|_study)\/|\.env$|config\/(?:(?:repos|mcp)\.json$|projects\/))/iu.test(file.normalize('NFC'));
 }
 
@@ -28,6 +30,25 @@ function gitAdapter(cwd) {
   check(run('rev-parse', '--show-prefix') === '', 'use the repository root');
   const branch = () => run('symbolic-ref', '--short', 'HEAD');
   const head = () => run('rev-parse', '--verify', 'HEAD');
+  // Match freeze.toolDigest's directory traversal, even for an uncommitted
+  // tree. Git sorts a directory as "dir/" while readdir sorts "dir".
+  function runtimeDigest(tree) {
+    check(oid(tree),'invalid runtime tree');
+    const paths=run('ls-tree','-r','-z','--name-only',tree,'--','src/lib','src/cli')
+      .split('\0').filter(p=>/\.(js|java)$/.test(p));
+    check(paths.every(p=>!/[\r\n]/.test(p)),'unsupported source path');
+    paths.sort((a,b)=>{
+      const left=a.split('/'),right=b.split('/');
+      if (left[1]!==right[1]) return left[1]==='lib' ? -1 : 1;
+      for (let k=2;k<left.length;k++) {
+        if (left[k]!==right[k]) return left[k]<right[k] ? -1 : 1;
+      }
+      return 0;
+    });
+    const blobs=readBlobs(cwd,tree,paths);
+    check(blobs.size===paths.length,'missing runtime sources');
+    return sha256(paths.map(p=>p.slice(4)+'\0'+sha256(blobs.get(p))).join('\n'));
+  }
   function origin() {
     if (!run('remote').split(/\r?\n/).includes('origin')) return '';
     const url = run('remote', 'get-url', '--push', '--all', 'origin');
@@ -98,7 +119,27 @@ function gitAdapter(cwd) {
       now.tree === now.committedTree && now.staged === now.tree, 'recheck remote, main and committed content before push');
     run('push', '--no-follow-tags', '--recurse-submodules=no', remote, sha + ':refs/heads/main');
   }
-  return { snapshot, verifyCommit, commit, push, remoteHead };
+  function changedPaths(parent,tree) {
+    check(oid(parent)&&oid(tree),'invalid path comparison');
+    return git(cwd,['--no-replace-objects','diff','--no-ext-diff','--no-renames','--name-only','-z',parent,tree,'--'])
+      .split('\0').filter(Boolean);
+  }
+  // Read only committed knowledge from the trusted parent, never candidate prose.
+  function knowledge(parent=head(),opportunity) {
+    check(oid(parent),'invalid knowledge revision');
+    const files=['docs/product/README.md','docs/product/PRODUCT_VISION.md','docs/product/PRODUCT_STRATEGY.md',
+      'docs/product/PRODUCT_PRINCIPLES.md','docs/product/ROADMAP.md','docs/product/CAPABILITY_MAP.md',
+      'docs/product/PRODUCT_METRICS.md','docs/product/QUALITY_MODEL.md','docs/product/UX_PRINCIPLES.md',
+      'docs/research/INDEX.md'];
+    const refs=run('ls-tree','-r','--name-only','-z',parent,'--',...files).split('\0');
+    check(files.every(f=>refs.includes(f)),'PRODUCT_MEMORY_NOT_PINNED');
+    if(opportunity) {
+      const roadmap=run('cat-file','blob',parent+':docs/product/ROADMAP.md');
+      check(roadmap.split('\n').some(line=>line.startsWith('| '+opportunity+' ')),'UNKNOWN_ROADMAP_OPPORTUNITY');
+    }
+    return run('rev-parse',parent+':docs/product',parent+':docs/research').split('\n');
+  }
+  return { snapshot, runtimeDigest, verifyCommit, commit, push, remoteHead, changedPaths, knowledge };
 }
 
 module.exports = { gitAdapter };

@@ -68,7 +68,7 @@ for (const [name, mutate, reason, decision = 'INCONCLUSIVE'] of [
 
 test('48 unsupported policy and missing fields cannot be registered', () => {
   for (const patch of [{ schema_version: 2 }, { control: 'N/A' }, { obligations: [] },
-    { noise: 'noisy' }, { budget: -2 }, { model: 'other' }, { minimum: 0 }]) {
+    { noise: 'noisy' }, { budget: -2 }, { model: 'UNKNOWN' }, { minimum: 0 }]) {
     assert.throws(() => validate({ ...sample().contract, ...patch }), /G01/);
   }
 });

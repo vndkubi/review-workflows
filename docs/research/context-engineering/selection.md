@@ -1,0 +1,32 @@
+# PI-07 · What is the smallest sufficient context?
+
+2026-12-26 · SUPPORTED mechanisms, HYPOTHESIS for Luna. R08–10 and O04–05. The goal is to preserve the ability to disprove the claim, including negative evidence, within a bounded request.
+
+## Evidence ledger
+
+- **C1** [Lost in the Middle](https://aclanthology.org/2024.tacl-1.9/), abstract. Position mattered in multi-document QA and key-value retrieval. These are different tasks from code review.
+- **C2** [RepoCoder](https://arxiv.org/abs/2303.12570), abstract. Iterative similarity retrieval improved repository completion over in-file completion. It adds retrieval and generation work. Completion accuracy does not establish review recall.
+- **C3** [SWE-PRBench](https://arxiv.org/abs/2603.26130), preprint abstract. 350 selected PRs, eight models and three context configurations. Authors report lower detection with richer configurations on all eight. Different serialization, content and lengths confound a pure position effect. Human comments are incomplete labels and matching used a model judge. No Luna effect follows.
+- **C4** [Tree-sitter edit protocol](https://tree-sitter.github.io/tree-sitter/using-parsers/3-advanced-parsing.html) and [SCIP](https://github.com/scip-code/scip) support incremental syntax reuse and interoperable symbol information respectively. Neither guarantees dynamic runtime reachability.
+- **C5** [ARW context lab](../../context-lab.md), [recorded measurements](../../context-lab-results.json) and [lean study](../../lean-benchmark.md). Historical scripted overflow had 17 valid packets, four supported obligations and 13 unresolved. Sixteen leaves required 120 pairs, grouped into 40 seam jobs while retaining 152 obligation IDs. Twelve thousand Java write facts used 4,927,515 inline bytes or 1,305,835 hybrid bytes. A bytes/3 proxy and retrieval requirements prevent billing claims. Historical experiments, not the current release baseline.
+- **C6** [Index cache](../../../src/lib/index-cache.js) lines 1–34 and [fixture](../../../test/index-cache.test.js) exercised in this edition. FileIndex storage uses schema/tool and blob keys. A reusable parse is not a reusable verdict.
+- **C7** Local historical behavioral-review-luna.md reports a 20-call development exercise at cdcd9b7 on one Mindustry diff. Providing two known relevant files together was preferred there. [L95](../software-assurance/history.md) later illustrates why simply delivering a whole small file does not guarantee detection. The tasks and controls differ. Test the specific missing dependency before changing prompt volume.
+
+## Proposed selection rule
+
+For one assertion ask what changed, under what condition, what downstream observation would differ and what would contradict it. Start with a frozen hunk, containing symbol and approved criterion when available. Add a resolved consumer and counterexample when relevant. Preserve exact line reconstruction. Record unresolved dependencies explicitly. If the pack still exceeds limits, split by obligations with shared boundary checks or leave a visible gap. Do not silently trim required work.
+
+| Technique and evidence | Reuse and assumption | Relative build and runtime cost | Failure and paired test |
+| --- | --- | --- | --- |
+| Lexical retrieval then resolved symbol lookup, C2–4 | [Impact checks](../../../src/lib/impact-checks.js), exact identifiers discriminate | Small, index query plus source reads | Shadowing or aliases. Compare retrieval of labeled required lines and M04 against direct reads |
+| AST and typed dependency expansion, C4 | [Polyglot index](../../../src/lib/polyglot-index.js), language adapters available | Medium to large per adapter, parse memory and edge traversal | Dynamic dispatch and stale refs. Score edge precision, unknowns and downstream misses |
+| Incremental indexing and invalidation, C4 C6 | Reuse unchanged blob parses, rebuild path-sensitive bindings under current revision and policy | Medium, disk and invalidation bookkeeping | Same blob moved between modules. Compare full rebuild with warm, renamed and changed dependency cases |
+| Alternative representation, C5 | [Compaction](../../../src/lib/context-compaction.js), exact restore and authorized retrieval available | Medium, fewer bytes may cost extra reads | Lost punctuation or lines. Require byte and line round-trip per repo and replay all quotes |
+| Deduplication, C5 | One canonical excerpt per revision, path and range, re-reference within a task | Small to medium, map memory and dereference | Cross-revision collision or lost contrary text. Compare identical source manifests and total M15–16 |
+| Ordering, C1 C3 | Freeze identical tokens or report token differences, move critical evidence only | Small, negligible additional compute | Primacy can hide disconfirming evidence. Rotate positions and score M03–06 by location |
+| Adaptive budget, C5 | [Context budget](../../../src/lib/context-budget.js) lines 19 onward, reserve schema and recovery | Medium, estimation and scheduling | Visible input differs from occupancy. Measure blocked requests, mandatory gaps and repair tail |
+| Decomposition and batching, C5 | [Split planner](../../../src/lib/context-split.js), independent units with enumerated seams | Medium, pair count n(n−1)/2 before grouping | Cross-unit invariant lost or larger retries. Compare same obligation IDs and semantic support |
+| Hybrid retrieval and cache, C5 C6 | [Semantic reader](../../../src/lib/semantic-index.js), valid snapshot and lookup access | Medium, startup map and resident memory | Retrieval unavailable or a new process loses warm state. Compare cold/warm/end-to-end with direct fallback |
+| Evidence use audit, H5 | [Recovery candidates](../../../src/lib/context-recovery.js), distinguish supplied, accessed and cited text | Medium, local metadata storage | No citation does not prove irrelevance. Ablate optional context only and test unchanged obligations |
+
+Costs are engineering estimates, not measurements. No embeddings or server required for the first comparison. Avoid selecting a technique by prompt bytes. A single avoided repair could matter more than compression, or cache invalidation could erase all savings. First report avoidable bytes and attempts by repository, then run [PI-08](../lightweight-models/evaluation.md) only with a meaningful upper bound. Preserve a direct file view for readers. Revisit on context-window, tokenizer, schema, adapter or executor change.

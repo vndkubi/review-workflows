@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const {sha256,sha256Value} = require('../../src/lib/util');
 const {check} = require('./store');
 const {validate,evaluate,render} = require('./measure');
+const {scope:scopeOf} = require('./benchmark');
+const product=require('./product');
 
 function keyId(pem) {
   const key = crypto.createPublicKey(pem);
@@ -32,14 +34,37 @@ function gate(state, r, git, read, reportFile) {
   const reasons = new Set();
   const requireThat = (ok, code) => { if (!ok) reasons.add(code); };
   requireThat(i.contractHash === sha256Value(c), 'G01_CONTRACT_CHANGED');
-  requireThat(i.b0 === state.b0 && i.best === state.best && r.parent === state.head, 'G02_STALE_BASELINE');
+  requireThat(c.schema_version===2 && i.scope===scopeOf(c),'G01_V2_SCOPE_REQUIRED');
+  requireThat(state.model===c.model,'G06_MODEL_NOT_ALLOWED');
+  if(state.mode==='live'||c.product) {
+    try {
+      product.policy(state,c,i);
+      const left=product.balance(state);
+      requireThat(product.canFund(left,0) && left.engineeringMinutes>=0,'G15_PROGRAM_BUDGET_EXHAUSTED');
+      requireThat(r.offline && r.offline.hash===r.data?.offline?.hash,'G07_OFFLINE_REQUIRED');
+      requireThat(product.active(state).length===1,'ACTIVE_MVP_CONFLICT');
+      if(state.mode==='live') {
+        requireThat(keyId(state.reviewer)!==keyId(state.approver),'G19_POLICY_SIGNERS');
+        requireThat(sha256Value(git.knowledge(r.parent,c.product.opportunity))===sha256Value(i.knowledge),
+          'G02_KNOWLEDGE_DRIFT');
+      }
+      if(i.candidate) {
+        product.paths(git,r);
+        for(const arm of ['b0','best','candidate'])
+          requireThat(i.tools?.[arm]===git.runtimeDigest(i[arm]),'G03_RUNTIME_CHANGED');
+      }
+    } catch(e) { reasons.add('G01_POLICY_OR_BINDING: '+e.message); }
+  }
+  requireThat(i.b0 === state.b0 && i.best === (state.scopes?.[i.scope]?.tree || state.b0) &&
+    r.parent === state.head, 'G02_STALE_BASELINE');
   requireThat(!!i.candidate && i.candidate !== i.best, 'G03_NO_CANDIDATE');
   const result = compare(r,read);
   for (const reason of result.reasons) reasons.add(reason);
   requireThat(result.decision === 'KEEP', 'G12_' + result.decision);
   requireThat(state.mode === 'live' && r.data?.kind === 'live', 'G08_SIMULATION_ONLY');
   requireThat(state.required.every(x => c.obligations.includes(x)), 'G10_PLAN_REDUCED');
-  requireThat(!b.reserved && b.consumed === result.consumed && b.remaining >= 0
+  requireThat(!b.reserved && b.consumed === result.consumed && b.remaining === c.budget-b.consumed &&
+    b.remaining >= 0 && b.costMicros===result.costMicros
     && b.usage === 'KNOWN', 'G15_USAGE_UNRECONCILED');
   requireThat(r.resultHash === sha256Value(result), 'G18_RESULT_CHANGED');
   let reportHash = null;
@@ -67,8 +92,17 @@ function gate(state, r, git, read, reportFile) {
   } catch (err) { reasons.add('G20_GIT: ' + err.message); }
   requireThat(['REPORT_READY','COMMIT_PENDING','COMMITTED','PUSH_PENDING'].includes(r.phase),'G01_PHASE');
   const assurance = independent && result.decision === 'KEEP'
-    && ![...reasons].some(x => /^G(0[1-9]|10|11|13|14|18|20)/.test(x));
-  return {recommendation:result.decision,assurance,authorized,scope,sign:{review,release},
+    && ![...reasons].some(x => /^G(0[1-9]|10|11|13|14|15|18|20)|^ACTIVE_MVP/.test(x));
+  const live=state.mode==='live'&&r.data?.kind==='live';
+  const stages={EXECUTION_COMPLETE:result.executionComplete===true,
+    EVIDENCE_VALID:live&&independent&&result.executionComplete===true&&
+      ![...reasons].some(x=>/^G(0[1-9]|10|14|15|18|20)/.test(x)),
+    EXPERIMENT_KEEP:live&&assurance&&result.decision==='KEEP'&&!reasons.has('G15_USAGE_UNRECONCILED'),
+    RELEASE_ELIGIBLE:!reasons.size,COMMITTED:!!r.commit,
+    PUSHED:!!(r.pushReturned||r.receipt),REMOTE_VERIFIED:!!r.receipt&&r.receipt.sha===r.commit,
+    BASELINE_UPDATED:r.phase==='BASELINE_PROMOTED'};
+  return {recommendation:result.decision,assurance,authorized,scope,sign:{review,release},stages,
+    historicalStages:r.releaseStages||null,
     eligibility:reasons.size ? 'BLOCKED' : 'RELEASE_ELIGIBLE',reasons:[...reasons],
     remoteVerified:r.receipt?.sha || null,promoted:r.phase === 'BASELINE_PROMOTED'};
 }

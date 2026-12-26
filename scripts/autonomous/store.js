@@ -72,7 +72,7 @@ function scratch(root, record, apply) {
   if (!fs.existsSync(dir)) return {dir, status:'ABSENT'};
   check(fs.lstatSync(dir).isDirectory() && fs.lstatSync(marker).isFile()
     && fs.readFileSync(marker,'utf8') === expected, 'UNOWNED_RESOURCE');
-  check(['DISCARDED','INCONCLUSIVE','BASELINE_PROMOTED','INVALIDATED'].includes(record.phase)
+  check(['DISCARDED','INCONCLUSIVE','BASELINE_PROMOTED','INVALIDATED','PARKED'].includes(record.phase)
     && !record.budget.reserved, 'ACTIVE_OR_RETAINED');
   check(fs.readdirSync(dir).length === 1, 'ACTIVE_OR_RETAINED');
   if (apply) {

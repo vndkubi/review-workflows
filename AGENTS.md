@@ -5,6 +5,29 @@ Setting ARW up on a machine (a user asks to install or set it up): follow `AI-SE
 For agents working on ARW itself. Review workers never read this file, nor any instruction or
 skill from the checkout they review or from the user's setup (how: `src/lib/AGENTS.md`).
 
+For improvement experiments, use the local [Engineering Charter](docs/autonomous/ENGINEERING_CHARTER.md)
+when present. Keep that directory untracked. Use one explicitly configured review model
+across all four arms. Run `node scripts/experiment.js --help` for the offline controller.
+Deliver the Vietnamese report before requesting authorization to commit a product candidate.
+
+## Product engineering sessions
+- Start with [vision](docs/product/PRODUCT_VISION.md), [strategy](docs/product/PRODUCT_STRATEGY.md),
+  the active [roadmap](docs/product/ROADMAP.md), Git status, branch and HEAD. Check the latest
+  local checkpoint, Charter and applicable policies. Missing local authority blocks live work.
+- Select one MVP using the [research index](docs/research/INDEX.md), relevant opportunities,
+  available user feedback, previous failures and [capability evidence](docs/product/CAPABILITY_MAP.md).
+  Check feasibility, independent oracle, budget, release path, rollback and done criteria first.
+- Before implementation read the locked contract, relevant architecture decisions, module notes,
+  code, tests, [principles](docs/product/PRODUCT_PRINCIPLES.md) and applicable
+  [dimensions](docs/product/QUALITY_MODEL.md). For UI include [UX](docs/product/UX_PRINCIPLES.md).
+- Before benchmarking check experiment policy, [metric definitions](docs/product/PRODUCT_METRICS.md),
+  locked contract, dataset manifest, model configuration and remaining grant. No paid work by default.
+- Before release check local RELEASE.md, gates, exact candidate tree, independent evidence and
+  Vietnamese report. Recheck before push. Only verified remote content can advance the baseline.
+- On resume reconcile checkpoint, phase, blockers, Git state, changed artifacts and receipts before
+  retrying. Follow the [controller guide](docs/autonomous-engineering.md). Read research by topic.
+  These steps supplement all mandatory instructions above and below.
+
 ## Module notes (read before editing there)
 - `src/lib/`, `src/cli/`: `src/lib/AGENTS.md` (tool digest, require cycle, worker isolation, gates).
 - `src/web/`: `src/web/AGENTS.md` (jobs, dashboard guards, browser check).
@@ -48,8 +71,8 @@ skill from the checkout they review or from the user's setup (how: `src/lib/AGEN
 - Enable the git hooks once per clone: `git config core.hooksPath .githooks`. The
   `guard-frozen-edit` Claude hook stays personal (`.claude/settings.local.json`, see
   `docs/hooks.md`); it is not committed project settings.
-- The reviewer model is `gpt-6-luna`. Improve findings through the runtime (what must be checked,
-  prompts, effort) and measure with Luna re-runs on the same PRs; do not switch models to get quality.
+- The current reference reviewer is `gpt-6-luna`. Improve findings through the runtime (what must be checked,
+  prompts, effort) and measure with the same configured model on the same PRs. Do not switch models to get quality.
   Other models only when the user asks for a comparison baseline.
 - Quality before cost: required checks (viewpoints, callers) are uncapped by default; caps stay opt-in
   env vars such as `ARW_UNIT_CHECKS`.

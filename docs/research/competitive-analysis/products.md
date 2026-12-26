@@ -1,0 +1,24 @@
+# PI-02 · Where should ARW integrate instead of building?
+
+2026-12-26 · FACT about published interfaces, UNKNOWN deployment availability, adoption and comparative quality. No third-party product was exercised. All rows except the source inspection are vendor documentation, not independent verification of behavior. No user reports or marketing performance claims were used as outcomes. [PI-03](../code-review/humans.md) covers independent studies.
+
+| Source opened | Documented journey or implementation | ARW decision and risk |
+| --- | --- | --- |
+| [GitHub](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request) | Diff → mark file viewed → collapse and count reading progress | Reuse provider discussion and links. Separate viewed from independently verified |
+| [GitLab changes](https://docs.gitlab.com/user/project/merge_requests/changes/) and [versions](https://docs.gitlab.com/user/project/merge_requests/versions/) | Changed files lose viewed state. A push creates a version that may span commits | Compare explicit snapshots, preserve unresolved obligations across pushes |
+| [Gerrit review UI](https://gerrit-review.googlesource.com/Documentation/user-review-ui.html) | Select patch sets, inspect draft comments before submission, voting restricted on older sets | Preserve review history and verify current target. Defer replacement collaboration UI |
+| [CodeRabbit configuration](https://docs.coderabbit.ai/reference/configuration) | Path instructions and incremental reviews on push | Support scoped project rules with trusted provenance. Manual ARW start remains the default assumption |
+| [Qodo tickets](https://docs.qodo.ai/install-and-configure/integrations/ticketing-integrations) and [PR history](https://docs.qodo.ai/core-concepts/pr-history) | Linked ticket context and indexing historical PRs at installation and after merge | Existing ticket and history mechanisms reduce novelty. Historical preference may be wrong or obsolete |
+| [SonarQube Server](https://docs.sonarsource.com/sonarqube-server/discovering/code-analysis/pull-request-analysis.md) | PR analysis in CI focuses on new code. File-level and unchanged-line issues can be excluded | Consume approved CI diagnostics. Keep unchanged caller obligations separate from diff display |
+| [IntelliJ IDEA](https://www.jetbrains.com/help/idea/customizing-profiles.html) | Share inspection profiles with scope and severity through VCS | Import a versioned reference where useful. Avoid duplicating an IDE rule engine |
+| [Sourcegraph](https://sourcegraph.com/docs/code-navigation) | Precise, syntactic and search navigation have different guarantees. Cross-repo results require compatible indexes and access | Show edge type and freshness. No references found cannot prove no consumers |
+| [Graphite](https://graphite.com/docs/best-practices-for-reviewing-stacks) | Navigate a stack to related changes or follow-up fixes | Link proven dependencies. Stack orchestration adds ownership and synchronization cost |
+| [reviewdog](https://github.com/reviewdog/reviewdog), [Go implementation](https://raw.githubusercontent.com/reviewdog/reviewdog/master/filter/diff_filter.go) | Source inspection of ShouldReport shows file, hunk and added-line filtering | Preserve the pre-filter denominator. Test a changed API affecting an old line. Moving master, re-pin before integration |
+
+Vendor pricing models observed on [CodeRabbit](https://www.coderabbit.ai/pricing), [Qodo](https://www.qodo.ai/pricing/) and [Graphite](https://graphite.com/docs/billing-plans) respectively use review units and commitments, pooled credits with capped overage, and seats with custom enterprise terms. Pricing for other editions is unassessed. Compare cost per eligible completed review including integration, retries and human time only after confirming contracts. No dollar equivalence or ARW savings inferred.
+
+### Opportunity test
+
+Start onboarding with an isolated example or a local snapshot, then show the selected scope and excluded data before connecting a provider. Test one scenario where a PR is marked viewed, a new push changes its caller and an old discussion is still open. Can a reviewer explain which obligation lost support and why? Keep author feedback distinct from resolution. Compare existing R15 and native diff links with a single provenance-linked handoff before building any sync.
+
+The possible gap is the joint presentation of an authorized rule, a reachable consumer, the distinguishing input and remaining evidence debt under a one-model constraint. Individual pieces have precedents. This sample cannot establish exclusivity or willingness to pay. Deep links are relatively cheap, bidirectional sync expensive and sensitive to permissions. Require zero additional model calls for simple navigation. Recheck vendor plans, behavior, local permissions and source revisions before purchase or implementation.

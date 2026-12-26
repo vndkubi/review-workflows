@@ -1,5 +1,8 @@
 # ARW documentation
 
+Start with the [Product Foundation](product/README.md) for product direction, capability evidence and priorities.
+See [autonomous engineering](autonomous-engineering.md) for experiment ownership, checkpoints and release boundaries.
+
 Start with [Setup](setup.md) if you have a new checkout. Commands written
 as `arw` use `node src/cli/arw.js` from the repository root.
 

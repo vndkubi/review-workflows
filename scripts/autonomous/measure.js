@@ -3,6 +3,7 @@
 // V1 is a fixed-corpus decision, not inference about unseen repositories.
 // Every pair must meet the target. Repeats never inflate the PR count.
 const { canonicalJson } = require('../../src/lib/util');
+const benchmark = require('./benchmark');
 const arms = ['b0', 'best', 'candidate'];
 const quality = ['precision', 'recall', 'coverage'];
 const names = [...quality, 'tokens'];
@@ -22,13 +23,14 @@ function gain({ best, candidate }, name) {
 }
 
 function validate(c) {
+  if (c?.schema_version === 2) return benchmark.validate(c);
   function requireField(ok, name) {
     if (!ok) throw new Error('G01_INVALID_CONTRACT ' + name);
   }
   requireField(c?.schema_version === 1, 'schema_version');
   for (const field of ['objective', 'hypothesis', 'variable', 'control', 'workload', 'groundTruth',
     'configuration', 'sampleRationale', 'stop', 'rollback', 'holdout']) requireField(known(c[field]), field);
-  requireField(c.model === 'gpt-6-luna', 'model');
+  requireField(known(c.model), 'model');
   requireField(names.includes(c.primary), 'primary');
   requireField(Number.isFinite(c.minimum) && c.minimum > 0 &&
     (c.primary === 'tokens' || c.minimum <= 1), 'minimum');
@@ -42,6 +44,7 @@ function validate(c) {
 }
 
 function evaluate(c, data, identity, read) {
+  if (c?.schema_version === 2) return benchmark.evaluate(c,data,identity,read);
   const problems = new Set();
   const check = (ok, code) => { if (!ok) problems.add(code); };
   let consumed = 0;
@@ -181,6 +184,7 @@ function evaluate(c, data, identity, read) {
 // Canonical rendering is also the report validator's expected byte sequence.
 // Keep release status independent from subsequent authorization and push receipts.
 function render({ contract: c, data, identity }, result) {
+  if (c.schema_version === 2) return benchmark.render(c,data,identity,result);
   const fmt = n => String(Number(n.toFixed(6)));
   const text = s => String(s ?? 'NOT_MEASURED').replace(/[\r\n|]/g, ' ');
   const missing = result.reasons.some(r => /^G0[1-6]|^G18/.test(r)) ? 'NOT_COMPARABLE' : 'NOT_MEASURED';
