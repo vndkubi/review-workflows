@@ -1,10 +1,8 @@
 'use strict';
 // Zero-token runtime grounder for A1: recovers verbatim source lines and line
 // ranges for slightly truncated or UTF-8-mojibake code quotes using unique
-// distinctive anchor tokens within a narrow +/-15-line window, and auto-anchors
-// reviewed file coverage rows to diff hunk anchors. Never invents code; ambiguous
-// or unmatched quotes stay ungrounded so strict validation still rejects them.
-const { resolveAnchor } = require('./anchors');
+// distinctive anchor tokens within a narrow +/-15-line window.
+// File coverage requires worker-selected evidence.
 
 const STOP_WORDS = new Set([
   'public', 'private', 'protected', 'static', 'final', 'void', 'return', 'null', 'true', 'false',
@@ -81,24 +79,8 @@ function groundCodeEvidence(ev, lines, { window = 15 } = {}) {
   return { ok: true, start_line: best.s, end_line: best.e, quote: best.text, tokens };
 }
 
-function autoAnchorCoverageRow(row, anchors, sources) {
-  if (!row || typeof row.id !== 'string' || !row.id.startsWith('file:') || row.disposition !== 'reviewed') {
-    return { ok: false };
-  }
-  if (!Array.isArray(anchors) || !anchors.length || !sources || typeof sources.code !== 'function') {
-    return { ok: false };
-  }
-  const file = row.id.slice(5);
-  const hunk = anchors.find((a) => a && a.path === file);
-  if (!hunk) return { ok: false };
-  const resolved = resolveAnchor(hunk.id, anchors, (f, rev) => sources.code(f, rev));
-  if (!resolved || !resolved.evidence) return { ok: false };
-  return { ok: true, anchorId: hunk.id, evidence: resolved.evidence };
-}
-
 module.exports = {
   grounderEnabled,
   extractAnchorTokens,
   groundCodeEvidence,
-  autoAnchorCoverageRow,
 };

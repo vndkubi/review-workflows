@@ -74,7 +74,48 @@ function freezeSimpleRepo(filesObj) {
   return { dir, base, head, runDir, context, sources: makeSources(runDir, context) };
 }
 
-test('A1.1 & A1.3: runtime grounder recovers UTF-8 mojibake/truncated finding quotes and auto-anchors bad coverage ranges cleanly', () => {
+// A stale threshold quote used to become the unrelated first hunk (currency).
+test('reviewed file coverage keeps the selected source or requests repair', () => {
+  const file = 'rules.js';
+  const base = ['const currency = "USD";', ...Array(18).fill(''), 'const freeDelivery = items => items >= 10;'];
+  const head = ['const currency = "EUR";', ...Array(18).fill(''), 'const freeDelivery = items => items > 10;'];
+  const { context, sources } = freezeSimpleRepo({
+    base: { [file]: base.join('\n') + '\n' }, head: { [file]: head.join('\n') + '\n' },
+  });
+  const unit = { id: 'T1', kind: 'technical', roles: ['technical'], covers: ['file:' + file], checks: [], impacts: [], depends_on: [] };
+  const env = { sources, unit, role: 'technical', items: [], expectedDependencyRefs: [] };
+  const code = { kind: 'code', path: file, start_line: 20, end_line: 20, quote: head[19] };
+  const related = { ...code, repo: 'other/project' };
+  const source = Object.create(sources);
+  source.relatedNames = () => [related.repo];
+  source.code = (path, rev, repo) => repo === related.repo ? head : sources.code(path, rev);
+  env.sources = source;
+  function run(evidence, disposition = 'reviewed') {
+    const row = { id: 'file:' + file, disposition, note: 'Checked delivery threshold.', evidence: structuredClone(evidence) };
+    const packet = { schema_version: '1.0', context_digest: context.context_digest, unit_id: 'T1', role: 'technical',
+      summary: 'Delivery', dependency_refs: [], coverage: [row], item_verdicts: [], viewpoint_verdicts: [],
+      impact_verdicts: [], findings: [], recommendation: 'no_findings' };
+    canonicalizeCandidate(packet, source, unit);
+    return { row, errors: validatePacket(packet, env) };
+  }
+  withEnv({ ARW_RUNTIME_GROUNDER: 'on' }, () => {
+    for (const proof of [[], [related], [{ ...code, quote: base[19] }], [{ ...code, quote: head[19].replace('10', '12') }],
+      [{ ...code, quote: '}' }], [{ ...code, start_line: 99, end_line: 99, quote: 'unknown()' }]]) {
+      const { row, errors } = run(proof);
+      assert.ok(errors.some(e => e.startsWith('$.coverage[0]')), JSON.stringify(proof));
+      assert.deepEqual(row.evidence, proof);
+    }
+    for (const proof of [[code], [code, related], [{ ...code, revision: 'base', quote: base[19] }],
+      [{ ...code, start_line: 19, end_line: 19 }], [{ ...code, anchor: 'H2' }]]) {
+      const { row, errors } = run(proof);
+      assert.deepEqual(errors, []);
+      assert.equal(row.evidence[0].start_line, 20);
+    }
+    assert.deepEqual(run([], 'unverified').errors, []);
+  });
+});
+
+test('A1.1 & A1.3: runtime grounder recovers UTF-8 mojibake/truncated finding quotes and respects explicit coverage anchors', () => {
   const { runDir, context, sources } = freezeSimpleRepo({
     base: {
       'src/proxy.ts': 'export function warn(overlap: string[]) {\n  return "ok";\n}\n',
@@ -144,7 +185,11 @@ test('A1.1 & A1.3: runtime grounder recovers UTF-8 mojibake/truncated finding qu
   withEnv({ ARW_RUNTIME_GROUNDER: 'on' }, () => {
     const changes = canonicalizeCandidate(packet, sources, unit);
     assert.ok(changes.some((c) => c.includes('token-anchored verbatim')), changes.join('\n'));
-    assert.ok(changes.some((c) => c.includes('auto-anchored to H1')), changes.join('\n'));
+    assert.ok(validatePacket(packet, { sources, unit, role: 'technical', items: [], expectedDependencyRefs: [] })
+      .some(e => e.startsWith('$.coverage[0]')));
+    packet.coverage[0].evidence = [{ kind: 'code', anchor: 'H1', path: '-', start_line: 0, end_line: 0, quote: '-' }];
+    canonicalizeCandidate(packet, sources, unit);
+    assert.equal(packet.coverage[0].evidence[0].start_line, 2);
     const errors = validatePacket(packet, { sources, unit, role: 'technical', requirements: null, items: [], expectedDependencyRefs: [] });
     assert.deepEqual(errors, []);
     assert.equal(packet.findings[0].evidence[0].quote, '  const banner = `⚠️ Uncommitted edits touch ${overlap.join(",")}`;');

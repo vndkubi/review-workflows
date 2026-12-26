@@ -10,7 +10,7 @@ const git = require('./git');
 const { readInput, revisionDir } = require('./freeze');
 const { checkRole, guaranteeOf, siteRef } = require('./viewpoint-checks');
 const { resolveAnchor, hunkAnchors } = require('./anchors');
-const { grounderEnabled, groundCodeEvidence, autoAnchorCoverageRow } = require('./grounder');
+const { grounderEnabled, groundCodeEvidence } = require('./grounder');
 
 // Finding categories that are advice, not defects (see canonicalizeCandidate).
 const SUGGESTION = new Set(['test_gap', 'process']);
@@ -353,7 +353,7 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     const ptr = atToPtr(at);
     return isAllowedPtr(ptr) || (isAllowedPtr(ptr + '/start_line') && isAllowedPtr(ptr + '/end_line'));
   };
-  const fixEvidence = (ev, at, callerId) => {
+  const fixEvidence = (ev, at, callerId, fileCoverage) => {
     if (!ev || typeof ev !== 'object') return;
     if ((ev.kind === 'code' || ev.kind === 'input') && 'sha256' in ev) {
       delete ev.sha256;
@@ -468,6 +468,9 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
       ev.end_line = hits[0] + height - 1;
       return;
     }
+    // Only the reviewer can select support for a reviewed file. Matching
+    // identifiers alone could replace a stale condition with a different one.
+    if (fileCoverage) return;
     if (grounderEnabled() && ev.kind === 'code' && !ev.repo) {
       const grounded = groundCodeEvidence(ev, lines);
       if (grounded.ok) {
@@ -498,12 +501,12 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
       }
     }
   };
-  const list = (arr, at, callerId) => (Array.isArray(arr) ? arr.forEach((ev, i) => fixEvidence(ev, `${at}[${i}]`, callerId)) : null);
+  const list = (arr, at, callerId, fileCoverage) => (Array.isArray(arr) ? arr.forEach((ev, i) => fixEvidence(ev, `${at}[${i}]`, callerId, fileCoverage)) : null);
   // Coverage and verdict evidence may cite a diff hunk; the frozen source
   // supplies path, line and quote. An anchor that does not resolve is left
   // for the validator to name.
   const anchors = sources && sources.anchors ? sources.anchors() : null;
-  const anchored = (arr, at, callerId) => {
+  const anchored = (arr, at, callerId, fileCoverage) => {
     if (Array.isArray(arr) && anchors) {
       arr.forEach((ev, i) => {
         if (!ev || typeof ev !== 'object' || typeof ev.anchor !== 'string') return;
@@ -514,7 +517,7 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
         Object.assign(ev, r.evidence);
       });
     }
-    list(arr, at, callerId);
+    list(arr, at, callerId, fileCoverage);
   };
   if (!candidate || typeof candidate !== 'object') return changes;
   list(candidate.evidence, '$.evidence');
@@ -529,24 +532,8 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     });
   }
   (candidate.coverage || []).forEach((c, i) => {
-    anchored(c && c.evidence, `$.coverage[${i}].evidence`);
-    if (grounderEnabled() && anchors && c && c.disposition === 'reviewed' && typeof c.id === 'string' && c.id.startsWith('file:')) {
-      const file = c.id.slice(5);
-      const hasValidFileEv =
-        Array.isArray(c.evidence) &&
-        c.evidence.some((ev) => {
-          if (!ev || ev.kind !== 'code' || ev.repo || ev.path !== file || typeof ev.quote !== 'string') return false;
-          const lines = linesFor(ev, sources);
-          return Boolean(lines && quoteMatchesAt(lines, ev.start_line, ev.end_line, ev.quote).ok);
-        });
-      if (!hasValidFileEv) {
-        const auto = autoAnchorCoverageRow(c, anchors, sources);
-        if (auto.ok) {
-          c.evidence = [auto.evidence];
-          changes.push(`$.coverage[${i}]: auto-anchored to ${auto.anchorId} (${auto.evidence.path}:${auto.evidence.start_line})`);
-        }
-      }
-    }
+    const fileCoverage = c?.disposition === 'reviewed' && typeof c.id === 'string' && c.id.startsWith('file:');
+    anchored(c && c.evidence, `$.coverage[${i}].evidence`, undefined, fileCoverage);
   });
   (candidate.item_verdicts || []).forEach((v, i) => anchored(v && v.evidence, `$.item_verdicts[${i}].evidence`));
   // Gap and contradiction items have no expected result: a pass or fail on
@@ -927,8 +914,8 @@ function validatePacket(packet, env) {
       const pair=unit.context_pairs?.find(p=>p.id===row.id);
       if (pair && !pair.sides.every(s=>require('./context-seams').supports(s,row.evidence)))
         errors.push(at+': interaction needs code evidence in both assigned sides and hunks');
-      if (row.id.startsWith('file:') && !row.evidence.some((ev) => ev.kind === 'code' && ev.path === row.id.slice(5))) {
-        errors.push(`${at}: a reviewed "${row.id}" row needs at least one code evidence with path "${row.id.slice(5)}"`);
+      if (row.id.startsWith('file:') && !row.evidence.some((ev) => ev.kind === 'code' && !ev.repo && ev.path === row.id.slice(5))) {
+        errors.push(`${at}: a reviewed "${row.id}" row needs at least one local code evidence with path "${row.id.slice(5)}"`);
       }
     }
     if (row.disposition==='reviewed' && unit.special_files?.some(f=>'file:'+f.path===row.id) &&
