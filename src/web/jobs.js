@@ -113,7 +113,7 @@ class JobQueue {
     });
   }
 
-  finish(job, code) {
+  finish(job, code, { lostTracking = false } = {}) {
     if (job.status !== 'running') return;
     // Exit 3: the review stopped at AWAITING_INTENT; a person confirms the
     // intent at its SPEC gate. That is a wait, not a failure.
@@ -137,7 +137,7 @@ class JobQueue {
         if (result.status !== 'completed') code = 1;
       } catch { code = 1; }
     }
-    const status = job.cancel_requested ? 'cancelled' : partial ? 'partial' : code === 0 ? 'succeeded' : code === 3 && !job.args?.includes('--reviewer') ? 'awaiting' : 'failed';
+    const status = lostTracking ? 'interrupted' : job.cancel_requested ? 'cancelled' : partial ? 'partial' : code === 0 ? 'succeeded' : code === 3 && !job.args?.includes('--reviewer') ? 'awaiting' : 'failed';
     Object.assign(job, { status, exit_code: code, finished_at: nowIso() });
     this.save();
     this.pump();
@@ -147,7 +147,8 @@ class JobQueue {
     const timer = setInterval(() => {
       if (!alive(job.pid)) {
         clearInterval(timer);
-        this.finish(job, null);
+        // The restarted dashboard cannot observe this child's exit code.
+        this.finish(job, null, { lostTracking: true });
       }
     }, 3000);
     timer.unref();

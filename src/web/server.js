@@ -261,6 +261,18 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
   const sidebar = require('./detail-reader').detailReader();
   const allowedHosts = new Set(port ? [`127.0.0.1:${port}`, `localhost:${port}`] : []);
   const who = `${os.userInfo().username} (dashboard)`;
+  // Never clear a lease here. The CLI still acquires it atomically at execution.
+  function checkReviewOwner(job) {
+    const active = queue.list().find(j => ['running', 'queued'].includes(j.status) &&
+      JSON.stringify(j.args) === JSON.stringify(job.args));
+    if (active) return active;
+    const { dir } = data.prDirFromId(job.target.id.split('~')[0]);
+    if (fs.existsSync(path.join(dir, 'owner.lock'))) {
+      throw data.httpError(409, job.title + ' has an owner.lock. Check Jobs and the review log. ' +
+        'If tracking was interrupted, verify the entire process tree has stopped before recovering the lock.');
+    }
+    return null;
+  }
   const demoSafeRoutes = demoMode ? new Map([
     ['/api/config', () => ({
       demo_mode: true,
@@ -496,7 +508,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         if (queue.list().some(j => ['queued','running'].includes(j.status) && j.target?.id?.split('~')[0] === job.target.id.split('~')[0]))
           throw data.httpError(409, 'A review of this PR is already queued or running');
       }
-      return queue.enqueue(job);
+      return checkReviewOwner(job) || queue.enqueue(job);
     }],
     // Several PRs of one repository with the same options: one job each,
     // run one after another by the queue.
@@ -509,7 +521,9 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       } catch (err) {
         throw data.httpError(400, err.message);
       }
-      return { jobs: prs.map((pr) => queue.enqueue(reviewJob(repo, pr, { ...body, ticket: undefined }))) };
+      const jobs = prs.map(pr => reviewJob(repo, pr, { ...body, ticket: undefined }));
+      const existing = jobs.map(checkReviewOwner);
+      return { jobs: jobs.map((job, i) => existing[i] || queue.enqueue(job)) };
     }],
     ['POST', /^\/api\/reviews\/local$/, async (m, q, body) => {
       const { localRunId, MODES } = require('../lib/local-review');
@@ -530,7 +544,8 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis']) {
         if (body[flag]) args.push(`--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
       }
-      return queue.enqueue({ kind: 'review', title: `local ${path.basename(dir)} (${mode})`, args, target: { type: 'pr', id } });
+      const job = { kind: 'review', title: `local ${path.basename(dir)} (${mode})`, args, target: { type: 'pr', id } };
+      return checkReviewOwner(job) || queue.enqueue(job);
     }],
     ['GET', /^\/api\/prs\/([^/]+)$/, async (m, q, body, res) => {
       const view = q.get('view');

@@ -2847,7 +2847,7 @@ function renderTaskBenchmark() {
 function benchmarkStatus(p,jobStatus){
   if(!p.tasks.length)return h('p',{},'Waiting for benchmark data · '+jobStatus);
   const m=p.metrics,done=p.tasks.filter(t=>t.status==='EXECUTED_PASS').length;
-  const interrupted=['failed','cancelled'].includes(jobStatus)&&!p.ended;
+  const interrupted=['failed','cancelled','interrupted'].includes(jobStatus)&&!p.ended;
   const tokens=t=>t.total_tokens==null?'≥ '+fmtNum(t.known_tokens):fmtNum(t.total_tokens);
   return h('section',{class:'panel stack'},
     h('div',{class:'row'},h('strong',{},p.study+' · '+(p.simulated?'Simulation':p.executorOverride?'Custom CODEX_BIN · model unverified':'gpt-6-luna')),statusBadge(interrupted?jobStatus:p.status),
@@ -2916,7 +2916,10 @@ function renderJob(id) {
   const progress = h('div', {});
   const drawHead = (j, ended) => put(head,
     h('h1', {}, `${j.kind} ${j.title}`),
-    j.status === 'failed' ? h('p',{class:'notice bad'},'Check the errors in the log below. Resolve the cause before starting another job.')
+    j.status === 'interrupted' ? h('p', { class: 'notice' },
+      'The dashboard lost track of this process after restarting. Its exit status is unknown. Check the log and any saved result before retrying.',
+      j.kind === 'review' ? ' If owner.lock remains, verify the entire process tree has stopped before recovery.' : '')
+    : j.status === 'failed' ? h('p',{class:'notice bad'},'Check the errors in the log below. Resolve the cause before starting another job.')
       : j.status === 'queued' ? h('p',{class:'muted'},'Waiting for earlier jobs to finish.') : null,
     h('div', { class: 'row' }, statusBadge(j.status), ended ? null : h('span', { class: 'pulse' }), h('span', { class: 'mono small' }, j.command),
       j.started_at ? h('span', { class: 'small muted' }, `started ${fmtTime(j.started_at)}`) : null,
@@ -2924,7 +2927,7 @@ function renderJob(id) {
       h('span', { class: 'spacer' }),
       h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => { log.dataset.follow = e.target.checked ? '1' : '0'; } }), ' follow'),
       ['queued', 'running'].includes(j.status) ? h('button', { class: 'btn danger', onclick: async () => { await api('POST', `/api/jobs/${id}/cancel`, {}); toast('Cancel requested'); } }, 'Cancel') : null,
-      j.target && j.target.type !== 'system' && !['queued', 'running'].includes(j.status) ? h('a', { class: 'btn primary', href: targetHash(j.target) }, 'Open result') : null));
+      j.target && j.target.type !== 'system' && !['queued', 'running'].includes(j.status) ? h('a', { class: 'btn primary', href: targetHash(j.target) }, j.status === 'interrupted' ? 'Check saved result' : 'Open result') : null));
   drawHead(job, !['queued', 'running'].includes(job.status));
   put($main, head, progress, logTools([log], `${job.kind}-${job.id}`), log);
   async function refreshBenchmark(){
@@ -2941,7 +2944,8 @@ function renderJob(id) {
   if (job.target && job.target.type === 'pr' && ['queued', 'running'].includes(job.status)) {
     const refresh = async () => {
       try {
-        put(progress, await prProgressView(job.target.id));
+        const view = await prProgressView(job.target.id);
+        if (!signal?.aborted && state.jobs.find(j => j.id === id)?.status !== 'interrupted') put(progress, view);
       } catch {
         /* not started yet */
       }
@@ -2954,7 +2958,9 @@ function renderJob(id) {
     onEnd: async () => {
       await refreshJobs();
       if (signal?.aborted) return;
-      drawHead(state.jobs.find((j) => j.id === id) || job, true);
+      const last = state.jobs.find((j) => j.id === id) || job;
+      drawHead(last, true);
+      if (last.status === 'interrupted') put(progress);
       await refreshBenchmark();
       for (const stop of state.timers) stop();
     },
