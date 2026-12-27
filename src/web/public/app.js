@@ -2218,6 +2218,37 @@ function unitsView(d) {
 }
 
 function costView(d) {
+  const s = d.costSnapshot;
+  if (s) {
+    const partial = s.totalTokens == null;
+    const json = JSON.stringify(s, null, 2);
+    return [
+      h('div', {class:'row'}, h('h2', {}, 'Planning + review'),
+        h('span', {class:'spacer'}),
+        h('button', {class:'btn', onclick:()=>copyText(json, 'Cost snapshot copied')}, 'Copy cost snapshot')),
+      partial ? h('p', {class:'notice'}, !s.missingCalls
+        ? 'Total unknown. Receipts are missing or do not match validation. Figures below are reported subtotals.'
+        : 'Total unknown. Incomplete usage for ' + fmtNum(s.missingCalls) + ' call(s). Figures below are reported subtotals.') : null,
+      h('p', {class:s.reviewComplete && s.status === 'EXECUTED_PASS' ? 'small' : 'notice'},
+        s.status || 'Unknown status', s.reviewComplete ? ' · Review complete' : ' · Review incomplete',
+        ' · ', fmtNum(s.gaps), ' gaps · ', fmtNum(s.planningCalls), ' planning calls'),
+      h('div', {class:'stats'},
+        stat(s.reportedTokens, partial ? 'reported tokens' : 'total tokens'),
+        stat(s.calls, 'model calls'), stat(s.reportedInput, 'input tokens'), stat(s.reportedOutput, 'output tokens'),
+        stat(s.cachedInput, 'cached input (included)'), stat(s.repairTokens, 'repair tokens (included)')),
+      h('p', {class:'small muted'}, fmtNum(s.repairCalls), ' repair calls. Compare the same base, head, settings and completed scope. A dash means unknown.'),
+      h('details', {class:'panel fold'}, h('summary', {}, 'Snapshot for manual comparison'),
+        h('pre', {tabindex:0}, json)),
+      h('h3', {}, 'Review stage'),
+      h('p', {class:'small'}, fmtNum(d.validation.usage?.calls), ' calls · ',
+        fmtNum(d.validation.usage?.input_tokens), ' input · ', fmtNum(d.validation.usage?.output_tokens), ' output · ',
+        d.validation.usage?.elapsed_ms == null ? '–' : fmtMs(d.validation.usage.elapsed_ms), ' model time (sum)',
+        !partial && s.cachedInput != null && d.validation.usage.input_tokens
+          ? ' · ' + Math.round(100 * d.validation.usage.cached_input_tokens / d.validation.usage.input_tokens) + '% cached' : null),
+      h('p', {class:'small'}, 'Planning · ', fmtNum(d.validation.usage?.plan?.input_tokens), ' input · ',
+        fmtNum(d.validation.usage?.plan?.output_tokens), ' output'),
+    ];
+  }
   const u = d.validation.usage;
   const p = u.plan || {};
   const cached = u.input_tokens ? Math.round((100 * u.cached_input_tokens) / u.input_tokens) : 0;

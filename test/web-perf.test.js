@@ -436,6 +436,55 @@ test('/api/disk scans once for concurrent requests, keeps the answer for a while
   }
 });
 
+test('standard PR Cost combines both stages without counting cache or repair twice', () => {
+  const pr = mkPr('perf/cost', 91);
+  const rev = path.dirname(pr.validation);
+  const v = JSON.parse(fs.readFileSync(pr.validation, 'utf8'));
+  const usage = {input_tokens:40, cached_input_tokens:25, output_tokens:5};
+  const stage = {calls:1, repair_calls:0, ...usage};
+  v.usage = {...stage, repair_calls:1, plan:stage};
+  v.complete = false;
+  writeJson(pr.validation, v);
+  const file = path.join(rev, 'receipts.json');
+  writeJson(file, {job:[{mode:'repair', usage}]});
+  writeJson(path.join(pr.dir, 'plan-work/receipts.json'), {plan:[{mode:'full', usage}]});
+  const read = () => data.prDetail('perf__cost__91','cost').costSnapshot;
+  assert.equal(data.prDetail('perf__cost__91','summary').costSnapshot, undefined);
+  const result = read();
+  assert.equal(result.totalTokens, 90);
+  assert.equal(result.cachedInput, 50);
+  assert.equal(result.repairTokens, 45);
+  assert.equal(result.reviewComplete, false);
+  assert.equal(result.calls, 2);
+  for (const change of [{turns:0}, {missing_usage:['output_tokens']},
+    {usage_events:{started:2,completed:1,reported:1}}]) {
+    writeJson(file, {job:[{mode:'repair', usage, ...change}]});
+    assert.equal(read().totalTokens, null);
+    assert.equal(read().reportedTokens, 90);
+    assert.equal(read().missingCalls, 1);
+  }
+  for (const invalid of [{job:[]},{job:[null]}, {job:[{usage:{...usage,input_tokens:39}}]}]) {
+    writeJson(file, invalid);
+    assert.equal(read().totalTokens, null);
+  }
+  fs.writeFileSync(file, '{');
+  assert.equal(read().totalTokens, null);
+  fs.unlinkSync(file);
+  assert.equal(read().totalTokens, null);
+  const zero = {calls:0, repair_calls:0, input_tokens:0, output_tokens:0, cached_input_tokens:0};
+  v.usage = {...zero, plan:zero};
+  writeJson(pr.validation, v);
+  writeJson(path.join(pr.dir, 'plan-work/receipts.json'), {});
+  assert.equal(read().totalTokens, 0);
+  const n = 10000;
+  v.usage = {...zero, plan:zero, calls:n, input_tokens:n};
+  writeJson(pr.validation, v);
+  writeJson(file, {job:Array(n).fill({usage:{input_tokens:1,output_tokens:0}})});
+  assert.equal(read().totalTokens, n);
+  assert.equal(read().cachedInput, null);
+  assert.ok(JSON.stringify(read()).length < 1024);
+});
+
 test('the brief reuses the accepted packet, synthesis and items of this request', t => {
   const pr = mkPr('perf/brief', 90);
   const dir = path.dirname(pr.validation);
