@@ -3785,26 +3785,52 @@ function receiptFilters(calls, receipts) {
     if (missing === selected.length || !Number.isSafeInteger(sum)) return 'unknown';
     return fmtNum(sum) + (missing ? ' (' + missing + ' missing)' : '');
   }
+  // A label can span multiple jobs. Rank only what the receipts report.
+  const groups = new Map();
+  for (const c of calls) {
+    const label = c.label || null;
+    if (!groups.has(label)) groups.set(label, { label, input: 0, missing: 0, count: 0 });
+    const group = groups.get(label);
+    group.count++;
+    if (c.input == null) group.missing++;
+    else group.input += c.input;
+  }
+  const known = g => g.missing < g.count && Number.isSafeInteger(g.input);
+  const ranked = [...groups.values()].sort((a, b) =>
+    (known(b) ? b.input : -1) - (known(a) ? a.input : -1));
+  let active = 0;
+  const menu = h('select', { 'aria-label': 'Job label', onchange: () => select(active) },
+    h('option', {}, 'All labels'),
+    ranked.map(g => h('option', {}, (g.label || '(No label)') + ' · ' +
+      (known(g) ? fmtNum(g.input) + ' input' + (g.missing ? ' (' + g.missing + ' missing)' : '') : 'unknown input'))));
   function select(index) {
+    active = index;
+    const group = ranked[menu.selectedIndex - 1];
+    const inScope = c => !group || (c.label || null) === group.label;
+    const scope = group ? calls.filter(inScope) : calls;
     const matches = filters[index][1];
     const selected = calls.filter((c, i) => {
-      rows[i].hidden = !matches(c);
+      rows[i].hidden = !inScope(c) || !matches(c);
       return !rows[i].hidden;
     });
     buttons.forEach((button, i) => {
+      const [name, test] = filters[i];
+      button.textContent = name + ' (' + scope.filter(test).length + ')';
       button.setAttribute('aria-pressed', String(i === index));
       button.className = i === index ? 'btn primary' : 'btn';
     });
-    status.textContent = selected.length ? selected.length + ' of ' + calls.length +
+    status.textContent = selected.length ? selected.length + ' of ' + scope.length +
       ' calls · Input ' + subtotal(selected, 'input') + ' · Cached ' + subtotal(selected, 'cached') +
       ' · Output ' + subtotal(selected, 'output') : 'No calls match this filter.';
   }
-  const buttons = filters.map(([name, matches], i) =>
-    h('button', { type: 'button', onclick: () => select(i) }, name + ' (' + calls.filter(matches).length + ')'));
+  const buttons = filters.map((_, i) =>
+    h('button', { type: 'button', onclick: () => select(i) }));
   select(0);
   return h('section', {}, h('h3', {}, 'Filter call receipts'),
     h('p', { class: 'small muted' }, 'Retries include repairs, fresh and transport attempts. Rejected means validation, syntax or patch errors. ' +
       'Both shows the overlap. Either counts each call once. Missing usage means input or output is unknown.'),
+    h('label', {}, 'Job label ', menu),
+    h('p', { class: 'small muted' }, 'Sorted by reported input across all attempts. Identical labels are grouped. Missing usage can change the order.'),
     h('div', { class: 'row', role: 'group', 'aria-label': 'Filter call receipts' }, buttons),
     status, h('p', { class: 'small muted' }, 'Reported tokens only. Input includes cache hits. These totals do not estimate savings. The breakdown above covers all calls.'));
 }

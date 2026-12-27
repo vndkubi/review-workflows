@@ -393,6 +393,39 @@ test('review quality is opt-in, links to both verdicts and renders untrusted tex
   assert.ok(!inFindingGroup({...rows[1],state:'withdrawn'},'open'));
 });
 
+test('Calls drill down by reported input across attempts without losing evidence', () => {
+  const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
+  const rows=['A','B','A','__proto__','C','B',null].map((label,i)=>({
+    label,files:['file'+i],attempt:i+1,mode:i===2?'repair':'initial',validation_errors:i===2?1:0,
+    usage:{input_tokens:[7,10,5,null,10,null,0][i],output_tokens:1,cached_input_tokens:0}
+  }));
+  const stats={...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:0,cross_reads:0};
+  const root=h('div',{},callsTable(rows,'/file',stats));
+  const find=name=>elements(root).find(e=>e.textContent===name&&e.tagName==='button');
+  const menu=elements(root).find(e=>e.getAttribute('aria-label')==='Job label');
+  assert.ok(menu);
+  assert.deepEqual(menu.children.map(e=>e.textContent),[
+    'All labels','A · 12 input','B · 10 input (1 missing)','C · 10 input','(No label) · 0 input','__proto__ · unknown input'
+  ]);
+  const body=elements(root).filter(e=>e.tagName==='tbody').at(-1);
+  const original=body.children[2];
+  const visible=()=>body.children.filter(e=>!e.hidden);
+  const choose=i=>{menu.selectedIndex=i;menu.listeners.change();};
+  choose(1);
+  assert.deepEqual(visible(),[body.children[0],original]);
+  find('Both (1)').listeners.click();
+  assert.deepEqual(visible(),[original]);
+  assert.match(original.textContent,/file2/);
+  choose(2);
+  assert.equal(visible().length,0);
+  assert.ok(find('Both (0)'));
+  find('Missing usage (1)').listeners.click();
+  assert.deepEqual(visible(),[body.children[5]]);
+  choose(0);
+  find('All calls (7)').listeners.click();
+  assert.equal(visible().length,7);
+});
+
 test('Calls filters count each receipt once and preserve files, warnings and unknown usage', () => {
   const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
   const rows=[{}, {validation_errors:1}, {mode:'repair',repair_reason:'syntax',ambiguous:true},
