@@ -2684,12 +2684,40 @@ function renderNewReview() {
       h('label', { class: 'field' }, 'Minutes including finalization', minutes),
       h('label', { class: 'field' }, 'Input token budget', inputBudget)),
     h('small', {}, 'Optional soft limit. New calls count reported input including cache and estimates for pending calls. Running calls can exceed the budget.'));
+  const sizeResult = h('div', { role: 'status' });
+  const sizeButton = h('button', { type: 'button', class: 'btn', onclick: checkSize }, 'Check PR size');
+  const sizePanel = h('div', { class: 'stack', hidden: true },
+    h('div', { class: 'row' }, sizeButton, h('small', {}, 'GitHub metadata only · No model calls')), sizeResult);
+  let sizeTarget = '', sizeRequest = 0;
+  async function checkSize() {
+    if (!sizeTarget || sizeButton.disabled) return;
+    const request = ++sizeRequest;
+    sizeButton.disabled = true;
+    put(sizeResult, 'Checking PR size…');
+    try {
+      const s = await api('GET', '/api/github/pr-size?' + sizeTarget);
+      if (request !== sizeRequest) return;
+      put(sizeResult, h('div', { class: s.large ? 'notice' : 'small' },
+        h('strong', {}, s.repo+'#'+s.number+' · '+s.state+' · '+s.headRefOid.slice(0,12)),
+        h('div', {}, fmtNum(s.changedFiles)+' files · '+fmtNum(s.additions+s.deletions)+' changed lines (+'
+          +fmtNum(s.additions)+' / −'+fmtNum(s.deletions)+')'),
+        s.large ? h('p', {}, 'Large diff. GitHub totals exceed '+fmtNum(s.limits.files)+' files or '
+          +fmtNum(s.limits.lines)+' changed lines. '+(s.state === 'OPEN'
+            ? 'Check call, time and input limits in Reviewer mode before starting.' : 'Check the scope before starting.')) : null,
+        h('small', {}, 'Snapshot only. The revision and reviewable paths may change. Token cost is unknown.')));
+    } catch (err) {
+      if (request === sizeRequest) put(sizeResult, h('p', { role: 'alert' }, err.message+' Try checking again.'));
+    } finally {
+      if (request === sizeRequest) sizeButton.disabled = false;
+    }
+  }
   const prPart = h('div', { class: 'stack' },
     h('label', { class: 'row' }, reviewer, ' Reviewer mode (pilot)'),
     limits,
     h('label', { class: 'field' }, 'Repository', repo),
     prList,
     h('label', { class: 'field' }, 'Pull request(s)', pr),
+    sizePanel,
     batchHelp,
     h('label', { class: 'field' }, 'Ticket', ticket));
   const localPart = h('div', { class: 'stack', hidden: true },
@@ -2702,6 +2730,15 @@ function renderNewReview() {
   function updateScope() {
     const local = source.value === 'local';
     const {numbers, batch, warn} = reviewScope(pr.value,ticket.value,local);
+    const single = !local && !isDemoMode() && repo.value && /^[1-9]\d*$/.test(pr.value.trim()) && Number.isSafeInteger(numbers[0]);
+    const targetQuery = single ? 'repo='+encodeURIComponent(repo.value)+'&pr='+numbers[0] : '';
+    if (targetQuery !== sizeTarget) {
+      sizeTarget = targetQuery;
+      sizeRequest++;
+      sizePanel.hidden = !single;
+      sizeButton.disabled = false;
+      put(sizeResult);
+    }
     const guarded = !local && reviewer.checked;
     limits.hidden = !guarded;
     batchHelp.hidden = guarded;

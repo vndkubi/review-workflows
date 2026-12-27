@@ -420,6 +420,31 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/jobs\/([\w-]+)\/log$/, (m, q) => queue.readLog(m[1], q.get('from'))],
     ['POST', /^\/api\/jobs\/([\w-]+)\/cancel$/, (m) => queue.cancel(m[1]) || Promise.reject(data.httpError(404, 'no such job'))],
 
+    ['GET', /^\/api\/github\/pr-size$/, (m, q) => {
+      const repo = knownRepo(q.get('repo') || '');
+      const pr = prNumber(q.get('pr'));
+      if (!Number.isSafeInteger(pr)) throw data.httpError(400, 'bad PR number');
+      const fields = 'number,state,headRefOid,changedFiles,additions,deletions';
+      return new Promise((resolve, reject) => {
+        cp.execFile('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', fields],
+          { encoding: 'utf8', timeout: 15000, windowsHide: true }, (err, stdout) => {
+            if (err) return reject(data.httpError(502, 'Could not check PR size. Check the PR number and GitHub access.'));
+            let row;
+            try { row = JSON.parse(stdout); } catch { /* handled as incomplete below */ }
+            const { number, state, headRefOid, changedFiles, additions, deletions } = row || {};
+            if (number !== pr || !['OPEN', 'CLOSED', 'MERGED'].includes(state) ||
+                typeof headRefOid !== 'string' || !/^[a-f0-9]{40}$/.test(headRefOid) ||
+                ![changedFiles, additions, deletions].every(n => Number.isSafeInteger(n) && n >= 0) ||
+                !Number.isSafeInteger(additions + deletions)) {
+              return reject(data.httpError(502, 'GitHub returned incomplete or mismatched PR size data.'));
+            }
+            // Gross GitHub counts can include paths excluded from the eventual review.
+            const { limits } = require('../lib/pr-size').prSize([], []);
+            resolve({ repo, number, state, headRefOid, changedFiles, additions, deletions, limits,
+              large: changedFiles > limits.files || additions + deletions > limits.lines });
+          });
+      });
+    }],
     ['GET', /^\/api\/github\/prs$/, async (m, q) => {
       const repo = knownRepo(q.get('repo') || '');
       if (q.get('refresh')) cache.invalidate(`github:prs:${repo}`);

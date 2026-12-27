@@ -494,3 +494,49 @@ test('PR tabs exclude raw evidence and graph indexes while retaining coverage an
   assert.equal((await call('GET', base + 'behavior')).json.behavior.gaps[0].reason, 'INVALID_BEHAVIOR_SNAPSHOT');
   assert.equal(matrix.json.viewpoints.cells[0].viewpoint, 'CK-AA-1');
 });
+
+test('manual PR size check reads just the selected revision metadata and respects configured thresholds', async t => {
+  fs.writeFileSync(process.env.ARW_REPOS_FILE, JSON.stringify({repos:{'acme/gh':{checkout:tmpDir('arw-size-')}}}));
+  const {call} = await serve(t);
+  const original = cp.execFile, limit = process.env.ARW_LARGE_PR_LINES;
+  process.env.ARW_LARGE_PR_LINES = '500';
+  const row = {number:75, headRefOid:'a'.repeat(40), state:'OPEN', changedFiles:1, additions:300, deletions:200};
+  let response = row, calls = 0;
+  cp.execFile = (file,args,opts,cb) => {
+    if (file !== 'gh') return original(file,args,opts,cb);
+    calls++;
+    assert.deepEqual(args.slice(0,6), ['pr','view','75','--repo','acme/gh','--json']);
+    assert.deepEqual(args[6].split(',').sort(), Object.keys(row).sort());
+    assert(opts.timeout > 0);
+    setImmediate(() => cb(response instanceof Error ? response : null, JSON.stringify(response)));
+  };
+  try {
+    const check = () => call('GET','/api/github/pr-size?repo=acme/gh&pr=75');
+    for (const query of ['repo=unknown/x&pr=75','repo=acme/gh&pr=-1','repo=acme/gh&pr=9007199254740992']) {
+      assert.equal((await call('GET','/api/github/pr-size?'+query)).status,400);
+    }
+    assert.equal(calls,0);
+    const first = await check();
+    assert.equal(first.status,200);
+    assert.deepEqual(first.json,{...row,repo:'acme/gh',limits:{files:first.json.limits.files,lines:500},large:false});
+    response = {...row,changedFiles:first.json.limits.files+1};
+    assert.equal((await check()).json.large,true);
+    response = {...row,additions:301};
+    assert.equal((await check()).json.large,true);
+    response = {...row,changedFiles:0,additions:0,deletions:0};
+    assert.equal((await check()).json.changedFiles,0);
+    for (const bad of [{number:76},{headRefOid:''},{additions:null},{deletions:-2},{changedFiles:1.5},
+      {additions:Number.MAX_SAFE_INTEGER},{state:'unknown'}]) {
+      response = {...row,...bad};
+      assert.equal((await check()).status,502);
+    }
+    response = Error('private detail');
+    const failure = await check();
+    assert.equal(failure.status,502);
+    assert(!JSON.stringify(failure.json).includes('private detail'));
+  } finally {
+    cp.execFile = original;
+    if (limit == null) delete process.env.ARW_LARGE_PR_LINES;
+    else process.env.ARW_LARGE_PR_LINES = limit;
+  }
+});
