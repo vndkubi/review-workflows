@@ -45,7 +45,7 @@ async function runScopedLooseJob({ executor, label, workDir, cwd, model, effort,
           prior.reduce((n,r)=>n+r.usage.output_tokens,0)>=budget.output)
         return { ok:false, blocked:true, errors:['budget: output exhausted or usage unavailable before '+label] };
     }
-    if (budget?.input && Object.values(receipts).flat().some(r=>!Number.isSafeInteger(r.usage?.input_tokens) || r.usage.input_tokens<0))
+    if (budget?.input && Object.values(receipts).flat().some(contextBudget.missingInput))
       return { ok:false, blocked:true, errors:['budget: missing token usage before '+label] };
     const info = contextBudget.measure(prompt,{model,schema:native && outputSchema,images});
     contextBudget.event(workDir,label,info,log);
@@ -71,6 +71,9 @@ async function runScopedLooseJob({ executor, label, workDir, cwd, model, effort,
       elapsed_ms: res.elapsed_ms,
       prompt_bytes: res.prompt_bytes,
       usage: res.usage,
+      turns: res.turns,
+      missing_usage: res.missing_usage,
+      usage_events: res.usage_events,
       error_class: res.error_class,
       error_message: res.error_message,
       at: nowIso(),

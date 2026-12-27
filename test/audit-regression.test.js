@@ -91,3 +91,54 @@ test('F6: the driver lock is taken atomically; a live holder blocks, a dead one 
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'driver.js'), 'utf8');
   assert.match(src, /openSync\([^)]*'wx'/, 'exclusive create, not check-then-write');
 });
+
+// An initialized input counter can be zero even when the provider never
+// finished a turn. Planning and review share the same input allowance.
+for (const route of ['plan', 'plan to review', 'review']) {
+  test('input budget distinguishes missing metering from measured zero during ' + route, async t => {
+    const { runLooseJob } = require('../src/lib/loose-job');
+    const { summarizeEvents } = require('../src/lib/codex');
+    const saved = process.env.ARW_MAX_INPUT_TOKENS;
+    t.after(() => {
+      if (saved === undefined) delete process.env.ARW_MAX_INPUT_TOKENS;
+      else process.env.ARW_MAX_INPUT_TOKENS = saved;
+    });
+    const start = {type:'turn.started'};
+    const end = usage => ({type:'turn.completed', usage});
+    const meter = (...events) => summarizeEvents(events.map(e=>JSON.stringify(e)).join('\n'), {usageEvents:true});
+    const zero = {input_tokens:0, output_tokens:0, cached_input_tokens:0, reasoning_output_tokens:0};
+    const run = async (sample, input) => {
+      process.env.ARW_MAX_INPUT_TOKENS = String(input);
+      const runDir = tmpDir('arw-meter-');
+      const workDir = path.join(runDir, 'plan-work');
+      let calls = 0;
+      const executor = async opts => {
+        fs.mkdirSync(opts.attemptDir, {recursive:true});
+        calls++;
+        return {ok:true, output:'{}', model:'fake', exit_code:0, elapsed_ms:1, ...sample};
+      };
+      const env = {runDir, context:{context_id:'c1', context_digest:'d', source:{checkout:runDir}},
+        executor, log:()=>{}, receipts:{}, flushReceipts:()=>{}, sources:{}, verify:()=>[]};
+      const job = i => {
+        const spec = {label:'j'+i, outRel:'j'+i+'.json', buildPrompt:()=>'p', validate:()=>[]};
+        return route==='plan' || (route==='plan to review' && !i)
+          ? runLooseJob({...spec, executor, workDir, cwd:runDir, budget:{input, calls:3}})
+          : runModelJob(env,spec);
+      };
+      await job(0);
+      const next = await job(1);
+      return [calls, Boolean(next.blocked || next.status==='BUDGET_EXCEEDED')];
+    };
+    const interrupted = summarizeEvents([start,end({...zero,input_tokens:5}),start].map(e=>JSON.stringify(e)).join('\n'));
+    assert.equal(interrupted.usage.input_tokens,5);
+    for (const unknown of [interrupted, meter(start), meter(start,end({output_tokens:2})),
+      meter(start,end({...zero,input_tokens:5}),start), meter(start,end(),start,end(zero)),
+      {usage:zero,turns:0}, {usage:zero,turns:1,missing_usage:['input_tokens']}]) {
+      assert.deepEqual(await run(unknown,100000), [1,true]);
+    }
+    for (const known of [meter(start,end(zero)), meter(start,end({input_tokens:4})), {usage:zero}]) {
+      assert.deepEqual(await run(known,100000), [2,false]);
+    }
+    assert.deepEqual(await run(meter(start),0), [2,false]);
+  });
+}

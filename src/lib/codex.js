@@ -243,6 +243,9 @@ function summarizeEvents(jsonl, {usageEvents=false}={}) {
       else if (ev.item.type === 'mcp_tool_call') mcpCalls += 1;
     }
   }
+  // A trailing unfinished turn has no reported final usage. Keep the known
+  // subtotal, but do not admit another budgeted call on that subtotal.
+  if (observed.started > observed.completed) missing.add('input_tokens');
   return { ...(usageEvents ? {usage_events:observed} : {}),
     ...(process.env.ARW_CONTEXT_TELEMETRY==='observe'?{max_turn_input:maxTurn}:{}), ...(missing.size ? { missing_usage: [...missing] } : {}), usage, errors, turns, commands, mcp_calls: mcpCalls, thread_id: threadId };
 }

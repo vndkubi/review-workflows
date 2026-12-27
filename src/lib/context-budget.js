@@ -2,6 +2,18 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+// A provider may initialize counters before it receives usage. Older
+// executors can report a total without the optional turn diagnostics.
+function missingInput(receipt) {
+  const n = receipt.usage?.input_tokens;
+  if (!Number.isSafeInteger(n) || n < 0 || receipt.missing_usage?.includes('input_tokens')) return true;
+  if (receipt.turns !== undefined && (!Number.isSafeInteger(receipt.turns) || receipt.turns < 1)) return true;
+  const events = receipt.usage_events;
+  if (!events) return false;
+  return !Number.isSafeInteger(events.completed) || events.completed < 1 ||
+    events.started > events.completed || events.reported !== events.completed;
+}
+
 function settings(env = process.env) {
   const out = {};
   for (const {key:name,default:def,options:choices,range} of require('./settings').ENV_SETTINGS) {
@@ -66,4 +78,4 @@ async function direct(executor, args, dir, label=args.label) {
   if (info.blocked) return {ok:false,preflight:true,error_class:'context_overflow'};
   return {...await execute(executor,args),context_budget:info};
 }
-module.exports = {settings,measure,event,execute,direct};
+module.exports = {missingInput,settings,measure,event,execute,direct};

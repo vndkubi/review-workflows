@@ -297,7 +297,7 @@ function budgetExceeded(env, estimate = 0) {
   if (!maxCalls && !maxInput) return null;
   const planning = readJsonIfExists(path.join(env.runDir, 'plan-work', 'receipts.json'), {});
   if (maxInput && [planning,env.receipts].some(group=>Object.values(group).some(rows=>
-      rows.some(r=>!Number.isSafeInteger(r.usage?.input_tokens) || r.usage.input_tokens<0))))
+      rows.some(contextBudget.missingInput))))
     return 'budget exceeded: cannot account for missing input token usage';
   const plan = sumUsage(planning);
   const run = sumUsage(env.receipts);
