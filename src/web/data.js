@@ -491,6 +491,7 @@ function prDetail(id, view = null) {
     phases: run.phases || {},
     intent: run.identity ? prIntent(run.identity) : null,
     units: !view ? units : view === 'cost' ? units.map(({ id, kind, desc }) => ({ id, kind, desc })) : undefined,
+    ...(view === 'plan' ? {filePlan:require('./file-plan').readFilePlan(dir,run,validation)} : {}),
     plan: (!view || view === 'plan') && fs.existsSync(path.join(dir, 'pr-review-plan.md')) ? fs.readFileSync(path.join(dir, 'pr-review-plan.md'), 'utf8') : null,
     published: readJsonIfExists(path.join(dir, 'published.json')),
     static: !view ? staticData : view === 'overview' && staticData ? {

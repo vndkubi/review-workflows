@@ -759,7 +759,9 @@ async function renderPr(id, signal) {
   }
   if (current === 'Behavior') return add(body, behaviorPanel(d));
   if (current === 'Timeline') return add(body, timelineView(d));
-  if (current === 'Plan') return add(body, h('pre', { class: 'code' }, d.plan || 'No plan yet.'));
+  if (current === 'Plan') return add(body, filePlanView(d.filePlan),
+    d.filePlan?.files.length ? h('details', {class:'fold'}, h('summary',{},'Original review plan'),
+      h('pre',{class:'code'},d.plan || 'No plan yet.')) : h('pre',{class:'code'},d.plan || 'No plan yet.'));
   // The impact and flow graphs exist from planning on, before any verdict.
   if (current === 'Impact') return add(body, impactView(d));
   if (current === 'Flows') {
@@ -879,6 +881,56 @@ function logTools(pres, name) {
     a.remove();
   };
   return h('div', { class: 'row' }, search, h('label', {}, errorsOnly, ' Errors only'), h('button', { class: 'btn', onclick: download }, 'Download logs'));
+}
+
+function filePlanView(plan) {
+  if (!plan?.files.length) return null;
+  const rows = plan.files.map(file=>({file,owners:[],attention:false}));
+  for (const unit of plan.units) {
+    const unresolved = unit.required && unit.jobs.some(j=>j.status !== 'EXECUTED_PASS');
+    for (const i of unit.files) {
+      rows[i].owners.push(unit);
+      if (unresolved) rows[i].attention = true;
+    }
+  }
+  for (const row of rows) if (!row.owners.length) row.attention = true;
+  const query = h('input',{type:'search',class:'review-search','aria-label':'Search file assignments',
+    placeholder:'File, folder or exact unit ID…'});
+  const filter = h('input',{type:'checkbox'});
+  const count = h('span',{role:'status',class:'small'});
+  const list = h('ol',{class:'stack'});
+  const size = 40;
+  let start = 0, matches = rows;
+  const back = h('button',{type:'button',class:'btn',onclick:()=>{start-=size;draw();}},'Previous files');
+  const next = h('button',{type:'button',class:'btn',onclick:()=>{start+=size;draw();}},'Next files');
+  function draw() {
+    back.disabled = start === 0;
+    next.disabled = start + size >= matches.length;
+    list.start = start + 1;
+    put(count,matches.length ? (start+1)+'–'+Math.min(start+size,matches.length)+' of '+matches.length+' matching files'
+      : 'No matching files. Change the search or clear the filter.');
+    put(list,matches.slice(start,start+size).map(row=>h('li',{},
+      h('code',{},row.file),
+      row.owners.length ? row.owners.map(u=>h('div',{class:'small'},
+        h('strong',{},u.id),u.required ? ' · Required' : ' · Optional',
+        u.jobs.map(j=>[' · '+j.role+' ',h('span',{class:j.status==='EXECUTED_PASS'?'muted':''},j.status || 'Unknown')])))
+        : h('div',{class:'small'},'No file assignment in this plan'))));
+  }
+  function update() {
+    const term = query.value.trim().toLowerCase();
+    start = 0;
+    matches = rows.filter(r=>(!filter.checked || r.attention) &&
+      (!term || r.file.toLowerCase().includes(term) || r.owners.some(u=>u.id.toLowerCase()===term)));
+    draw();
+  }
+  query.addEventListener('input',update);
+  filter.addEventListener('change',update);
+  update();
+  return h('section',{class:'panel stack'},h('h2',{},'File assignments · '+rows.length+' reviewable files'),
+    h('p',{class:'small'},'Job status describes the whole unit. A completed job does not prove that every file was reviewed.'),
+    !plan.bound ? h('div',{class:'notice'},'No matching validation. Job status is unknown.') : null,
+    query,h('label',{},filter,' Needs attention ('+rows.filter(r=>r.attention).length+') · Unassigned or required job incomplete or unknown'),
+    h('div',{class:'row'},back,count,next),list);
 }
 
 // Each count belongs to one runtime source. An issue may have more than one cause.
