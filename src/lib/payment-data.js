@@ -3,9 +3,23 @@
 // whose column names or labels are absent. Withhold the whole row, not digits.
 const MASK = '[REDACTED:payment]';
 const activeJob = new (require('node:async_hooks').AsyncLocalStorage)();
-function withPaymentJob(refs, run) {
+// Only the driver knows which packet paths belong to this job. In the
+// detection copy replace just the generated directory ID, never the run
+// root, packet name, or a substring found in arbitrary source text.
+function dependencyRows(binding) {
+  const rows = new Map();
+  const dir = binding?.dir;
+  if (!dir || !/(?:^|[\\/])review[\\/]revisions[\\/][a-f0-9]{16}$/.test(dir)) return rows;
+  const prefix = '- dependency packet: ';
+  for (const file of binding.paths) {
+    if (!file.startsWith(dir) || !/^[\\/]packets[\\/]/.test(file.slice(dir.length))) continue;
+    rows.set(prefix + file, prefix + dir.slice(0, -16) + 'revision' + file.slice(dir.length));
+  }
+  return rows;
+}
+function withPaymentJob(refs, run, dependencies) {
   const ids = new Set((refs || []).map(r => r?.id).filter(id => /^EG-[a-f0-9]{24}$/.test(id)));
-  const job = { ids, isolated:false };
+  const job = { ids, isolated:false, dependencies:dependencyRows(dependencies) };
   return activeJob.run(job, () => {
     // Decide before rendering so the worker is given usable excerpts and
     // a filtered list rather than losing the entire graph at dispatch.
@@ -195,6 +209,7 @@ function redactPayment(input) {
 }
 
 function scanPayment(input, inspectJson) {
+  const dependencies = activeJob.getStore()?.dependencies;
   const counts = new Map();
   const rows = String(input ?? '').split(/(\r\n|\n|\r)/);
   let csv = false, next = false, insert = false, sql = false, card = false;
@@ -207,7 +222,7 @@ function scanPayment(input, inspectJson) {
     rows[i] = MASK;
   }
   for (let i=0; i<rows.length; i+=2) {
-    const raw = rows[i];
+    const raw = dependencies?.get(rows[i]) ?? rows[i];
     const line = logicalLine(raw);
     if (!line.trim() || line === MASK) continue;
     const source = sourceRow(raw);

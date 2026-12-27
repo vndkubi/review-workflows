@@ -433,7 +433,7 @@ function renderRequest(env,spec,{useSchema=true,repair=null,followup='',recoveri
 
 async function runModelJob(env, spec) {
   return require('./payment-data').withPaymentJob(spec.unit?.evidence_contract?.refs,
-    () => runScopedModelJob(env, spec));
+    () => runScopedModelJob(env, spec), spec.dependencies);
 }
 
 async function runScopedModelJob(env, spec) {
@@ -1850,6 +1850,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
       return {
       unit,
       packetRole: role,
+      dependencies: { dir, paths: depPaths },
       key: `${unit.id}/${role}`,
       label: `${unit.id}-${role}`,
       outRel: packetRel(unit.id, role),
@@ -1875,7 +1876,7 @@ async function runBatch({ runDir, executor, workers = envInt('ARW_WORKERS', 4), 
         const paths=(unit.depends_on||[]).flatMap(id=>review.units.find(u=>u.id===id)?.roles
           .map(r=>path.join(dir,packetRel(id,r)))||[]);
         const req=require('./payment-data').withPaymentJob(unit.evidence_contract?.refs,
-          () => renderRequest(env,packetJob(unit,role,[],paths),{preview:true}));
+          () => renderRequest(env,packetJob(unit,role,[],paths),{preview:true}), { dir, paths });
         estimates.set(key,contextBudget.measure(req.callPrompt,req.requestOptions));
       }
       return estimates.get(key);

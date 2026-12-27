@@ -6,6 +6,45 @@ const { execute, direct } = require('../src/lib/context-budget');
 
 const pan = '4111'.padEnd(16, '1');
 
+// The sequential F1 test lost its B1 path and isolated the repair because
+// the runtime revision started with fifteen decimal digits.
+test('only assigned dependency paths keep their numeric revision component', async t => {
+  const { paymentRequest, withPaymentJob } = require('../src/lib/payment-data');
+  const previous = process.env.ARW_PAYMENT_DATA;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ARW_PAYMENT_DATA;
+    else process.env.ARW_PAYMENT_DATA = previous;
+  });
+  process.env.ARW_PAYMENT_DATA = 'auto';
+  const id = '063779099871605b';
+  for (const sep of ['/', '\\']) {
+    const dir = ['run', 'review', 'revisions', id].join(sep);
+    const file = [dir, 'packets', 'technical', 'B1.json'].join(sep);
+    const prompt = '- dependency packet: ' + file;
+    const assigned = { dir, paths: [file] };
+    const probe = (value, binding) => withPaymentJob([], async () => {
+      await Promise.resolve();
+      const first = paymentRequest({ prompt: value });
+      const repair = paymentRequest({ prompt: 'repair' });
+      return [first.prompt, !!first.paymentRestricted, !!repair.paymentRestricted];
+    }, binding);
+    const masked = ['[REDACTED:payment]', true, true];
+    const [own, foreign] = await Promise.all([probe(prompt, assigned), probe(prompt)]);
+    assert.deepEqual(own, [prompt, false, false]);
+    assert.deepEqual(foreign, masked);
+    for (const input of [prompt.replace('B1','B2'), prompt + ' ' + pan, file, 'cardNumber: ' + id])
+      assert.deepEqual(await probe(input, assigned), masked);
+    const unsafe = file.replace('run', pan);
+    assert.deepEqual(await probe('- dependency packet: ' + unsafe,
+      { dir: dir.replace('run', pan), paths: [unsafe] }), masked);
+    assert.deepEqual(await probe(prompt + '\ncardNumber: ' + pan, assigned),
+      [prompt + '\n[REDACTED:payment]', true, true]);
+    process.env.ARW_PAYMENT_DATA = 'restricted';
+    assert.deepEqual((await probe(prompt, assigned)).slice(1), [true, true]);
+    process.env.ARW_PAYMENT_DATA = 'auto';
+  }
+});
+
 // Q455: a rejected quote in a repair serialized several source lines together.
 test('a motion comment inside a multiline repair quote preserves the source and adjacent controls', () => {
   const { redactPayment } = require('../src/lib/payment-data');
