@@ -241,19 +241,50 @@ function returnedSummary(entries,quotes=[]){
   const {tools,cross_reads}=toolSummary(received,quotes);
   return {...counts,cross_reads,tools:tools.map(({name,repeated,overlap,quoted_reads})=>({name,repeated,overlap,quoted_reads}))};
 }
-function attribution(dir,revision){
-  const flat=p=>Object.values(readJsonIfExists(path.join(p,'receipts.json'),{})).flat();
+function receiptAttempts(base, planning=false) {
+  const receipts=readJsonIfExists(path.join(base,'receipts.json'),{});
+  return Object.entries(receipts).flatMap(([output,list])=>list.map(r=>({
+    ...r,output,planning,
+    attempt_dir:r.attempt_dir||(r.attempt==null?null:'attempts/'+String(r.label||output).replace(/[^A-Za-z0-9_-]/g,'_')+'-'+r.attempt)
+  })));
+}
+
+// Older runs can have several receipts for one directory after a restart.
+// Its surviving log cannot establish which call produced it. Preserve the
+// receipt counters, but never assign those observed events to any call.
+function sharedAttempts(paths) {
+  const first=new Map(), shared=new Set();
+  paths.forEach((file,i)=>{
+    if(!file)return;
+    const normalized=path.normalize(file);
+    const key=process.platform==='win32'?normalized.toLowerCase():normalized;
+    if(first.has(key)) {
+      shared.add(first.get(key));
+      shared.add(i);
+    } else first.set(key,i);
+  });
+  return shared;
+}
+
+function reviewAttempts(dir,revision) {
+  const rows=[...receiptAttempts(path.join(dir,'plan-work'),true),...(revision?receiptAttempts(revision):[])]
+    .sort((a,b)=>String(a.at).localeCompare(String(b.at)));
+  const shared=sharedAttempts(rows.map(r=>r.attempt_dir?path.join(r.planning?'plan-work':'review',r.attempt_dir):null));
+  return {rows,shared};
+}
+
+function attribution(dir,revision,snapshot=reviewAttempts(dir,revision)){
   const plan=path.join(dir,'plan-work');
-  const rows=[...flat(plan).map(r=>({...r,planning:true})),...(revision?flat(revision):[])].sort((a,b)=>String(a.at).localeCompare(String(b.at)));
+  const {rows,shared}=snapshot;
   const report=summarize(rows),entries=[],quotes=[];
   let missing=0;
   for(const [i,r] of rows.entries()){
     const base=r.planning?plan:revision;
-    const rel=r.attempt_dir||'attempts/'+String(r.label).replace(/[^A-Za-z0-9_-]/g,'_')+'-'+r.attempt;
-    const events=r.label==='preflight'?null:loadEvents(base,rel);
+    const events=r.label==='preflight'||shared.has(i)?null:loadEvents(base,r.attempt_dir);
     if(events)entries.push({stage:report.calls[i].stage,tools:events.tools});
     if(r.label!=='preflight'&&(!events||events.partial||valid(r.mcp_calls)&&r.mcp_calls!==events.tools.length))missing++;
     report.calls[i].tools=events?.tools.length??num(r.mcp_calls);
+    if(shared.has(i)&&valid(r.mcp_calls))report.calls[i].toolsFromReceipt=true;
   }
   const v=revision?readJsonIfExists(path.join(revision,'validation.json'),{}):{};
   for(const p of v.artifacts?.packets||[]){
@@ -264,4 +295,4 @@ function attribution(dir,revision){
   }
   return {...report,...toolSummary(entries,quotes),returned:returnedSummary(entries,quotes),incomplete_logs:missing,quotes_available:!!v.artifacts};
 }
-module.exports={attribution,summarize,eventStats,toolSummary,returnedSummary};
+module.exports={attribution,summarize,eventStats,toolSummary,returnedSummary,reviewAttempts,receiptAttempts,sharedAttempts};

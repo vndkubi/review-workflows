@@ -3364,7 +3364,8 @@ function callBreakdown(s) {
     h('p', {class:'muted small'}, `Summed model time ${time(s.total.elapsed_ms)} · Latest job wall time ${time(s.wall_ms)}. Each table groups the same calls. A dash means unknown.`),
     groups('Stage', s.stages), groups('Attempt', s.attempts),
     table(['Job','Attempt','Prompt B','Output B','Tools','JSON recovery','Evidence warnings'], s.calls.map(c => [
-      c.label, (c.number ? '#'+c.number+' ' : '')+c.attempt, fmtNum(c.prompt_bytes), fmtNum(c.output_bytes), fmtNum(c.tools),
+      c.label, (c.number ? '#'+c.number+' ' : '')+c.attempt, fmtNum(c.prompt_bytes), fmtNum(c.output_bytes),
+      c.toolsFromReceipt ? fmtNum(c.tools)+' (receipt)' : fmtNum(c.tools),
       c.recovery ? c.recovery.mode + (c.recovery.validation_passed ? ' validated' : ' rejected') : '–',
       c.evidence.filter(e => e.warning).map(e => e.id+' '+(e.diagnostics
         ? e.diagnostics.filter(d => d.level !== 'info').map(d => d.code).join(' + ') : e.warning)).join(', ')])),
@@ -3379,10 +3380,13 @@ function contextSummary(c) {
 
 function callsTable(rows, fileUrl, stats = null) {
   if (!rows.length) return h('p', { class: 'muted' }, 'No model calls recorded.');
+  const shared = rows.filter(r=>r.ambiguous).length;
   const tin = rows.reduce((n, r) => n + r.tokens_in, 0);
   const tout = rows.reduce((n, r) => n + r.tokens_out, 0);
   const cached = rows.reduce((n, r) => n + r.tokens_cached, 0);
   return [
+    shared ? h('p',{class:'notice'},shared+' calls share attempt folders. Token counts come from receipts. '+
+      'Files cannot be attributed to individual calls.'+(stats?' Shared logs are excluded from observed tool results.':'')) : null,
     stats ? callBreakdown(stats) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (cached ${tin ? Math.round((100 * cached) / tin) : 0}%) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
     table(['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r, i) => [
       h('span', { class: 'small muted' }, fmtTime(r.at)),
@@ -3392,7 +3396,8 @@ function callsTable(rows, fileUrl, stats = null) {
       fmtMs(r.elapsed_ms),
       stats ? [stats.calls[i]?.input, stats.calls[i]?.cached, stats.calls[i]?.output].map(fmtNum).join(' / ') : `${fmtNum(r.tokens_in)} / ${fmtNum(r.tokens_cached)} / ${fmtNum(r.tokens_out)}`,
       r.error_class ? h('span', { class: 'badge bad', title: r.error_message || '' }, r.error_class) : r.validation_errors ? h('span', { class: 'badge warn' }, `${r.validation_errors} validation errors`) : stats?.calls[i]?.error ? h('span', {class:'badge warn'}, stats.calls[i].error) : h('span', { class: 'badge ok' }, 'ok'),
-      h('div', {}, r.files.filter((f) => !/output-schema\.json$/.test(f)).map((f) => fileToggle(`${fileUrl}?path=${encodeURIComponent(f)}`, f.split('/').pop()))),
+      r.ambiguous ? h('span',{class:'badge warn'},'Shared folder') :
+        h('div', {}, r.files.filter((f) => !/output-schema\.json$/.test(f)).map((f) => fileToggle(`${fileUrl}?path=${encodeURIComponent(f)}`, f.split('/').pop()))),
     ])),
   ];
 }

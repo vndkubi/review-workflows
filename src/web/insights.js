@@ -275,35 +275,39 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
   return out;
 }
 
-function flattenReceipts(receipts, prefix) {
-  const rows = [];
-  for (const [output, list] of Object.entries(receipts || {})) {
-    for (const r of list) {
-      rows.push({
-        output,
-        label: r.label || output,
-        attempt: r.attempt,
-        mode: r.mode,
-        ...(r.context_budget?.version === 1 ? {context_budget:Object.fromEntries(
-          ['window_tokens','effective_limit','estimated_input_tokens','peak_context_tokens','max_turn_input','context_samples','recovery_attempt','semantic_tokens']
-            .map(k=>[k,Number.isSafeInteger(r.context_budget[k]) ? r.context_budget[k] : null])
-            .concat([['decision',String(r.context_budget.decision).slice(0,24)]]))} : {}),
-        model: r.model,
-        elapsed_ms: r.elapsed_ms,
-        tokens_in: (r.usage && r.usage.input_tokens) || 0,
-        tokens_cached: (r.usage && r.usage.cached_input_tokens) || 0,
-        tokens_out: (r.usage && r.usage.output_tokens) || 0,
-        turns: r.turns,
-        commands: r.commands,
-        error_class: r.error_class || null,
-        error_message: r.error_message || null,
-        validation_errors: r.validation_errors == null ? null : r.validation_errors,
-        dir: r.attempt_dir ? `${prefix}${r.attempt_dir}` : `${prefix}attempts/${(r.label || output).replace(/[^A-Za-z0-9_-]/g, '_')}-${r.attempt}`,
-        at: r.at,
-      });
-    }
-  }
-  return rows;
+function callRow(r, prefix) {
+  const {output} = r;
+  return {
+    output,
+    label: r.label || output,
+    attempt: r.attempt,
+    mode: r.mode,
+    ...(r.context_budget?.version === 1 ? {context_budget:Object.fromEntries(
+      ['window_tokens','effective_limit','estimated_input_tokens','peak_context_tokens','max_turn_input','context_samples','recovery_attempt','semantic_tokens']
+        .map(k=>[k,Number.isSafeInteger(r.context_budget[k]) ? r.context_budget[k] : null])
+        .concat([['decision',String(r.context_budget.decision).slice(0,24)]]))} : {}),
+    model: r.model,
+    elapsed_ms: r.elapsed_ms,
+    tokens_in: (r.usage && r.usage.input_tokens) || 0,
+    tokens_cached: (r.usage && r.usage.cached_input_tokens) || 0,
+    tokens_out: (r.usage && r.usage.output_tokens) || 0,
+    turns: r.turns,
+    commands: r.commands,
+    error_class: r.error_class || null,
+    error_message: r.error_message || null,
+    validation_errors: r.validation_errors == null ? null : r.validation_errors,
+    dir: r.attempt_dir ? prefix+r.attempt_dir : null,
+    at: r.at,
+  };
+}
+
+function attachFiles(dir, rows, shared) {
+  rows.forEach((row,i)=>{
+    if (shared.has(i)) {
+      row.ambiguous = true;
+      row.files = [];
+    } else row.files = row.dir ? filesIn(dir, row.dir) : [];
+  });
 }
 
 function filesIn(base, relDir) {
@@ -347,13 +351,12 @@ function readForecast(dir) {
 function prCalls(id, jobs = null) {
   const { dir } = prDirFromId(id);
   const rev = currentRevision(dir);
-  const rows = [
-    ...flattenReceipts(readJsonIfExists(path.join(dir, 'plan-work', 'receipts.json'), {}), 'plan-work/'),
-    ...(rev ? flattenReceipts(readJsonIfExists(path.join(rev.dir, 'receipts.json'), {}), `review/revisions/${rev.id}/`) : []),
-  ];
-  for (const r of rows) r.files = filesIn(dir, r.dir);
+  const usage = require('../lib/token-attribution');
+  const snapshot = usage.reviewAttempts(dir, rev?.dir);
+  const rows = snapshot.rows.map(r=>callRow(r, r.planning ? 'plan-work/' : `review/revisions/${rev.id}/`));
+  attachFiles(dir, rows, snapshot.shared);
   if (jobs) {
-    const stats = require('../lib/token-attribution').attribution(dir, rev?.dir);
+    const stats = usage.attribution(dir, rev?.dir, snapshot);
     const job = jobs.filter(j => j.kind === 'review' && j.target?.id === id)
       .sort((a,b) => String(b.queued_at).localeCompare(String(a.queued_at)))[0];
     const wall = Date.parse(job?.finished_at) - Date.parse(job?.started_at);
@@ -368,18 +371,19 @@ function prCalls(id, jobs = null) {
     }
     stats.context_events = [...contextEvents(path.join(dir,'plan-work')),...(rev ? contextEvents(rev.dir) : [])];
     stats.wall_ms = wall >= 0 ? wall : null;
-    return { rows: rows.sort((a,b) => String(a.at).localeCompare(String(b.at))), stats };
+    return { rows, stats };
   }
-  return rows.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  return rows;
 }
 
 function ticketCalls(key) {
   const dir = ticketDirFromKey(key);
-  const rows = flattenReceipts(readJsonIfExists(path.join(dir, 'work', 'receipts.json'), {}), 'work/');
+  const {receiptAttempts,sharedAttempts} = require('../lib/token-attribution');
+  const rows = receiptAttempts(path.join(dir,'work')).map(r=>callRow(r,'work/'));
   for (const r of rows) {
-    if (!fs.existsSync(path.join(dir, r.dir))) r.dir = `work/attempts/${r.output}-${r.attempt}`;
-    r.files = filesIn(dir, r.dir);
+    if (r.attempt != null && (!r.dir || !fs.existsSync(path.join(dir, r.dir)))) r.dir = `work/attempts/${r.output}-${r.attempt}`;
   }
+  attachFiles(dir, rows, sharedAttempts(rows.map(r=>r.dir)));
   return rows.sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 
