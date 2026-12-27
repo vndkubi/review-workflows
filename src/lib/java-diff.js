@@ -56,6 +56,24 @@ function align(x,y,token){
   i=a.length;j=b.length;emit();
   return out;
 }
+// Reversing a relational operator while moving an integer literal across
+// one variable preserves the result. Never reorder two evaluated operands.
+// Normalize only for comparison, leaving source facts and locations intact.
+const reversed = new Map([
+  ['LESS_THAN', 'GREATER_THAN'], ['GREATER_THAN', 'LESS_THAN'],
+  ['LESS_THAN_EQUAL', 'GREATER_THAN_EQUAL'], ['GREATER_THAN_EQUAL', 'LESS_THAN_EQUAL'],
+]);
+function mirroredReturn(a,b,token) {
+  if (a?.kind !== 'RETURN_FLOW' || !b || a.resolution !== 'RESOLVED' || b.resolution !== 'RESOLVED') return false;
+  if (reversed.get(a.operation) !== b.operation || !reversed.has(a.operation)) return false;
+  const [left,right] = a.expression?.startsWith(a.operation + ':INT_LITERAL:') ? [a,b] : [b,a];
+  const parts = left.expression?.split(':');
+  if (parts?.length !== 5 || parts[0] !== left.operation || parts[1] !== 'INT_LITERAL' ||
+      !/^[0-9]+$/.test(parts[2]) || parts[3] !== 'IDENTIFIER' || !parts[4]) return false;
+  const expression = [right.operation, 'IDENTIFIER', parts[4], 'INT_LITERAL', parts[2]].join(':');
+  return token({...left,operation:right.operation,expression}) === token(right);
+}
+
 function compare(before,after,changed,renames=new Map()) {
   const changes=[], gaps=new Set();
   function group(graph,base) {
@@ -99,7 +117,7 @@ function compare(before,after,changed,renames=new Map()) {
     const old=x.map(token),now=y.map(token);
     const reorder=JSON.stringify(old)!==JSON.stringify(now)&&JSON.stringify([...old].sort())===JSON.stringify([...now].sort());
     for(let i=0;i<Math.max(x.length,y.length);i++) {
-      if(old[i]===now[i]) continue;
+      if(old[i]===now[i] || mirroredReturn(x[i],y[i],token)) continue;
       let category=categories[kind]+'_'+(reorder?'REORDERED':!x[i]?'ADDED':!y[i]?'REMOVED':'CHANGED');
       if(kind==='GUARD' && x[i]&&y[i] && ['GREATER_THAN','LESS_THAN'].some(op=>
         new Set([x[i].operation,y[i].operation]).has(op)&&[x[i].operation,y[i].operation].includes(op+'_EQUAL')))

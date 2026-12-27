@@ -106,3 +106,32 @@ for(const level of ['symbols','aliases','effects','flow','control','diff']) {
   test('reject context without business checks '+level,()=>assert.throws(()=>features({
     ARW_JAVA_ANALYSIS_LEVEL:level,ARW_JAVA_SEMANTIC_CONTEXT:'on',ARW_JAVA_CAPABILITIES:'on',ARW_JAVA_BUSINESS_CHECKS:'off'})));
 }
+
+// A real reviewer reported that 90 <= score rejected 90 after the semantic
+// diff called the rewrite of score >= 90 a contract change.
+test('return comparisons preserve boundaries when the integer literal moves',()=>{
+  const id='IDENTIFIER:score', n='INT_LITERAL:90';
+  const fact=(operation,left,right)=>({
+    kind:'RETURN_FLOW',resolution:'RESOLVED',file:'Exam.java',method:'Exam#distinction(int)',
+    line:7,end:7,operation,expression:[operation,left,right].join(':'),
+  });
+  const graph=f=>({facts:[f],summaries:[]});
+  const edits=(a,b)=>compare(graph(a),graph(b),new Set(['Exam.java'])).changes;
+  for(const suffix of ['','_EQUAL']){
+    const a=fact('GREATER_THAN'+suffix,id,n),b=fact('LESS_THAN'+suffix,n,id);
+    assert.deepEqual(edits(a,b),[]);
+    assert.deepEqual(edits(b,a),[]);
+    assert.deepEqual(edits(fact(a.operation,n,id),fact(b.operation,id,n)),[]);
+    assert.equal(edits(a,fact(a.operation,n,id)).length,1);
+    assert.equal(edits(a,fact(b.operation,'INT_LITERAL:91',id)).length,1);
+    assert.equal(edits(a,fact(b.operation,n,'IDENTIFIER:rank')).length,1);
+    assert.equal(edits({...a,resolution:'UNKNOWN'},b).length,1);
+    assert.equal(edits({...a,kind:'GUARD'},{...b,kind:'GUARD'}).length,1);
+    assert.equal(edits(fact(a.operation,'METHOD_INVOCATION:score',n),fact(b.operation,n,'METHOD_INVOCATION:score')).length,1);
+  }
+  const before=fact('GREATER_THAN_EQUAL',id,n),after=fact('LESS_THAN',n,id);
+  const [edit]=edits(before,after);
+  assert.equal(edit.category,'CONTRACT_CHANGED');
+  assert.equal(edit.head.expression,after.expression);
+  assert.equal(edit.base.expression,before.expression);
+});
