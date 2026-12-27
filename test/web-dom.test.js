@@ -873,6 +873,43 @@ function readingCase() {
     validation: { context_id: 'ctx', status: 'EXECUTED_PASS', complete: true, counts: { P2: 1 } }, findings: [meta] };
 }
 
+test('pinned citation compares only the requested lines and preserves the original quote', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  for (const [quote, lines, expected] of [
+    ['return "A  B";', ['    return "A  B";','}'], /Quote found verbatim/],
+    ['return "A B";', ['    return "A  B";','}'], /Whitespace differs/],
+    ['return "A B";', ['return "A\\tB";','}'], /Quote differs/],
+    ['return "A B";', ['unrelated','}'], /Quote differs/],
+    ['a\nb', ['  a','  b'], /Whitespace differs/],
+    ['a\nb', ['a\r','b\r'], /Whitespace differs/],
+    ['<img>', ['a\tb','}'], /Quote differs/],
+    ['a', ['a'], /Comparison unavailable/],
+    ['   ', ['a','b'], /Comparison unavailable/],
+  ]) {
+    const d = readingCase(), m = d.findings[0];
+    m.detail.evidence[0].quote = quote;
+    const before = JSON.stringify(d), card = app.findingCard(d, m, []);
+    let calls = 0;
+    app.fetch = async () => {
+      calls++;
+      return { ok:true, json: async () => ({
+        from:3, sha:'head', path:'sub/a & b.js', revision:'reviewed', highlight:[4,5], lines:[quote,...lines],
+      }) };
+    };
+    const button = elements(card).find(el => el.tagName === 'button' && el.textContent.includes('a & b.js:4'));
+    await button.listeners.click();
+    assert.match(card.textContent, expected);
+    assert.equal(elements(card).filter(el => el.tagName === 'img').length, 0);
+    if (quote === '<img>') assert.match(card.textContent, /a→b/);
+    if (lines[0].includes('A  B') && quote.includes('A B')) assert.match(card.textContent, /A··B/);
+    await button.listeners.click();
+    assert.doesNotMatch(card.textContent, expected);
+    assert.equal(calls, 1);
+    assert.equal(JSON.stringify(d), before);
+  }
+});
+
 test('workspace requests the exact cited file, revision, context and line range by default', async () => {
   const app = makeContext();
   await new Promise(resolve => setImmediate(resolve));
