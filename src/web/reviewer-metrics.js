@@ -1,6 +1,6 @@
 'use strict';
 const path = require('node:path');
-const {readJsonIfExists} = require('../lib/util');
+const {readJsonIfExists, readJson, sha256Value, sha256} = require('../lib/util');
 
 // One source for Progress, Cost and the session header. Receipts are a
 // subset of this ledger (e.g. preflight has no packet receipt).
@@ -45,4 +45,48 @@ function reviewerMetrics(dir, active = false, finishedAt) {
   return metrics;
 }
 
-module.exports = {reviewerMetrics};
+// The current session binds the previous result, which binds its ledger.
+// That result does not bind the previous session. Stop after one hop.
+function priorUsage(dir, receipt) {
+  const id = receipt?.continuedFrom;
+  if (!/^[a-f0-9]{32}$/.test(id) || id === receipt.id) return null;
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  try {
+    const pointer = readJson(path.join(dir, '../../current.json'));
+    const session = readJson(path.join(dir, 'session.json'));
+    const result = readJson(path.join(dir, 'result.json'));
+    if (pointer.id !== path.basename(dir) || pointer.id !== receipt.id ||
+        pointer.session !== sha256Value(session) || pointer.result !== sha256Value(result) ||
+        session.id !== pointer.id || result.id !== pointer.id || result.continuedFrom !== id ||
+        session.continueFrom !== id || session.parent?.id !== id ||
+        result.previousCalls !== receipt.previousCalls || session.parent.calls !== result.previousCalls) return null;
+    const parent = path.join(dir, '..', id);
+    const prior = readJson(path.join(parent, 'result.json'));
+    const earlier = prior.previousCalls ?? 0;
+    if (prior.id !== id || sha256Value(prior) !== session.parent.result || !prior.progress?.ledger ||
+        !count(earlier) || !count(prior.calls) || !count(result.previousCalls) ||
+        prior.calls + earlier !== result.previousCalls) return null;
+    const bytes = require('node:fs').readFileSync(path.join(parent, 'ledger.json'));
+    if (sha256(bytes) !== prior.progress.ledger) return null;
+    const {calls} = JSON.parse(bytes);
+    if (!Array.isArray(calls) || calls.length !== prior.calls) return null;
+    let input = 0, output = 0, missing = 0;
+    for (const row of calls) {
+      const usage = row?.usage;
+      if (row?.status === 'reserved' || row?.missingInput || row?.missing_usage?.length ||
+          !count(usage?.input_tokens) || !count(usage?.output_tokens)) {
+        missing++;
+        continue;
+      }
+      input += usage.input_tokens;
+      output += usage.output_tokens;
+    }
+    if (!count(input) || !count(output)) return null;
+    return {calls:prior.calls,missing,input,output,earlier};
+  } catch {
+    // Unavailable history must not hide the current review.
+    return null;
+  }
+}
+
+module.exports = {reviewerMetrics,priorUsage};

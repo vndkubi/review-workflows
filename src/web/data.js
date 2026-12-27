@@ -485,6 +485,7 @@ function prDetail(id, view = null) {
     identity: run.identity,
     ...(!receipt && rangeSummary(run.identity)),
     reviewer: receipt,
+    ...(receipt?.continuedFrom ? {priorUsage:require('./reviewer-metrics').priorUsage(dir,receipt)} : {}),
     reviewUsage: strict ? require('./reviewer-metrics').reviewerMetrics(dir, receipt.status === 'unconfirmed') : null,
     legacyUnbound: !strict && !!validation && !run.validation_sha256,
     phases: run.phases || {},

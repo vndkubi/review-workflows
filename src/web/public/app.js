@@ -1093,6 +1093,16 @@ function continuationForm(d) {
       h('div',{},button)));
 }
 
+function previousAttemptUsage(u) {
+  if (!u) return h('div',{class:'small'},'Previous attempt token usage unavailable.');
+  const known = u.calls - u.missing;
+  return h('div',{class:'small'},
+    'Previous attempt only · ',
+    known ? fmtNum(u.input)+' input tokens including cache · '+fmtNum(u.output)+' output tokens' : 'No reported token counts',
+    u.missing ? ' · Incomplete usage. Counts cover '+known+' of '+u.calls+' calls.' : '',
+    u.earlier ? ' Excludes '+u.earlier+' earlier calls.' : '');
+}
+
 function reviewerStatus(d) {
   const r = d.reviewer;
   const i = d.identity;
@@ -1108,6 +1118,7 @@ function reviewerStatus(d) {
       ' · Groups saved '+r.progress.saved+'/'+r.progress.groups+'. File verdicts require a validated packet.',
       r.progress.pending.length ? h('div',{},'Without checkpoints · '+r.progress.pending.join(', ')) : null) : null,
     r.previousCalls!=null ? h('div',{class:'small'},r.previousCalls+' prior calls · '+(r.previousCalls+r.calls)+' total across attempts') : null,
+    r.continuedFrom ? previousAttemptUsage(d.priorUsage) : null,
     continuationForm(d),
     h('div', { class: 'small mono' }, 'Head ' + short(i.head_sha) + ' · ' + (i.base_ref || 'Target') + ' ' + short(i.target_sha) + ' · Merge base ' + short(i.base_sha)),
     h('div', { class: 'small' }, c ? c.reviewed + '/' + c.eligible + ' paths reviewed · ' + c.skipped + ' skipped · ' : '',

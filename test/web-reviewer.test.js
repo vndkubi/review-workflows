@@ -143,7 +143,7 @@ test('continuation confirms a fresh input limit and preserves the previous defau
   const formCode=ui.slice(ui.indexOf('function continuationForm('),ui.indexOf('function reviewerStatus('));
   const requests=[],questions=[];
   let accept=false,submit,fields;
-  const render=require('node:vm').runInNewContext('('+formCode+')',{
+  const render=require('node:vm').runInNewContext(formCode+'\ncontinuationForm',{
     isDemoMode:()=>false,crypto:require('node:crypto'),
     confirm:q=>{ questions.push(q); return accept; },
     startJob:async()=>{},api:(verb,url,data)=>requests.push(data),
