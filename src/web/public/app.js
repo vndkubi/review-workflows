@@ -2629,13 +2629,43 @@ function comparePreviews(doc,signal) {
     }},h('label',{class:'field'},'Reference preview',input),h('div',{},submit)),message,result);
 }
 
+// Count jobs in this saved report, not files or claims. One assessment
+// covers all findings from its unit. A continuation revalidates the snapshot.
+function repositoryPending(doc) {
+  const count=(n,label)=>fmtNum(n)+' '+label+(n===1?'':'s');
+  const ranges=doc.checks.filter(c=>c.verdict==='not_answered');
+  const claims=doc.findings.filter(f=>!f.assessment);
+  const reviews=new Set(ranges.map(c=>c.unit)).size;
+  const assessments=new Set(claims.map(f=>f.id.split('-')[0])).size;
+  const jobs=reviews+assessments;
+  const uncertain=doc.checks.filter(c=>c.verdict==='cannot_determine').length;
+  const undecided=doc.findings.filter(f=>f.assessment?.verdict==='cannot_determine').length;
+  const manual=uncertain || undecided ? h('p',{class:'notice'},
+    jobs ? '' : 'No pending jobs. ',count(uncertain,'range')+' and '+count(undecided,'assessment')+
+    ' marked cannot determine. Check these manually. Continuing does not repeat answered work.') : null;
+  const summary=jobs ? h('div',{class:'stack'},
+    h('strong',{},count(jobs,'pending job')+' in this report'),
+    h('div',{},count(reviews,'review job')+' · '+count(ranges.length,'unanswered range')),
+    h('div',{},count(assessments,'assessment job')+' · '+count(claims.length,'pending finding')),
+    h('div',{class:'small'},'Each pending job needs at least one call. The snapshot is checked again before work resumes.'),
+    manual) : manual;
+  return {jobs,summary};
+}
+
 function repositoryStart(doc, preview) {
-  const pending = preview ? doc.coverage.eligible > 0 : doc.checks.some(c=>c.verdict==='not_answered') || doc.findings.some(f=>!f.assessment);
-  if (!pending) return preview ? h('p',{class:'notice'},'No eligible text to send. Change the scope and preview again.') : null;
-  if (!doc.project) return h('p',{class:'notice'},'Continue this local review from the CLI with the same scope and ',
+  const pending = preview ? null : repositoryPending(doc);
+  if (preview && !doc.coverage.eligible) return h('p',{class:'notice'},'No eligible text to send. Change the scope and preview again.');
+  if (pending && !pending.jobs) return pending.summary;
+  if (!doc.project) return h('div',{class:'notice'},pending?.summary,'Continue this local review from the CLI with the same scope and ',
     h('code',{},'--continue-from '+doc.id+' --repository-evidence '+(doc.evidence_mode || 'literal')));
   const workers = h('input',{type:'number',min:1,max:8,value:Math.max(1,Math.min(8,state.config.workers)),required:true});
   const limit = h('input',{type:'number',min:1,placeholder:'No additional limit'});
+  const warning=h('div',{role:'status'});
+  if (pending) limit.addEventListener('input',()=>{
+    const value=Number(limit.value);
+    put(warning,Number.isSafeInteger(value) && value>0 && value<pending.jobs ?
+      h('div',{class:'notice'},'This limit is below the pending job count. You can still run a partial review.') : null);
+  });
   const submit = h('button',{class:'btn primary',type:'submit'},preview?'Start repository review':'Continue remaining work');
   return h('form',{class:'panel stack',onsubmit:async e=>{
     e.preventDefault();
@@ -2648,9 +2678,10 @@ function repositoryStart(doc, preview) {
       }),'Repository review');
     } finally { submit.disabled = false; }
   }},
-  h('strong',{},preview ? 'At least '+fmtNum(doc.minimum_calls)+' initial model '+(doc.minimum_calls===1?'call':'calls')+' for full coverage' : 'Continue unfinished units and assessments'),
+  preview ? h('strong',{},'At least '+fmtNum(doc.minimum_calls)+' initial model '+(doc.minimum_calls===1?'call':'calls')+' for full coverage') : pending.summary,
   h('div',{class:'small'},'Assessments and retries can add calls. A limit stops new calls and leaves a partial report.'),
   h('div',{class:'mode-grid'},h('label',{class:'field'},'Parallel workers',workers),h('label',{class:'field'},'Call limit for this run (optional)',limit)),
+  pending ? warning : null,
   h('div',{class:'notice'},'Starting sends eligible source to the configured model. Automatic filters can miss private data. Review the file list first. ',
     h('span',{class:'small muted'},[state.config.repository_executor,state.config.repository_model,state.config.effort].filter(Boolean).join(' · '))),
   h('div',{},submit));

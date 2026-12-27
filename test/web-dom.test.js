@@ -1259,3 +1259,39 @@ test('preview comparison rejects conflicting snapshots and incomplete or duplica
       {files:[a.files[0],{...a.files[1],state:'unknown'}]}])
     assert.throws(()=>app.scopeComparison(a,{...a,...change}),/preview/i);
 });
+
+test('repository continuation counts pending jobs once and keeps a partial call budget available',()=>{
+  const app=makeContext();
+  vm.runInContext('state.config={workers:2}',app);
+  const check=unit=>({unit,verdict:'not_answered'});
+  const doc={project:'org/repo',checks:[check('U1'),check('U1'),check('U2')],
+    findings:[{id:'U3-F1'},{id:'U3-F2'},{id:'U4-F1',assessment:{verdict:'supported'}}]};
+  const form=app.repositoryStart(doc,false);
+  assert.match(form.textContent,/3 pending jobs/);
+  assert.match(form.textContent,/2 review jobs .*3 unanswered ranges/);
+  assert.match(form.textContent,/1 assessment job .*2 pending findings/);
+  const limit=form.children.find(c=>c.className==='mode-grid').children[1].children.at(-1);
+  const submit=form.children.at(-1).children[0];
+  for(const value of ['2','3','1','']){
+    limit.value=value;
+    limit.listeners.input();
+    assert.equal(form.textContent.includes('below the pending job count'),value==='2'||value==='1');
+    assert.equal(limit.value,value);
+    assert.ok(!submit.disabled);
+  }
+  doc.checks=[];
+  assert.match(app.repositoryStart(doc,false).textContent,/1 pending job\b/);
+  assert.doesNotMatch(app.repositoryStart({coverage:{eligible:1},minimum_calls:1},true).textContent,/pending job/);
+});
+
+test('answered but uncertain checks do not offer a paid retry',()=>{
+  const app=makeContext();
+  const doc={checks:[{unit:'U1',verdict:'cannot_determine'}],
+    findings:[{id:'U1-F1',assessment:{verdict:'cannot_determine'}}]};
+  const notice=app.repositoryStart(doc,false);
+  assert.ok(notice);
+  assert.match(notice.textContent,/No pending jobs/);
+  assert.match(notice.textContent,/1 range .*1 assessment/);
+  assert.doesNotMatch(notice.textContent,/Continue remaining work/);
+  assert.equal(app.repositoryStart({checks:[],findings:[]},false),null);
+});
