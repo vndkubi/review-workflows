@@ -146,6 +146,38 @@ for (const [intent, expected] of [['requirement', 'APPROVED'], ['requirement-una
   });
 }
 
+// A voucher review had three successful jobs and two unresolved rules.
+// The first instruction pointed to job errors that did not exist.
+test('incomplete reviews direct readers to recorded gaps and unit errors', t => {
+  const x = run(t);
+  const v = x.validation;
+  const original = x.render();
+  v.complete = false;
+  v.status = 'EXECUTED_FAIL';
+  v.gaps = ['I1 unresolved', 'I2 unresolved'];
+  const directions = () => x.summary().split('\n').find(line => line.includes('**INCOMPLETE**'));
+  assert.match(directions(), /\[2 gaps\]\(#arw-gaps\)/);
+  assert.doesNotMatch(x.summary(), /job errors/i);
+  assert.match(x.render(), /<a id="arw-gaps"><\/a>\n\n## Not verified\n\n- I1 unresolved/);
+  v.jobs.push({unit_id:'F1', role:'technical', status:'INCONCLUSIVE', errors:['invalid evidence']});
+  assert.match(directions(), /\[job errors\]\(#arw-units\)/);
+  assert.match(directions(), /\[2 gaps\]\(#arw-gaps\)/);
+  assert.match(x.render(), /<a id="arw-units"><\/a>\n\n## Units/);
+  v.gaps = ['I1 unresolved'];
+  assert.match(directions(), /\[1 gap\]/);
+  v.gaps = [];
+  assert.doesNotMatch(x.render(), /arw-gaps/);
+  assert.match(directions(), /job errors/);
+  v.jobs[1].errors = [];
+  assert.match(directions(), /\[unit statuses\]\(#arw-units\)/);
+  assert.doesNotMatch(directions(), /job errors/);
+  v.jobs.pop();
+  assert.doesNotMatch(directions(), /job errors|arw-units|arw-gaps/);
+  v.complete = true;
+  v.status = 'EXECUTED_PASS';
+  assert.equal(x.render(), original);
+});
+
 test('failed review and open security obligations stay visible beside the recommendation', t => {
   const x = run(t);
   Object.assign(x.validation, { status: 'EXECUTED_FAIL', complete: false, recommendation: 'no_blocking_findings',

@@ -89,7 +89,18 @@ function buildSummary({ validation: v, identity, context, metas, findings, alias
     lines.push('Revision unavailable or inconsistent. Check the frozen context before using this report.', '');
     return { lines, anchors };
   }
-  if (!v.complete || v.status !== 'EXECUTED_PASS') lines.push('**INCOMPLETE** · Check job errors before relying on the partial results.', '');
+  const incomplete = !v.complete || v.status !== 'EXECUTED_PASS';
+  const linkGaps = incomplete && Boolean(v.gaps?.length);
+  const jobErrors = incomplete && v.jobs?.some(j => j.errors?.length);
+  const linkUnits = jobErrors || (incomplete && v.jobs?.some(j => j.status !== 'EXECUTED_PASS'));
+  if (incomplete) {
+    const targets = [];
+    if (linkUnits) targets.push(jobErrors ? '[job errors](#arw-units)' : '[unit statuses](#arw-units)');
+    if (linkGaps) targets.push(`[${v.gaps.length} gap${v.gaps.length === 1 ? '' : 's'}](#arw-gaps)`);
+    lines.push('**INCOMPLETE** · ' + (targets.length
+      ? 'Check ' + targets.join(' and ') + ' before relying on the partial results.'
+      : 'Review the run status before relying on the partial results.'), '');
+  }
   const sources = (context.inputs || []).filter(i => ['review-items', 'requirements', 'spec'].includes(i.id));
   const intent = sources.some(i => i.kind === 'requirement-unapproved') ? 'UNCONFIRMED'
     : sources.length && sources.every(i => i.kind === 'requirement') ? 'APPROVED SPEC'
@@ -137,7 +148,7 @@ function buildSummary({ validation: v, identity, context, metas, findings, alias
   const observations = behaviorSummary(behavior, imports);
   lines.push(...observations);
   if (intent !== 'APPROVED SPEC') decisions.push('Confirm the intended behavior with the owner.');
-  if (v.gaps?.length) decisions.push('Check ' + v.gaps.length + ' gap(s) under Not verified.');
+  if (v.gaps?.length && !linkGaps) decisions.push('Check ' + v.gaps.length + ' gap(s) under Not verified.');
   if (callers.length) decisions.push('Inspect ' + callers.length + ' broken or unresolved caller(s) in Impact.');
   for (const c of v.checks || []) {
     if (['cannot_determine', 'not_answered', 'fail'].includes(c.verdict)) {
@@ -146,7 +157,7 @@ function buildSummary({ validation: v, identity, context, metas, findings, alias
   }
   if (behavior?.gaps?.length) decisions.push('Check static coverage limits before relying on the comparison.');
   if (decisions.length) lines.push('', '**Human review required**', '', ...decisions.map(d => '- ' + d));
-  return { lines: [...lines, ''], anchors, linkBehavior: behavior?.version === 2 && !!behavior.coverage };
+  return { lines: [...lines, ''], anchors, linkGaps, linkUnits, linkBehavior: behavior?.version === 2 && !!behavior.coverage };
 }
 
 module.exports = { buildSummary, behaviorSummary, matchesRevision };
