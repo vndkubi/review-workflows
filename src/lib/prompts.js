@@ -19,7 +19,11 @@ function schemaFor(name, def) {
       : '\nThe runtime supplies packet identity and unassigned verdict lists. Supply all required fields, even when findings is empty. Use only the listed coverage IDs.');
   }
   if (!(scope?.native ?? require('./output-policy').nativeAllowed())) return JSON.stringify(def ? prunedSchema(name, def) : loadSchema(name));
-  return `${JSON.stringify(outputSchema(name, def))}\nEvery property above is required: write null for any field that does not apply (never leave a key out).`;
+  return strictSchemaText(outputSchema(name, def));
+}
+
+function strictSchemaText(schema) {
+  return `${JSON.stringify(schema)}\nEvery property above is required: write null for any field that does not apply (never leave a key out).`;
 }
 const { readInput, revisionDir } = require('./freeze');
 const { checkRole, renderSites } = require('./viewpoint-checks');
@@ -341,7 +345,9 @@ function roleBlock(runDir, context, agentId, def, { inlineSchema = true } = {}) 
 }
 
 function repositoryPrompt(job, repair, pending = []) {
-  const { definition } = require('./repository-evidence');
+  const policy = require('./output-policy');
+  const native = policy.promptScope.getStore()?.native ?? policy.nativeAllowed();
+  const schema = require('./repository-evidence').requestSchema(job,native);
   const instructions = job.claims
     ? 'Independently challenge each claim. Check its trigger, the observable effect, alternative explanations and existing guards. Return one assessment per F ID. Support or dispute only with exact source evidence. If the contract or path is uncertain use cannot_determine, explain what is missing and allow an empty evidence array.'
     : 'Review every assigned range for functional correctness, data integrity, reliability, error handling and test coverage. Trace interactions across the supplied files. Use the observable contract in code and tests. Distinguish intended behavior from a concrete failure. Return one row per R ID with a specific note about what you checked. If missing context prevents a decision use cannot_determine with a precise reason (line 0 and empty quote allowed). Report only actionable, reachable defects, with a triggering input, impact, correction and exact evidence. Use P1 for critical harm, P2 for a significant defect, P3 for limited impact. Return an empty findings list when warranted.';
@@ -360,7 +366,7 @@ function repositoryPrompt(job, repair, pending = []) {
       'Use the ID of the supplied range. line is an absolute 1-based number. lines[0] is start. The optional before/after windows are context only. Cite only primary lines between start and end. A nearby test may be unrelated. Never assume that it ran.',
       'Copy one full nonblank line verbatim per quote without adding a line number. Preserve all spaces. Only for a coverage row spanning entirely blank lines, copy its first line exactly. Return one JSON object only.',
     ]),
-    'SCHEMA ' + schemaFor('repository', definition(job, job.lineIds)),
+    'SCHEMA ' + (native ? strictSchemaText(schema) : JSON.stringify(schema)),
     wrapUntrusted('REPOSITORY', JSON.stringify(job.ranges)),
     ...(job.claims ? [wrapUntrusted('CLAIMS', JSON.stringify(job.claims))] : []),
     ...(pending.length ? ['Keep each pending title, trigger and impact verbatim in findings, respecting its count. Correct the evidence. A separate assessment will challenge these claims.',

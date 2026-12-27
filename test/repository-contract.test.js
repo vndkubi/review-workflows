@@ -59,3 +59,22 @@ test('both prompts carry a strict contract, explicit untrusted-source boundaries
     assert.doesNotMatch(prompt,/introduced by (?:the )?PR/i);
   }
 });
+
+test('each repository request advertises only its assigned unit, even on repair',()=>{
+  const {promptScope}=require('../src/lib/output-policy');
+  const {validate,loadSchema}=require('../src/lib/schema');
+  const saved=structuredClone(loadSchema('repository'));
+  for(const native of [false,true]) for(const lineIds of [false,true]) for(const task of [job,judge]) {
+    for(const unit of ['U1','U92','U1']) for(const repair of [null,{errors:['Return the assigned unit ID'],previous:'{}'}]) {
+      const input={...task,unit,lineIds};
+      const prompt=promptScope.run({native},()=>repositoryPrompt(input,repair));
+      const schema=JSON.parse(prompt.split('\nSCHEMA ')[1].split('\n')[0]);
+      const def=require('../src/lib/repository-evidence').definition(input,lineIds);
+      const field=(schema.properties || schema.$defs[def].properties).unit;
+      assert.deepEqual(validate(schema,field,unit),[]);
+      for(const wrong of [input.sha,'U2','']) assert.ok(validate(schema,field,wrong).length,def+' accepts '+wrong);
+      if(native) assert.deepEqual(schema,require('../src/lib/repository-evidence').requestSchema(input,true));
+    }
+  }
+  assert.deepEqual(loadSchema('repository'),saved);
+});

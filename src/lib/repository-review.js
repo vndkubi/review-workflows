@@ -10,10 +10,9 @@ const { RUNS } = require('./runs');
 const { runDynamicPool, runModelJob, acquireLock, ContextDrift, STATUS } = require('./driver');
 const { ProviderBreaker } = require('./provider-breaker');
 const { toolDigest, policyInputs, executionManifest, revisionDir } = require('./freeze');
-const { outputSchema } = require('./schema');
 const { repositoryPrompt } = require('./prompts');
 const { validateRepositoryPacket } = require('./validate');
-const { evidenceMode, definition, lineTable, decodeSelections, relocateQuotes } = require('./repository-evidence');
+const { evidenceMode, requestSchema, lineTable, decodeSelections, relocateQuotes } = require('./repository-evidence');
 const { redactSecrets } = require('./guard');
 const { revision, planRepository, readUnit } = require('./repository-source');
 const { summary, markdown } = require('./repository-report');
@@ -64,7 +63,7 @@ function specFor(job, config, receipts, id, digest) {
   return {
     label:'repository-' + job.unit + (judge ? '-assessment' : ''),
     outRel, model:judge ? config.judge : config.model, effort:config.effort,
-    outputSchema:outputSchema('repository', definition(job,Boolean(table))),
+    outputSchema:requestSchema(wire,true),
     preserveNulls:config.evidence_mode!=='literal',
     sourceBlock:'\n'+JSON.stringify(wire.ranges)+'\n<<<END UNTRUSTED REPOSITORY>>>',
     buildPrompt:repair => repositoryPrompt(wire, repair, [...protectedClaims.values()]),

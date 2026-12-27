@@ -3,7 +3,7 @@
 // Never search by basename, near a supplied line, in another range, or
 // through the read-only windows that may appear beside a range.
 const {sha256,sha256Value} = require('./util');
-const {validateAgainst} = require('./schema');
+const {validateAgainst,outputSchema,prunedSchema} = require('./schema');
 
 function evidenceMode(value = 'literal') {
   if (!['literal','quote','id'].includes(value)) throw Error('Repository evidence must be literal, quote or id');
@@ -12,6 +12,18 @@ function evidenceMode(value = 'literal') {
 
 function definition(job, ids = false) {
   return (job.claims ? 'assessment' : 'review') + (ids ? 'ById' : '');
+}
+
+// Every unit in a snapshot shares a commit SHA. Bind only the request
+// schema to the assigned unit, without mutating the cached definitions.
+function requestSchema(job, native) {
+  const def = definition(job, job.lineIds);
+  const schema = native ? outputSchema('repository',def) : prunedSchema('repository',def);
+  const root = schema.$defs[def];
+  const properties = { ...root.properties, unit:{ ...root.properties.unit, enum:[job.unit] } };
+  schema.$defs[def] = { ...root, properties };
+  if (native) schema.properties = properties;
+  return schema;
 }
 
 function visit(packet, fn) {
@@ -104,4 +116,4 @@ function decodeSelections(packet,job,table,issues) {
   return {canonical,errors};
 }
 
-module.exports={evidenceMode,definition,relocateQuotes,lineTable,decodeSelections};
+module.exports={evidenceMode,definition,requestSchema,relocateQuotes,lineTable,decodeSelections};
