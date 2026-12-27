@@ -77,12 +77,23 @@ test('repository UI requires a mapped preview, binds a paid request to it once a
   assert.equal(r.status,'BUDGET_EXCEEDED');
   assert.equal(r.findings.length,1);
   assert.equal(r.findings[0].assessment,null);
+  const usageUrl = '/'+id+'/usage?digest=';
+  const first = await request(usageUrl+r.receipts_sha256);
+  assert.equal(first.length,1);
+  assert.equal(first[0].stage,'review');
+  assert.equal(first[0].calls,1);
+  assert.doesNotMatch(JSON.stringify(first),/writeTwice|attempt_dir|receipt_id/);
   const resumed = await request('',{continueFrom:id,workers:1,maxCalls:1});
   await finish(resumed,'succeeded');
   const final = await request('/'+id);
   assert.equal(final.status,'EXECUTED_PASS');
   assert.equal(final.findings[0].assessment.verdict,'supported');
   assert.equal(final.usage.calls,2);
+  await request(usageUrl+r.receipts_sha256,undefined,409);
+  const breakdown = await request(usageUrl+final.receipts_sha256);
+  assert.deepEqual(breakdown.map(g=>g.stage),['review','assessment']);
+  for (const key of ['input_tokens','output_tokens','calls','missing'])
+    assert.equal(breakdown.reduce((sum,g)=>sum+g[key],0),final.usage[key]);
   const history = await request('');
   assert.equal(history.length,1);
   assert.equal(history[0].id,id);
@@ -107,4 +118,22 @@ test('repository UI requires a mapped preview, binds a paid request to it once a
   assert.equal(result.findings[0].assessment.evidence[0].quote,'writeTwice("<marker>")');
   assert.equal(result.evidence_mode,'id');
   assert.equal((await request('')).find(row=>row.id===next.id).evidence_mode,'id');
+});
+
+test('repository usage separates repeats, preserves gaps and verifies only the report prefix',()=>{
+  const {groupUsage}=require('../src/web/repository-api');
+  const {sha256Value}=require('../src/lib/util');
+  const {repositoryUsage}=require('../src/lib/repository-report');
+  const key='repository/U1.json';
+  const full={mode:'full',turns:1,usage:{input_tokens:5,cached_input_tokens:1,output_tokens:2,reasoning_output_tokens:1}};
+  const list=[full,{mode:'repair',turns:0},{...full,mode:'fresh'}];
+  const prefix={[key]:list};
+  const digest=sha256Value(prefix);
+  const report={receipt_counts:{[key]:3},receipts_sha256:digest,usage:repositoryUsage(prefix)};
+  const rows=groupUsage(report,{[key]:[...list,full],'repository/U2.json':[full]});
+  assert.deepEqual(rows.map(g=>[g.kind,g.calls,g.input_tokens,g.missing]),
+    [['first',1,5,0],['repair',1,0,1],['other',1,5,0]]);
+  for(const bad of [[],list.slice(0,2),[full,full,full]]) assert.throws(()=>groupUsage(report,{[key]:bad}));
+  assert.throws(()=>groupUsage({...report,usage:{...report.usage,calls:4}},prefix));
+  assert.deepEqual(groupUsage({usage:repositoryUsage({}),receipt_counts:{},receipts_sha256:sha256Value({})},{}),[]);
 });

@@ -519,6 +519,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     }],
     ['GET', /^\/api\/repository-reviews$/, () => repository.history()],
     ['GET', /^\/api\/repository-reviews\/preview\/([0-9a-f]{32})$/, m => repository.getResult(m[1],true)],
+    ['GET', /^\/api\/repository-reviews\/([0-9a-f]{32})\/usage$/, (m,q) => repository.usageBreakdown(m[1],q.get('digest'))],
     ['GET', /^\/api\/repository-reviews\/([0-9a-f]{32})$/, m => repository.getResult(m[1])],
     ['POST', /^\/api\/repository-reviews\/preview$/, (m,q,body) => queue.enqueue(repository.previewJob(body,knownRepo))],
     ['POST', /^\/api\/repository-reviews$/, (m,q,body) => repository.enqueueReview(body,knownRepo,queue)],

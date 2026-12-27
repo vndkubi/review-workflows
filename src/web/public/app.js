@@ -2706,6 +2706,38 @@ function repositoryFindings(doc) {
   ];
 }
 
+function repositoryCallDetails(doc,signal) {
+  const status=h('div',{role:'status'});
+  const content=h('div',{class:'stack'});
+  const button=h('button',{type:'button',class:'btn',onclick:async()=>{
+    if (button.disabled) return;
+    if (content.childNodes.length) {
+      content.hidden=!content.hidden;
+    } else {
+      button.disabled=true;
+      put(status,'Checking saved call totals…');
+      try {
+        const groups=await api('GET',REPOSITORY_REVIEWS+'/'+doc.id+'/usage?digest='+encodeURIComponent(doc.receipts_sha256),undefined,signal);
+        const labels={first:'First calls',repair:'Repairs',other:'Other repeats'};
+        put(content,h('p',{class:'small'},'Each job has one first call. Later calls include repairs, retries and continued work. Input includes cached tokens.'),
+          groups.some(g=>g.missing) ? h('p',{class:'notice'},'Groups with incomplete usage show lower bounds. Missing usage is not zero cost.') : null,
+          ['review','assessment'].map(stage=>{
+            const rows=groups.filter(g=>g.stage===stage);
+            return rows.length ? h('div',{class:'repo-files'},h('strong',{},stage==='review'?'Source review':'Finding assessment'),
+              rows.map(g=>h('div',{},h('strong',{},labels[g.kind]+' · '+fmtNum(g.calls)+(g.calls===1?' call':' calls')),
+                h('div',{},fmtNum(g.input_tokens)+' input · '+fmtNum(g.output_tokens)+' output tokens'),
+                g.missing ? h('span',{class:'small'},fmtNum(g.missing)+' with incomplete usage') : null))) : null;
+          }));
+        put(status);
+      } catch (err) { put(status,err.message); return; }
+      finally { button.disabled=false; }
+    }
+    button.setAttribute('aria-expanded',String(!content.hidden));
+    button.textContent=content.hidden?'Show usage by stage':'Hide usage by stage';
+  },'aria-expanded':'false'},'Show usage by stage');
+  return h('div',{class:'panel stack'},h('div',{},button),status,content);
+}
+
 async function renderRepository(arg,signal) {
   const back = h('a',{href:'#/repository'},'Repository reviews');
   if (!arg) {
@@ -2752,6 +2784,7 @@ async function renderRepository(arg,signal) {
       doc.usage_source==='unverified' ? h('p',{class:'notice'},'Usage completeness is unknown. The historical receipts could not be verified.') :
         doc.usage.missing ? h('p',{class:'notice'},doc.usage.missing+' calls with incomplete usage. Token totals are a lower bound.') : null,
       doc.usage.by_status ? h('p',{class:'small muted'},doc.usage.completed_turns+' completed turns · '+doc.usage.reported_turns+' with usage · '+doc.usage.by_status.no_turn+' calls without a completed turn · '+doc.usage.not_dispatched+' jobs not dispatched') : null,
+      doc.usage.calls>0 && doc.receipts_sha256 ? repositoryCallDetails(doc,signal) : null,
       h('p',{class:'small muted'},'Static review only. Completion measures coverage and evidence validation. No build, runtime tests, security assessment or human approval.'),
       doc.pending_claims ? h('p',{class:'notice'},fmtNum(doc.pending_claims)+' claims await validation in unfinished units.') : null,
       repositoryFindings(doc)],

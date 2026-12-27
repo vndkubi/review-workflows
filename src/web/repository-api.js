@@ -17,6 +17,47 @@ function getResult(id, preview = false) {
   }
 }
 
+// A continuation may have appended attempts since the displayed report.
+// Never expose receipt bodies or count work beyond the verified prefix.
+function groupUsage(report, all) {
+  const {repositoryUsage} = require('../lib/repository-report');
+  const prefix = {};
+  for (const [key,n] of Object.entries(report.receipt_counts)) {
+    if (!/^repository\/U\d+(-assessment)?\.json$/.test(key) || !Number.isSafeInteger(n) || n<0 ||
+        !Array.isArray(all[key]) || n>all[key].length) throw Error('Invalid receipt count');
+    prefix[key] = all[key].slice(0,n);
+  }
+  if (require('../lib/util').sha256Value(prefix)!==report.receipts_sha256) throw Error('Changed receipts');
+  const groups=[];
+  for (const stage of ['review','assessment']) {
+    const batches={first:[],repair:[],other:[]};
+    for (const [key,list] of Object.entries(prefix)) {
+      if (key.endsWith('-assessment.json') !== (stage==='assessment')) continue;
+      list.forEach((r,i)=>batches[i===0?'first':r.mode==='repair'?'repair':'other'].push(r));
+    }
+    for (const [kind,list] of Object.entries(batches)) {
+      if (!list.length) continue;
+      const {calls,input_tokens,output_tokens,missing}=repositoryUsage({list});
+      groups.push({stage,kind,calls,input_tokens,output_tokens,missing});
+    }
+  }
+  for (const key of ['calls','input_tokens','output_tokens']) {
+    if (groups.reduce((n,g)=>n+g[key],0)!==report.usage[key]) throw Error('Usage mismatch');
+  }
+  return groups;
+}
+
+function usageBreakdown(id,digest) {
+  try {
+    const report=store.readReport(id);
+    if (!/^[a-f0-9]{16}$/.test(report.context_id) || digest!==report.receipts_sha256) throw Error();
+    const file=require('node:path').join(store.repositoryDir(id),'review','revisions',report.context_id,'receipts.json');
+    return groupUsage(report,require('../lib/util').readJson(file));
+  } catch {
+    throw httpError(409,'Cannot verify usage for this report. Reload the report if the review continued.');
+  }
+}
+
 function scopeArgs(repo, head, exclude, knownRepo) {
   if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo) ||
       typeof head !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,255}$/.test(head) || head.includes('..') ||
@@ -73,4 +114,4 @@ function enqueueReview(body, knownRepo, queue) {
   return queue.enqueue({kind:'repository',title:from.project+' · '+from.sha.slice(0,10),args,target:{type:'repository',id}});
 }
 
-module.exports = { previewJob, enqueueReview, getResult, history:store.history };
+module.exports = { usageBreakdown, groupUsage, previewJob, enqueueReview, getResult, history:store.history };
