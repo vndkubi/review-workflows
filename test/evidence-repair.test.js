@@ -54,6 +54,21 @@ test('a graph ID repair can keep every source role and limitation without restat
   const unknown=apply({...delta,supports:['EG-unknown']});
   assert.match(errors(unknown).join(' '),/UNKNOWN_EVIDENCE_ID/);
 });
+// A model can restate the whole link object even after the host promises
+// to retain the draft's roles and limitations in an ID-only repair.
+test('full replies honor frozen source roles and limitations in graph ID repairs',()=>{
+  const before={...fixed,graph_status:'PARTIAL',supports:['prose'],limitations:['No trace.']};
+  const t=target({findings:[{...finding,evidence_links:before}]});
+  assert.ok(completion.linkReply(t));
+  const apply=value=>completion.merge(t,{changes:[{path:t.paths[0],value}]},context,spec);
+  const valid={...before,supports:['EG-1'],limitations:['No trace.','Static only.']};
+  assert.deepEqual(apply(valid).findings[0].evidence_links,valid);
+  for(const changes of [
+    {limitations:[]}, {limitations:['Different.']}, {sources:links.sources},
+    {sources:[{evidence_index:0,role:'counter'},fixed.sources[1]]},
+  ]) assert.throws(()=>apply({...valid,...changes}),/frozen/);
+});
+
 // Batch replies can reorder paths. Never carry one finding's sources to another.
 test('batch ID repairs retain each finding’s sources and limitations by path in either reply order',()=>{
   const draft=structuredClone(packet);
@@ -77,6 +92,10 @@ test('batch ID repairs retain each finding’s sources and limitations by path i
     assert.deepEqual(draft.findings[i].evidence_links.limitations,['scope '+i]);
   }
   const partial=structuredClone(draft);
+  const full=t.paths.map((path,i)=>({path,value:next.findings[i].evidence_links})).reverse();
+  assert.deepEqual(completion.merge(t,{changes:full},context,spec),next);
+  [full[0].value,full[1].value]=[full[1].value,full[0].value];
+  assert.throws(()=>completion.merge(t,{changes:full},context,spec),/frozen/);
   partial.findings[1].evidence_links.sources=links.sources;
   const mixed=target(partial);
   assert.equal(completion.linkReply(mixed),null);

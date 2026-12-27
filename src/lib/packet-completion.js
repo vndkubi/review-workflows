@@ -289,6 +289,7 @@ function retainCodeCounters(t, next, validate, changes = []) {
 }
 
 function evidenceDelta(t, next) {
+  const frozen = frozenLinkSources(t);
   const totals = {kept:0,added:0,removed:0,status_changes:0};
   const copy = structuredClone(next);
   for (const entry of t.evidence) {
@@ -320,6 +321,15 @@ function evidenceDelta(t, next) {
     for (const src of entry.preserve.sources || []) {
       if (!Array.isArray(after?.sources) || !after.sources.some(s => object(s) && s.evidence_index === src.evidence_index && s.role === src.role))
         throw Error('cannot drop or re-role a valid source link');
+    }
+    // A full-object reply is subject to the same promise as linkDelta,
+    // including after canonicalization. Only new limitations may be appended.
+    if (frozen?.has(entry.path)) {
+      const { isDeepStrictEqual } = require('node:util');
+      if (!isDeepStrictEqual(after?.sources, before.sources) ||
+          !Array.isArray(after.limitations) ||
+          !isDeepStrictEqual(after.limitations.slice(0, before.limitations.length), before.limitations))
+        throw Error('cannot replace frozen evidence sources or limitations');
     }
     for (const key of ['supports','counter_evidence']) {
       if (!Array.isArray(after?.[key]) || entry.preserve[key].some(id=>!after[key].includes(id)))
