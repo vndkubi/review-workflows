@@ -609,6 +609,11 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       delete r.imports;
       return r;
     }],
+    ['GET', /^\/api\/prs\/([^/]+)\/edits$/, async (m, q) => {
+      const {dir} = data.prDirFromId(m[1]);
+      try { return await require('./repeated-edits').readEdits(dir,q.get('context')); }
+      catch { throw data.httpError(409,'Cannot verify the frozen patch for this plan. Reload the review.'); }
+    }],
     ['GET', /^\/api\/prs\/([^/]+)\/source$/, (m, q) =>
       data.sourceSnippet(m[1], q.get('path') || '', { repo:q.get('repo'),sourceRefId:q.get('source_ref_id'),contextId:q.get('context'),revision: q.get('revision') === 'base' ? 'base' : 'reviewed', start: Number(q.get('start')) || 1, end: Number(q.get('end')) || Number(q.get('start')) || 1 })],
     ['POST', /^\/api\/prs\/([^/]+)\/gate$/, async (m, q, body) => {

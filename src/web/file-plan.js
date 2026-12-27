@@ -38,7 +38,7 @@ function filePlan(context, run, validation) {
     });
     units.push({id:unit.id,required:unit.required !== false,jobs,files:[...assigned]});
   }
-  return {files,units,bound};
+  return {files,units,bound,context:context.context_id};
 }
 
 function readFilePlan(dir, run, validation) {

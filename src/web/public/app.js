@@ -759,7 +759,7 @@ async function renderPr(id, signal) {
   }
   if (current === 'Behavior') return add(body, behaviorPanel(d));
   if (current === 'Timeline') return add(body, timelineView(d));
-  if (current === 'Plan') return add(body, filePlanView(d.filePlan),
+  if (current === 'Plan') return add(body, filePlanView(d.filePlan,id),
     d.filePlan?.files.length ? h('details', {class:'fold'}, h('summary',{},'Original review plan'),
       h('pre',{class:'code'},d.plan || 'No plan yet.')) : h('pre',{class:'code'},d.plan || 'No plan yet.'));
   // The impact and flow graphs exist from planning on, before any verdict.
@@ -883,7 +883,7 @@ function logTools(pres, name) {
   return h('div', { class: 'row' }, search, h('label', {}, errorsOnly, ' Errors only'), h('button', { class: 'btn', onclick: download }, 'Download logs'));
 }
 
-function filePlanView(plan) {
+function filePlanView(plan,id) {
   if (!plan?.files.length) return null;
   const rows = plan.files.map(file=>({file,owners:[],attention:false}));
   for (const unit of plan.units) {
@@ -901,6 +901,79 @@ function filePlanView(plan) {
   const list = h('ol',{class:'stack'});
   const size = 40;
   let start = 0, matches = rows;
+  let group = null;
+  const editSummary = h('div',{role:'status',class:'small'});
+  const mixed = h('input',{type:'checkbox',onchange:update});
+  const groupFilter = h('button',{type:'button',class:'btn',hidden:true,onclick:()=>{
+    group = null;
+    groupFilter.hidden = true;
+    update();
+    query.focus();
+  }});
+  const editFilters = h('div',{class:'row',hidden:true},
+    h('label',{},mixed,' Only files with both repeated and distinct edits'),groupFilter);
+  const compare = h('button',{type:'button',class:'btn',onclick:async()=>{
+    compare.disabled = true;
+    put(editSummary,'Comparing edits across reviewable files…');
+    try {
+      const data = await api('GET','/api/prs/'+encodeURIComponent(id)+'/edits?context='+encodeURIComponent(plan.context));
+      if (data.length !== rows.length) throw Error('Plan changed. Reload the review.');
+      let repeated = 0, both = 0;
+      rows.forEach((row,i)=>{
+        row.edits = data[i];
+        const blocks = row.edits?.blocks || [];
+        row.repeated = blocks.some(b=>b.files>1);
+        row.mixed = row.repeated && blocks.some(b=>b.files===1);
+        if (row.repeated) repeated++;
+        if (row.mixed) both++;
+      });
+      put(editSummary,repeated+' files share edits · '+both+' also have distinct edits · '+data.filter(x=>!x).length+' unavailable. ',
+        'Compares consecutive added and removed lines containing letters or numbers, including whitespace. Identical edits can have different effects.');
+      compare.hidden = true;
+      editFilters.hidden = false;
+      update();
+      mixed.focus();
+    } catch (err) {
+      put(editSummary,err.message);
+      compare.disabled = false;
+    }
+  }},'Find repeated edits');
+  function editDetails(row) {
+    if (row.edits === undefined) return null;
+    if (!row.edits) return h('div',{class:'small muted'},'Edit comparison unavailable');
+    const blocks = row.edits.blocks;
+    if (!blocks.length) return h('div',{class:'small muted'},'No comparable edits');
+    const parts = h('div',{class:'stack'});
+    const details = h('details',{},h('summary',{},blocks.length+' edits · '+
+      (row.mixed?'Repeated and distinct':row.repeated?'Repeated':'Distinct')),parts);
+    details.ontoggle = () => {
+      if (!details.open || parts.childNodes.length) return;
+      for (const b of blocks) {
+        if (group != null && group !== b.group) continue;
+        const line = h('div',{class:'row'});
+        const holders = [];
+        for (const [range,path,revision] of [[b.removed,row.edits.base,'base'],[b.added,row.file,'reviewed']]) {
+          if (!range) continue;
+          const [first,last] = range;
+          const toggle = inlineSourceToggle(id,{path,revision,context:plan.context,start_line:first,end_line:last,
+            label:(revision==='base'?'Base ':'Head ')+first+(last===first?'':'–'+last)});
+          add(line,toggle.btn);
+          holders.push(toggle.holder);
+        }
+        add(line,b.files===1?'Distinct':group!=null?'Repeated':h('button',{type:'button',class:'btn',onclick:()=>{
+          group = b.group;
+          query.value = '';
+          filter.checked = mixed.checked = false;
+          groupFilter.hidden = false;
+          put(groupFilter,'Clear shared edit filter ('+b.files+' files)');
+          update();
+          groupFilter.focus();
+        }},'Show all '+b.files+' files with this edit'));
+        add(parts,line,holders);
+      }
+    };
+    return details;
+  }
   const back = h('button',{type:'button',class:'btn',onclick:()=>{start-=size;draw();}},'Previous files');
   const next = h('button',{type:'button',class:'btn',onclick:()=>{start+=size;draw();}},'Next files');
   function draw() {
@@ -911,6 +984,7 @@ function filePlanView(plan) {
       : 'No matching files. Change the search or clear the filter.');
     put(list,matches.slice(start,start+size).map(row=>h('li',{},
       h('code',{},row.file),
+      editDetails(row),
       row.owners.length ? row.owners.map(u=>h('div',{class:'small'},
         h('strong',{},u.id),u.required ? ' · Required' : ' · Optional',
         u.jobs.map(j=>[' · '+j.role+' ',h('span',{class:j.status==='EXECUTED_PASS'?'muted':''},j.status || 'Unknown')])))
@@ -920,6 +994,8 @@ function filePlanView(plan) {
     const term = query.value.trim().toLowerCase();
     start = 0;
     matches = rows.filter(r=>(!filter.checked || r.attention) &&
+      (!mixed.checked || r.mixed) &&
+      (group == null || r.edits?.blocks.some(b=>b.group===group)) &&
       (!term || r.file.toLowerCase().includes(term) || r.owners.some(u=>u.id.toLowerCase()===term)));
     draw();
   }
@@ -929,6 +1005,7 @@ function filePlanView(plan) {
   return h('section',{class:'panel stack'},h('h2',{},'File assignments · '+rows.length+' reviewable files'),
     h('p',{class:'small'},'Job status describes the whole unit. A completed job does not prove that every file was reviewed.'),
     !plan.bound ? h('div',{class:'notice'},'No matching validation. Job status is unknown.') : null,
+    plan.context && id && !isDemoMode() ? [h('div',{class:'row'},compare),editSummary,editFilters] : null,
     query,h('label',{},filter,' Needs attention ('+rows.filter(r=>r.attention).length+') · Unassigned or required job incomplete or unknown'),
     h('div',{class:'row'},back,count,next),list);
 }
@@ -1881,7 +1958,7 @@ function staticView(s) {
 }
 
 // Inline code preview toggle backed by the frozen-commit /api/prs/:id/source endpoint.
-function inlineSourceToggle(prId, { path: filePath, start_line: startLine, end_line: endLine, label = 'Preview code' }) {
+function inlineSourceToggle(prId, { path: filePath, start_line: startLine, end_line: endLine, label = 'Preview code', revision = 'reviewed', context }) {
   const holder = h('div', {});
   const btn = h('button', {
     type: 'button',
@@ -1889,7 +1966,8 @@ function inlineSourceToggle(prId, { path: filePath, start_line: startLine, end_l
     onclick: async () => {
       if (holder.childNodes.length) return put(holder);
       try {
-        const q = new URLSearchParams({ path: filePath, start: startLine, end: endLine || startLine, revision: 'reviewed' });
+        const q = new URLSearchParams({ path: filePath, start: startLine, end: endLine || startLine, revision });
+        if (context) q.set('context',context);
         const s = await api('GET', `/api/prs/${encodeURIComponent(prId)}/source?${q}`);
         put(holder, h('pre', { class: 'code' }, s.lines.map((line, i) => {
           const n = s.from + i;
