@@ -1063,24 +1063,34 @@ function continuationForm(d) {
   const limit = (label,max) => h('input',{type:'number',min:1,max,required:true,'aria-label':label});
   const calls = limit('New call limit',10000);
   const minutes = limit('New minutes',1440);
+  const previous = d.reviewUsage?.inputBudget;
+  const input = h('input',{type:'number',min:1,max:100000000,required:previous!=null,
+    value:previous??'',placeholder:'Optional','aria-label':'Input token budget'});
   const i = d.identity;
   const button = h('button',{class:'btn',type:'submit'},'Start continuation');
   const onsubmit = async e => {
     e.preventDefault();
-    if (button.disabled || !confirm('Grant '+calls.value+' new calls and '+minutes.value+' minutes to continue '+i.repo+'#'+i.pr+'?')) return;
+    const budget = input.value ? Number(input.value) : undefined;
+    const summary = budget ? 'a soft limit of '+budget+' input tokens' : 'no input token limit';
+    if (button.disabled || !confirm('Continue '+i.repo+'#'+i.pr+' with '+calls.value+' new calls, '+
+        minutes.value+' minutes and '+summary+'?')) return;
     button.disabled=true;
     try {
       await startJob(api('POST','/api/reviews',{
         reviewer:true,requestId:crypto.randomUUID().replaceAll('-',''),continueFrom:r.id,
         repo:i.repo,pr:i.pr,ticket:i.ticket||undefined,workers:d.reviewUsage?.workers,
-        maxCalls:Number(calls.value),minutes:Number(minutes.value),inputBudget:d.reviewUsage?.inputBudget
+        maxCalls:Number(calls.value),minutes:Number(minutes.value),inputBudget:budget
       }),'Reviewer continuation');
     } finally { button.disabled=false; }
   };
   return h('details',{},h('summary',{},'Continue with a new budget'),
-    h('p',{},'Recheck this revision and reuse verified work. Earlier calls remain recorded. The previous input setting still applies.'),
+    h('p',{},'Recheck this revision and reuse verified work. These limits apply only to the new attempt. Earlier calls remain recorded.'),
     h('form',{class:'stack',onsubmit},h('label',{},'New call limit ',calls),
-      h('label',{},'New minutes ',minutes),h('div',{},button)));
+      h('label',{},'New minutes ',minutes),
+      h('label',{},'Input token budget ',input),
+      h('small',{},'Soft limit including cached input. Running calls can exceed it. ',
+        previous!=null ? 'Previous limit copied. You can change it.' : 'Leave blank for no input token limit.'),
+      h('div',{},button)));
 }
 
 function reviewerStatus(d) {

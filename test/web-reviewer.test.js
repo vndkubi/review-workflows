@@ -41,10 +41,12 @@ test('AT30–31: only explicit single Start, no automatic job and no remote muta
   assert.equal((await post('reviews',{...body, inputBudget:1000})).status,409);
   assert.equal((await post('reviews',{...body, pr:8, requestId:'d'.repeat(32), inputBudget:1000})).status,200);
   assert.deepEqual(jobs[1].args.slice(-2),['--input-budget','1000']);
-  const next={...body,requestId:'e'.repeat(32),continueFrom:body.requestId};
+  const next={...body,requestId:'e'.repeat(32),continueFrom:body.requestId,inputBudget:25000};
+  for(const inputBudget of [0,1.1,100000001])
+    assert.equal((await post('reviews',{...next,inputBudget})).status,400);
   assert.equal((await post('reviews',{...next,minutes:undefined})).status,400);
   assert.equal((await post('reviews',next)).status,200);
-  assert.deepEqual(jobs[2].args.slice(-2),['--continue-from',body.requestId]);
+  assert.deepEqual(jobs[2].args.slice(-4),['--continue-from',body.requestId,'--input-budget','25000']);
   const study={reviewer:true,repo:'acme/shop',pr:9,requestId:'f'.repeat(32),study:'B7.1',workers:4};
   for(const patch of [{study:'B7.6'},{unbounded:true,maxCalls:32},{ticket:'ABC-1'},{unbounded:true,study:undefined}])
     assert.equal((await post('reviews',{...study,...patch})).status,400);
@@ -134,4 +136,48 @@ test('B7.5 is selectable for both workflows and unresolved checks surface before
   assert.equal(ui.match(/value:'B7\.5\.1'/g)?.length,2);
   assert.match(ui,/Unresolved checks/);
   assert.match(ui,/d\.unresolvedChecks/);
+});
+
+test('continuation confirms a fresh input limit and preserves the previous default',async()=>{
+  const ui=fs.readFileSync(path.resolve(__dirname,'../src/web/public/app.js'),'utf8');
+  const formCode=ui.slice(ui.indexOf('function continuationForm('),ui.indexOf('function reviewerStatus('));
+  const requests=[],questions=[];
+  let accept=false,submit,fields;
+  const render=require('node:vm').runInNewContext('('+formCode+')',{
+    isDemoMode:()=>false,crypto:require('node:crypto'),
+    confirm:q=>{ questions.push(q); return accept; },
+    startJob:async()=>{},api:(verb,url,data)=>requests.push(data),
+    h(tag,props){
+      if(tag==='form') submit=props.onsubmit;
+      if(tag==='input') return fields[props['aria-label']]={value:'',...props};
+      return {};
+    }
+  });
+  const data={identity:{repo:'acme/shop',pr:7},reviewer:{progress:{},at:'now',id:'a'.repeat(32),status:'partial'}};
+  const event={preventDefault(){}};
+  for(const [prior,chosen] of [[20000,25000],[20000,20000],[undefined,undefined],[undefined,25000]]){
+    fields={};
+    render({...data,reviewUsage:{inputBudget:prior}});
+    const input=fields['Input token budget'];
+    assert.ok(input);
+    assert.equal(String(input.value),String(prior??''));
+    assert.equal(Boolean(input.required),prior!=null);
+    assert.equal(input.max,100000000);
+    fields['New call limit'].value='100';
+    fields['New minutes'].value='120';
+    input.value=String(chosen??'');
+    accept=false;
+    await submit(event);
+    assert.equal(requests.length,0);
+    assert.ok(questions.at(-1).includes(chosen ? String(chosen) : 'no input token limit'));
+    accept=true;
+    await submit(event);
+    assert.equal(requests.length,1);
+    const req=requests.pop();
+    assert.equal(req.inputBudget,chosen);
+    assert.equal(req.continueFrom,data.reviewer.id);
+    assert.equal(req.maxCalls,100);
+    assert.equal(req.minutes,120);
+  }
+  assert.equal(render({...data,reviewer:{...data.reviewer,historical:true}}),null);
 });
