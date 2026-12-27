@@ -954,6 +954,8 @@ function prSummary(d, selectView, progress) {
   const pending = verificationIssues(verification) > 0;
   const flagged = pending || !v.complete || v.status !== 'EXECUTED_PASS' || Boolean(v.drift?.length);
   const runProblem = !v.complete || v.status !== 'EXECUTED_PASS';
+  // The detail and progress requests can straddle a change of revision.
+  const otherRevision = runProblem && v.context_id && progress?.context_id && progress.context_id !== v.context_id;
   const firstFailure = runProblem && progress?.steps?.find(step => step.state === 'failed')?.label;
   const levels = ['P1', 'P2', 'P3', 'P4', 'withdrawn'];
   const blocking = d.brief?.verdict?.blocking || [];
@@ -976,6 +978,7 @@ function prSummary(d, selectView, progress) {
       h('span', { class: 'status-pair' }, h('span', { class: 'small muted' }, 'Verification'), verificationBadge(verification))),
     failedBatchOutcomes(v, progress),
     h('p', { class: 'decision-hint' }, v.drift?.length ? 'The reviewed inputs changed. Refresh before deciding.'
+      : otherRevision ? 'Progress belongs to a different review. Refresh before deciding.'
       : firstFailure ? [h('strong', {}, 'First failed step · ', firstFailure), '. See Diagnostics for details.']
       : runProblem ? 'Check Diagnostics for unfinished or failed steps before deciding.'
       : pending ? 'Review the gaps before relying on this recommendation.'

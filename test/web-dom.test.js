@@ -519,6 +519,19 @@ test('failed batch summaries distinguish recorded unit job outcomes only for a m
     assert.doesNotMatch(show({}, {validation:{...d.validation,...change}}), /Unit jobs/);
 });
 
+test('the decision panel never attributes another revision’s failed step to this review', () => {
+  const app = makeContext();
+  const validation = { ...row, context_id: 'current', status: 'EXECUTED_FAIL', complete: false };
+  const progress = { context_id: 'other', steps: [{ state: 'failed', label: 'Validate' }] };
+  const show = (v, p) => app.__prSummary({ validation: v }, null, p).textContent;
+  assert.doesNotMatch(show(validation, progress), /First failed step/);
+  assert.match(show(validation, progress), /Refresh.*before deciding/);
+  assert.match(show(validation, { ...progress, context_id: 'current' }), /First failed step · Validate/);
+  assert.match(show({ ...validation, drift: ['changed'] }, progress), /reviewed inputs changed/);
+  assert.match(show(validation, null), /Check Diagnostics/);
+  assert.doesNotMatch(show({ ...row, context_id: 'current', complete: true }, progress), /First failed step|Refresh/);
+});
+
 test('the decision panel points to the first recorded failure, without guessing from warnings', () => {
   const app = makeContext();
   const d = { validation: { ...row, status: 'EXECUTED_FAIL', complete: false } };
