@@ -2721,17 +2721,47 @@ function repositoryInventory(doc, comparison=false) {
     h('div',{class:'row my10'},search,filter),results);
 }
 
+function assessmentFilters(findings, cards) {
+  const verdicts = findings.map(f=>f.assessment ? f.assessment.verdict : 'pending');
+  const matches = (v,choice) => choice==='all' || (choice==='unresolved' ?
+    ['disputed','cannot_determine','pending'].includes(v) : v===choice);
+  const choices = [['all','All assessments'],['unresolved','Disputed, unclear or pending'],
+    ['supported','Supported'],['disputed','Disputed'],['cannot_determine','Cannot determine'],['pending','Pending']];
+  const select = h('select',{onchange:update},choices.map(([value,label])=>h('option',{value},label)));
+  const high = h('input',{type:'checkbox',onchange:update});
+  const status = h('span',{role:'status',class:'small muted'});
+  function update() {
+    let shown=0;
+    cards.forEach((card,i)=>{
+      card.hidden = !matches(verdicts[i],select.value) || (high.checked && !['P1','P2'].includes(findings[i].severity));
+      if (!card.hidden) shown++;
+    });
+    status.textContent = shown ? 'Showing '+shown+' of '+cards.length : 'No matches. Reset filters to see all '+cards.length+' findings.';
+  }
+  function reset() {
+    select.value='all';
+    high.checked=false;
+    update();
+  }
+  reset();
+  return h('div',{class:'row'},
+    h('label',{class:'field'},'Assessment',select),
+    h('label',{class:'row'},high,'P1 and P2 only'),
+    h('button',{type:'button',class:'btn',onclick:reset},'Reset filters'),status);
+}
+
 function repositoryFindings(doc) {
   const cites = refs => refs.map(e=>h('div',{},h('code',{},e.path+':'+e.line),h('pre',{},e.quote)));
+  const cards = doc.findings.map(f=>h('article',{class:'panel'},
+    h('div',{class:'row'},h('span',{class:'badge '+f.severity},f.severity),h('strong',{},f.title),h('span',{class:'small muted'},f.id)),
+    h('p',{},h('strong',{},'Independent assessment · '),f.assessment ? f.assessment.verdict : 'Pending'),
+    f.assessment ? [h('p',{},f.assessment.reason),cites(f.assessment.evidence)] : null,
+    h('p',{},h('strong',{},'Trigger · '),f.trigger),h('p',{},h('strong',{},'Impact · '),f.impact),cites(f.evidence),
+    h('p',{},h('strong',{},'Suggested correction · '),f.fix)));
   return [
-    h('h2',{},'Findings · '+doc.findings.length),
-    !doc.findings.length ? h('p',{class:'muted'},'No accepted findings in completed units.') : null,
-    doc.findings.map(f=>h('article',{class:'panel'},
-      h('div',{class:'row'},h('span',{class:'badge '+f.severity},f.severity),h('strong',{},f.title),h('span',{class:'small muted'},f.id)),
-      h('p',{},h('strong',{},'Trigger · '),f.trigger),h('p',{},h('strong',{},'Impact · '),f.impact),cites(f.evidence),
-      h('p',{},h('strong',{},'Suggested correction · '),f.fix),
-      h('p',{},h('strong',{},'Independent assessment · '),f.assessment?.verdict || 'Pending'),
-      f.assessment ? [h('p',{},f.assessment.reason),cites(f.assessment.evidence)] : null)),
+    h('h2',{},'Findings · '+cards.length),
+    cards.length ? assessmentFilters(doc.findings,cards) : h('p',{class:'muted'},'No accepted findings in completed units.'),
+    cards,
     doc.gaps.length ? h('details',{class:'panel fold',open:doc.gaps.length<=10},h('summary',{},'Coverage gaps · '+doc.gaps.length),
       doc.gaps.map(g=>h('p',{},[g.unit,g.range,g.finding,g.path,g.reason].filter(Boolean).join(' · ')))) : null,
   ];

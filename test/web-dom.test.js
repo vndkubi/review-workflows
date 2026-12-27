@@ -1295,3 +1295,46 @@ test('answered but uncertain checks do not offer a paid retry',()=>{
   assert.doesNotMatch(notice.textContent,/Continue remaining work/);
   assert.equal(app.repositoryStart({checks:[],findings:[]},false),null);
 });
+
+test('repository assessment filters intersect with severity and reset without removing claims or gaps',()=>{
+  const app=makeContext();
+  const findings=['supported','disputed','cannot_determine',null,'disputed','future'].map((verdict,i)=>({
+    id:'U1-F'+(i+1),title:'Claim '+i,severity:i===4?'P3':i===1?'P1':'P2',trigger:'t',impact:'i',fix:'Proposed '+i,
+    evidence:[{path:'file',line:i+1,quote:'<source>'}],
+    assessment:verdict?{verdict,reason:'Reason '+i,evidence:[]}:null,
+  }));
+  const doc={findings,gaps:[{reason:'still missing'}]},before=JSON.stringify(doc);
+  const nodes=app.repositoryFindings(doc).flat(Infinity).filter(Boolean);
+  const controls=nodes.find(n=>n.tagName==='div');
+  assert.ok(controls);
+  const select=controls.children[0].children.at(-1),high=controls.children[1].children[0],reset=controls.children[2];
+  const cards=nodes.filter(n=>n.tagName==='article');
+  const visible=()=>Array.from(cards,(c,i)=>c.hidden?null:i).filter(i=>i!==null);
+  assert.deepEqual(visible(),[0,1,2,3,4,5]);
+  select.value='unresolved';select.listeners.change();
+  assert.deepEqual(visible(),[1,2,3,4]);
+  high.checked=true;high.listeners.change();
+  assert.deepEqual(visible(),[1,2,3]);
+  assert.match(controls.textContent,/Showing 3 of 6/);
+  for(const [value,i] of [['supported',0],['disputed',1],['cannot_determine',2],['pending',3]]){
+    select.value=value;select.listeners.change();
+    assert.deepEqual(visible(),[i]);
+  }
+  reset.listeners.click();
+  assert.deepEqual(visible(),[0,1,2,3,4,5]);
+  assert.equal(high.checked,false);
+  assert.equal(select.value,'all');
+  assert.equal(JSON.stringify(doc),before);
+  assert.match(nodes.at(-1).textContent,/still missing/);
+});
+
+test('repository triage shows the assessment before advice and preserves an empty report',()=>{
+  const app=makeContext();
+  const nodes=app.repositoryFindings({findings:[{id:'U2-F1',title:'Claim',severity:'P2',evidence:[],fix:'Do this',
+    assessment:{verdict:'disputed',reason:'Counterexample',evidence:[{path:'a',line:4,quote:'exact'}]}}],gaps:[]}).flat(Infinity);
+  const card=nodes.find(n=>n?.tagName==='article').textContent;
+  assert.match(card,/disputed.*Counterexample.*exact.*Do this/);
+  const empty=app.repositoryFindings({findings:[],gaps:[]}).flat(Infinity).filter(Boolean);
+  assert.match(empty.map(n=>n.textContent).join(''),/No accepted findings/);
+  assert.ok(!empty.some(n=>n.tagName==='div'));
+});
