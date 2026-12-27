@@ -1224,3 +1224,38 @@ test('cleanup starts disabled, unlocks for the previewed options and resets on c
   days.oninput();
   assert.equal(clean.disabled,true);
 });
+
+function scopePreview(files) {
+  const included = files.filter(f=>f.state==='included');
+  return {kind:'repository',status:'PLANNED',project:'org/app',sha:'a'.repeat(40),evidence_mode:'literal',
+    files,minimum_calls:included.length,coverage:{units:included.length,tracked:files.length,eligible:included.length,
+      source_bytes:included.reduce((n,f)=>n+f.bytes,0),test_pairs:0,paired_in_unit:0,
+      excluded:files.filter(f=>f.state==='excluded').length,withheld:files.filter(f=>f.state==='gap').length}};
+}
+
+test('preview comparison preserves both directions and distinguishes a withheld path from a reviewed file',()=>{
+  const app=makeContext();
+  const files=['A','a','<test>','stable'].map(path=>({path,state:'included',bytes:5}));
+  const excluded=f=>({...f,state:'excluded',reason:'excluded_by_user'});
+  const before=scopePreview([files[0],excluded(files[1]),{...files[2],state:'gap',reason:'binary_guess'},files[3]]);
+  const after=scopePreview([files[3],excluded(files[2]),files[1],excluded(files[0])]);
+  const original=JSON.stringify([before,after]);
+  const result=app.scopeComparison(before,after).textContent;
+  assert.match(result,/1 left scope/);
+  assert.match(result,/1 entered scope/);
+  assert.match(result,/1 withheld → excluded/);
+  assert.match(result,/<test>.*withheld.*excluded_by_user/);
+  assert.doesNotMatch(result,/stable/);
+  assert.equal(JSON.stringify([before,after]),original);
+  assert.match(app.scopeComparison(before,before).textContent,/No file status changes/);
+});
+
+test('preview comparison rejects conflicting snapshots and incomplete or duplicate inventories',()=>{
+  const app=makeContext();
+  const a=scopePreview(['X','Y'].map(path=>({path,state:'included',bytes:0})));
+  assert.equal(typeof app.scopeComparison,'function');
+  for(const change of [{project:'other/app'},{sha:'b'.repeat(40)},{evidence_mode:'id'},{status:'EXECUTED_PASS'},
+      {files:[a.files[0],a.files[0]]},{files:[]},{minimum_calls:0},{coverage:{...a.coverage,eligible:0}},
+      {files:[a.files[0],{...a.files[1],state:'unknown'}]}])
+    assert.throws(()=>app.scopeComparison(a,{...a,...change}),/preview/i);
+});

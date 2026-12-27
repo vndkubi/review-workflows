@@ -2549,6 +2549,86 @@ function repositoryForm() {
   h('div',{class:'row'},submit,h('span',{class:'small muted'},'Reads local Git objects only. No model calls.')));
 }
 
+// Compare saved metadata only. The launch form remains bound to the current preview.
+function scopeComparison(before, current) {
+  const invalid = () => { throw Error('Incomplete preview data. Generate both previews again.'); };
+  const count = n=>Number.isSafeInteger(n) && n>=0;
+  function inventory(doc) {
+    const c = doc.coverage;
+    if (doc.kind!=='repository' || doc.status!=='PLANNED' || !Array.isArray(doc.files) ||
+        !c || doc.files.length!==c.tracked || !count(c.units) || doc.minimum_calls!==c.units ||
+        !count(c.test_pairs) || !count(c.paired_in_unit) || c.paired_in_unit>c.test_pairs) invalid();
+    const map = new Map();
+    let eligible=0, excluded=0, bytes=0;
+    for (const f of doc.files) {
+      if (!f || !f.path || typeof f.path!=='string' || map.has(f.path)) invalid();
+      if (f.state==='included') {
+        if (!count(f.bytes)) invalid();
+        eligible++;
+        bytes+=f.bytes;
+      } else if (f.state==='excluded') excluded++;
+      else if (f.state!=='gap') invalid();
+      map.set(f.path,f);
+    }
+    if (eligible!==c.eligible || excluded!==c.excluded || bytes!==c.source_bytes ||
+        map.size-eligible-excluded!==c.withheld) invalid();
+    return map;
+  }
+  if (!['literal','quote','id'].includes(before.evidence_mode??'literal') ||
+      !before.project || before.project!==current.project || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(before.sha) ||
+      before.sha!==current.sha || (before.evidence_mode??'literal')!==(current.evidence_mode??'literal'))
+    throw Error('Choose a preview of the same repository, commit and evidence mode.');
+  const old = inventory(before), files = inventory(current);
+  if (old.size!==files.size) invalid();
+  const describe = f=>(f.state==='gap'?'withheld':f.state)+(f.reason?' ('+f.reason+')':'');
+  const changed=[];
+  let left=0, entered=0, hidden=0;
+  for (const [path,file] of files) {
+    const prior=old.get(path);
+    if (!prior || prior.bytes!==file.bytes) invalid();
+    if (prior.state===file.state && prior.reason===file.reason) continue;
+    if (prior.state==='included' && file.state!=='included') left++;
+    if (prior.state!=='included' && file.state==='included') entered++;
+    if (prior.state==='gap' && file.state==='excluded') hidden++;
+    changed.push({path,state:file.state,reason:describe(prior)+' → '+describe(file)});
+  }
+  const a=before.coverage, b=current.coverage;
+  const metric=(name,key)=>h('div',{},name+' · '+fmtNum(a[key])+' → '+fmtNum(b[key]));
+  return h('div',{class:'stack'},h('strong',{},'Reference → current preview'),
+    metric('Minimum initial calls','units'),metric('Eligible source bytes','source_bytes'),
+    metric('Eligible files','eligible'),metric('Withheld files','withheld'),
+    metric('Test name matches','test_pairs'),metric('Matches in the same unit','paired_in_unit'),
+    h('p',{class:'small'},'Initial calls exclude retries and assessments. File counts describe planned scope only.'),
+    h('div',{class:left||hidden?'notice':'small'},fmtNum(left)+' left scope · '+fmtNum(entered)+' entered scope · '+
+      fmtNum(hidden)+' withheld → excluded. Excluded files remain unchecked.'),
+    changed.length ? repositoryInventory({files:changed},true) : h('p',{},'No file status changes.'));
+}
+
+function comparePreviews(doc,signal) {
+  const input=h('input',{type:'text',required:true,placeholder:'Preview URL or ID','aria-label':'Reference preview URL or ID'});
+  const submit=h('button',{type:'submit',class:'btn'},'Compare scopes');
+  const message=h('div',{role:'status'}), result=h('div',{});
+  input.addEventListener('input',()=>{ put(message); put(result); });
+  return h('details',{class:'panel fold'},h('summary',{},'Compare with another preview'),
+    h('p',{class:'small'},'Preview the same commit with different exclusions. Paste its link here to compare without starting a review. Start always uses the current preview.'),
+    h('form',{class:'stack',onsubmit:async e=>{
+      e.preventDefault();
+      if (submit.disabled) return;
+      const match=/^(?:.*#\/repository\/preview\/)?([a-f0-9]{32})$/.exec(input.value.trim());
+      put(result);
+      if (!match || match[1]===doc.id) return put(message,'Enter a different preview URL or ID.');
+      input.readOnly=submit.disabled=true;
+      put(message,'Loading reference preview…');
+      try {
+        const ref=await api('GET',REPOSITORY_REVIEWS+'/preview/'+match[1],undefined,signal);
+        if (ref.id!==match[1]) throw Error('Reference preview changed. Try again.');
+        put(result,scopeComparison(ref,doc));
+        put(message,'Comparison ready.');
+      } catch (err) { put(message,err.message); }
+      finally { input.readOnly=submit.disabled=false; }
+    }},h('label',{class:'field'},'Reference preview',input),h('div',{},submit)),message,result);
+}
+
 function repositoryStart(doc, preview) {
   const pending = preview ? doc.coverage.eligible > 0 : doc.checks.some(c=>c.verdict==='not_answered') || doc.findings.some(f=>!f.assessment);
   if (!pending) return preview ? h('p',{class:'notice'},'No eligible text to send. Change the scope and preview again.') : null;
@@ -2577,16 +2657,16 @@ function repositoryStart(doc, preview) {
 }
 
 // Only build the visible part of the inventory, even on very large trees.
-function repositoryInventory(doc) {
+function repositoryInventory(doc, comparison=false) {
   const checks = new Map();
   for (const c of doc.checks || []) {
     if (!checks.has(c.path)) checks.set(c.path,[]);
     checks.get(c.path).push(c);
   }
-  const search = h('input',{type:'search',placeholder:'Filter by path or reason','aria-label':'Filter repository files'});
-  const filter = h('select',{'aria-label':'File status'},h('option',{value:''},'All files'),
+  const search = h('input',{type:'search',placeholder:'Filter by path or reason','aria-label':comparison?'Filter changed paths':'Filter repository files'});
+  const filter = h('select',{'aria-label':comparison?'Current file status':'File status'},h('option',{value:''},'All files'),
     [...new Set(doc.files.map(f=>f.state))].map(key=>h('option',{value:key},key==='gap'?'withheld':key)),
-    h('option',{value:'warnings'},'Instruction-like text'));
+    comparison ? null : h('option',{value:'warnings'},'Instruction-like text'));
   const results = h('div',{class:'repo-files'});
   let limit = 50;
   function draw() {
@@ -2606,7 +2686,7 @@ function repositoryInventory(doc) {
   }
   search.oninput = filter.onchange = () => {limit=50;draw();};
   draw();
-  return h('details',{class:'panel fold',open:!doc.checks},h('summary',{},'File inventory · '+fmtNum(doc.files.length)),
+  return h('details',{class:'panel fold',open:!doc.checks},h('summary',{},(comparison?'Changed paths · ':'File inventory · ')+fmtNum(doc.files.length)),
     h('div',{class:'row my10'},search,filter),results);
 }
 
@@ -2675,6 +2755,7 @@ async function renderRepository(arg,signal) {
       h('p',{class:'small muted'},'Static review only. Completion measures coverage and evidence validation. No build, runtime tests, security assessment or human approval.'),
       doc.pending_claims ? h('p',{class:'notice'},fmtNum(doc.pending_claims)+' claims await validation in unfinished units.') : null,
       repositoryFindings(doc)],
+    preview ? comparePreviews(doc,signal) : null,
     repositoryStart(doc,preview),repositoryInventory(doc)));
 }
 
