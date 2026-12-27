@@ -856,6 +856,51 @@ test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Rejec
 
 });
 
+test('progress keeps every role reachable and never rounds an incomplete batch up to 100%', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  const units = Array.from({length:2000}, (_,i) => ({
+    unit:'U'+i, role:'technical', kind:'file', status:i === 1999 ? 'NOT_RUN' : 'EXECUTED_PASS',
+  }));
+  const data = {context_id:'ctx', units, other:[], calls:0};
+  const root = app.h('div', {}, await app.prProgressView('one', data));
+  assert.doesNotMatch(root.textContent, /100%/);
+  const rows = () => elements(root).find(e => e.tagName === 'tbody').children;
+  const next = elements(root).find(e => e.textContent === 'Next' && e.tagName === 'button');
+  for (let i=0; i<40; i++) {
+    assert.equal(rows().length, 50);
+    rows().forEach((row,j) => assert.equal(row.children[0].textContent, 'UnitU'+(i*50+j)));
+    if (i<39) next.listeners.click();
+  }
+  const remaining = elements(root).find(e => e.tagName === 'button' && e.textContent.startsWith('Remaining'));
+  remaining.listeners.click();
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].children[0].textContent, 'UnitU1999');
+  units[1999].status = 'EXECUTED_PASS';
+  const full = app.h('div', {}, await app.prProgressView('one', data));
+  assert.match(full.textContent, /100%/);
+});
+
+test('progress keeps attempts distinct from validation and includes unknown jobs in remaining work', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  const units = [
+    {status:'EXECUTED_PASS'}, {status:'NOT_RUN',live:'accepted'},
+    {status:'NOT_RUN',live:'running'}, {status:'INCONCLUSIVE'}, {status:'UNKNOWN'},
+    {status:'EXECUTED_FAIL',live:'running'}, {status:'NOT_RUN',live:'rejected'},
+    {status:'NOT_RUN',live:'unfinished'}, {status:'NOT_RUN',live:'failed'},
+  ].map((u,i)=>({...u, unit:'U'+i, role:'technical',kind:'file'}));
+  const root = app.h('div', {}, await app.prProgressView('one', {units, other:[], calls:0}));
+  for (const [name, ids] of [['Running',[2,5]], ['Issues',[3,5,6,7,8]], ['Remaining',[2,3,4,5,6,7,8]], ['All',[0,1,2,3,4,5,6,7,8]]]) {
+    const button = elements(root).find(e => e.tagName === 'button' && e.textContent.startsWith(name));
+    button.listeners.click();
+    const body = elements(root).find(e => e.tagName === 'tbody');
+    assert.deepEqual(Array.from(body.children,row=>row.children[0].textContent),ids.map(i=>'UnitU'+i));
+  }
+  const empty = app.h('div', {}, await app.prProgressView('one',{units:[],other:[],calls:0}));
+  assert.match(empty.textContent,/Planning/);
+});
+
 function readingCase() {
   const quote = '  a < b && c\n  <img src=x>  ';
   const site = { kind: 'code', path: 'sub/a & b.js', start_line: 4, end_line: 5, quote };

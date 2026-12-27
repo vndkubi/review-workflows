@@ -3339,7 +3339,7 @@ function renderJob(id) {
     const refresh = async () => {
       try {
         const view = await prProgressView(job.target.id);
-        if (!signal?.aborted && state.jobs.find(j => j.id === id)?.status !== 'interrupted') put(progress, view);
+        if (!signal?.aborted && state.jobs.find(j => j.id === id)?.status !== 'interrupted') putProgress(progress, view);
       } catch {
         /* not started yet */
       }
@@ -3448,7 +3448,7 @@ function livePanel(job, progressView) {
       try {
         const initial = first;
         first = false;
-        put(progress, await progressView(initial));
+        putProgress(progress, await progressView(initial));
       } catch {
         /* run dir not ready yet */
       }
@@ -3496,7 +3496,7 @@ function cliReviewPanel(id, initial) {
       const snapshot = elapsed >= 0 ? { ...p, elapsed_ms: elapsed } : p;
       const [view, tail] = await Promise.all([prProgressView(id, snapshot), api('GET', url + '/log')]);
       if (!panel.isConnected) return;
-      put(progress, view);
+      putProgress(progress, view);
       if (log.textContent !== tail.text) {
         const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 10;
         log.textContent = tail.text;
@@ -3538,14 +3538,83 @@ function progressTable(rows) {
       h('td', {}, h('span', {class:'progress-label', 'aria-hidden':'true'}, labels[i]), cell))))));
 }
 
+// Keep pagination local to one panel, including when two PRs are open.
+function putProgress(host, view) {
+  const old = host.querySelector('.unit-browser');
+  const next = view.find(node => node?.unitView);
+  const restore = old && next && old.unitView.key && old.unitView.key === next.unitView.key;
+  const focus = restore && old.contains(document.activeElement) && document.activeElement.dataset.action;
+  if (restore) next.unitView.show(old.unitView.filter, old.unitView.page);
+  put(host, view);
+  if (focus) {
+    const button = next.querySelector('[data-action="' + focus + '"]');
+    (button.disabled ? next.querySelector('[aria-pressed="true"]') : button).focus({preventScroll:true});
+  }
+}
+
+const unitDone = u => u.status === 'EXECUTED_PASS' || u.live === 'accepted';
+
+function unitBrowser(id, p) {
+  const size = 50;
+  const groups = {
+    All: p.units,
+    Remaining: p.units.filter(u => !unitDone(u)),
+    Running: p.units.filter(u => u.live === 'running'),
+    Issues: p.units.filter(u => u.error || ['failed','rejected','unfinished'].includes(u.live) ||
+      ['EXECUTED_FAIL','INCONCLUSIVE','ENVIRONMENT_BLOCKED'].includes(u.status)),
+  };
+  const box = h('section', {class:'unit-browser', 'aria-label':'Unit jobs'});
+  const state = box.unitView = {key:p.context_id && id + '/' + p.context_id, show};
+  const filters = Object.keys(groups).map(name => h('button', {
+    type:'button', class:'btn', dataset:{action:name}, onclick:()=>show(name,0),
+  }, name+' ('+fmtNum(groups[name].length)+')'));
+  const prev = h('button', {type:'button', class:'btn', dataset:{action:'prev'},
+    onclick:()=>show(state.filter,state.page-1)}, 'Previous');
+  const next = h('button', {type:'button', class:'btn', dataset:{action:'next'},
+    onclick:()=>show(state.filter,state.page+1)}, 'Next');
+  const range = h('span', {class:'small', role:'status'});
+  const body = h('div', {});
+  const pager = h('div', {class:'row'}, prev, range, next);
+  put(box, h('div', {class:'row'}, filters),
+    h('p', {class:'small muted'}, 'Remaining excludes passed or accepted unit jobs. Issues include failed or unfinished attempts, errors and inconclusive results. Filters can overlap. Unit progress does not establish coverage.'),
+    pager, body);
+  function show(filter, page) {
+    const rows = groups[filter];
+    const last = Math.max(0, Math.ceil(rows.length / size) - 1);
+    state.filter = filter;
+    state.page = Math.max(0, Math.min(page, last));
+    const start = state.page * size;
+    const visible = rows.slice(start, start + size);
+    for (const b of filters) {
+      const selected = b.dataset.action === filter;
+      b.setAttribute('aria-pressed', String(selected));
+      b.className = selected ? 'btn primary' : 'btn';
+    }
+    prev.disabled = state.page === 0;
+    next.disabled = state.page === last;
+    prev.hidden = next.hidden = !last;
+    range.textContent = filter + ' · ' + (rows.length
+      ? fmtNum(start+1)+'–'+fmtNum(start+visible.length)+' of '+fmtNum(rows.length)
+      : 'No matching unit jobs');
+    put(body, visible.length ? progressTable(visible.map((u) => [
+        h('span', { class: 'mono' }, u.unit), u.kind, u.role,
+        u.live ? h('span', { class: `badge ${LIVE_CLS[u.live] || ''}` }, `${u.live}${u.attempt ? ` #${u.attempt} ${u.mode}` : ''}`) : '—',
+        // NOT_RUN next to "running" read as a contradiction: no result yet.
+        u.status === 'NOT_RUN' ? h('span', { class: 'muted small' }, u.live === 'running' ? 'no result yet' : 'not run') : statusBadge(u.status),
+        h('span', { class: 'small err' }, (u.error || '').slice(0, 160))])) : null);
+  }
+  show('All', 0);
+  return box;
+}
+
 async function prProgressView(id, snapshot) {
   const [p, live] = await Promise.all([
     snapshot || progressRead(id, 'progress'),
     progressRead(id, 'live-findings').catch(() => null),
   ]);
   const total = p.total_units != null ? p.total_units : p.units.length;
-  const done = p.done_units != null ? p.done_units : p.units.filter((u) => u.status === 'EXECUTED_PASS').length;
-  const pct = total ? Math.min(100, Math.round((100 * done) / total)) : 0;
+  const done = p.done_units != null ? p.done_units : p.units.filter(unitDone).length;
+  const pct = total ? Math.min(done < total ? 99 : 100, Math.round((100 * done) / total)) : 0;
   const remaining = Math.max(0, total - done);
   const etaParts = [
     `units ${done}/${total}${total ? ` (${pct}%)` : ''}`,
@@ -3592,16 +3661,11 @@ async function prProgressView(id, snapshot) {
     p.runningLabels?.length?h('div',{class:'row small'},'In flight',p.runningLabels.map(label=>h('span',{class:'mono'},label))):null):null;
   return [
     stepsView(p.steps),records,
-    total ? h('progress', { class: 'prog-bar', value: pct, max: 100, 'aria-label': 'Review progress' }) : null,
+    total ? h('progress', { class: 'prog-bar', value: pct, max: 100, 'aria-label': 'Unit job progress', 'aria-valuetext': done+' of '+total+' unit jobs' }) : null,
     h('div', { class: 'row small' }, h('span', { class: 'muted' }, etaParts.join(' · '))),
     earlyPanel,
     p.units.length
-      ? progressTable(p.units.map((u) => [
-        h('span', { class: 'mono' }, u.unit), u.kind, u.role,
-        u.live ? h('span', { class: `badge ${LIVE_CLS[u.live] || ''}` }, `${u.live}${u.attempt ? ` #${u.attempt} ${u.mode}` : ''}`) : '—',
-        // NOT_RUN next to "running" read as a contradiction: no result yet.
-        u.status === 'NOT_RUN' ? h('span', { class: 'muted small' }, u.live === 'running' ? 'no result yet' : 'not run') : statusBadge(u.status),
-        h('span', { class: 'small err' }, (u.error || '').slice(0, 160))]))
+      ? unitBrowser(id, p)
       : h('p', { class: 'muted small' }, 'Planning — units appear after the context is frozen.'),
     p.other.length ? h('div', { class: 'row small mt8' }, p.other.map((o) => h('span', { class: `badge ${LIVE_CLS[o.state] || ''}` }, `${o.label}: ${o.state}`))) : null,
   ];

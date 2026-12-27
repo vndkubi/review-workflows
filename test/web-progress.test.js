@@ -194,7 +194,7 @@ test('a running CLI batch follows progress without a dashboard job or a cancel c
       requests.push([method,url]);
       return url.endsWith('/log') ? {text:'started'} : {...progress,phases:{batch:{status:'EXECUTED_PASS'}}};
     },
-    prProgressView:async(id,p)=>{snapshot=p;return [];}, stepsView:()=>[], put:()=>{},
+    prProgressView:async(id,p)=>{snapshot=p;return [];}, stepsView:()=>[], putProgress:()=>{},
   });
   assert.equal(panel('p',{...progress,steps:[{state:'failed'}]}),null);
   assert.equal(panel('p',{...progress,phases:{batch:{status:'EXECUTED_PASS'}}}),null);
