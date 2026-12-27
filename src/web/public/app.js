@@ -3763,17 +3763,61 @@ function contextSummary(c) {
     'Window '+n(c.window_tokens)+' / input limit '+n(c.effective_limit)+' / peak '+n(c.peak_context_tokens)+(c.max_turn_input==null?'':' / max turn input '+n(c.max_turn_input))+' / recoveries '+n(c.recovery_attempt));
 }
 
+function receiptFilters(calls, receipts) {
+  // Keep each file toggle (including any expanded evidence) with its original receipt.
+  const rows = receipts.children[1].children;
+  const retry = c => c.attempt !== 'Initial';
+  const filters = [
+    ['All calls', () => true],
+    ['Retries', retry],
+    ['Rejected', c => c.rejected],
+    ['Both', c => retry(c) && c.rejected],
+    ['Either', c => retry(c) || c.rejected],
+    ['Missing usage', c => c.input == null || c.output == null],
+  ];
+  const status = h('p', { role: 'status' });
+  function subtotal(selected, key) {
+    let sum = 0, missing = 0;
+    for (const c of selected) {
+      if (c[key] == null) missing++;
+      else sum += c[key];
+    }
+    if (missing === selected.length || !Number.isSafeInteger(sum)) return 'unknown';
+    return fmtNum(sum) + (missing ? ' (' + missing + ' missing)' : '');
+  }
+  function select(index) {
+    const matches = filters[index][1];
+    const selected = calls.filter((c, i) => {
+      rows[i].hidden = !matches(c);
+      return !rows[i].hidden;
+    });
+    buttons.forEach((button, i) => {
+      button.setAttribute('aria-pressed', String(i === index));
+      button.className = i === index ? 'btn primary' : 'btn';
+    });
+    status.textContent = selected.length ? selected.length + ' of ' + calls.length +
+      ' calls · Input ' + subtotal(selected, 'input') + ' · Cached ' + subtotal(selected, 'cached') +
+      ' · Output ' + subtotal(selected, 'output') : 'No calls match this filter.';
+  }
+  const buttons = filters.map(([name, matches], i) =>
+    h('button', { type: 'button', onclick: () => select(i) }, name + ' (' + calls.filter(matches).length + ')'));
+  select(0);
+  return h('section', {}, h('h3', {}, 'Filter call receipts'),
+    h('p', { class: 'small muted' }, 'Retries include repairs, fresh and transport attempts. Rejected means validation, syntax or patch errors. ' +
+      'Both shows the overlap. Either counts each call once. Missing usage means input or output is unknown.'),
+    h('div', { class: 'row', role: 'group', 'aria-label': 'Filter call receipts' }, buttons),
+    status, h('p', { class: 'small muted' }, 'Reported tokens only. Input includes cache hits. These totals do not estimate savings. The breakdown above covers all calls.'));
+}
+
 function callsTable(rows, fileUrl, stats = null) {
   if (!rows.length) return h('p', { class: 'muted' }, 'No model calls recorded.');
   const shared = rows.filter(r=>r.ambiguous).length;
   const tin = rows.reduce((n, r) => n + r.tokens_in, 0);
   const tout = rows.reduce((n, r) => n + r.tokens_out, 0);
   const cached = rows.reduce((n, r) => n + r.tokens_cached, 0);
-  return [
-    shared ? h('p',{class:'notice'},shared+' calls share attempt folders. Token counts come from receipts. '+
-      'Files cannot be attributed to individual calls.'+(stats?' Shared logs are excluded from observed tool results.':'')) : null,
-    stats ? callBreakdown(stats) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (cached ${tin ? Math.round((100 * cached) / tin) : 0}%) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
-    table(['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r, i) => [
+  const mismatch = stats && stats.calls?.length !== rows.length;
+  if (mismatch) stats = null;
+  const receipts = table(['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r, i) => [
       h('span', { class: 'small muted' }, fmtTime(r.at)),
       h('div', { class: 'mono' }, r.label, r.context_budget ? contextSummary(r.context_budget) : null),
       `${r.attempt} ${r.mode}`,
@@ -3783,7 +3827,14 @@ function callsTable(rows, fileUrl, stats = null) {
       r.error_class ? h('span', { class: 'badge bad', title: r.error_message || '' }, r.error_class) : r.validation_errors ? h('span', { class: 'badge warn' }, `${r.validation_errors} validation errors`) : stats?.calls[i]?.error ? h('span', {class:'badge warn'}, stats.calls[i].error) : h('span', { class: 'badge ok' }, 'ok'),
       r.ambiguous ? h('span',{class:'badge warn'},'Shared folder') :
         h('div', {}, r.files.filter((f) => !/output-schema\.json$/.test(f)).map((f) => fileToggle(`${fileUrl}?path=${encodeURIComponent(f)}`, f.split('/').pop()))),
-    ])),
+    ]));
+  return [
+    shared ? h('p',{class:'notice'},shared+' calls share attempt folders. Token counts come from receipts. '+
+      'Files cannot be attributed to individual calls.'+(stats?' Shared logs are excluded from observed tool results.':'')) : null,
+    mismatch ? h('p', {class:'notice'}, 'Receipt breakdown unavailable. Reload to refresh.') :
+    stats ? callBreakdown(stats) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (cached ${tin ? Math.round((100 * cached) / tin) : 0}%) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
+    stats ? receiptFilters(stats.calls, receipts) : null,
+    receipts,
   ];
 }
 

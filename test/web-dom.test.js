@@ -393,6 +393,41 @@ test('review quality is opt-in, links to both verdicts and renders untrusted tex
   assert.ok(!inFindingGroup({...rows[1],state:'withdrawn'},'open'));
 });
 
+test('Calls filters count each receipt once and preserve files, warnings and unknown usage', () => {
+  const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
+  const rows=[{}, {validation_errors:1}, {mode:'repair',repair_reason:'syntax',ambiguous:true},
+    {mode:'resume',error_class:'process'}, {turns:0}].map((r,i)=>({
+    label:'Job'+i, files:['file'+i], mode:'initial', attempt:i+1,
+    usage:{input_tokens:i,output_tokens:1,cached_input_tokens:i===3?null:0}, ...r
+  }));
+  const stats={...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:0,cross_reads:0};
+  const root=h('div',{},callsTable(rows,'/file',stats));
+  const controls=elements(root).filter(e=>e.getAttribute('aria-pressed')!==null);
+  assert.equal(controls.length,6);
+  const status=elements(root).find(e=>e.getAttribute('role')==='status');
+  const body=elements(root).filter(e=>e.tagName==='tbody').at(-1);
+  const original=body.children[3];
+  function select(name,indices,summary) {
+    const button=controls.find(e=>e.textContent===name);
+    button.listeners.click();
+    assert.deepEqual(controls.filter(e=>e.getAttribute('aria-pressed')==='true'),[button]);
+    assert.deepEqual(body.children.filter(e=>!e.hidden).map(e=>e.children[1].textContent),indices.map(i=>'Job'+i));
+    assert.match(status.textContent,summary);
+  }
+  assert.match(status.textContent,/Input 6 \(1 missing\)/);
+  select('Both (1)',[2],/Input 2 .*Cached 0 .*Output 1/);
+  assert.match(body.children[2].textContent,/Shared folder/);
+  select('Either (3)',[1,2,3],/Input 6 .*Cached 0 \(1 missing\).*Output 3/);
+  select('Retries (2)',[2,3],/Input 5 /);
+  assert.equal(body.children[3],original);
+  assert.match(original.textContent,/file3/);
+  select('Rejected (2)',[1,2],/Input 3 /);
+  select('Missing usage (1)',[4],/Input unknown .*Cached unknown .*Output unknown/);
+  select('All calls (5)',[0,1,2,3,4],/Output 4 \(1 missing\)/);
+  assert.doesNotMatch(h('div',{},callsTable(rows,'/file')).textContent,/All calls/);
+  assert.match(h('div',{},callsTable(rows,'/file',{...stats,calls:[]})).textContent,/unavailable/);
+});
+
 function elements(root) {
   const out = [];
   const walk = (node) => {
