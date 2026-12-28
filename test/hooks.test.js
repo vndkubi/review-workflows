@@ -43,22 +43,25 @@ test('guard-frozen-edit blocks a frozen edit only while this checkout runs a rev
   const relative = guard(script, root, 'src/lib/x.js', { ARW_GUARD_PROCESSES: list });
   assert.equal(relative.status, 2, 'a relative arw.js path cannot be placed, so it counts');
 
-  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)', arw, 'review'], {
-    stdio: 'ignore',
+  // A slow process listing can outlive a timer. Keep the stand-in alive
+  // until this test closes its pipe (also closed if the parent exits).
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()', arw, 'review'], {
+    stdio: ['pipe', 'ignore', 'ignore'],
     windowsHide: true,
   });
+  const closed = new Promise(resolve => child.once('close', resolve));
   try {
     await new Promise((resolve, reject) => {
       child.once('spawn', resolve);
       child.once('error', reject);
     });
-    await new Promise((resolve) => setTimeout(resolve, 1000));
     const blocked = guard(script, root, 'src/lib/x.js');
     assert.equal(blocked.status, 2, blocked.stderr);
     assert.match(blocked.stderr, /src\/lib\/x\.js/);
     assert.match(blocked.stderr, /run of this checkout is in progress/);
   } finally {
-    child.kill();
+    child.stdin?.end();
+    await closed;
   }
 });
 
