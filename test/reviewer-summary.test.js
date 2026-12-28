@@ -128,6 +128,36 @@ test('execution imports only describe their own scenarios', t => {
   assert.doesNotMatch(top, /untrusted/);
 });
 
+test('Impact highlights differing decisions and links every owner without treating gaps as decisions', t => {
+  const x = run(t, {size: 2});
+  const rows = x.validation.impacts;
+  const add = (i, unit_id, verdict) => rows.push({...rows[i], unit_id, verdict});
+  add(0, 'T2', 'compatible');
+  add(0, 'T3', 'not_answered');
+  add(1, 'T4', 'broken');
+  const before = x.render();
+  assert.doesNotMatch(before, /each was answered|Differing caller verdicts/);
+  assert.match(before, /T3 \| not_answered/);
+  add(0, 'T5', 'not_affected');
+  add(1, 'T6', 'compatible');
+  const original = JSON.stringify(rows);
+  const md = x.render();
+  assert.equal(JSON.stringify(rows), original);
+  assert.match(md, /Differing caller verdicts \(2\)/);
+  const differences = md.split('\n').filter(l => l.includes('](#arw-impact-'));
+  assert.equal(differences.length, 2);
+  assert.match(differences[0], /C1.*compatible.*compatible.*not_answered.*not_affected/);
+  assert.match(differences[1], /C2.*cannot_determine.*broken.*compatible/);
+  const links = [...md.matchAll(/\]\(#(arw-impact-\d+)\)/g)].map(m => m[1]);
+  assert.equal(new Set(links).size, rows.length);
+  rows.forEach((row, i) => {
+    const marker = '<a id="arw-impact-' + (i + 1) + '"></a>';
+    assert.ok(links.includes('arw-impact-' + (i + 1)));
+    assert.equal(md.split(marker).length, 2);
+    assert.ok(md.split(marker)[1].split('\n')[0].includes('| ' + row.unit_id + ' |'));
+  });
+});
+
 test('a broken caller precedes a lower severity defect and links to its own row', t => {
   const x = run(t, {size: 1});
   x.validation.findings[0].severity = 'P3';

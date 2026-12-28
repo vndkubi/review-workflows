@@ -416,11 +416,36 @@ function renderReport(runDir, validation, identity) {
     for (const c of validation.impacts) tally[c.verdict] = (tally[c.verdict] || 0) + 1;
     const cell = (s) => String(s || '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
     out.push('', `## Impact: callers of changed code (${Object.entries(tally).map(([k, n]) => `${k} ${n}`).join(' · ')})`, '');
-    out.push('Direct call sites of the changed declarations, from the frozen impact index; each was answered by reading the caller.', '');
+    out.push('Each row records one unit’s assignment. `not_answered` means no answer was recorded. ' +
+      '`cannot_determine` means the reviewer could not decide.', '');
+    // assignImpacts gives one ID to all owners of an edge within this review.
+    const groups = new Map();
+    validation.impacts.forEach((row, i) => {
+      if (!groups.has(row.caller)) groups.set(row.caller, []);
+      groups.get(row.caller).push(i);
+    });
+    const differing = [...groups].filter(([, indices]) => {
+      const decisions = indices.map(i => validation.impacts[i].verdict)
+        .filter(v => ['broken', 'compatible', 'not_affected'].includes(v));
+      return new Set(decisions).size > 1;
+    });
+    const linked = new Set();
+    if (differing.length) {
+      out.push(`**Differing caller verdicts (${differing.length})** — compare assumptions before deciding.`, '');
+      for (const [caller, indices] of differing) {
+        const links = indices.map(i => {
+          linked.add(i);
+          const row = validation.impacts[i];
+          return `[${row.unit_id} · ${row.verdict}](#arw-impact-${i + 1})`;
+        });
+        out.push(`- ${caller} — ${links.join(' · ')}`);
+      }
+      out.push('');
+    }
     out.push('| Caller | Calls | Unit | Verdict | Note |', '|---|---|---|---|---|');
-    for (const c of validation.impacts) {
+    for (const [i, c] of validation.impacts.entries()) {
       const anchor = summary.anchors.get(c);
-      const marker = anchor ? `<a id="${anchor}"></a>` : '';
+      const marker = (linked.has(i) ? `<a id="arw-impact-${i + 1}"></a>` : '') + (anchor ? `<a id="${anchor}"></a>` : '');
       out.push(`| ${marker}${c.caller} \`${c.from.path}:${c.from.line}\` ${cell(c.from.symbol)} | ${cell(c.to.symbol)} [${c.confidence}] | ${c.unit_id} | ${c.verdict === 'broken' ? '**broken**' : c.verdict} | ${cell(c.note).slice(0, 300)} |`);
     }
   }
