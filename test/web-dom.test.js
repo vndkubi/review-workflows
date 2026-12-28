@@ -1084,6 +1084,23 @@ test('standard progress distinguishes reported zero from unknown and partial usa
     /usage unknown for 1/);
 });
 
+test('impact shows differing caller verdicts and each unit note without choosing an answer', async () => {
+  const app = makeContext();
+  await new Promise(resolve=>setImmediate(resolve));
+  const from = {path:'C.java',line:1,symbol:'C.run'}, to = {path:'A.java',symbol:'A.run'};
+  const check = {from,to,caller:'C1',unit_id:'T1',role:'technical',verdict:'compatible',note:'first',evidence:[]};
+  const second = {...check,unit_id:'B1',role:'business',verdict:'broken',note:'<second>'};
+  const e = {from,to,check,additionalChecks:[second],confidence:'resolved',asked:true};
+  const impact = {declarations:[{...to,lines:[2,3],callers:[e]}],ast_notes:[],tally:{},related:[],deeper:[],
+    unlinkedChecks:[{...check,unit_id:'T9',role:null,verdict:'not_answered'}]};
+  const view = () => app.h('div',{},app.impactView({impact})).textContent;
+  assert.match(view(),/Different verdicts/);
+  for(const text of ['T1/technical','B1/business','first','<second>','T9','no valid answer'])assert.ok(view().includes(text),text);
+  e.additionalChecks = [{...second,verdict:'compatible'}];
+  assert.doesNotMatch(view(),/Different verdicts/);
+  assert.match(view(),/B1\/business/);
+});
+
 test('progress counts unit jobs by role within each status and pages only the selected role', async () => {
   const app = makeContext();
   await new Promise(resolve => setImmediate(resolve));

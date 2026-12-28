@@ -321,19 +321,34 @@ function impactView(impact, cells, packets) {
   if (impact.error) return { ...base, error: impact.error, declarations: [], deeper: [], tally: {} };
   const tally = {};
   for (const c of cells || []) tally[c.verdict] = (tally[c.verdict] || 0) + 1;
-  const checkFor = (e) => {
-    const c = (cells || []).find((x) => x.from.path === e.from.path && x.from.line === e.from.line && x.to.path === e.to.path && x.to.symbol === e.to.symbol);
-    if (!c) return null;
-    const p = packets.find((x) => x.unit_id === c.unit_id && x.role === c.role);
-    const answer = p && (p.packet.impact_verdicts || []).find((v) => v.caller === c.caller);
-    return { ...c, evidence: answer ? answer.evidence : [] };
-  };
+  // The same caller can be assigned to several units. Keep each answer
+  // bound to its own packet, even when the verdicts disagree.
+  const answerKey = (p, id) => JSON.stringify([p.unit_id, p.role, id]);
+  const evidence = new Map();
+  for (const p of packets) for (const v of p.packet.impact_verdicts || [])
+    evidence.set(answerKey(p, v.caller), v.evidence || []);
+  const siteKey = e => JSON.stringify([e.repo, e.from.path, e.from.line, e.from.symbol,
+    e.to.path, e.to.symbol, e.to.start, e.confidence]);
   const edges = impact.edges || [];
   const declarations = (impact.changed || []).map((d) => ({
     ...d,
-    callers: edges.filter((e) => e.level === 1 && e.to.path === d.path && e.to.symbol === d.symbol).map((e) => ({ ...e, check: checkFor(e) })),
+    callers: edges.filter((e) => e.level === 1 && e.to.path === d.path && e.to.symbol === d.symbol &&
+      (e.to.start == null || e.to.start === (d.start ?? d.lines?.[0]))).map((e) => ({ ...e, check: null })),
   }));
-  return { ...base, checked: Array.isArray(cells), tally, declarations: declarations.map((d) => ({ ...d, test: TEST.test(d.path), callers: d.callers.map((e) => ({ ...e, asked: isAsked(e) })) })), deeper: edges.filter((e) => e.level > 1) };
+  const sites = new Map();
+  for (const d of declarations) for (const e of d.callers) {
+    const key = siteKey(e);
+    sites.set(key, sites.has(key) ? null : e);
+  }
+  const unlinkedChecks = [];
+  for (const c of cells || []) {
+    const check = { ...c, evidence: evidence.get(answerKey(c, c.caller)) || [] };
+    const edge = sites.get(siteKey(c));
+    if (!edge) unlinkedChecks.push(check);
+    else if (!edge.check) edge.check = check;
+    else (edge.additionalChecks ??= []).push(check);
+  }
+  return { ...base, checked: Array.isArray(cells), tally, unlinkedChecks, declarations: declarations.map((d) => ({ ...d, test: TEST.test(d.path), callers: d.callers.map((e) => ({ ...e, asked: isAsked(e) })) })), deeper: edges.filter((e) => e.level > 1) };
 }
 
 // While a review runs: the findings of packets already accepted for the

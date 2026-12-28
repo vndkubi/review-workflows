@@ -43,6 +43,32 @@ test('viewpointView: a run from before the matrix has none', () => {
 // ---------- the Impact tab ----------
 const { impactView } = require('../src/web/data');
 
+test('impact keeps every owner and separates repositories, overloads and unlinked checks', () => {
+  const from = { path:'Call.java', line:8, symbol:'Call.run' };
+  const to = { path:'A.java', symbol:'A.run', start:3 };
+  const edge = {level:1, from, to, confidence:'resolved'};
+  const remote = {...edge, repo:'client'};
+  const overload = {...edge, to:{...to, start:14}};
+  const impact = {changed:[3,14].map(n=>({...to, start:n, lines:[n,n+4]})), edges:[edge,remote,overload]};
+  const cells = [edge,edge,remote,overload,{...edge,confidence:'arity'}].map((e,i)=>({
+    ...e, unit_id:'T'+i, caller:'C'+(i||1), role:'technical', verdict:i===1?'broken':'compatible', note:'n'+i,
+  }));
+  const packets = cells.map(c=>({unit_id:c.unit_id,role:c.role,
+    packet:{impact_verdicts:[{caller:c.caller,evidence:[{quote:c.note}]}]}}));
+  const view = impactView(impact, cells, packets.reverse());
+  const [local, other] = view.declarations[0].callers;
+  assert.equal(local.check.evidence[0].quote,'n0');
+  assert.deepEqual(local.additionalChecks.map(c=>[c.unit_id,c.verdict,c.evidence[0].quote]),[['T1','broken','n1']]);
+  assert.equal(other.check.unit_id,'T2');
+  assert.equal(view.declarations[0].callers.length,2);
+  assert.deepEqual(view.declarations[1].callers.map(e=>e.check.unit_id),['T3']);
+  assert.deepEqual(view.unlinkedChecks.map(c=>c.evidence[0].quote),['n4']);
+  assert.deepEqual(view.tally,{compatible:4,broken:1});
+  const ambiguous = impactView({...impact,edges:[edge,edge]},cells.slice(0,2),[]);
+  assert.equal(ambiguous.unlinkedChecks.length,2);
+  assert.ok(ambiguous.unlinkedChecks.every(c=>!c.evidence.length));
+});
+
 test('impactView: callers grouped under each changed declaration, with their verdicts', () => {
   const impact = {
     engine: 'structural',

@@ -2175,12 +2175,22 @@ function impactView(d) {
   if (!m) return [h('p', { class: 'muted' }, 'No impact index: this run has no static evidence (it was planned before impact analysis, or planning failed).')];
   if (m.error) return [h('div', { class: 'notice bad' }, `Impact analysis failed: ${m.error}`)];
   const detail = h('div', { class: 'vp-detail' });
-  const site = (e) => ({ kind: 'code', path: e.from.path, start_line: e.from.line, end_line: e.from.line, quote: '' });
-  const open = (e) => put(detail,
-    h('h3', {}, `${e.check.caller} · ${e.from.symbol}`, h('span', { class: 'muted small' }, ` calls ${e.to.symbol} · answered by ${e.check.unit_id}${e.check.role ? `/${e.check.role}` : ''}`)),
-    h('p', {}, h('span', { class: `badge ${IMP_MARK[e.check.verdict][1]}` }, IMP_LABEL[e.check.verdict] || e.check.verdict), ' ', e.check.note || ''),
-    e.check.evidence.length ? h('ul', { class: 'evidence' }, e.check.evidence.map((ev) => evidenceItem(d, ev))) : h('p', { class: 'muted small' }, 'No evidence cited.'));
+  const site = (e) => ({ kind: 'code', repo: e.repo, path: e.from.path, start_line: e.from.line, end_line: e.from.line, quote: '' });
+  const answer = c => h('section', {class:'panel mt8'},
+    h('strong', {}, c.caller, ' · ', c.unit_id, c.role ? '/' + c.role : ''),
+    h('p', {}, h('span', {class:'badge ' + (IMP_MARK[c.verdict]?.[1] || '')}, IMP_LABEL[c.verdict] || c.verdict), ' ', c.note || ''),
+    c.evidence.length ? h('ul', {class:'evidence'}, c.evidence.map(ev => evidenceItem(d, ev))) : h('p', {class:'muted small'}, 'No evidence cited.'));
+  const open = (e) => put(detail, h('h3', {}, e.from.symbol, ' calls ', e.to.symbol), answer(e.check));
+  const compare = (checks) => {
+    const labels = [...new Set(checks.map(c => c.verdict))];
+    const differs = labels.filter(v => v !== 'not_answered').length > 1;
+    return h('details', {class:'fold'},
+      h('summary', {}, differs ? h('span', {class:'badge warn'}, 'Different verdicts') : null,
+        ' ', checks.length, ' checks · ', labels.map(v => IMP_LABEL[v] || v).join(' / ')),
+      checks.map(answer));
+  };
   const verdictCell = (e) => {
+    if (e.additionalChecks?.length) return compare([e.check, ...e.additionalChecks]);
     if (e.check) {
       const [mark, cls] = IMP_MARK[e.check.verdict] || [e.check.verdict, ''];
       return h('button', { type: 'button', class: `badge vp-cell ${cls}`, title: e.check.note || '', onclick: () => open(e) }, mark);
@@ -2189,7 +2199,7 @@ function impactView(d) {
       : !ASKED_CONFIDENCE.has(e.confidence) ? 'name match only: not asked'
         : !e.asked ? 'a test: covered by the test viewpoints'
           : !m.checked ? (d.validation ? 'reviewed before caller checks: re-run' : 'not reviewed yet')
-            : 'no unit owns the changed file';
+            : m.unlinkedChecks?.length ? 'no unique check linked here' : 'no unit owns the changed file';
     return h('span', { class: 'muted small' }, why);
   };
   const callerRows = (callers) => h('div', { class: 'vp-wrap' }, table(['Caller', 'Verdict', 'Match', 'Call site'], callers.map((e) => [
@@ -2228,11 +2238,29 @@ function impactView(d) {
       ['changes','readers','services','gaps'].map(k=>h('details',{},h('summary',{},k),h('pre',{},JSON.stringify(d.behavior[k]||[],null,2))))):null,
     d.flow_graph?.graph_v4 ? h('a',{class:'btn',href:'#/explore/'+encodeURIComponent(d.id)},'Explore frozen PR') : null,
     m.coverage?.gaps.length ? h('div',{class:'notice'},'Partial caller coverage · ',m.coverage.gaps.map(g=>g.reason).join(' · ')) : null,
-    Object.keys(m.tally).length ? h('div', { class: 'stats' }, order.filter((k) => m.tally[k]).map((k) => stat(m.tally[k], IMP_LABEL[k]))) : null,
+    Object.keys(m.tally).length ? h('div', {},
+      h('p', {class:'small muted'}, 'Counts are per unit check. A caller can have several answers. Expand them to compare evidence.'),
+      h('div', { class: 'stats' }, order.filter((k) => m.tally[k]).map((k) => stat(m.tally[k], IMP_LABEL[k])))) : null,
     m.truncated ? h('div', { class: 'notice' }, 'The index stopped at its per-level limit: some call sites are not listed, and were not checked.') : null,
     m.ast_error ? h('div', { class: 'notice' }, `javac call graph unavailable (${m.ast_error}); structural matching only.`) : null,
     ...m.ast_notes.map((n) => h('div', { class: 'notice' }, n)),
   ];
+  if (m.unlinkedChecks?.length) {
+    const groups = new Map();
+    for (const c of m.unlinkedChecks) {
+      const key = JSON.stringify([c.repo, c.caller, c.from, c.to, c.confidence]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(c);
+    }
+    out.push(h('details', {class:'notice fold'},
+      h('summary', {}, m.unlinkedChecks.length, ' checks without a unique match in this index'),
+      [...groups.values()].map(checks => {
+        const c = checks[0];
+        return h('section', {class:'mt12'},
+          h('strong', {}, c.repo ? c.repo + ' · ' : '', c.from.path, ':', c.from.line, ' → ', c.to.path, ' · ', c.to.symbol),
+          checks.length > 1 ? compare(checks) : answer(c));
+      })));
+  }
   if (!m.declarations.length) out.push(h('p', { class: 'muted' }, 'No changed method or function was found in Java or Python sources.'));
   const testDecls = m.declarations.filter((x) => x.test && !x.callers.length);
   for (const decl of m.declarations.filter((x) => !testDecls.includes(x))) {
