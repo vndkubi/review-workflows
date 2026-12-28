@@ -419,6 +419,40 @@ test('repair error groups filter original rows and scope their input to the sele
   assert.equal(button.getAttribute('aria-pressed'),'false');
 });
 
+test('Calls rank by uncached input and summed model time without changing receipt selection',()=>{
+  const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
+  const rows=['A','B','A','C',null,'D','D'].map((label,i)=>({
+    label,files:[],attempt:i+1,mode:i===2?'repair':'initial',elapsed_ms:[2,11,8,null,0,Number.MAX_SAFE_INTEGER,1][i],
+    usage:{input_tokens:[20,12,10,1,0,1,1][i],output_tokens:1,cached_input_tokens:[19,1,null,2,0,1,1][i]}
+  }));
+  const stats={...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:0,cross_reads:0};
+  const root=h('div',{},callsTable(rows,'/file',stats));
+  const find=name=>elements(root).find(e=>e.getAttribute('aria-label')===name);
+  const menu=find('Job label'),rank=find('Rank labels by');
+  assert.ok(rank);
+  const names=()=>menu.children.map(e=>e.textContent);
+  const initial=names();
+  menu.selectedIndex=1;
+  menu.listeners.change();
+  const retry=elements(root).find(e=>e.tagName==='button'&&e.textContent==='Retries (1)');
+  retry.listeners.click();
+  const change=i=>{rank.selectedIndex=i;rank.listeners.change();};
+  change(1);
+  assert.deepEqual(names(),['All labels','B · 11 uncached','A · 1 uncached (1 missing)','(No label) · 0 uncached','D · 0 uncached','C · unknown uncached']);
+  assert.equal(menu.selectedIndex,2);
+  change(2);
+  assert.deepEqual(names(),['All labels','B · 11 ms','A · 10 ms','(No label) · 0 ms','C · unknown ms','D · unknown ms']);
+  assert.equal(menu.selectedIndex,2);
+  assert.equal(retry.getAttribute('aria-pressed'),'true');
+  change(0);
+  assert.deepEqual(names(),initial);
+  assert.equal(menu.selectedIndex,1);
+  menu.selectedIndex=0;
+  menu.listeners.change();
+  change(2);
+  assert.equal(menu.selectedIndex,0);
+});
+
 test('Calls drill down by reported input across attempts without losing evidence', () => {
   const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
   const rows=['A','B','A','__proto__','C','B',null].map((label,i)=>({

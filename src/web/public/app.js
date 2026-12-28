@@ -3800,23 +3800,38 @@ function receiptFilters(calls, receipts) {
     return fmtNum(sum) + (missing ? ' (' + missing + ' missing)' : '');
   }
   // A label can span multiple jobs. Rank only what the receipts report.
-  const groups = new Map();
-  for (const c of calls) {
-    const label = c.label || null;
-    if (!groups.has(label)) groups.set(label, { label, input: 0, missing: 0, count: 0 });
-    const group = groups.get(label);
-    group.count++;
-    if (c.input == null) group.missing++;
-    else group.input += c.input;
+  const metrics = [
+    ['input', 'input', 'Input tokens'],
+    ['uncached', 'uncached', 'Uncached input'],
+    ['elapsed_ms', 'ms', 'Summed model time'],
+  ];
+  let active = 0, ranked = [];
+  const menu = h('select', { 'aria-label': 'Job label', onchange: () => select(active) });
+  const rank = h('select', { 'aria-label': 'Rank labels by', onchange: () => {
+    order(rank.selectedIndex);
+    select(active);
+  } }, metrics.map(([, , name]) => h('option', {}, name)));
+  function order(index) {
+    const selected = ranked[menu.selectedIndex - 1];
+    const [key, unit] = metrics[index];
+    const groups = new Map();
+    for (const c of calls) {
+      const label = c.label || null;
+      if (!groups.has(label)) groups.set(label, { label, sum: 0, missing: 0, count: 0 });
+      const group = groups.get(label);
+      group.count++;
+      if (c[key] == null) group.missing++;
+      else group.sum += c[key];
+    }
+    const known = g => g.missing < g.count && Number.isSafeInteger(g.sum);
+    ranked = [...groups.values()].sort((a, b) =>
+      (known(b) ? b.sum : -1) - (known(a) ? a.sum : -1));
+    put(menu, h('option', {}, 'All labels'),
+      ranked.map(g => h('option', {}, (g.label || '(No label)') + ' · ' +
+        (known(g) ? fmtNum(g.sum) + ' ' + unit + (g.missing ? ' (' + g.missing + ' missing)' : '') : 'unknown ' + unit))));
+    menu.selectedIndex = selected ? ranked.findIndex(g => g.label === selected.label) + 1 : 0;
   }
-  const known = g => g.missing < g.count && Number.isSafeInteger(g.input);
-  const ranked = [...groups.values()].sort((a, b) =>
-    (known(b) ? b.input : -1) - (known(a) ? a.input : -1));
-  let active = 0;
-  const menu = h('select', { 'aria-label': 'Job label', onchange: () => select(active) },
-    h('option', {}, 'All labels'),
-    ranked.map(g => h('option', {}, (g.label || '(No label)') + ' · ' +
-      (known(g) ? fmtNum(g.input) + ' input' + (g.missing ? ' (' + g.missing + ' missing)' : '') : 'unknown input'))));
+  order(0);
   function select(index) {
     active = index;
     const group = ranked[menu.selectedIndex - 1];
@@ -3845,8 +3860,9 @@ function receiptFilters(calls, receipts) {
   return h('section', {}, h('h3', {}, 'Filter call receipts'),
     h('p', { class: 'small muted' }, 'Retries include repairs, fresh and transport attempts. Rejected means validation, syntax or patch errors. ' +
       'Both shows the overlap. Either counts each call once. Missing usage means input or output is unknown.'),
+    h('label', {}, 'Rank labels by ', rank),
     h('label', {}, 'Job label ', menu),
-    h('p', { class: 'small muted' }, 'Sorted by reported input across all attempts. Identical labels are grouped. Missing usage can change the order.'),
+    h('p', { class: 'small muted' }, 'Ranking includes all attempts for each label. Missing values can change the order. Uncached input excludes cache hits. Model time adds durations even when calls overlap.'),
     h('div', { class: 'row', role: 'group', 'aria-label': 'Filter call receipts' }, buttons.slice(0, standardCount)),
     filters.length > standardCount && h('div', { class: 'mt8' },
       h('strong', {}, 'Repairs by preceding error'),
