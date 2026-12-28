@@ -766,6 +766,18 @@ test('Cost compares observed totals locally only for matching completed scope an
   assert.match(result, /Observed change.*\+20 tokens/);
   assert.match(result, /Runtime digest changed/);
   assert.match(result, /Repair tokens/);
+  assert.match(result, /Input \+20.*Output 0.*Cache split unavailable/);
+  now.cachedInput = 60;
+  const cached = { ...old, cachedInput: 10, reportedInput: 70, reportedOutput: 30 };
+  assert.match(compare(JSON.stringify(cached)), /Uncached input -20.*Cached input \+50.*Output -10/);
+  assert.match(compare(JSON.stringify({ ...cached, cachedInput: 0 })), /Uncached input -30.*Cached input \+60.*Output -10/);
+  assert.match(compare(JSON.stringify({ ...cached, reportedTokens: 120, totalTokens: 120, reportedOutput: 50 })),
+    /Uncached input -20.*Cached input \+50.*Output -30/);
+  for (const change of [{ head: now.base }, { cachedInput: 71 }, { gaps: 1 }, { missingCalls: 1 }]) {
+    const warning = compare(JSON.stringify({ ...cached, ...change }));
+    assert.match(warning, /No delta/);
+    assert.doesNotMatch(warning, /Uncached input|Change by token type/);
+  }
   assert.match(compare(JSON.stringify({...old, totalTokens:130, reportedTokens:130, reportedInput:110})), /-10 tokens/);
 });
 

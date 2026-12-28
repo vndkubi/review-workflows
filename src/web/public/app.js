@@ -2299,10 +2299,22 @@ function costComparison(current) {
     if (!both.every(s => digest(s.tool))) issues.push('Runtime digest unknown.');
     const delta = issues.length ? null : current.totalTokens - old.totalTokens;
     const show = n => count(n) ? fmtNum(n) : '—';
+    const signed = n => (n > 0 ? '+' : '') + fmtNum(n);
+    function breakdown() {
+      // Repair tokens already belong to input or output. Never add them twice.
+      const input = current.reportedInput - old.reportedInput;
+      const output = current.reportedOutput - old.reportedOutput;
+      const cache = both.every(s => count(s.cachedInput)) ? current.cachedInput - old.cachedInput : null;
+      return h('p', {}, h('strong', {}, 'Change by token type'), h('br'),
+        cache === null ? 'Input ' + signed(input) :
+          'Uncached input ' + signed(input - cache) + ' · Cached input ' + signed(cache),
+        ' · Output ' + signed(output), cache === null ? ' · Cache split unavailable' : '');
+    }
     result.replaceChildren(
       issues.length ? h('p', {class:'notice'}, 'No delta. ', issues.join(' ')) :
-        h('p', {}, h('strong', {}, 'Observed change · ', delta > 0 ? '+' : '', fmtNum(delta), ' tokens'),
+        h('p', {}, h('strong', {}, 'Observed change · ', signed(delta), ' tokens'),
           old.tool === current.tool ? ' · Same runtime digest' : ' · Runtime digest changed'),
+      ...(delta === null ? [] : [breakdown()]),
       h('p', {class:'small'}, 'Previous → current · as reported, unverified. Repairs and cache are included.'),
       h('ul', {}, rows.map(([k,label]) => h('li', {}, label, ' · ', show(old[k]), ' → ', show(current[k])))),
       h('p', {class:'small muted'}, 'The runtime digest excludes the dashboard. One pair cannot establish version savings.'));
