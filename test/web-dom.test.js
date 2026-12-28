@@ -924,6 +924,23 @@ test('Action Hub DOM views (Flows, Advisor, Tier Filters, Copy Fix Prompt, Rejec
 
 });
 
+test('standard progress distinguishes reported zero from unknown and partial usage', async () => {
+  const app=makeContext();
+  await new Promise(resolve=>setImmediate(resolve));
+  async function text(data) {
+    return app.h('div',{},await app.prProgressView('one',{units:[],other:[],calls:2,
+      tokens_in:0,tokens_out:0,missing_input:0,missing_output:0,...data})).textContent;
+  }
+  assert.match(await text({}),/tokens in 0 .* out 0/);
+  assert.match(await text({missing_input:2,missing_output:1,missing_usage:2,tokens_out:4}),
+    /tokens in unknown .* out 4 \(1 missing\)/);
+  assert.match(await text({missing_input:1,missing_usage:1}),/tokens in 0 \(1 missing\) .* out 0/);
+  assert.match(await text({tokens_in:null}),/tokens in unknown/);
+  assert.match(await text({calls:0}),/No review receipts yet/);
+  assert.match(await text({missing_input:undefined,missing_output:undefined,missing_usage:1}),
+    /usage unknown for 1/);
+});
+
 test('progress keeps every role reachable and never rounds an incomplete batch up to 100%', async () => {
   const app = makeContext();
   await new Promise(resolve => setImmediate(resolve));

@@ -7,6 +7,8 @@ const { readJsonIfExists } = require('../lib/util');
 const { revisionDir } = require('../lib/freeze');
 const { prDirFromId, ticketDirFromKey, httpError } = require('./data');
 
+const { missingInput } = require('../lib/context-budget');
+
 const MAX_FILE = 512 * 1024;
 
 // Read a text file that must live inside `base`; never follows "..".
@@ -223,18 +225,38 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
   }
   out.other = parsed.jobs.filter((j) => /^(rebuttal-|synthesis)/.test(j.label));
   const unitElapsed = [];
+  // Standard PRs report revision receipts only. Reviewer sessions use their own ledger.
+  const standard = !id.includes('~');
+  if (standard) Object.assign(out, { missing_usage: 0, missing_input: 0, missing_output: 0 });
   if (rev) {
     const receipts = readJsonIfExists(path.join(rev.dir, 'receipts.json'), {});
     for (const [output, list] of Object.entries(receipts)) {
       for (const r of list) {
         out.calls += 1;
-        out.tokens_in += (r.usage && r.usage.input_tokens) || 0;
-        out.tokens_out += (r.usage && r.usage.output_tokens) || 0;
+        if (standard) {
+          const inputMissing = r.missingInput || missingInput(r);
+          const output = r.usage?.output_tokens;
+          const outputMissing = !Number.isSafeInteger(output) || output < 0 ||
+            r.missing_usage?.includes('output_tokens') ||
+            (r.turns !== undefined && (!Number.isSafeInteger(r.turns) || r.turns < 1));
+          if (inputMissing || outputMissing) out.missing_usage++;
+          if (inputMissing) out.missing_input++;
+          else out.tokens_in += r.usage.input_tokens;
+          if (outputMissing) out.missing_output++;
+          else out.tokens_out += output;
+        } else {
+          out.tokens_in += r.usage?.input_tokens || 0;
+          out.tokens_out += r.usage?.output_tokens || 0;
+        }
         if (/^packets\//.test(output) && typeof r.elapsed_ms === 'number' && r.elapsed_ms > 0) {
           unitElapsed.push(r.elapsed_ms);
         }
       }
     }
+  }
+  if (standard) {
+    if (!Number.isSafeInteger(out.tokens_in)) out.tokens_in = null;
+    if (!Number.isSafeInteger(out.tokens_out)) out.tokens_out = null;
   }
   out.total_units = out.units.length;
   out.done_units = out.units.filter((u) => u.status === 'EXECUTED_PASS' || u.live === 'accepted').length;

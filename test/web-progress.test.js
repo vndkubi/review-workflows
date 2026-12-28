@@ -48,6 +48,28 @@ test('an accepted plain draft does not mark a failed technical pass green', () =
     [line('start T1-technical attempt=1 mode=full'),line('batch done')].join('\n')).jobs[0].state,'unfinished');
 });
 
+test('standard progress counts incomplete receipts once and keeps known fields independently', () => {
+  const { prProgress } = require('../src/web/insights');
+  const id='acme__demo__4823', dir=path.join(process.env.ARW_RUNS_DIR,'prs',id,'review');
+  const rev=path.join(dir,'revisions','abc');
+  fs.mkdirSync(rev,{recursive:true});
+  fs.writeFileSync(path.join(dir,'context.json'),JSON.stringify({context_id:'abc'}));
+  const row=(input_tokens,output_tokens,extra={})=>({usage:{input_tokens,output_tokens},...extra});
+  function check(rows, expected) {
+    fs.writeFileSync(path.join(rev,'receipts.json'),JSON.stringify({packet:rows}));
+    const r=prProgress(id,{active:true});
+    assert.deepEqual([r.calls,r.tokens_in,r.tokens_out,r.missing_usage,r.missing_input,r.missing_output],expected);
+  }
+  check([], [0,0,0,0,0,0]);
+  check([row(0,0)], [1,0,0,0,0,0]);
+  check([{},row(30,9,{turns:0})], [2,0,0,2,2,2]);
+  check([row(10,2),row(null,1),row(0,null)], [3,10,3,2,1,1]);
+  check([row(20,2,{missing_usage:['input_tokens']}),row(1,9,{missing_usage:['output_tokens']})], [2,1,2,2,1,1]);
+  check([row(-1,2),row(0,0.5),row(3,1,{missingInput:true})], [3,0,3,3,2,1]);
+  check([row(3,2,{usage_events:{started:2,completed:1,reported:1}})], [1,0,2,1,1,0]);
+  check([row(Number.MAX_SAFE_INTEGER,1),row(1,0)], [2,null,1,0,0,0]);
+});
+
 test('a finished CLI batch cannot still be repairing or have a remaining time estimate', () => {
   const { prProgress } = require('../src/web/insights');
   const id='acme__demo__962395', dir=path.join(process.env.ARW_RUNS_DIR,'prs',id,'review');

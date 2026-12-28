@@ -3616,16 +3616,23 @@ async function prProgressView(id, snapshot) {
   const done = p.done_units != null ? p.done_units : p.units.filter(unitDone).length;
   const pct = total ? Math.min(done < total ? 99 : 100, Math.round((100 * done) / total)) : 0;
   const remaining = Math.max(0, total - done);
+  const standard = p.missing_input != null;
+  function reported(value, missing) {
+    if (!standard) return fmtNum(value);
+    if (value == null || missing === p.calls) return 'unknown';
+    return fmtNum(value) + (missing ? ' (' + missing + ' missing)' : '');
+  }
   const etaParts = [
     `units ${done}/${total}${total ? ` (${pct}%)` : ''}`,
     p.elapsed_ms ? `elapsed ${fmtMs(p.elapsed_ms)}` : null,
     remaining > 0 && p.eta_ms ? `~${fmtMs(p.eta_ms)} remaining` : null,
     `model calls ${p.calls}${p.maxCalls ? "/" + p.maxCalls : ""}`,
     p.inflight!=null ? p.inflight+' in flight' : null,
-    p.missing_usage ? `usage unknown for ${p.missing_usage}` : null,
+    !standard && p.missing_usage ? `usage unknown for ${p.missing_usage}` : null,
     p.sampled_input ? 'observed input ≥ ' + fmtNum(p.tokens_in + p.sampled_input) + ' incl. unfinished calls' : null,
     p.stop || null,
-    `tokens in ${fmtNum(p.tokens_in)} / out ${fmtNum(p.tokens_out)}`,
+    standard && !p.calls ? 'No review receipts yet' :
+      `tokens in ${reported(p.tokens_in, p.missing_input)} / out ${reported(p.tokens_out, p.missing_output)}`,
   ].filter(Boolean);
   const topLive = live && Array.isArray(live.findings)
     ? live.findings.filter((f) => ['P1', 'P2', 'P3'].includes(f.severity)).slice(0, 8)
@@ -3663,6 +3670,9 @@ async function prProgressView(id, snapshot) {
     stepsView(p.steps),records,
     total ? h('progress', { class: 'prog-bar', value: pct, max: 100, 'aria-label': 'Unit job progress', 'aria-valuetext': done+' of '+total+' unit jobs' }) : null,
     h('div', { class: 'row small' }, h('span', { class: 'muted' }, etaParts.join(' · '))),
+    standard && p.missing_usage ? h('div', { class: 'notice' },
+      'Incomplete usage for ' + p.missing_usage + ' of ' + p.calls +
+      ' review calls. Reported totals exclude missing values and planning.') : null,
     earlyPanel,
     p.units.length
       ? unitBrowser(id, p)
