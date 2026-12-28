@@ -278,6 +278,26 @@ test('dashboard server', async (t) => {
     assert.ok(!JSON.stringify(sys.json).includes('secret'), 'no secret values in the system view');
   });
 
+  await t.test('config reports standard review limits without exposing invalid values', async () => {
+    const keys = ['ARW_MAX_CALLS', 'ARW_MAX_INPUT_TOKENS'];
+    const original = keys.map(k => process.env[k]);
+    const apply = values => keys.forEach((k, i) => {
+      if (values[i] === undefined) delete process.env[k];
+      else process.env[k] = values[i];
+    });
+    try {
+      for (const [values, calls, input] of [
+        [[], 0, 0], [['0',''], 0, 0], [['32','1750000'], 32, 1750000],
+        [['-1','3.5'], null, null], [['invalid-value-marker','9007199254740992'], null, null],
+      ]) {
+        apply(values);
+        const cfg = (await call(port, 'GET', '/api/config')).json;
+        assert.deepEqual(cfg.review_limits, { calls, input });
+        assert.ok(!JSON.stringify(cfg).includes('invalid-value-marker'));
+      }
+    } finally { apply(original); }
+  });
+
   await t.test('settings: writes need the token; secrets never come back', async () => {
     const changes = { CODEX_EFFORT: 'medium', JIRA_PAT: 'pat-from-ui' };
     assert.equal((await call(port, 'PUT', '/api/settings/env', { body: { changes } })).status, 403);

@@ -2585,6 +2585,20 @@ function repoSelect(optional) {
     state.config.repos.map((r) => h('option', { value: r }, r)));
 }
 
+function reviewLimitSummary(limits, batch) {
+  const show = value => !Number.isSafeInteger(value) || value < 0 ? 'unknown'
+    : value === 0 ? 'uncapped' : fmtNum(value);
+  const calls = show(limits?.calls), input = show(limits?.input);
+  const unknown = calls === 'unknown' || input === 'unknown';
+  return h('div', { class: 'small' },
+    h('strong', {}, batch ? 'Limits per PR' : 'Review limits'),
+    ' · Calls ' + calls + ' · Input tokens ' + input,
+    h('div', { class: 'muted' }, 'Settings snapshot. ',
+      unknown ? 'Check unknown limits in Settings before starting.' :
+        limits.input ? 'Input checks use estimates. Actual usage can exceed the limit.' :
+          'No input token limit is configured.'));
+}
+
 function reviewScope(raw, ticket, local) {
   const numbers = [...new Set(raw.split(/[\s,]+/).filter(Boolean).map(Number))];
   const batch = !local && numbers.length > 1;
@@ -3103,6 +3117,7 @@ function renderNewReview() {
       ' · ', depth === 'quick' ? 'Quick triage · No requirement grading' : 'Deep audit',
       !local && !batch && ticket.value.trim() ? ' · Ticket ' + ticket.value.trim() : '',
       ' · ', workers.value, ' workers', warn ? h('strong', { class: 'err' }, ' · Your ticket will be excluded.') : null,
+      isDemoMode() ? null : reviewLimitSummary(state.config.review_limits, batch),
       local ? h('div', { class: 'small muted' }, 'Local report only. No pull request will be created.') : destination);
   }
   reviewer.addEventListener('change', updateScope);

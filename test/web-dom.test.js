@@ -1403,6 +1403,17 @@ test('workspace opens the most urgent open finding, preserving the full history'
   assert.equal(app.workspaceStart([{severity:'P1'}, rows[2]]).id, 'a');
 });
 
+test('standard review limits separate calls, estimated input and missing configuration', () => {
+  const app = makeContext();
+  const text = (limits, batch = false) => app.reviewLimitSummary(limits, batch).textContent;
+  assert.match(text({ calls: 32, input: 1750000 }), /Calls 32.*Input tokens 1,750,000/);
+  assert.match(text({ calls: 32, input: 1750000 }), /estimate/i);
+  assert.match(text({ calls: 0, input: 0 }, true), /per PR.*Calls uncapped.*Input tokens uncapped/);
+  assert.match(text({ calls: 7, input: null }), /Calls 7.*Input tokens unknown/);
+  assert.match(text(), /Calls unknown.*Input tokens unknown/);
+  assert.doesNotMatch(text({ calls: -1, input: 'bad' }), /uncapped|-1|bad/);
+});
+
 test('batch scope deduplicates PRs and never silently drops a typed ticket', () => {
   const app = makeContext();
   assert.equal(app.reviewScope('12, 12', 'ABC-1', false).batch, false);

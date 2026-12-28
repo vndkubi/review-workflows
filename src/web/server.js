@@ -355,7 +355,13 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     }],
     ['GET', /^\/api\/config$/, () => {
       const cfg = executorConfig();
+      // Mirror envInt for unset values. Never send invalid raw settings to the page.
+      const limit = key => {
+        const value = Number(process.env[key] || 0);
+        return Number.isSafeInteger(value) && value >= 0 ? value : null;
+      };
       return {
+        review_limits: { calls: limit('ARW_MAX_CALLS'), input: limit('ARW_MAX_INPUT_TOKENS') },
         repos: Object.keys(reposConfig().repos),
         checkouts: Object.values(reposConfig().repos).map((r) => r && r.checkout).filter(Boolean),
         model: cfg.model,
