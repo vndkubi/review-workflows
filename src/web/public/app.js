@@ -3949,7 +3949,7 @@ function contextSummary(c) {
     'Window '+n(c.window_tokens)+' / input limit '+n(c.effective_limit)+' / peak '+n(c.peak_context_tokens)+(c.max_turn_input==null?'':' / max turn input '+n(c.max_turn_input))+' / recoveries '+n(c.recovery_attempt));
 }
 
-function receiptFilters(calls, receipts) {
+function receiptFilters(calls, receipts, assignments = []) {
   // Keep each file toggle (including any expanded evidence) with its original receipt.
   const rows = receipts.children[1].children;
   const retry = c => c.attempt !== 'Initial';
@@ -3987,11 +3987,48 @@ function receiptFilters(calls, receipts) {
     order(rank.selectedIndex);
     select(active);
   } }, metrics.map(([, , name]) => h('option', {}, name)));
+  const paths = new Set();
+  for (const dirs of assignments) for (const dir of dirs) {
+    if (dir === '.') continue;
+    let prefix = '';
+    for (const part of dir.split('/')) {
+      prefix += part + '/';
+      paths.add(prefix);
+    }
+  }
+  const folders = [...paths].sort();
+  let scoped = calls;
+  const folder = h('select', { 'aria-label': 'Assigned folder', onchange: narrow },
+    h('option', {}, 'All folders'), folders.map(f => h('option', {}, f)));
+  const bucket = h('select', { 'aria-label': 'Assignment scope', disabled: true, onchange: narrow });
+  const buckets = ['Only inside', 'Inside and outside', 'Only outside', 'Unassigned'];
+  function narrow() {
+    const prefix = folders[folder.selectedIndex - 1];
+    bucket.disabled = !prefix;
+    if (prefix) {
+      const classes = assignments.map(dirs => {
+        const inside = dirs.filter(dir => (dir + '/').startsWith(prefix)).length;
+        return inside === 0 ? 2 : inside === dirs.length ? 0 : 1;
+      });
+      const parts = buckets.map(() => []);
+      for (const c of calls) parts[classes[c.assignment] ?? 3].push(c);
+      const index = Math.max(0, bucket.selectedIndex || 0);
+      put(bucket, buckets.map((name, i) => h('option', {}, name + ' (' + parts[i].length + ')')));
+      bucket.selectedIndex = index;
+      scoped = parts[index];
+    } else {
+      put(bucket, h('option', {}, 'All assignments'));
+      scoped = calls;
+    }
+    menu.selectedIndex = 0;
+    order(Math.max(0, rank.selectedIndex || 0));
+    select(active);
+  }
   function order(index) {
     const selected = ranked[menu.selectedIndex - 1];
     const [key, unit] = metrics[index];
     const groups = new Map();
-    for (const c of calls) {
+    for (const c of scoped) {
       const label = c.label || null;
       if (!groups.has(label)) groups.set(label, { label, sum: 0, missing: 0, count: 0 });
       const group = groups.get(label);
@@ -4011,11 +4048,11 @@ function receiptFilters(calls, receipts) {
   function select(index) {
     active = index;
     const group = ranked[menu.selectedIndex - 1];
-    const inScope = c => !group || (c.label || null) === group.label;
-    const scope = group ? calls.filter(inScope) : calls;
+    const scope = group ? scoped.filter(c => (c.label || null) === group.label) : scoped;
+    const inScope = new Set(scope);
     const matches = filters[index][1];
     const selected = calls.filter((c, i) => {
-      rows[i].hidden = !inScope(c) || !matches(c);
+      rows[i].hidden = !inScope.has(c) || !matches(c);
       return !rows[i].hidden;
     });
     buttons.forEach((button, i) => {
@@ -4028,17 +4065,23 @@ function receiptFilters(calls, receipts) {
     });
     status.textContent = selected.length ? selected.length + ' of ' + scope.length +
       ' calls · Input ' + subtotal(selected, 'input') + ' · Cached ' + subtotal(selected, 'cached') +
-      ' · Output ' + subtotal(selected, 'output') : 'No calls match this filter.';
+      ' · Output ' + subtotal(selected, 'output') + ' · Uncached ' + subtotal(selected, 'uncached') : 'No calls match this filter.';
   }
   const buttons = filters.map((_, i) =>
     h('button', { type: 'button', onclick: () => select(i) }));
+  put(bucket, h('option', {}, 'All assignments'));
   select(0);
   return h('section', {}, h('h3', {}, 'Filter call receipts'),
     h('p', { class: 'small muted' }, 'Retries include repairs, fresh and transport attempts. Rejected means validation, syntax or patch errors. ' +
       'Both shows the overlap. Either counts each call once. Missing usage means input or output is unknown.'),
+    folders.length ? h('div', {},
+      h('label', {}, 'Assigned folder ', folder),
+      h('label', {}, ' Assignment scope ', bucket),
+      h('p', { class: 'small muted' }, 'Based on files assigned in the frozen plan. Shared calls count once under Inside and outside. ' +
+        'Unassigned includes calls without a verified unit. These are whole calls, not file reads or per-file costs. Changing scope clears the job label.')) : null,
     h('label', {}, 'Rank labels by ', rank),
     h('label', {}, 'Job label ', menu),
-    h('p', { class: 'small muted' }, 'Ranking includes all attempts for each label. Missing values can change the order. Uncached input excludes cache hits. Model time adds durations even when calls overlap.'),
+    h('p', { class: 'small muted' }, 'Ranking includes all attempts for each label in scope. Missing values can change the order. Uncached input excludes cache hits. Model time adds durations even when calls overlap.'),
     h('div', { class: 'row', role: 'group', 'aria-label': 'Filter call receipts' }, buttons.slice(0, standardCount)),
     filters.length > standardCount && h('div', { class: 'mt8' },
       h('strong', {}, 'Repairs by preceding error'),
@@ -4073,7 +4116,7 @@ function callsTable(rows, fileUrl, stats = null) {
       'Files cannot be attributed to individual calls.'+(stats?' Shared logs are excluded from observed tool results.':'')) : null,
     mismatch ? h('p', {class:'notice'}, 'Receipt breakdown unavailable. Reload to refresh.') :
     stats ? callBreakdown(stats) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (cached ${tin ? Math.round((100 * cached) / tin) : 0}%) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
-    stats ? receiptFilters(stats.calls, receipts) : null,
+    stats ? receiptFilters(stats.calls, receipts, stats.assignmentFolders) : null,
     receipts,
   ];
 }

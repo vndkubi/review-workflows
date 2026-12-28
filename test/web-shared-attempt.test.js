@@ -92,3 +92,26 @@ test('preflight receipts with no attempt or directory do not share a synthetic f
   assert.equal(stats.total.input,24);
   assert.equal(stats.incomplete_logs,0);
 });
+
+test('folder costs require an exact frozen unit, role and packet destination',()=>{
+  const dir=prDir('owner/repo',92), rev=path.join(dir,'review/revisions/abc');
+  const plan={units:[{id:'T1',roles:['technical'],covers:['file:lib/a/X.java','file:lib/a/Y.java','file:other/B.java']}]};
+  const body={plan_sha256:require('../src/lib/freeze').planDigest(plan),
+    source:{reviewable:['lib/a/X.java','lib/a/Y.java','other/B.java']}};
+  const pointer={context_id:'abc',context_digest:require('../src/lib/util').sha256Value(body)};
+  save(path.join(dir,'review/context.json'),pointer);
+  save(path.join(rev,'context.json'),{...pointer,...body});
+  save(path.join(rev,'units.json'),plan);
+  const r=call('2026-12-10T10:00:00Z','T1-technical',5);
+  save(path.join(rev,'receipts.json'),{'packets/technical/T1.json':[r,{...r,label:'T1-business',attempt:2}],other:[r]});
+  save(path.join(dir,'plan-work/receipts.json'),{'packets/technical/T1.json':[r]});
+  const get=()=>prCalls('owner__repo__92',[]).stats;
+  const stats=get();
+  assert.deepEqual(stats.assignmentFolders,[['lib/a','other']]);
+  assert.deepEqual(stats.calls.map(c=>c.assignment).filter(n=>n!=null),[0]);
+  assert.equal(stats.calls.length,4);
+  plan.units[0].covers=['file:other/B.java'];
+  save(path.join(rev,'units.json'),plan);
+  assert.equal(get().assignmentFolders,undefined);
+  assert.equal(get().calls.length,4);
+});

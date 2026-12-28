@@ -416,6 +416,43 @@ function annotateRepairs({ rows, shared }, calls) {
   }
 }
 
+// Group by assigned files, never by what we guess the model read. Keep the
+// folder lists once per unit, even when a job needed several attempts.
+function annotateFolders(dir, rev, rows, stats) {
+  const { loadContext, planDigest } = require('../lib/freeze');
+  let context, plan;
+  try {
+    context = loadContext(dir);
+    plan = readJsonIfExists(path.join(rev.dir, 'units.json'));
+    if (context.context_id !== rev.id || planDigest(plan) !== context.plan_sha256) return;
+  } catch { return; } // Older or incomplete snapshots still have usable receipts.
+  if (!Array.isArray(context.source?.reviewable)) return;
+  const files = new Set(context.source.reviewable);
+  const byId = new Map();
+  for (const unit of plan.units) {
+    if (typeof unit.id === 'string') byId.set(unit.id, byId.has(unit.id) ? null : unit);
+  }
+  const assignments = [], packets = new Map();
+  for (const unit of byId.values()) {
+    if (!unit || unit.chunks || !Array.isArray(unit.roles) || !Array.isArray(unit.covers)) continue;
+    const paths = unit.covers.filter(s => typeof s === 'string' && s.startsWith('file:')).map(s => s.slice(5));
+    if (!paths.length || paths.some(f => !files.has(f) || !f || f.split('/').some(s => !s || s === '.' || s === '..'))) continue;
+    const folders = [...new Set(paths.map(f => path.posix.dirname(f)))];
+    for (const role of unit.roles) {
+      const output = `packets/${role}/${unit.id}.json`;
+      packets.set(output, { label: unit.id + '-' + role, folders });
+    }
+  }
+  const indices = new Map();
+  rows.forEach((r, i) => {
+    const match = packets.get(r.output);
+    if (r.planning || !match || match.label !== r.label) return;
+    if (!indices.has(match.folders)) indices.set(match.folders, assignments.push(match.folders) - 1);
+    stats.calls[i].assignment = indices.get(match.folders);
+  });
+  if (assignments.length) stats.assignmentFolders = assignments;
+}
+
 function prCalls(id, jobs = null) {
   const { dir } = prDirFromId(id);
   const rev = currentRevision(dir);
@@ -430,6 +467,7 @@ function prCalls(id, jobs = null) {
       .sort((a,b) => String(b.queued_at).localeCompare(String(a.queued_at)))[0];
     const wall = Date.parse(job?.finished_at) - Date.parse(job?.started_at);
     if (rev) {
+      annotateFolders(dir, rev, snapshot.rows, stats);
       stats.forecast=readForecast(rev.dir);
       const summary=path.join(rev.dir,'context-summary.json');
       if (fs.existsSync(summary) && fs.statSync(summary).size<=128*1024) {

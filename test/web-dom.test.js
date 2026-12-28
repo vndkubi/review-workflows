@@ -1744,3 +1744,30 @@ test('repository triage shows the assessment before advice and preserves an empt
   assert.match(empty.map(n=>n.textContent).join(''),/No accepted findings/);
   assert.ok(!empty.some(n=>n.tagName==='div'));
 });
+
+test('assigned folder separates shared jobs and keeps each original receipt once',()=>{
+  const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
+  const rows=['A','B','C','D','A'].map((label,i)=>({label,files:[],mode:i===4?'repair':'full',
+    usage:{input_tokens:10+i,cached_input_tokens:i===3?null:2,output_tokens:1}}));
+  const stats={...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:0,cross_reads:0,
+    assignmentFolders:[['lib/a/src'],['lib/a','lib/ab'],['lib/ab']]};
+  [0,1,2,null,0].forEach((n,i)=>{stats.calls[i].assignment=n;});
+  const root=h('div',{},callsTable(rows,'/file',stats));
+  const items=elements(root), body=items.filter(e=>e.tagName==='tbody').at(-1);
+  const visible=()=>body.children.flatMap((e,i)=>e.hidden?[]:[i]);
+  const folder=items.find(e=>e.getAttribute('aria-label')==='Assigned folder');
+  assert.ok(folder);
+  folder.selectedIndex=folder.children.findIndex(e=>e.textContent==='lib/a/');
+  folder.listeners.change();
+  assert.deepEqual(visible(),[0,4]);
+  const bucket=items.find(e=>e.getAttribute('aria-label')==='Assignment scope');
+  for(const [i,expected] of [[1,[1]],[2,[2]],[3,[3]],[0,[0,4]]]){
+    bucket.selectedIndex=i;bucket.listeners.change();
+    assert.deepEqual(visible(),expected);
+  }
+  items.find(e=>e.tagName==='button'&&e.textContent.startsWith('Retries (')).listeners.click();
+  assert.deepEqual(visible(),[4]);
+  assert.match(root.textContent,/Uncached 12/);
+  folder.selectedIndex=0;folder.listeners.change();
+  assert.deepEqual(visible(),[4]);
+});
