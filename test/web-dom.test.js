@@ -393,6 +393,32 @@ test('review quality is opt-in, links to both verdicts and renders untrusted tex
   assert.ok(!inFindingGroup({...rows[1],state:'withdrawn'},'open'));
 });
 
+test('repair error groups filter original rows and scope their input to the selected label',()=>{
+  const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
+  const rows=['A','A','B','A'].map((label,i)=>({label,files:['f'+i],mode:i?'repair':'full',
+    usage:{input_tokens:i===2?null:i,output_tokens:1}}));
+  const stats={...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:0,cross_reads:0};
+  stats.calls[1].repair_after=stats.calls[2].repair_after='Quote mismatch';
+  stats.calls[3].repair_after='Mixed errors';
+  const root=h('div',{},callsTable(rows,'/file',stats));
+  const items=elements(root);
+  const button=items.find(e=>e.tagName==='button'&&e.textContent.startsWith('Quote mismatch'));
+  assert.ok(button);
+  assert.equal(button.textContent,'Quote mismatch (2) · 1 (1 missing) input');
+  const body=items.filter(e=>e.tagName==='tbody').at(-1);
+  const visible=()=>body.children.filter(e=>!e.hidden);
+  button.listeners.click();
+  assert.deepEqual(visible(),[body.children[1],body.children[2]]);
+  const menu=items.find(e=>e.getAttribute('aria-label')==='Job label');
+  menu.selectedIndex=1;
+  menu.listeners.change();
+  assert.deepEqual(visible(),[body.children[1]]);
+  assert.equal(button.textContent,'Quote mismatch (1) · 1 input');
+  items.find(e=>e.tagName==='button'&&e.textContent==='All calls (3)').listeners.click();
+  assert.equal(visible().length,3);
+  assert.equal(button.getAttribute('aria-pressed'),'false');
+});
+
 test('Calls drill down by reported input across attempts without losing evidence', () => {
   const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
   const rows=['A','B','A','__proto__','C','B',null].map((label,i)=>({

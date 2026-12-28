@@ -370,6 +370,52 @@ function readForecast(dir) {
   return null;
 }
 
+// A repair's own errors describe its result. Show the preceding receipt's
+// recorded categories only, never its untrusted diagnostic text.
+function recordedErrors(r) {
+  const errors = Array.isArray(r.errors) ? r.errors : [];
+  if (r.validation_errors > errors.length) return 'Incomplete list';
+  if (!errors.length) return r.repair_reason === 'syntax' ? 'JSON syntax' : 'Unknown error';
+  const kinds = new Set(errors.map(error => {
+    if (typeof error !== 'string') return 'Other errors';
+    if (/^\$\.findings\[\d+\]\.evidence_links:/.test(error)) return 'Evidence links';
+    if (/^\$[\w.\[\]]+: quote not found at lines/.test(error)) return 'Quote mismatch';
+    if (/not one JSON object|invalid JSON/.test(error)) return 'JSON syntax';
+    if (/missing required field|unknown field|expected (array|string|object)|allowed shape/.test(error)) return 'Schema';
+    if (/coverage/.test(error)) return 'Coverage';
+    return 'Other errors';
+  }));
+  return kinds.size > 1 ? 'Mixed errors' : [...kinds][0];
+}
+
+function annotateRepairs({ rows, shared }, calls) {
+  const chains = new Map();
+  rows.forEach((r, i) => {
+    const key = JSON.stringify([r.planning, r.output]);
+    if (!chains.has(key)) chains.set(key, []);
+    chains.get(key).push(i);
+  });
+  for (const indices of chains.values()) {
+    const seen = new Set(), repeated = new Set();
+    for (const i of indices) {
+      const n = rows[i].attempt;
+      if (seen.has(n)) repeated.add(n);
+      seen.add(n);
+    }
+    indices.forEach((i, pos) => {
+      const r = rows[i];
+      if (r.mode !== 'repair' || r.transport_retry) return;
+      const j = indices[pos - 1], prev = rows[j];
+      const paired = prev && r.label && prev.label === r.label &&
+        prev.execution_generation === r.execution_generation && Number.isSafeInteger(r.attempt) && r.attempt > 1 &&
+        prev.attempt === r.attempt - 1 && !repeated.has(prev.attempt) && !repeated.has(r.attempt) &&
+        !shared.has(i) && !shared.has(j) && calls[j].attempt !== 'Transport' &&
+        Date.parse(prev.at) < Date.parse(r.at);
+      calls[i].repair_after = paired ? recordedErrors(prev) : 'Unpaired';
+    });
+  }
+}
+
 function prCalls(id, jobs = null) {
   const { dir } = prDirFromId(id);
   const rev = currentRevision(dir);
@@ -379,6 +425,7 @@ function prCalls(id, jobs = null) {
   attachFiles(dir, rows, snapshot.shared);
   if (jobs) {
     const stats = usage.attribution(dir, rev?.dir, snapshot);
+    annotateRepairs(snapshot, stats.calls);
     const job = jobs.filter(j => j.kind === 'review' && j.target?.id === id)
       .sort((a,b) => String(b.queued_at).localeCompare(String(a.queued_at)))[0];
     const wall = Date.parse(job?.finished_at) - Date.parse(job?.started_at);

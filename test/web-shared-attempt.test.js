@@ -21,6 +21,33 @@ function log(base, label) {
   fs.mkdirSync(dir,{recursive:true});
   fs.writeFileSync(path.join(dir,'events.jsonl'),JSON.stringify(event)+'\n');
 }
+test('repairs use only the previous recorded error in a single unambiguous attempt chain',()=>{
+  const dir=prDir('owner/repo',91), rev=path.join(dir,'review/revisions/abc');
+  save(path.join(dir,'review/context.json'),{context_id:'abc'});
+  const quote='$.coverage[0].evidence[0]: quote not found at lines 1-2 of code "private"';
+  const link='$.findings[0].evidence_links: UNKNOWN_EVIDENCE_ID private';
+  const first={...call('2026-01-01T00:00:01Z','T1',1),errors:[quote],validation_errors:1};
+  const next={...call('2026-01-01T00:00:02Z','T1',2),mode:'repair',attempt:2,errors:[link],validation_errors:1};
+  function reasons(packet,other=[]) {
+    save(path.join(rev,'receipts.json'),{packet,other});
+    const stats=prCalls('owner__repo__91',[]).stats;
+    assert.doesNotMatch(JSON.stringify(stats),/private/);
+    return stats.calls.filter(c=>c.mode==='repair').map(c=>c.repair_after);
+  }
+  const last={...next,attempt:3,at:'2026-01-01T00:00:03Z'};
+  assert.deepEqual(reasons([first,next,last]),['Quote mismatch','Evidence links']);
+  assert.deepEqual(reasons([{...first,errors:[quote,link],validation_errors:2},next]),['Mixed errors']);
+  assert.deepEqual(reasons([{...first,validation_errors:4},next]),['Incomplete list']);
+  assert.deepEqual(reasons([{...first,errors:[],validation_errors:0,repair_reason:'syntax'},next]),['JSON syntax']);
+  assert.deepEqual(reasons([next],[first]),['Unpaired']);
+  assert.deepEqual(reasons([{...first, errors:[link+' quote not found at lines']},next]),['Evidence links']);
+  assert.deepEqual(reasons([first,{...first,label:'T2',at:'2026-01-01T00:00:01.500Z'},next]),['Unpaired']);
+  for(const patch of [{at:next.at},{label:'T2'},{execution_generation:4},{transport_retry:true},{attempt:5},{mode:'resume'}])
+    assert.deepEqual(reasons([{...first,...patch},next]),['Unpaired']);
+  assert.deepEqual(reasons([first,first,next]),['Unpaired']);
+  assert.deepEqual(reasons([first,{...next,transport_retry:true}]),[undefined]);
+});
+
 test('shared attempt files never identify either PR call or inflate observed tool use',()=>{
   const id='owner__repo__7', dir=prDir('owner/repo',7);
   const rev=path.join(dir,'review/revisions/abc'), plan=path.join(dir,'plan-work');

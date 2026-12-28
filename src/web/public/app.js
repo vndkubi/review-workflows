@@ -3785,6 +3785,10 @@ function receiptFilters(calls, receipts) {
     ['Either', c => retry(c) || c.rejected],
     ['Missing usage', c => c.input == null || c.output == null],
   ];
+  const standardCount = filters.length;
+  for (const reason of new Set(calls.map(c => c.repair_after).filter(Boolean))) {
+    filters.push([reason, c => c.repair_after === reason]);
+  }
   const status = h('p', { role: 'status' });
   function subtotal(selected, key) {
     let sum = 0, missing = 0;
@@ -3825,7 +3829,9 @@ function receiptFilters(calls, receipts) {
     });
     buttons.forEach((button, i) => {
       const [name, test] = filters[i];
-      button.textContent = name + ' (' + scope.filter(test).length + ')';
+      const subset = scope.filter(test);
+      button.textContent = name + ' (' + subset.length + ')' +
+        (i >= standardCount && subset.length ? ' · ' + subtotal(subset, 'input') + ' input' : '');
       button.setAttribute('aria-pressed', String(i === index));
       button.className = i === index ? 'btn primary' : 'btn';
     });
@@ -3841,7 +3847,12 @@ function receiptFilters(calls, receipts) {
       'Both shows the overlap. Either counts each call once. Missing usage means input or output is unknown.'),
     h('label', {}, 'Job label ', menu),
     h('p', { class: 'small muted' }, 'Sorted by reported input across all attempts. Identical labels are grouped. Missing usage can change the order.'),
-    h('div', { class: 'row', role: 'group', 'aria-label': 'Filter call receipts' }, buttons),
+    h('div', { class: 'row', role: 'group', 'aria-label': 'Filter call receipts' }, buttons.slice(0, standardCount)),
+    filters.length > standardCount && h('div', { class: 'mt8' },
+      h('strong', {}, 'Repairs by preceding error'),
+      h('p', { class: 'small muted' }, 'Select a group instead of a filter above. Counts and input cover the repair calls only. ' +
+        'The previous attempt may list several errors or omit details. Unpaired means no reliable match.'),
+      h('div', { class: 'row', role: 'group', 'aria-label': 'Repairs by preceding error' }, buttons.slice(standardCount))),
     status, h('p', { class: 'small muted' }, 'Reported tokens only. Input includes cache hits. These totals do not estimate savings. The breakdown above covers all calls.'));
 }
 
@@ -3856,7 +3867,8 @@ function callsTable(rows, fileUrl, stats = null) {
   const receipts = table(['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r, i) => [
       h('span', { class: 'small muted' }, fmtTime(r.at)),
       h('div', { class: 'mono' }, r.label, r.context_budget ? contextSummary(r.context_budget) : null),
-      `${r.attempt} ${r.mode}`,
+      [`${r.attempt} ${r.mode}`, stats?.calls[i]?.repair_after ?
+        h('div', { class: 'small muted' }, 'Prior error group · ' + stats.calls[i].repair_after) : null],
       r.model || 'default',
       fmtMs(r.elapsed_ms),
       stats ? [stats.calls[i]?.input, stats.calls[i]?.cached, stats.calls[i]?.output].map(fmtNum).join(' / ') : `${fmtNum(r.tokens_in)} / ${fmtNum(r.tokens_cached)} / ${fmtNum(r.tokens_out)}`,
