@@ -207,6 +207,11 @@ test('codex sign-in: a subscription login, or a BYOK provider the workers load',
     assert.match(notLoaded.detail, /workers do not load it/);
     assert.match(notLoaded.fix, /CODEX_USE_USER_CONFIG=1/);
 
+    const isolated = codexAuthState({ home, env: { ARW_PAYMENT_DATA: 'restricted', CODEX_USE_USER_CONFIG: '1', CORP_API_KEY: 'fixture' } });
+    assert.equal(isolated.ok, false);
+    assert.match(isolated.detail, /ignore Codex user profiles/);
+    assert.doesNotMatch(isolated.fix, /CODEX_USE_USER_CONFIG=1/);
+
     const noKey = codexAuthState({ loginOk: false, home, env: { CODEX_USE_USER_CONFIG: '1' } });
     assert.equal(noKey.ok, false);
     assert.match(noKey.detail, /CORP_API_KEY/);

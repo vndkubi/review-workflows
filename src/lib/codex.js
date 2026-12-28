@@ -296,12 +296,19 @@ async function runCodex(options) {
 }
 
 async function runWorker({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, onCheckpoint, onRead, watchInput, stallMs = null, ephemeral, mcpServer = null, promptOnly = false }, payment) {
-  if (promptOnly && (resumeThreadId || mcpServer || sandbox !== 'read-only' || images.length || process.env.CODEX_USE_USER_CONFIG === '1')) {
+  const isolated = payment.paymentRestricted === true;
+  const privateHome = codexHome();
+  const workerHome = isolated ? path.join(privateHome, 'payment') : privateHome;
+  if (promptOnly && (resumeThreadId || mcpServer || sandbox !== 'read-only' || images.length || (!isolated && process.env.CODEX_USE_USER_CONFIG === '1'))) {
     throw Error('Source-only jobs require a fresh read-only session without custom config or tools');
   }
-  if (promptOnly && (samePath(codexHome(),userCodexHome()) ||
-      ['AGENTS.md','AGENTS.override.md'].some(name => fs.existsSync(path.join(codexHome(),name))))) {
+  if (promptOnly && (samePath(privateHome, userCodexHome()) || samePath(workerHome, userCodexHome()) ||
+      ['AGENTS.md','AGENTS.override.md'].some(name => fs.existsSync(path.join(workerHome,name))))) {
     throw Error('Repository review requires a private Codex home without instructions');
+  }
+  if (isolated && fs.existsSync(workerHome) && (fs.lstatSync(workerHome).isSymbolicLink() ||
+      fs.readdirSync(workerHome).some(name => /\.toml$/i.test(name)))) {
+    throw Error('Restricted Codex home must be a private directory without user configuration');
   }
   // Codex adds its working directory to session context outside stdin.
   // Check both the supplied path and junction targets after isolation.
@@ -368,10 +375,14 @@ async function runWorker({ prompt: rawPrompt, cwd, attemptDir, model, effort, sa
       let liveThreadId = resumeThreadId || null;
       let liveCmds = 0;
       let liveTurns = 0;
-      const home = prepareCodexHome();
+      const home = isolated ? prepareCodexHome({ home: workerHome, userConfig: false }) : prepareCodexHome();
+      const env = workerEnv({ home, homeKey: 'CODEX_HOME', extra: { RUST_LOG: process.env.RUST_LOG || 'warn', ...proxyExtra } });
+      if (isolated) {
+        for (const key of Object.keys(env)) if (/^CODEX_(PROFILE|USE_USER_CONFIG)$/i.test(key)) delete env[key];
+      }
       const child = spawn(cmd, args, {
         cwd,
-        env: workerEnv({ home, homeKey: 'CODEX_HOME', extra: { RUST_LOG: process.env.RUST_LOG || 'warn', ...proxyExtra } }),
+        env,
         windowsHide: true,
         detached: process.platform !== 'win32',
       });

@@ -53,6 +53,9 @@ function userCodexHome(env = process.env) {
 // prepareCodexHome). Key names are shown, never their values.
 function codexAuthState({ loginOk = false, loginOut = '', home = userCodexHome(), env = process.env } = {}) {
   if (loginOk) return { ok: true, detail: loginOut || 'signed in', fix: null };
+  if (env.ARW_PAYMENT_DATA === 'restricted') {
+    return { ok: false, detail: 'Restricted jobs ignore Codex user profiles', fix: SIGN_IN['codex login'] };
+  }
   const keys = [...require('./worker-env').providerKeys(home)];
   let provider = null;
   try {

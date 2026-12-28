@@ -151,6 +151,88 @@ test('payment data reaches only a fresh filtered worker without repository tools
   }
 });
 
+test('payment isolation takes precedence over user config without affecting ordinary Codex jobs', async () => {
+  const dir = tmpDir('arw-payment-config-');
+  const fake = path.join(dir, 'fake.js');
+  const home = path.join(dir, 'worker');
+  const source = userHome();
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home, 'config.toml'), '# ordinary profile');
+  fs.writeFileSync(fake, [
+    "const fs=require('node:fs'), args=process.argv.slice(2), home=process.env.CODEX_HOME;",
+    "process.stdin.resume(); process.stdin.on('end',()=>{",
+    "fs.writeFileSync(args[args.indexOf('-o')+1], JSON.stringify({args,home,files:fs.readdirSync(home),profile:process.env.CODEX_PROFILE}));",
+    "console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1}})); });",
+  ].join('\n'));
+  const vars = { CODEX_BIN: fake, CODEX_HOME: source, CODEX_ARW_HOME: home, CODEX_PROFILE: 'normal',
+    CODEX_USE_USER_CONFIG: '1', ARW_WORKER_ENV: 'CODEX_PROFILE', ARW_EXECUTOR_MODULE: null, ARW_EXECUTOR: 'codex' };
+  const call = (name, prompt) => runCodex({ cwd: dir, attemptDir: path.join(dir, name), model: 'gpt-6-luna', prompt });
+  await withEnv({ ...vars, ARW_PAYMENT_DATA: 'restricted' }, async () => {
+    const result = await call('restricted', 'ordinary code');
+    assert.ok(result.ok, result.error_message);
+    const out = JSON.parse(result.output);
+    assert.notEqual(out.home, home);
+    assert.ok(out.files.includes('auth.json'));
+    assert.ok(!out.files.some(f => f.endsWith('.toml')));
+    assert.equal(out.profile, undefined);
+    assert.equal(process.env.CODEX_USE_USER_CONFIG, '1');
+    assert.equal(process.env.CODEX_PROFILE, 'normal');
+    for (const flag of ['--ephemeral', '--ignore-user-config', 'features.shell_tool=false', 'mcp_servers={}']) assert.ok(out.args.includes(flag));
+    assert.ok(!out.args.includes('-p'));
+    const payment = require('../src/lib/payment-data');
+    // The driver error must identify the blocker without printing request data.
+    for (const [extra, conflict, reason] of [
+      [{ images: ['private.png'] }, {}, 'images'],
+      [{ resumeThreadId: 'private-thread' }, {}, 'resumeThreadId'],
+      [{}, { ARW_EXECUTOR_MODULE: 'private.js' }, 'ARW_EXECUTOR_MODULE'],
+      [{}, { ARW_EXECUTOR: 'copilot' }, 'ARW_EXECUTOR=copilot'],
+    ]) {
+      withEnv(conflict, () => assert.throws(() => payment.paymentRequest({ prompt: 'private text', ...extra }), err =>
+        err.message.includes('fresh text-only') && err.message.includes(reason) && !err.message.includes('private')));
+    }
+  });
+  await withEnv({ ...vars, ARW_PAYMENT_DATA: 'auto' }, async () => {
+    // Reproduce the driver's context-budget dispatch with user config enabled.
+    const protectedCall = require('../src/lib/context-budget').execute(runCodex, {
+      cwd: dir, attemptDir: path.join(dir, 'masked'), model: 'gpt-6-luna', prompt: 'cvv=368',
+    });
+    const [protectedJob, ordinary] = await Promise.all([protectedCall, call('plain', 'ordinary code')]);
+    assert.ok(protectedJob.ok && ordinary.ok);
+    const protectedOut = JSON.parse(protectedJob.output), normal = JSON.parse(ordinary.output);
+    assert.notEqual(protectedOut.home, normal.home);
+    assert.ok(protectedOut.args.includes('--ignore-user-config'));
+    assert.equal(normal.home, home);
+    assert.ok(normal.args.includes('normal'));
+  });
+});
+
+test('arw ticket loads restricted payment mode and user config together from .env', () => {
+  const dir = tmpDir('arw-payment-cli-');
+  const file = path.join(dir, 'ticket.md'), fake = path.join(dir, 'codex.js');
+  const config = path.join(dir, '.env');
+  const settings = 'ARW_PAYMENT_DATA=restricted\nCODEX_USE_USER_CONFIG=1\nCODEX_PROFILE=ordinary\n';
+  fs.writeFileSync(config, settings);
+  fs.writeFileSync(file, '# Search\n\n## Acceptance Criteria\n- Boost exact symbol matches above fuzzy name matches.\n');
+  fs.writeFileSync(fake, [
+    "const fs=require('node:fs'), a=process.argv.slice(2);",
+    "process.stdin.resume();process.stdin.on('end',()=>{",
+    "if (!a.includes('--ignore-user-config') || !a.includes('--ephemeral') || a.includes('-p') || !a.includes('mcp_servers={}')) process.exit(1);",
+    "fs.writeFileSync(a[a.indexOf('-o')+1], JSON.stringify({missing:[],invalid:[]}));",
+    "fs.writeFileSync(__filename+'.ran','ok');",
+    "console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1}}));});",
+  ].join('\n'));
+  const env = { ...process.env, ARW_ENV_FILE: config, ARW_RUNS_DIR: dir, CODEX_BIN: fake,
+    CODEX_HOME: userHome(), CODEX_ARW_HOME: path.join(dir, 'private'), ARW_EXECUTOR: 'codex',
+    ARW_EXECUTOR_MODULE: '', ARW_SPEC_MODE: 'lightweight', ARW_REQUIREMENTS_AUDIT: 'on' };
+  for (const k of ['ARW_PAYMENT_DATA','CODEX_USE_USER_CONFIG','CODEX_PROFILE']) delete env[k];
+  const r = require('node:child_process').spawnSync(process.execPath,
+    [path.join(__dirname, '../src/cli/arw.js'), 'ticket', 'TEST-13', '--from-file', file], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /LIGHTWEIGHT_READY/);
+  assert.ok(fs.existsSync(fake + '.ran'));
+  assert.equal(fs.readFileSync(config, 'utf8'), settings);
+});
+
 test('a repository worker cannot submit a result after a reported tool event', async t => {
   const dir = tmpDir('arw-source-worker-');
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

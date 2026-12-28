@@ -85,7 +85,7 @@ async function runRepositoryCli(argv) {
   } else {
     const backend = require('../lib/executor').backend();
     const mod = process.env.ARW_EXECUTOR_MODULE;
-    if (!mod && (backend.name !== 'codex' || process.env.CODEX_USE_USER_CONFIG === '1')) {
+    if (!mod && (backend.name !== 'codex' || (process.env.CODEX_USE_USER_CONFIG === '1' && !require('../lib/payment-data').restricted()))) {
       throw Error('Repository review requires Codex with user configuration disabled');
     }
     const executor = mod ? require(path.resolve(mod)) : backend.run;

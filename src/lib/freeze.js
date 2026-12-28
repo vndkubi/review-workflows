@@ -108,7 +108,7 @@ function executionManifest() {
     evidence_contract_clarity: require('./evidence-graph').contractClarityMode(),
     json_recovery: require('./json-recovery').mode(),
     rebuttal_calibration: require('./rebuttal-calibration').calibrationMode(),
-    user_config: process.env.CODEX_USE_USER_CONFIG === '1' ? process.env.CODEX_PROFILE || 'default' : null,
+    user_config: !require('./payment-data').restricted() && process.env.CODEX_USE_USER_CONFIG === '1' ? process.env.CODEX_PROFILE || 'default' : null,
   };
 }
 

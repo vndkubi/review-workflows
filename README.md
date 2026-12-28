@@ -88,7 +88,10 @@ The diff alone cannot tell you which threshold the business intended.
 Use `ARW_PAYMENT_DATA=restricted` before starting ARW on a checkout that may
 contain card data. This applies to every model job, including clean-looking
 prompts. It requires fresh Codex sessions with tools disabled. Images, session
-resume, custom executor modules, user configuration and Copilot are rejected.
+resume, custom executor modules and Copilot are rejected. Payment jobs
+ignore user configuration even when `CODEX_USE_USER_CONFIG=1` and use a
+separate private Codex home. This also applies to a payment marker detected
+in auto mode. Ordinary jobs can still use the configured profile.
 For PR review and rebuttal, ARW may supply numbered excerpts from related
 source and tests at the frozen Git revision. It considers up to 12 additional
 files per dossier, skips files over 128 KiB or containing recognized sensitive
@@ -97,6 +100,10 @@ prove a call is reachable.
 Missing context can leave checks incomplete. Keep this setting when restarting
 a PR or local review in the same run directory. ARW refuses to reopen a
 restricted run in auto mode, including after a refresh or a new push.
+
+Use the usual `arw review`, `arw ticket` and `arw ui` commands. Payment
+jobs require an authorized default Codex login or supported default credentials.
+A BYOK profile from user TOML cannot authenticate a payment job.
 
 The default `auto` mode filters recognized text in prompts and graph tool
 responses and restricts prompts with payment markers. A normal tool-enabled

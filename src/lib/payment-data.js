@@ -321,9 +321,14 @@ function paymentRequest(args) {
   const job = activeJob.getStore();
   if (!restricted() && !job?.isolated && !text.includes(MASK)) return { ...args, prompt:text };
   if (job) job.isolated = true;
-  if (args.images?.length || args.resumeThreadId || process.env.ARW_EXECUTOR_MODULE ||
-      process.env.CODEX_USE_USER_CONFIG === '1' || process.env.ARW_EXECUTOR === 'copilot') {
-    throw Error('Payment data requires a fresh text-only Codex session without custom tools');
+  // The Codex adapter isolates this request from ordinary workers' user config.
+  const conflicts = [];
+  if (args.images?.length) conflicts.push('images');
+  if (args.resumeThreadId) conflicts.push('resumeThreadId');
+  if (process.env.ARW_EXECUTOR_MODULE) conflicts.push('ARW_EXECUTOR_MODULE');
+  if (process.env.ARW_EXECUTOR === 'copilot') conflicts.push('ARW_EXECUTOR=copilot');
+  if (conflicts.length) {
+    throw Error('Payment data requires a fresh text-only Codex session without custom tools. Remove ' + conflicts.join(', '));
   }
   return { ...args, prompt:text, promptOnly:true, ephemeral:true, mcpServer:null, paymentRestricted:true };
 }
