@@ -150,6 +150,54 @@ test('spec: impossible calendar dates are unparsable, not rolled over', () => {
   }
 });
 
+// The same outcome applies to an overlapping class and a default rule.
+function renewalSpec(left, right, overlap) {
+  const items = [left, right].map((then, i) => ({
+    id: 'AC' + (i + 1), kind: 'acceptance', given: 'Active account', when: 'Processing', then,
+    evidence: { source: 'ticket', quote: then }, risk: 'money',
+  }));
+  const model = discountModel();
+  const feature = model.features[0];
+  feature.variables = feature.variables.slice(0, 1);
+  feature.rules = items.map((item, i) => ({
+    id: 'R' + (i + 1), conditions: i && overlap ? [] : [{ variable: 'member', classes: [i ? 'no' : 'yes'] }],
+    results: [{ outcome: 'discount', value: item.then }], acs: [item.id], label: 'CONFIRMED', source: item.evidence,
+  }));
+  const result = buildSpec({ model, requirements: { items }, ticket: model.ticket, blocks: [{ name: 'ticket', text: left + '\n' + right }] });
+  assert.deepEqual(result.errors || [], []);
+  return result.spec;
+}
+
+for (const [left, right, conflict] of [
+  ['Set the renewal delay to 5 days', 'Set the renewal delay to 5 hours', true],
+  ['Set the account balance to +10 USD', 'Set the account balance to -10 USD', true],
+  ['Accept the order when quantity >= 10', 'Accept the order when quantity > 10', true],
+  ['Increase the account balance by 10 USD', 'Decrease the account balance by 10 USD', true],
+  ['Set the refund amount to 10 USD', 'Set the refund amount to 10 EUR', true],
+  ['Thời hạn thanh toán là 5 ngày', 'Thời hạn thanh toán là 5 giờ', true],
+  ['Tăng số dư tài khoản 10 USD', 'Giảm số dư tài khoản 10 USD', true],
+  ['Change the balance from 10 to 20', 'Change the balance from 20 to 10', true],
+  ['Set the delay to 5-10 days', 'Set the delay to 5 to 10 days', false],
+  ['Set the delay to 5 days', 'Set the delay to 5 days (5 days)', false],
+  ['Set the balance to -$10', 'Set the balance to $-10', false],
+  ['Set the balance to -0.5 USD', 'Set the balance to +0.5 USD', true],
+  ['Set the discount to 10%', 'Set the discount to 10 percent', false],
+  ['Set the balance to −10 USD', 'Set the balance to -10 USD', false],
+  ['Accept the order when quantity ≥ 10', 'Accept the order when quantity >=10', false],
+  ['Set the delay to 1 hour', 'Set the delay to 1 hr', false],
+  ['Set the balance to +10 USD', 'Set the balance to 10 USD', false],
+  ['Set the delay to 5 days', 'Set the renewal delay to 5 days.', false],
+]) {
+  test(`spec: ${left} vs ${right}`, () => {
+    for (const [a, b] of [[left, right], [right, left]]) {
+      const spec = renewalSpec(a, b, true);
+      assert.equal(spec.stats.contradictions, Number(conflict));
+      assert.equal(spec.clean, !conflict);
+    }
+    assert.equal(renewalSpec(left, right, false).clean, true);
+  });
+}
+
 test('spec: contradictions and unquotable CONFIRMED rules', () => {
   const m = discountModel();
   m.features[0].rules.push({ id: 'R4', conditions: [{ variable: 'member', classes: ['yes'] }, { variable: 'total', classes: ['from'] }], results: [{ outcome: 'discount', value: '15%' }], acs: ['AC1'], label: 'CONFIRMED', source: { source: 'ticket', quote: 'VIPs get 15%' } });

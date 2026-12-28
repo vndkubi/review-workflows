@@ -197,8 +197,37 @@ function outcomeTokens(normalized) {
   return (normalized.match(/[a-z0-9]+/g) || []).filter((w) => w.length >= 3 && !PROSE_STOPWORDS.has(w));
 }
 
+// Keep the relation, sign and unit attached to their number. A shared noun
+// alone cannot justify merging "delay 5 hours" and "delay 5 days".
+const MEASURE_UNITS = new Map([
+  ['ms', 'millisecond', 'milliseconds'], ['s', 'sec', 'secs', 'second', 'seconds', 'giây'],
+  ['min', 'mins', 'minute', 'minutes', 'phút'], ['h', 'hr', 'hrs', 'hour', 'hours', 'giờ'],
+  ['day', 'days', 'ngày'], ['week', 'weeks', 'tuần'], ['month', 'months', 'tháng'], ['year', 'years', 'năm'],
+  ['usd'], ['eur', '€'], ['gbp', '£'], ['vnd', '₫', 'đồng'], ['jpy'], ['$', 'dollars', 'dollar'], ['%', 'percent'],
+].flatMap(([unit, ...aliases]) => [unit, ...aliases].map((alias) => [alias, unit])));
+
 function numericTokens(normalized) {
-  return [...new Set(normalized.match(/\d+(?:\.\d+)?%?/g) || [])].sort();
+  const text = normalized.normalize('NFC')
+    .replace(/≥/g, '>=').replace(/≤/g, '<=').replace(/≠/g, '!=').replace(/−/g, '-')
+    .replace(/(\d)\s*[-–]\s*(?=\d)/g, '$1 to ')
+    .replace(/([$€£₫])\s*([+-])\s*(?=\d)/g, '$2$1');
+  const tokens = [];
+  const number = /(!=|[<>]=?|==?)?\s*([+-]?)\s*([$€£₫]?)\s*(\d+(?:\.\d+)?)/g;
+  for (const match of text.matchAll(number)) {
+    const [, relation = '', sign, prefix, value] = match;
+    const suffix = /^\s*([\p{L}]+|[%$€£₫])/u.exec(text.slice(match.index + match[0].length));
+    const unit = prefix || (suffix && suffix[1]);
+    tokens.push(relation + (sign === '-' ? '-' : '') + value + (MEASURE_UNITS.get(unit) || ''));
+  }
+  // Repeating a value is harmless, reversing "from 10 to 20" is not.
+  return [...new Set(tokens)];
+}
+
+function outcomeDirection(text) {
+  const words = text.normalize('NFC').match(/\p{L}+/gu) || [];
+  const up = words.some((w) => /^(?:increas(?:e[ds]?|ing)|raise[ds]?|tăng)$/.test(w));
+  const down = words.some((w) => /^(?:decreas(?:e[ds]?|ing)|reduce[ds]?|giảm)$/.test(w));
+  return Number(up) - Number(down);
 }
 
 // Two free-text outcome descriptions are treated as prose elaboration (not a
@@ -211,6 +240,7 @@ function valuesAreProseElaboration(a, b) {
   const numA = numericTokens(na);
   const numB = numericTokens(nb);
   if ((numA.length || numB.length) && JSON.stringify(numA) !== JSON.stringify(numB)) return false;
+  if (outcomeDirection(na) * outcomeDirection(nb) < 0) return false;
   const wordsA = na.match(/[a-z0-9]+/g) || [];
   const wordsB = nb.match(/[a-z0-9]+/g) || [];
   if (wordsA.length < 4 || wordsB.length < 4) return false;
