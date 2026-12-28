@@ -93,6 +93,39 @@ const FindingReader = (() => {
       compact || excerpt !== ev.quote?.trim() ? savedQuote(ev) : null, holder);
   }
 
+  function regressionDraft(d, meta) {
+    const f = meta.detail;
+    if (!f?.trigger?.given || !f.trigger.when || !f.trigger.then || !f.asis || !f.tobe) return null;
+    const refs = (f.evidence || []).flatMap((ev, index) =>
+      ev.kind === 'code' ? [(roleAt(f, index) || 'Source') + ' · ' + locationOf(ev)] : []);
+    const text = [
+      'Regression test draft · ' + (f.title || meta.title || meta.id),
+      [d.identity?.repo || d.id, d.identity?.pr && '#' + d.identity.pr, meta.id, meta.state || 'unknown'].filter(Boolean).join(' · '),
+      'Context ' + (d.validation?.context_id || 'unknown') + ' · ' + methodOf(f),
+      ...(d.identity?.head_sha ? ['Head ' + d.identity.head_sha] : []),
+      '',
+      'Given ' + f.trigger.given,
+      'When ' + f.trigger.when,
+      'Expected result to confirm (' + (f.authority?.kind || 'unknown') + ') · ' + f.tobe,
+      '',
+      'Review claims to check against the code',
+      'Reported outcome · ' + f.trigger.then,
+      'Current behavior · ' + f.asis,
+      ...new Set(refs),
+      ...(f.evidence_links?.limitations || []).map(note => 'Limit · ' + note),
+      '',
+      'Confirm the expected result independently before writing an assertion.',
+      'Confirmed rule and source · ___',
+      'Actual result before the fix · ___',
+      'Actual result after the fix · ___',
+    ].join('\n');
+    return h('details', { class: 'fold mt8' },
+      h('summary', {}, 'Draft regression test'),
+      h('p', { class: 'small' }, 'Compare both claims. Review the text and file paths before sharing.'),
+      h('pre', { class: 'log' }, text),
+      h('button', { type: 'button', class: 'btn', onclick: () => copyText(text, 'Test draft copied') }, 'Copy test draft'));
+  }
+
   function scenario(f) {
     const rows = [['Given', f.trigger?.given], ['When', f.trigger?.when], ['Then', f.trigger?.then], ['Impact', f.impact]];
     return h('div', { class: 'scenario' },
@@ -193,5 +226,5 @@ const FindingReader = (() => {
       alternatives(f, meta, counters));
   }
 
-  return { locationOf, sourceUrl, citation, savedQuote, compareQuote, scenario, roleAt, methodOf, evidence, checks };
+  return { locationOf, sourceUrl, citation, savedQuote, compareQuote, scenario, regressionDraft, roleAt, methodOf, evidence, checks };
 })();

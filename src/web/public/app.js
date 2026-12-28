@@ -1810,6 +1810,7 @@ function findingCard(d, meta, dupes, reading) {
     meta.rebuttal_calibration ? h('p',{class:'notice'},'Original state '+meta.rebuttal_calibration.original_state+' → Needs verification. No confirmed repository contract.') : null,
     meta.rebuttal_alert || meta.rebuttal_calibration ? gateComparison(meta) : null,
     FindingReader.scenario(f),
+    FindingReader.regressionDraft(d, meta),
     h('h3', {}, 'Evidence'),
     FindingReader.evidence(d, f, index => reading?.remember(meta, index, false)),
     h('div', { class: 'row mt8' },
@@ -5294,7 +5295,7 @@ async function renderWorkspace(arg, signal){
       h('summary', {}, 'Browse findings'), scope, search,
       h('details', { class: 'fold small', open: controls.some(c => c.select.value) },
         h('summary', {}, 'More filters'), controls.map(c => c.select)), nav));
-  const analysis = h('div', {}, h('h2', {}, f.title), FindingReader.scenario(f));
+  const analysis = h('div', {}, h('h2', {}, f.title), FindingReader.scenario(f), FindingReader.regressionDraft(d, meta));
   const suggestions = h('details', { class: 'fold mt12' }, h('summary', {}, 'Behavior & suggested change'),
     h('h3', {}, 'Current behavior'), h('p', {}, f.asis), h('h3', {}, 'Expected behavior'), h('p', {}, f.tobe),
     h('h3', {}, f.fix?.kind === 'code_change' ? 'Suggested change' : 'Decision needed'), h('p', {}, f.fix?.reason),

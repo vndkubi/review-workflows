@@ -1200,6 +1200,35 @@ test('workspace requests the exact cited file, revision, context and line range 
   assert.deepEqual(seen, [{ path: 'sub/a & b.js', start: '4', end: '5', context: 'ctx', revision: 'base', repo: '', source_ref_id: '' }]);
 });
 
+test('a regression draft keeps conflicting claims separate and copies the preview on request', async () => {
+  const app = makeContext(), d = readingCase(), m = d.findings[0];
+  m.detail.asis = 'Only one call. <img>';
+  const before = JSON.stringify(d);
+  let copied;
+  app.copyText = value => { copied = value; };
+  const card = app.findingCard(d, m, []);
+  const panel = elements(card).find(el => el.tagName === 'details' && el.textContent.startsWith('Draft regression test'));
+  assert.ok(panel);
+  assert.equal(copied, undefined);
+  const preview = elements(panel).find(el => el.tagName === 'pre').textContent;
+  assert.match(preview, /acme\/app.*F1.*stands/);
+  assert.match(preview, /Context ctx/);
+  assert.match(preview, /Given A retry\.\nWhen The response is lost\./);
+  assert.match(preview, /Reported outcome.*The client calls twice/);
+  assert.match(preview, /Current behavior.*Only one call\. <img>/);
+  assert.match(preview, /Expected.*inferred.*One effect/);
+  assert.match(preview, /Unknown retry limit/);
+  assert.match(preview, /sub\/a & b.js:4–5 \(base\)/);
+  assert.match(preview, /other\/app@ref2/);
+  assert.doesNotMatch(preview, /<img src=x>|Check first/);
+  assert.equal(elements(panel).some(el => el.tagName === 'img'), false);
+  await elements(panel).find(el => el.tagName === 'button').listeners.click();
+  assert.equal(copied, preview);
+  assert.equal(JSON.stringify(d), before);
+  m.detail.trigger = {};
+  assert.doesNotMatch(app.findingCard(d, m, []).textContent, /Draft regression test/);
+});
+
 test('a finding distinguishes reported impact, inspection, contrary sources and missing proof', async () => {
   const app = makeContext();
   const d = readingCase(), m = d.findings[0];
