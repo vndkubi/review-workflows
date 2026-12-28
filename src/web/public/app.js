@@ -2260,6 +2260,58 @@ function unitsView(d) {
     })))];
 }
 
+function costComparison(current) {
+  const result = h('div', {role:'status', 'aria-live':'polite'});
+  const box = h('textarea', {rows:3, cols:20, autocomplete:'off', spellcheck:'false',
+    'aria-label':'Previous cost snapshot JSON', oninput:()=>result.replaceChildren()});
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  function valid(s) {
+    return ['calls','planningCalls','repairCalls','reportedInput','reportedOutput','reportedTokens','repairTokens']
+      .every(k => count(s[k])) && s.calls > 0 && s.planningCalls <= s.calls && s.repairCalls <= s.calls &&
+      s.reportedInput + s.reportedOutput === s.reportedTokens && s.reportedTokens === s.totalTokens &&
+      s.repairTokens <= s.totalTokens && (s.repairCalls > 0 || s.repairTokens === 0) &&
+      (s.cachedInput === null || (count(s.cachedInput) && s.cachedInput <= s.reportedInput));
+  }
+  function compare() {
+    const warn = message => result.replaceChildren(h('p', {class:'notice'}, message));
+    if (box.value.length > 16384) return warn('Snapshot too large. Paste only the copied cost JSON.');
+    let old;
+    try { old = JSON.parse(box.value); } catch { return warn('Paste valid JSON from Copy cost snapshot.'); }
+    if (!old || Array.isArray(old) || typeof old !== 'object' || !('reportedTokens' in old))
+      return warn('Expected a cost snapshot. Use Copy cost snapshot.');
+    const both = [old, current];
+    const rows = [['totalTokens','Total tokens'], ['calls','Model calls'], ['repairCalls','Repair calls'],
+      ['repairTokens','Repair tokens'], ['cachedInput','Cached input']];
+    const issues = [];
+    if (both.some(s => s.snapshotVersion !== 1)) issues.push('Unknown snapshot format. Copy again from the updated dashboard.');
+    if (both.some(s => s.status !== 'EXECUTED_PASS' || s.reviewComplete !== true || s.gaps !== 0))
+      issues.push('Check review status and coverage gaps.');
+    if (both.some(s => s.missingCalls !== 0 || !valid(s))) issues.push('Check incomplete or inconsistent usage against receipts.');
+    const digest = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
+    const sha = x => digest(x) || (typeof x === 'string' && /^[a-f0-9]{40}$/.test(x));
+    const named = x => typeof x === 'string' && x.trim().length > 0;
+    const fields = [['prKey','PR'], ['base','base',sha], ['head','head',sha], ['patch','patch'], ['plan','plan'],
+      ['model','model',named], ['effort','effort',named], ['execution','settings'], ['inputs','inputs']];
+    const different = fields.filter(([k,,check=digest]) => !both.every(s => check(s[k])) || old[k] !== current[k]);
+    if (different.length) issues.push('Different or unknown fields — check ' + different.map(f => f[1]).join(', ') + '.');
+    if (!both.every(s => digest(s.receipts)) || old.receipts === current.receipts)
+      issues.push('Use two distinct recorded runs. Receipts match or are unknown.');
+    if (!both.every(s => digest(s.tool))) issues.push('Runtime digest unknown.');
+    const delta = issues.length ? null : current.totalTokens - old.totalTokens;
+    const show = n => count(n) ? fmtNum(n) : '—';
+    result.replaceChildren(
+      issues.length ? h('p', {class:'notice'}, 'No delta. ', issues.join(' ')) :
+        h('p', {}, h('strong', {}, 'Observed change · ', delta > 0 ? '+' : '', fmtNum(delta), ' tokens'),
+          old.tool === current.tool ? ' · Same runtime digest' : ' · Runtime digest changed'),
+      h('p', {class:'small'}, 'Previous → current · as reported, unverified. Repairs and cache are included.'),
+      h('ul', {}, rows.map(([k,label]) => h('li', {}, label, ' · ', show(old[k]), ' → ', show(current[k])))),
+      h('p', {class:'small muted'}, 'The runtime digest excludes the dashboard. One pair cannot establish version savings.'));
+  }
+  return h('details', {class:'panel fold'}, h('summary', {}, 'Compare with a previous run'),
+    h('p', {class:'small'}, 'Paste a previous cost snapshot here. Processed locally in this tab only.'),
+    box, h('div', {class:'row'}, h('button', {type:'button', class:'btn', onclick:compare}, 'Compare costs')), result);
+}
+
 function costView(d) {
   const s = d.costSnapshot;
   if (s) {
@@ -2280,6 +2332,7 @@ function costView(d) {
         stat(s.calls, 'model calls'), stat(s.reportedInput, 'input tokens'), stat(s.reportedOutput, 'output tokens'),
         stat(s.cachedInput, 'cached input (included)'), stat(s.repairTokens, 'repair tokens (included)')),
       h('p', {class:'small muted'}, fmtNum(s.repairCalls), ' repair calls. Compare the same base, head, settings and completed scope. A dash means unknown.'),
+      costComparison(s),
       h('details', {class:'panel fold'}, h('summary', {}, 'Snapshot for manual comparison'),
         h('pre', {tabindex:0}, json)),
       h('h3', {}, 'Review stage'),

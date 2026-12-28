@@ -452,6 +452,9 @@ test('standard PR Cost combines both stages without counting cache or repair twi
   assert.equal(data.prDetail('perf__cost__91','summary').costSnapshot, undefined);
   const result = read();
   assert.equal(result.totalTokens, 90);
+  assert.match(result.prKey, /^[a-f0-9]{64}$/);
+  assert.equal(result.inputs, null);
+  assert.equal(result.receipts, null);
   assert.equal(result.cachedInput, 50);
   assert.equal(result.repairTokens, 45);
   assert.equal(result.reviewComplete, false);

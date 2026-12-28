@@ -566,7 +566,7 @@ function prDetail(id, view = null) {
   const scope = memory.memoryScope(run.identity);
   const frozen = readJsonIfExists(path.join(rdir, 'context.json'));
   if (view === 'cost' && !strict)
-    out.costSnapshot = require('./pr-cost').costSnapshot(dir, rdir, validation, frozen);
+    out.costSnapshot = require('./pr-cost').costSnapshot(dir, rdir, validation, frozen, run.identity);
   const ctxSource = frozen?.source || null;
   const entries = memory.loadMemory().entries;
   const touchedSet = new Set(touchedFlowFiles);

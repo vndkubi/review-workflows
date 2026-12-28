@@ -736,6 +736,39 @@ test('only findings listed by the brief carry its blocker label', () => {
   assert.equal(group({ id: 'd', ui_bucket: 'blocking' }, null), 'other');
 });
 
+test('Cost compares observed totals locally only for matching completed scope and distinct receipts', () => {
+  const app = makeContext();
+  const hash = 'a'.repeat(64), other = 'b'.repeat(64);
+  const now = {snapshotVersion:1, prKey:hash, receipts:hash, inputs:hash, execution:hash, tool:hash,
+    plan:hash, patch:hash, base:hash.slice(0,40), head:other.slice(0,40), model:'luna', effort:'low',
+    status:'EXECUTED_PASS', reviewComplete:true, gaps:0, missingCalls:0, totalTokens:120,
+    reportedTokens:120, reportedInput:100, reportedOutput:20, cachedInput:null, calls:2,
+    repairCalls:1, planningCalls:0, repairTokens:20};
+  const old = {...now, receipts:other, tool:other, totalTokens:100, reportedTokens:100, reportedInput:80};
+  const view = app.costComparison(now);
+  const box = elements(view).find(e => e.tagName === 'textarea');
+  const compare = raw => {
+    box.value = raw;
+    box.listeners.input();
+    assert.doesNotMatch(view.textContent, /Observed change/);
+    elements(view).find(e => e.tagName === 'button').listeners.click();
+    return view.textContent;
+  };
+  for (const raw of ['', 'null', '[]', '{}', ' '.repeat(17000)+JSON.stringify(old),
+    ...[now, ...[{snapshotVersion:undefined}, {inputs:other}, {execution:other}, {head:now.base},
+      {prKey:other}, {model:'other'}, {effort:''}, {plan:other}, {patch:other}, {base:now.head},
+      {gaps:1}, {status:'FAILED'}, {reviewComplete:false}, {missingCalls:1}, {totalTokens:null}, {totalTokens:{toString:1}},
+      {repairTokens:101}, {cachedInput:90}, {calls:-1}, {planningCalls:3}, {reportedInput:81},
+      {reportedOutput:2**54}].map(x => ({...old,...x}))].map(x => JSON.stringify(x))]) {
+    assert.doesNotMatch(compare(raw), /Observed change/);
+  }
+  const result = compare(JSON.stringify(old));
+  assert.match(result, /Observed change.*\+20 tokens/);
+  assert.match(result, /Runtime digest changed/);
+  assert.match(result, /Repair tokens/);
+  assert.match(compare(JSON.stringify({...old, totalTokens:130, reportedTokens:130, reportedInput:110})), /-10 tokens/);
+});
+
 test('PR actions can inspect a matching cost snapshot before refresh without starting a job', async () => {
   const app = makeContext();
   const d = {id:'org__repo__1', identity:{repo:'org/repo', pr:1}, validation:{context_id:'abc'}, gate:{version:'v1'}};
