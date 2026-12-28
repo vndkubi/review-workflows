@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { redactSecrets, scanInjection, SECRET_PATTERNS } = require('./guard');
 const { restricted } = require('./payment-data');
-const { sha256Value } = require('./util');
+const { samePath, sha256Value } = require('./util');
 
 const BLOB_LIMIT = 16 * 1024 * 1024;
 const PART_BYTES = 32 * 1024;
@@ -250,7 +250,7 @@ function planRepository({ dir, head = 'HEAD', exclude = [] }) {
   let top;
   try { top = fs.realpathSync(git(root, ['rev-parse', '--show-toplevel']).toString().trimEnd()); }
   catch { throw Error('Expected a local Git repository root'); }
-  if (path.relative(root, top)) throw Error('Specify the repository root to review all source');
+  if (!samePath(root, top)) throw Error('Specify the repository root to review all source');
   const sha = revision(root, head);
   const prefixes = [...new Set(exclude.map(p => {
     if (typeof p !== 'string' || /[\\\x00-\x1f]/.test(p)) throw Error('Invalid --exclude path');

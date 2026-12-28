@@ -236,7 +236,7 @@ test('D: ARW_REDTEAM_ACTION=flag marks FINDING_WITHDRAWN as disputed and keeps o
 });
 
 // ---------- E. Eval X0: Reverse-SZZ Clean PR Mining & FDR / Corpus Health ----------
-test('E: mineCleanPrs selects old unblamed source PRs and excludes commits blamed by later fixes', () => {
+test('E: mineCleanPrs selects old unblamed source PRs and excludes commits blamed by later fixes', t => {
   assert.equal(typeof mineCleanPrs, 'function', 'mineCleanPrs must be exported from eval-corpus.js');
   const repo = tmpDir('arw-clean-mine-');
   const gitEnv = (dateIso) => ({ ...process.env, GIT_AUTHOR_DATE: dateIso, GIT_COMMITTER_DATE: dateIso });
@@ -271,6 +271,15 @@ test('E: mineCleanPrs selects old unblamed source PRs and excludes commits blame
   fs.writeFileSync(path.join(repo, 'buggy.js'), buggyLines.replace('return x - 0;', 'return x + 0;'));
   g(['add', '-A']);
   g(['commit', '-m', 'fix: off-by-one in calc0'], '2026-11-25T10:00:00Z');
+
+  // Appsmith (aa48331): eager blame across 3,000 commits timed out before
+  // age filtering. This fixture spans less than two years relative to HEAD.
+  const commands = t.mock.method(git, 'git');
+  const excluded = mineCleanPrs({ repo, prefix: 'demo', minAgeDays: 730 });
+  assert.deepEqual(excluded.candidates, []);
+  assert.equal(commands.mock.calls.filter(c => c.arguments[1][0] === 'blame').length, 0,
+    'no eligible commits means no blame work');
+  commands.mock.restore();
 
   const res = mineCleanPrs({ repo, prefix: 'demo', limit: 10, minAgeDays: 180, minLines: 10, maxLines: 400 });
   const heads = res.candidates.map((c) => c.head);

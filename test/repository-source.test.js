@@ -39,6 +39,13 @@ function fixture(t, files) {
   return dir;
 }
 
+test('the repository root accepts a Windows short TEMP alias but never a subdirectory', t => {
+  const dir = fixture(t, { 'src/main.js': 'run();\n' });
+  const canonical = fs.realpathSync.native(dir);
+  assert.throws(() => planRepository({ dir: path.join(dir, 'src') }), /Specify the repository root/);
+  assert.deepEqual(planRepository({ dir }).units, planRepository({ dir: canonical }).units);
+});
+
 test('a single commit covers unchanged files, nested paths, tests and unknown text extensions without touching the worktree', t => {
   const dir = fixture(t, {
     'lib/a.ts': 'export const n = 1;\n', 'src/đơn hàng.x': 'α\nβ\n', 'tests/a.py': 'assert x == 1\n', 'Makefile': 'all:\n\techo ok\n',
