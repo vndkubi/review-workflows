@@ -13,7 +13,10 @@ function view(unit,digest,starts) {
   const callers=(unit.impacts||[]).map(c=>({...c,from:{...c.from,path:alias(c.from.path)},to:{...c.to,path:alias(c.to.path)}}));
   const rows=starts.map(s=>{
     const {path,revision,line,text}=s;
-    const ref='E'+sha256Value([digest,unit.id,'technical',s]).slice(0,16);
+    // Keep both halves of the opaque draft ID. A long decimal run in a
+    // generated label can otherwise be mistaken for payment data.
+    const key=sha256Value([digest,unit.id,'technical',s]);
+    const ref='E'+key.slice(0,8)+'x'+key.slice(8,16);
     if(refs.has(ref)) throw Error('Duplicate excerpt reference');
     refs.set(ref,s);
     return {...s,path:alias(path),ref};
@@ -60,7 +63,7 @@ function decode(packet,table,sources,quarantine=null) {
 function allow(schema) {
   for(const name of ['coverage','impactVerdict']) {
     const field=schema.$defs[name].properties;
-    field.evidence={type:'array',items:{anyOf:[{$ref:'#/$defs/verdictEvidence'},{type:'string',pattern:'^E[0-9a-f]{16}$'}]}};
+    field.evidence={type:'array',items:{anyOf:[{$ref:'#/$defs/verdictEvidence'},{type:'string',pattern:'^E[0-9a-f]{8}x[0-9a-f]{8}$'}]}};
   }
 }
 // Private probe only. A caller must quarantine every affected row before use.

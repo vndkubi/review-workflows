@@ -105,6 +105,33 @@ test('B3 references bind unit, frozen text and row, leaving findings and notes l
   assert.deepEqual(packet.findings,[{id:'keep'}]);
 });
 
+test('B6 generated excerpt labels stay distinct from payment data in source',()=>{
+  const refs=require('../src/lib/reviewer-refs');
+  const {redactPayment}=require('../src/lib/payment-data');
+  const {loadSchema}=require('../src/lib/schema');
+  // This synthetic price fixture produced a label ending in twelve digits.
+  const digest='67c8268dc95e79c1c33c527674073de16e581a7ae363a2a25ff301847bc0c665';
+  const unit={id:'T1',chunks:[{paths:['price.js']}]};
+  const start={chunk:'T1.1',path:'price.js',revision:'reviewed',line:1,text:'export const price = 2;'};
+  const table=refs.view(unit,digest,[start]);
+  const id=table.starts[0].ref;
+  assert.deepEqual(redactPayment(JSON.stringify(table.starts)).redactions,[]);
+  const schema=structuredClone(loadSchema('review'));
+  refs.allow(schema);
+  for(const key of ['coverage','impactVerdict']){
+    const alternatives=schema.$defs[key].properties.evidence.items.anyOf;
+    const pattern=new RegExp(alternatives.find(x=>x.type==='string').pattern);
+    assert.match(id,pattern);
+    assert.doesNotMatch(id+'x',pattern);
+  }
+  const packet={coverage:[{id:'file:price.js',evidence:[id]}]};
+  assert.equal(refs.decode(packet,table,{code:()=>[start.text]}),1);
+  assert.equal(packet.coverage[0].evidence[0].quote,start.text);
+  const sensitive={...start,text:'4111'.padEnd(16,'1')};
+  const rows=refs.view(unit,digest,[sensitive]).starts;
+  assert.ok(redactPayment(JSON.stringify(rows)).redactions.length);
+});
+
 test('B4 pages keep all caller IDs and require both endpoints even in the same group',()=>{
   const bd=require('../src/lib/reviewer-boundaries');
   const unit={id:'T1',study:'B4',kind:'technical',covers:['file:x'],roles:['technical'],
