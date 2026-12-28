@@ -102,8 +102,11 @@ a PR or local review in the same run directory. ARW refuses to reopen a
 restricted run in auto mode, including after a refresh or a new push.
 
 Use the usual `arw review`, `arw ticket` and `arw ui` commands. Payment
-jobs require an authorized default Codex login or supported default credentials.
-A BYOK profile from user TOML cannot authenticate a payment job.
+jobs use default Codex credentials unless `ARW_PAYMENT_PROVIDER=byok`.
+For a third-party HTTPS Responses provider without an OpenAI subscription,
+follow [payment BYOK setup](AI-SETUP.md#payment-byok). The payment worker
+receives only the selected provider key in a fresh home without user TOML or
+login files. In auto mode regular jobs still need their own working credentials.
 
 The default `auto` mode filters recognized text in prompts and graph tool
 responses and restricts prompts with payment markers. A normal tool-enabled

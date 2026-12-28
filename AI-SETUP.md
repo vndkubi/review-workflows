@@ -120,6 +120,41 @@ asked to:
 A plain OpenAI API key works the same way without the config file: the user runs
 `printenv OPENAI_API_KEY | codex login --with-api-key` (PowerShell: `$env:OPENAI_API_KEY | codex login --with-api-key`).
 
+### Payment BYOK
+
+For a payment repository, use this setup instead of loading a profile. Choose
+a provider approved to receive the filtered source. It must support the
+streaming Responses API over HTTPS with a bearer key. Detection can miss
+sensitive values. No OpenAI subscription or Codex login is required.
+
+1. Have the user set their provider key in the host environment. Reuse an
+   existing variable such as `CORP_API_KEY` (uppercase name ending in
+   `_API_KEY`). Keep the key outside the repository and out of command arguments.
+2. In the user's trusted Codex home (`CODEX_HOME` or `~/.codex`), create
+   `arw-payment.json` containing only these two fields. Replace the example
+   URL and variable name. Use the base path before `/responses`, without
+   credentials, query parameters or fragments.
+
+   ```json
+   {"base_url":"https://llm.example.com/v1","env_key":"CORP_API_KEY"}
+   ```
+
+3. In ARW's `.env`, set the model offered by that provider.
+
+   ```dotenv
+   ARW_EXECUTOR=codex
+   ARW_PAYMENT_DATA=restricted
+   ARW_PAYMENT_PROVIDER=byok
+   CODEX_MODEL=your-provider-model
+   CODEX_EFFORT=managed
+   ```
+
+4. Restart ARW and run `node src/cli/arw.js setup --check`. This checks the
+   configuration offline. The review preflight checks provider access. Refresh
+   older contexts after switching providers. Invalid payment BYOK settings
+   stop dispatch without falling back to a login. With `auto`, only payment
+   jobs use this route. Ordinary jobs still use the setup above.
+
 ## Step 4. Settings
 
 `arw setup` creates a minimal `.env` when it is missing; every setting left out keeps its default. Go

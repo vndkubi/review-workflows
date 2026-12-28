@@ -67,15 +67,15 @@ function providerKeys(home) {
 // homeKey: the private home the caller set (CODEX_HOME or COPILOT_HOME).
 // extra: non-secret variables the launcher itself adds (RUST_LOG, ...).
 // ARW_WORKER_ENV: further names a person chose to pass, comma-separated.
-function workerEnv({ home = null, homeKey = 'CODEX_HOME', extra = {}, source = process.env } = {}) {
+function workerEnv({ home = null, homeKey = 'CODEX_HOME', extra = {}, source = process.env, systemOnly = false } = {}) {
   const chosen = new Set(String(source.ARW_WORKER_ENV || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean));
   const forHome = HOME_KEYS[homeKey] || new Set();
-  const fromConfig = homeKey === 'CODEX_HOME' && home ? providerKeys(home) : new Set();
+  const fromConfig = !systemOnly && homeKey === 'CODEX_HOME' && home ? providerKeys(home) : new Set();
   const out = {};
   for (const [key, value] of Object.entries(source)) {
     const upper = key.toUpperCase();
     if (value == null || upper in HOME_KEYS) continue;
-    if (allowed(key) || forHome.has(upper) || fromConfig.has(upper) || chosen.has(upper)) out[key] = value;
+    if (systemOnly ? PATH_KEYS.has(upper) : allowed(key) || forHome.has(upper) || fromConfig.has(upper) || chosen.has(upper)) out[key] = value;
   }
   if (home) out[homeKey] = home;
   for (const [key, value] of Object.entries(extra || {})) out[key] = value;

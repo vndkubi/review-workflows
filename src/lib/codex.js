@@ -11,6 +11,7 @@ const { ensureDir, envInt, samePath } = require('./util');
 const { redactSecrets } = require('./guard');
 const { isUsageLimit } = require('./quota');
 const { workerEnv } = require('./worker-env');
+const { paymentProvider, paymentKey } = require('./payment-provider');
 const { acquireRelay } = require('./proxy-relay');
 
 function resolveCodex() {
@@ -37,7 +38,7 @@ function mcpArgs(mcpServer) {
   ];
 }
 
-function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = [], ephemeral, mcpServer = null, promptOnly = false }) {
+function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = [], ephemeral, mcpServer = null, promptOnly = false }, provider = null) {
   // project_doc_max_bytes=0: never auto-load AGENTS.md from the working
   // directory — in a PR checkout that file is author-controlled and would be
   // an instruction channel into the reviewer.
@@ -62,6 +63,13 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
   if (effort && effort !== 'managed' && process.env.CODEX_EFFORT !== 'managed') args.push('-c', `model_reasoning_effort="${effort}"`);
   if (schemaFile && require('./output-policy').nativeAllowed(model, 'codex')) args.push('--output-schema', schemaFile);
   if (promptOnly) {
+    if (provider) {
+      args.push('-c','model_provider="arw_payment"');
+      for (const [name, value] of Object.entries({ name:'Payment BYOK', base_url:provider.base_url,
+        env_key:'ARW_BYOK_API_KEY', wire_api:'responses', requires_openai_auth:false })) {
+        args.push('-c', 'model_providers.arw_payment.' + name + '=' + JSON.stringify(value));
+      }
+    }
     // Disable shell_tool itself. unified_exec selects a shell implementation
     // and some CLI builds keep that feature enabled regardless of the flag.
     for (const feature of ['shell_tool','shell_snapshot','apps','plugins','multi_agent','view_image',
@@ -283,22 +291,35 @@ async function runCodex(options) {
   const {prompt,images,resumeThreadId,outputSchema} = options;
   const payment = require('./payment-data').paymentRequest({prompt,images,resumeThreadId,outputSchema});
   if (!payment.paymentRestricted) return runWorker(options, payment);
+  const provider = paymentProvider();
+  const key = provider && paymentKey(provider);
   // Do not put checkout paths, run IDs or prior attempts in session metadata.
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'arw-worker-'));
+  let byokHome, owner;
   try {
-    return await runWorker({...options,cwd,promptOnly:true,mcpServer:null,ephemeral:true}, payment);
+    if (provider) {
+      byokHome = fs.mkdtempSync(path.join(os.tmpdir(), 'arw-byok-home-'));
+      owner = fs.lstatSync(byokHome, {bigint:true});
+    }
+    return await runWorker({...options,cwd,promptOnly:true,mcpServer:null,ephemeral:true}, payment, {provider,byokHome,key});
   } finally {
-    // Never recursively remove files left by a subprocess.
+    // Only remove the private home created here. Never recurse into the working directory.
+    if (owner) {
+      const current = fs.lstatSync(byokHome, {bigint:true});
+      if (!current.isDirectory() || current.dev !== owner.dev || current.ino !== owner.ino ||
+          path.dirname(fs.realpathSync(byokHome)) !== fs.realpathSync(os.tmpdir())) throw Error('Payment BYOK home changed');
+      fs.rmSync(byokHome, {recursive:true,force:true,maxRetries:3});
+    }
     try { fs.rmdirSync(cwd); } catch (err) {
       if (err.code !== 'ENOENT') throw Error('Cannot clean up private worker directory');
     }
   }
 }
 
-async function runWorker({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, onCheckpoint, onRead, watchInput, stallMs = null, ephemeral, mcpServer = null, promptOnly = false }, payment) {
+async function runWorker({ prompt: rawPrompt, cwd, attemptDir, model, effort, sandbox = 'read-only', timeoutMs, outputSchema, images = [], resumeThreadId = null, onProgress = null, onCheckpoint, onRead, watchInput, stallMs = null, ephemeral, mcpServer = null, promptOnly = false }, payment, {provider,byokHome,key} = {}) {
   const isolated = payment.paymentRestricted === true;
   const privateHome = codexHome();
-  const workerHome = isolated ? path.join(privateHome, 'payment') : privateHome;
+  const workerHome = byokHome || (isolated ? path.join(privateHome, 'payment') : privateHome);
   if (promptOnly && (resumeThreadId || mcpServer || sandbox !== 'read-only' || images.length || (!isolated && process.env.CODEX_USE_USER_CONFIG === '1'))) {
     throw Error('Source-only jobs require a fresh read-only session without custom config or tools');
   }
@@ -335,7 +356,7 @@ async function runWorker({ prompt: rawPrompt, cwd, attemptDir, model, effort, sa
   const { cmd, pre } = resolveCodex();
   const cliArgs = resumeThreadId
     ? codexResumeArgs({ threadId: resumeThreadId, outFile, model, effort, sandbox, schemaFile, mcpServer })
-    : codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images, ephemeral, mcpServer, promptOnly });
+    : codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images, ephemeral, mcpServer, promptOnly }, provider);
   const args = [...pre, ...cliArgs];
   const limit = timeoutMs || envInt('CODEX_TIMEOUT_MS', 30 * 60 * 1000);
   const explicitNetStall =
@@ -375,8 +396,10 @@ async function runWorker({ prompt: rawPrompt, cwd, attemptDir, model, effort, sa
       let liveThreadId = resumeThreadId || null;
       let liveCmds = 0;
       let liveTurns = 0;
-      const home = isolated ? prepareCodexHome({ home: workerHome, userConfig: false }) : prepareCodexHome();
-      const env = workerEnv({ home, homeKey: 'CODEX_HOME', extra: { RUST_LOG: process.env.RUST_LOG || 'warn', ...proxyExtra } });
+      const home = byokHome || (isolated ? prepareCodexHome({ home: workerHome, userConfig: false }) : prepareCodexHome());
+      const env = workerEnv({ home, homeKey: 'CODEX_HOME', systemOnly:!!provider,
+        extra: { RUST_LOG: provider ? 'warn' : process.env.RUST_LOG || 'warn', ...proxyExtra } });
+      if (provider) env.ARW_BYOK_API_KEY = key;
       if (isolated) {
         for (const key of Object.keys(env)) if (/^CODEX_(PROFILE|USE_USER_CONFIG)$/i.test(key)) delete env[key];
       }

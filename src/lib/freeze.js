@@ -109,6 +109,7 @@ function executionManifest() {
     json_recovery: require('./json-recovery').mode(),
     rebuttal_calibration: require('./rebuttal-calibration').calibrationMode(),
     user_config: !require('./payment-data').restricted() && process.env.CODEX_USE_USER_CONFIG === '1' ? process.env.CODEX_PROFILE || 'default' : null,
+    payment_provider: sha256Value(require('./payment-provider').paymentProvider()),
   };
 }
 

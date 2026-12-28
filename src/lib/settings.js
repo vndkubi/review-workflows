@@ -143,6 +143,7 @@ const ENV_SETTINGS = [
   ['ARW_JSON_RECOVERY','review','enum','off','Recover up to eight trailing closers, a redundant final Reviewer citation brace, or matching extra braces in a citation and its verification copy. Shadow only measures.',['off','shadow','on']],
   ['CODEX_OUTPUT_SCHEMA', 'executor', 'bool', '0', 'Opt in to native --output-schema. With it off, ARW requests JSON in the prompt and validates the result locally.'],
   ['CODEX_USE_USER_CONFIG', 'executor', 'bool', '0', 'Load ~/.codex/*.toml (plugins, MCP servers, profiles) into the workers\' private CODEX_HOME. Off = lean workers. Never the global AGENTS.md or skills.'],
+  ['ARW_PAYMENT_PROVIDER','executor','enum','default','Payment sessions only. byok uses the HTTPS Responses provider in the user Codex home arw-payment.json without loading profiles.',['default','byok']],
   ['CODEX_PROFILE', 'executor', 'string', '', 'codex profile (-p); only with user config.'],
   ['CODEX_WINDOWS_SANDBOX', 'executor', 'enum', 'unelevated', 'Windows sandbox for workers (codex >= 0.162).', ['unelevated', 'elevated']],
   ['ARW_EXECUTOR', 'executor', 'enum', 'codex', 'CLI that runs the model jobs. copilot = GitHub Copilot CLI: no structured output (the repair loop keeps JSON valid), repo instructions and hooks never loaded; the CODEX_* model and effort settings still apply.', ['codex', 'copilot']],

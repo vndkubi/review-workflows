@@ -206,6 +206,64 @@ test('payment isolation takes precedence over user config without affecting ordi
   });
 });
 
+test('BYOK-only payment workers use the selected key without login, user TOML or extra credentials', async () => {
+  const dir = tmpDir('arw-byok-');
+  const source = path.join(dir,'source'), fake = path.join(dir,'fake.js');
+  fs.mkdirSync(source);
+  const file = path.join(source,'arw-payment.json');
+  const config = {base_url:'https://models.example.org/v1',env_key:'CORP_API_KEY'};
+  fs.writeFileSync(file,JSON.stringify(config));
+  fs.writeFileSync(path.join(source,'config.toml'),'[mcp_servers.untrusted]\ncommand="ignore"');
+  fs.writeFileSync(fake, `
+    const fs=require('node:fs'), args=process.argv.slice(2), e=process.env;
+    let prompt='';
+    process.stdin.on('data',s=>prompt+=s).on('end',()=>{
+      const ok=e.ARW_BYOK_API_KEY==='synthetic-only' && !e.CORP_API_KEY && !e.OPENAI_API_KEY &&
+        !e.CODEX_PROFILE && !e.GH_TOKEN && !e.OPENAI_BASE_URL && !e.CODEX_API_KEY;
+      fs.writeFileSync(args[args.indexOf('-o')+1], JSON.stringify({ok,args,prompt,home:e.CODEX_HOME,files:fs.readdirSync(e.CODEX_HOME)}));
+      console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1}}));
+    });`);
+  await withEnv({CODEX_HOME:source,CODEX_ARW_HOME:path.join(dir,'private'),CODEX_BIN:fake,
+    CODEX_USE_USER_CONFIG:'1',CODEX_PROFILE:'ordinary',ARW_PAYMENT_PROVIDER:'byok',
+    ARW_EXECUTOR:'codex',ARW_EXECUTOR_MODULE:null,ARW_WORKER_ENV:'GH_TOKEN,CORP_API_KEY',
+    GH_TOKEN:'other',CORP_API_KEY:'synthetic-only',ARW_PAYMENT_DATA:'restricted'},async()=>{
+    const call = name => runCodex({cwd:dir,attemptDir:path.join(dir,name),prompt:'cvv=368',model:'corp-model'});
+    const auth = () => require('../src/lib/setup').codexAuthState({home:source});
+    assert.equal(auth().ok,true);
+    const manifest = () => JSON.stringify(require('../src/lib/freeze').executionManifest());
+    const before = manifest();
+    assert.doesNotMatch(before,/synthetic-only|models\.example/);
+    for (const mode of ['restricted','auto']) {
+      const result = await withEnv({ARW_PAYMENT_DATA:mode, OPENAI_API_KEY:'other', OPENAI_BASE_URL:'https://other.example.org',
+        CODEX_API_KEY:'other'},()=>call(mode));
+      assert.ok(result.ok,result.error_message);
+      const out = JSON.parse(result.output);
+      assert.ok(out.ok);
+      assert.deepEqual(out.files,[]);
+      assert.equal(fs.existsSync(out.home),false);
+      assert.equal(out.prompt.trim(),'[REDACTED:payment]');
+      assert.doesNotMatch(result.output,/synthetic-only/);
+      for (const flag of ['--ignore-user-config','--ephemeral','features.shell_tool=false','mcp_servers={}',
+        'model_provider="arw_payment"','model_providers.arw_payment.base_url="https://models.example.org/v1"',
+        'model_providers.arw_payment.env_key="ARW_BYOK_API_KEY"','corp-model']) assert.ok(out.args.includes(flag),flag);
+      fs.writeFileSync(path.join(source,'auth.json'),'{}');
+    }
+    await withEnv({CORP_API_KEY:null,OPENAI_API_KEY:'other'},async()=>{
+      assert.equal(auth().ok,false);
+      await assert.rejects(call('missing'),/payment BYOK/i);
+    });
+    fs.writeFileSync(file,JSON.stringify({...config,base_url:'https://different.example.org/v1'}));
+    assert.notEqual(manifest(),before);
+    for (const extra of [{base_url:'http://models.example.org'},{base_url:'https://user:fixture@models.example.org'},
+      {base_url:'https://example.org/?key=fixture'},{env_key:'GH_TOKEN'},{mcp_servers:{}},{wire_api:'chat'}]) {
+      fs.writeFileSync(file,JSON.stringify({...config,...extra}));
+      await assert.rejects(call('unsafe'),/payment BYOK/i);
+    }
+    fs.unlinkSync(file);
+    await assert.rejects(call('absent'),/payment BYOK/i);
+  });
+});
+
 test('arw ticket loads restricted payment mode and user config together from .env', () => {
   const dir = tmpDir('arw-payment-cli-');
   const file = path.join(dir, 'ticket.md'), fake = path.join(dir, 'codex.js');
@@ -231,6 +289,19 @@ test('arw ticket loads restricted payment mode and user config together from .en
   assert.match(r.stdout, /LIGHTWEIGHT_READY/);
   assert.ok(fs.existsSync(fake + '.ran'));
   assert.equal(fs.readFileSync(config, 'utf8'), settings);
+  // The normal CLI must use payment BYOK even with no subscription or profile.
+  const byok = path.join(dir,'byok');
+  fs.mkdirSync(byok);
+  fs.writeFileSync(path.join(byok,'arw-payment.json'),JSON.stringify({base_url:'https://example.org/v1',env_key:'CORP_API_KEY'}));
+  fs.writeFileSync(config,'ARW_PAYMENT_DATA=restricted\nARW_PAYMENT_PROVIDER=byok\nCODEX_MODEL=corp-model\n');
+  fs.appendFileSync(fake, "\nif(process.env.ARW_BYOK_API_KEY!=='synthetic-only' || !process.argv.includes('corp-model')) process.exit(1);");
+  delete env.ARW_PAYMENT_PROVIDER;
+  delete env.CODEX_MODEL;
+  const second = require('node:child_process').spawnSync(process.execPath,
+    [path.join(__dirname, '../src/cli/arw.js'), 'ticket', 'TEST-14', '--from-file', file],
+    { env:{...env,CODEX_HOME:byok,CORP_API_KEY:'synthetic-only'}, encoding:'utf8' });
+  assert.equal(second.status,0,second.stdout + second.stderr);
+  assert.match(second.stdout,/LIGHTWEIGHT_READY/);
 });
 
 test('a repository worker cannot submit a result after a reported tool event', async t => {

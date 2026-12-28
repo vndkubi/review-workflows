@@ -52,6 +52,16 @@ function userCodexHome(env = process.env) {
 // see the provider only with CODEX_USE_USER_CONFIG=1 (codex.js
 // prepareCodexHome). Key names are shown, never their values.
 function codexAuthState({ loginOk = false, loginOut = '', home = userCodexHome(), env = process.env } = {}) {
+  const { paymentProvider, paymentKey } = require('./payment-provider');
+  try {
+    const provider = paymentProvider(env, home);
+    if (provider) {
+      paymentKey(provider, env);
+      if (env.ARW_PAYMENT_DATA === 'restricted') return { ok:true, detail:'Payment BYOK configured (offline check)', fix:null };
+    }
+  } catch (err) {
+    return { ok:false, detail:err.message, fix:'Check the payment BYOK settings in AI-SETUP.md step 3b' };
+  }
   if (loginOk) return { ok: true, detail: loginOut || 'signed in', fix: null };
   if (env.ARW_PAYMENT_DATA === 'restricted') {
     return { ok: false, detail: 'Restricted jobs ignore Codex user profiles', fix: SIGN_IN['codex login'] };
