@@ -3668,11 +3668,11 @@ function putProgress(host, view) {
   const next = view.find(node => node?.unitView);
   const restore = old && next && old.unitView.key && old.unitView.key === next.unitView.key;
   const focus = restore && old.contains(document.activeElement) && document.activeElement.dataset.action;
-  if (restore) next.unitView.show(old.unitView.filter, old.unitView.page);
+  if (restore) next.unitView.show(old.unitView.filter, old.unitView.page, old.unitView.role);
   put(host, view);
   if (focus) {
-    const button = next.querySelector('[data-action="' + focus + '"]');
-    (button.disabled ? next.querySelector('[aria-pressed="true"]') : button).focus({preventScroll:true});
+    const button = Array.from(next.querySelectorAll('[data-action]')).find(b => b.dataset.action === focus);
+    (button && !button.disabled ? button : next.querySelector('[aria-pressed="true"]')).focus({preventScroll:true});
   }
 }
 
@@ -3689,6 +3689,14 @@ function unitBrowser(id, p) {
   };
   const box = h('section', {class:'unit-browser', 'aria-label':'Unit jobs'});
   const state = box.unitView = {key:p.context_id && id + '/' + p.context_id, show};
+  const roleOf = u => u.role || 'Unknown role';
+  const roles = [...new Set(p.units.map(roleOf))].sort();
+  // Page through a snapshot without scanning the entire queue on every Next.
+  const byRole = new Map();
+  const roleButtons = roles.length > 1 ? [null, ...roles].map(role => h('button', {
+    type:'button', class:'btn', dataset:{action:role === null ? 'roles' : 'role:'+role},
+    onclick:()=>show(state.filter, 0, role),
+  })) : [];
   const filters = Object.keys(groups).map(name => h('button', {
     type:'button', class:'btn', dataset:{action:name}, onclick:()=>show(name,0),
   }, name+' ('+fmtNum(groups[name].length)+')'));
@@ -3700,10 +3708,26 @@ function unitBrowser(id, p) {
   const body = h('div', {});
   const pager = h('div', {class:'row'}, prev, range, next);
   put(box, h('div', {class:'row'}, filters),
+    roleButtons.length ? h('div', {class:'row', role:'group', 'aria-label':'Filter unit jobs by role'},
+      h('span', {class:'small'}, 'Within this status'), roleButtons) : null,
     h('p', {class:'small muted'}, 'Remaining excludes passed or accepted unit jobs. Issues include failed or unfinished attempts, errors and inconclusive results. Filters can overlap. Unit progress does not establish coverage.'),
     pager, body);
-  function show(filter, page) {
-    const rows = groups[filter];
+  function show(filter, page, role = state.role) {
+    const group = groups[filter];
+    state.role = roleButtons.length && roles.includes(role) ? role : null;
+    if (roleButtons.length && !byRole.has(filter)) {
+      const buckets = new Map(roles.map(key => [key, []]));
+      for (const u of group) buckets.get(roleOf(u)).push(u);
+      byRole.set(filter, buckets);
+    }
+    const jobs = key => key === null ? group : byRole.get(filter).get(key);
+    roleButtons.forEach((button, i) => {
+      const key = i ? roles[i-1] : null;
+      button.textContent = (key || 'All roles') + ' (' + fmtNum(jobs(key).length) + ')';
+      button.setAttribute('aria-pressed', String(key === state.role));
+      button.className = key === state.role ? 'btn primary' : 'btn';
+    });
+    const rows = jobs(state.role);
     const last = Math.max(0, Math.ceil(rows.length / size) - 1);
     state.filter = filter;
     state.page = Math.max(0, Math.min(page, last));
@@ -3717,7 +3741,7 @@ function unitBrowser(id, p) {
     prev.disabled = state.page === 0;
     next.disabled = state.page === last;
     prev.hidden = next.hidden = !last;
-    range.textContent = filter + ' · ' + (rows.length
+    range.textContent = filter + (state.role ? ' · ' + state.role : '') + ' · ' + (rows.length
       ? fmtNum(start+1)+'–'+fmtNum(start+visible.length)+' of '+fmtNum(rows.length)
       : 'No matching unit jobs');
     put(body, visible.length ? progressTable(visible.map((u) => [

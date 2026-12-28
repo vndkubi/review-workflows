@@ -1084,6 +1084,45 @@ test('standard progress distinguishes reported zero from unknown and partial usa
     /usage unknown for 1/);
 });
 
+test('progress counts unit jobs by role within each status and pages only the selected role', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  const units = Array.from({length:2000}, (_,i) => ({
+    unit:'U'+Math.floor(i/2), kind:'file', role:i%2 ? 'technical' : 'business',
+    status:i%2 ? 'EXECUTED_PASS' : 'UNKNOWN',
+  }));
+  Object.assign(units[1], {status:'NOT_RUN', live:'accepted'});
+  Object.assign(units[3], {status:'EXECUTED_FAIL', live:'running'});
+  units[1998].live = 'unfinished';
+  const box = app.unitBrowser('one', {context_id:'ctx',units});
+  const buttons = () => elements(box).filter(e => e.tagName === 'button');
+  function click(label) {
+    const button = buttons().find(b => b.textContent === label);
+    assert.ok(button, label);
+    button.listeners.click();
+  }
+  click('Remaining ('+Number(1001).toLocaleString()+')');
+  click('business ('+Number(1000).toLocaleString()+')');
+  click('Next');
+  const rows = () => elements(box).find(e => e.tagName === 'tbody').children;
+  assert.equal(rows().length, 50);
+  assert.equal(rows()[0].children[0].textContent, 'UnitU50');
+  click('Issues (2)');
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].children[0].textContent, 'UnitU999');
+  click('Running (1)');
+  assert.match(box.textContent, /No matching unit jobs/);
+  click('technical (1)');
+  assert.equal(rows()[0].children[0].textContent, 'UnitU1');
+  click('All ('+Number(2000).toLocaleString()+')');
+  click('All roles ('+Number(2000).toLocaleString()+')');
+  assert.equal(rows()[1].children[2].textContent, 'Roletechnical');
+  const fresh = app.unitBrowser('one', {context_id:'ctx',units:units.slice(0,1)});
+  fresh.unitView.show('Remaining', 10, 'technical');
+  assert.equal(fresh.unitView.page, 0);
+  assert.doesNotMatch(fresh.textContent, /All roles|No matching/);
+});
+
 test('progress keeps every role reachable and never rounds an incomplete batch up to 100%', async () => {
   const app = makeContext();
   await new Promise(resolve => setImmediate(resolve));
