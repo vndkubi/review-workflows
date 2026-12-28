@@ -29,10 +29,27 @@ test('the CLI exits 1 with the skipped ruff test names', () => {
   assert.match(res.stderr, /ruff tests must run/);
 });
 
-test('the CLI exits 0 when only an unrelated test was skipped', () => {
-  const file = path.join(tmpDir('arw-skips-'), 'test.log');
-  fs.writeFileSync(file, 'ok 1 - javac: overloads # SKIP no JDK 11+ on PATH\n');
-  const res = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'check-skips.js'), file], { encoding: 'utf8' });
-  assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stdout, /no ruff test was skipped/);
+const ruff = 'ok 1 - real ruff: hits on changed files';
+const javac = 'ok 2 - javac: overloads, var, chained calls and interface dispatch';
+
+test('isolation needs actual passes for both tools, even when the runner exits zero', () => {
+  const { missingChecks } = require('../scripts/check-skips');
+  assert.deepEqual(missingChecks(''), ['ruff', 'javac']);
+  assert.deepEqual(missingChecks(ruff), ['javac']);
+  assert.deepEqual(missingChecks(javac), ['ruff']);
+  for (const line of ['# Subtest: real ruff: hits', 'not ' + ruff, ruff + ' # SKIP', ruff + ' # TODO',
+    'ok 3 - checks that real ruff: passes', '# ' + ruff]) {
+    assert.deepEqual(missingChecks([line, javac].join('\n')), ['ruff'], line);
+  }
+  assert.deepEqual(missingChecks([ruff, javac + ' # SKIP no compiler'].join('\n')), ['javac']);
+  assert.deepEqual(missingChecks([ruff, javac].join('\r\n')), []);
+});
+
+test('the CLI rejects an empty report and accepts unrelated platform skips with both tools present', () => {
+  const run = input => spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'check-skips.js')], { input, encoding: 'utf8' });
+  const empty = run('');
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /ruff.*javac/);
+  const good = run([ruff, javac, 'ok 3 - Windows wrapper # SKIP'].join('\n'));
+  assert.equal(good.status, 0, good.stderr);
 });

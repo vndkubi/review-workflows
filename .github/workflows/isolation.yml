@@ -6,10 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - 'src/lib/static-evidence.js'
-      - 'src/lib/confine.js'
-      - 'src/lib/refactor.js'
+  pull_request:
 
 permissions:
   contents: read
@@ -34,11 +31,23 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check ruff
           ruff --version
-      - name: Run the full suite with ruff
+      - name: Verify real Ruff and javac checks
         run: |
           set -o pipefail
           git config --global user.name ci
           git config --global user.email ci@example.com
           git config --global init.defaultBranch main
-          npm test 2>&1 | tee "$RUNNER_TEMP/isolation.log"
+          if [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            node scripts/test.js test/static-evidence.test.js test/impact.test.js
+          else
+            npm test
+          fi 2>&1 | tee "$RUNNER_TEMP/isolation.log"
           node scripts/check-skips.js "$RUNNER_TEMP/isolation.log"
+      - name: Check that review tests leave inherited run and worktree directories empty
+        run: |
+          # runs.js caches the first path it sees, even if a test sets its own path later.
+          ARW_RUNS_DIR=$(mktemp -d)
+          ARW_WT_DIR=$(mktemp -d)
+          export ARW_RUNS_DIR ARW_WT_DIR
+          node scripts/test.js test/free-review.test.js test/usage-limit.test.js
+          rmdir "$ARW_RUNS_DIR" "$ARW_WT_DIR"
