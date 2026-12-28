@@ -136,8 +136,8 @@ benchmarks and design notes. Run `node src/cli/arw.js --help` for the CLI refere
 
 ## Development
 
-Run `npm run test:fast` for a small offline subset or `npm test` for the
-full suite. `npm run doctor` makes a live model call. See
+Run `npm run test:fast` for offline checks covering evidence, recovery,
+review reports and dashboard interactions. Run `npm test` for the full suite. `npm run doctor` makes a live model call. See
 [Contributing](CONTRIBUTING.md) for test fixtures and submission checks.
 
 [MIT license](LICENSE)

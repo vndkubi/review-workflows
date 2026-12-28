@@ -12,7 +12,10 @@ const only = args.filter(arg => arg !== '--fast');
 if (!only.length && args.includes('--fast')) {
   for (const name of ['ai-config', 'eval-matcher-controls', 'eval-sensitivity-avoidance',
     'p3a-measurement-integrity', 'p4-2a0-contract-clarity', 'evidence-links',
-    'evidence-repair', 'p3b-json-recovery-corpus']) only.push(path.join(dir, name + '.test.js'));
+    'evidence-repair', 'p3b-json-recovery-corpus',
+    // Run whole files so generated cases (including both SPEC modes) stay in scope.
+    'citation-selection', 'phase21-syntax', 'phase21', 'draft-retention',
+    'reviewer-b751', 'reviewer-summary', 'web-dom']) only.push(path.join(dir, name + '.test.js'));
 }
 // A git hook (pre-push) exports GIT_DIR and friends; left in place, every
 // fixture repository's git commands would act on this repository instead
