@@ -1266,10 +1266,51 @@ function reviewerStatus(d) {
       : 'Read only. Verify the current session before deciding.') : null);
 }
 
+// A refresh can replace planning receipts. Read them only on demand and
+// bind the preview to the decision page the reviewer actually opened.
+function beforeRerun(d) {
+  const result = h('div', {role:'status', 'aria-live':'polite'});
+  const button = h('button', {type:'button', class:'btn', onclick:load}, 'Cost before re-run');
+  async function load() {
+    if (button.getAttribute('aria-disabled') === 'true') return;
+    button.setAttribute('aria-disabled', 'true');
+    put(result, h('p', {}, 'Checking cost snapshot…'));
+    try {
+      const fresh = await api('GET', '/api/prs/' + encodeURIComponent(d.id) + '?view=cost');
+      const s = fresh.costSnapshot;
+      if (fresh.id !== d.id || fresh.gate?.version !== d.gate.version ||
+          !s?.context || s.context !== d.validation.context_id) {
+        return put(result, h('p', {class:'notice'}, 'Snapshot unavailable or review changed. Reload the review to check again.'));
+      }
+      const missing = ['base','head','patch','plan','tool','model','effort'].filter(k => !s[k]);
+      const complete = s.status === 'EXECUTED_PASS' && s.reviewComplete && s.gaps === 0;
+      const json = JSON.stringify(s, null, 2);
+      put(result,
+        h('h3', {}, 'Planning + review · ', s.context),
+        h('p', {class:s.totalTokens == null ? 'notice' : ''},
+          s.totalTokens == null ? 'Total unknown. Check receipts in Diagnostics → Cost.' : fmtNum(s.totalTokens) + ' tokens',
+          ' · ', fmtNum(s.calls), ' calls · ', s.status || 'Unknown status', ' · ', fmtNum(s.gaps), ' gaps'),
+        !complete && h('p', {class:'notice'}, 'Review incomplete or unsuccessful. Keep this as a partial record only.'),
+        missing.length ? h('p', {class:'notice'}, 'Missing comparison fields · ', missing.join(', ')) : null,
+        h('p', {class:'small'}, 'A refresh can replace planning receipts. Save this snapshot separately before starting. Compare only completed reviews with matching source, scope and settings.'),
+        h('button', {type:'button', class:'btn', onclick:()=>copyText(json, 'Cost snapshot copied')}, 'Copy cost snapshot'),
+        h('details', {}, h('summary', {}, 'View snapshot JSON'), h('pre', {tabindex:0}, json)));
+    } catch {
+      put(result, h('p', {class:'notice'}, 'Could not load the snapshot. Select Cost before re-run to retry.'));
+    } finally {
+      button.setAttribute('aria-disabled', 'false');
+    }
+  }
+  return {button, result};
+}
+
+
 function prActions(d) {
   const { repo, pr } = d.identity;
   const local = d.identity.local || null;
   const gate = d.gate || { decision: 'NOT_RECORDED' };
+  const snapshot = !local && !d.reviewer && !d.legacyUnbound && d.validation?.context_id && gate.version
+    ? beforeRerun(d) : null;
   const blocked = isDemoMode() || !gate.version || Boolean(d.reviewer && !d.reviewer.writable);
   const rerun = () => startJob(local
     ? api('POST', '/api/reviews/local', { dir: local.dir, base: local.base, mode: local.mode })
@@ -1331,7 +1372,9 @@ function prActions(d) {
       h('span', { class: 'spacer' }),
       d.reviewer ? null : [h('a', { class: 'btn', href: `#/publish/${d.id}` }, local ? 'Preview draft…' : 'Publish…'),
       h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: () => startJob(api('POST', `/api/prs/${encodeURIComponent(d.id)}/validate`, {}), 'Validate') }, 'Re-validate'),
-      h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: rerun }, local ? 'Re-run (new snapshot)' : 'Re-run (refresh)')]) : null,
+      h('button', { class: 'btn', disabled: isDemoMode(), title: isDemoMode() ? 'Disabled in demo mode (read-only)' : null, onclick: rerun }, local ? 'Re-run (new snapshot)' : 'Re-run (refresh)'),
+      snapshot?.button]) : null,
+    snapshot?.result,
     confirmHost,
     local ? h('div', { class: 'small muted mt8' }, `Local review of ${local.dir} (${local.mode}, base ${local.base}). There is no pull request yet, so it cannot be published.`) : null,
     d.published ? h('div', { class: 'small muted mt8' },

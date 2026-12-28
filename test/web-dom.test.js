@@ -736,6 +736,44 @@ test('only findings listed by the brief carry its blocker label', () => {
   assert.equal(group({ id: 'd', ui_bucket: 'blocking' }, null), 'other');
 });
 
+test('PR actions can inspect a matching cost snapshot before refresh without starting a job', async () => {
+  const app = makeContext();
+  const d = {id:'org__repo__1', identity:{repo:'org/repo', pr:1}, validation:{context_id:'abc'}, gate:{version:'v1'}};
+  const snapshot = {context:'abc', base:'a', head:'b', patch:'p', plan:'q', tool:'t', model:'m', effort:'low',
+    totalTokens:0, calls:0, reviewComplete:true, gaps:0, status:'EXECUTED_PASS'};
+  const requests = [];
+  let response = {...d, costSnapshot:snapshot};
+  app.api = async (...args) => { requests.push(args); return response; };
+  const panel = app.prActions(d);
+  const button = (root, label) => elements(root).find(x => x.tagName === 'button' && x.textContent === label);
+  const preview = button(panel, 'Cost before re-run');
+  assert.ok(preview);
+  assert.equal(requests.length, 0);
+  await preview.listeners.click();
+  assert.deepEqual(requests, [['GET','/api/prs/org__repo__1?view=cost']]);
+  assert.match(panel.textContent, /0 tokens/);
+  let copied;
+  app.copyText = text => { copied = JSON.parse(text); };
+  await button(panel, 'Copy cost snapshot').listeners.click();
+  assert.deepEqual(copied, snapshot);
+  for (const mismatch of [{id:'other'}, {gate:{version:'v2'}}, {costSnapshot:{...snapshot, context:'xyz'}}]) {
+    response = {...d, costSnapshot:snapshot, ...mismatch};
+    await preview.listeners.click();
+    assert.match(panel.textContent, /Reload/);
+    assert.ok(!button(panel, 'Copy cost snapshot'));
+  }
+  response = {...d, costSnapshot:{...snapshot, totalTokens:null, effort:null, gaps:1}};
+  await preview.listeners.click();
+  assert.match(panel.textContent, /Total unknown/);
+  assert.match(panel.textContent, /effort/);
+  assert.match(panel.textContent, /incomplete/i);
+  assert.doesNotMatch(panel.textContent, /0 tokens/);
+  for (const extra of [{legacyUnbound:true}, {reviewer:{}}, {identity:{...d.identity,local:{}}}, {gate:{}}]) {
+    assert.ok(!button(app.prActions({...d,...extra}), 'Cost before re-run'));
+  }
+});
+
+
 test('prSummary separates execution complete from verification pending', () => {
   const app = makeContext();
   const summary = app.__prSummary({
