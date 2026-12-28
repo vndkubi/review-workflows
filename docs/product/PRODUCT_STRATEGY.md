@@ -45,4 +45,10 @@ A–F are investment areas. When they compete, protect correctness, business rul
 
 Before expanding beyond review, require evidence of recurring unmet demand, a named owner, a bounded external input and output, an independent oracle, consent and cost limits, a reversible pilot and protected review outcomes on affected workloads. Prefer integrating an existing tool when sufficient. Stop if usage is incidental, review regresses or ongoing support lacks an owner. Prioritize test engineering or requirement clarification only when a demonstrated review gap calls for it.
 
+## How adjacent work earns priority
+
+Code Review remains first. Apply the expansion criteria above to one adjacent job at a time. For example, if reviewers repeatedly struggle to tell whether a test distinguishes a changed rule, first compare linking an existing QA example with asking QA to reconstruct it. Generating more tests earns investment only if it closes a measured gap. Keep diff-only review and review with approved intent as separate workloads.
+
+Evaluate standalone use and user-directed composition separately. A team should be able to supply its own artifact, choose compatible steps, inspect the result and stop. Before investing in a workflow builder, show that people repeatedly need different sequences and that a simple handoff or editable template falls short. Account for adapter maintenance, human corrections and stale results in both comparisons. See [O07 and O08](ROADMAP.md#later).
+
 Non-goals today include autonomous approval or publishing, replacing domain owners, requiring a full SDLC workflow, universal language parity, building a general workflow engine speculatively and optimizing for finding volume. Product maturity never grants release authority.

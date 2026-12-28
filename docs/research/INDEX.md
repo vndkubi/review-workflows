@@ -10,6 +10,7 @@ Edition 1 · research date 2026-12-26 · ARW source `da8bce5dcdbe1e4cd04c70115c4
 | --- | --- | --- |
 | What did we expect before looking outside? | [PI-00 · Independent priors](opportunities/priors.md), HYPOTHESIS | H1–H7, retain original order |
 | Should we expand beyond review? | [PI-01 · Lifecycle sources](sdlc/scope.md), SUPPORTED framework | X01 X07 X08 |
+| Can QA and developers reuse an example across independent steps? | [PI-12 · Test design and composition](sdlc/test-design-and-composition.md), fixture OBSERVATION and proposed studies | O07 O08 X07 X08 |
 | Build, integrate or defer? | [PI-02 · Product journeys](competitive-analysis/products.md), vendor references and source inspection | O02 O04 O15 |
 | Do smaller or reordered reviews help? | [PI-03 · Human studies](code-review/humans.md), mixed evidence | X01 X02 |
 | Why did the first 92 loops yield no KEEP? | [PI-04 · Archive reconciliation](software-assurance/history.md), OBSERVATION and reproducible audit | L44 L87 L90 L92 and later counterevidence |

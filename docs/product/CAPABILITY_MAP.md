@@ -84,6 +84,21 @@ Source names expand to `src/lib/<name>.js` unless a root path is given. Test nam
 | R32 | IMPLEMENTED_UNVERIFIED | cleanup clean and src/cli/arw.js lines 808–811. Preview before removal, protect evidence | — |
 | R33 | IMPLEMENTED_VERIFIED | repo-profile buildRepoProfile. [PI-09](../research/architecture/profiles.md) distinguishes tested hints from inferred deployment, actual framework coverage and proposed adaptive selection | repo-profile |
 
+## Standalone use and composition
+
+Target behavior for R21–R23. The evidence table above owns availability. R07 already derives decision tables and scenarios in formal mode. R13 transfers descriptions in a read-only brief. Neither establishes a standalone test generator or a general workflow runner.
+
+| User starting point | Independent outcome | Optional connections chosen by the user |
+| --- | --- | --- |
+| BA supplies an approved rule | Inspect a decision table, boundary examples and open questions | Send selected examples to QA or a reviewer |
+| QA supplies examples or a feature file | Prepare manual steps and observable outcomes for acceptance testing | Export a spreadsheet or Gherkin, or return ambiguous steps for clarification |
+| Developer supplies examples and a component interface | Plan unit tests (UT) and their assertions | Add integration tests (IT) when dependency contracts and fixtures are available |
+| Tech lead supplies a design and constraints | Review decisions and unresolved trade-offs before implementation | Attach selected decisions to a read-only handoff |
+| Reviewer supplies a change and existing tests | Examine whether the tests distinguish the changed behavior | Link approved intent if available. Keep diff-only review independent |
+| Maintainer supplies a revision and authorized control evidence | Identify assessed scope and missing evidence for a repository-wide question | Route unresolved checks to their owners |
+
+Users may skip a step by supplying compatible evidence directly. They can branch one example into several outputs, combine results by source revision, pause for a decision or stop after any useful result. A failed integration environment leaves that check unresolved. It does not erase a completed manual case or turn generated code into a passing test. See [PI-12](../research/sdlc/test-design-and-composition.md) for examples and failure cases.
+
 ## Boundary for reuse
 
 ```text

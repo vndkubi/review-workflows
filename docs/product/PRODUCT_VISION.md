@@ -16,9 +16,14 @@ A team should be able to bring an external artifact, run one capability, inspect
 
 - A maintainer supplies a revision and asks for a scope preview.
 - An author supplies a change and optional acceptance criteria, then exports review evidence to a QA team.
-- QA brings its own approved criteria and observations without running discovery in ARW.
+- QA brings an approved rule, builds a decision table and exports manual cases or Gherkin. A developer can reuse selected examples for unit and integration tests.
+- A tech lead brings an existing design for review before implementation. A reviewer can later connect a changed rule to affected tests without adopting the team's full design process.
 
 The [capability map](CAPABILITY_MAP.md) distinguishes these goals from today's interfaces. Preserve origin, revision, permissions, gaps and human decisions across every handoff.
+
+Users choose the starting artifact, the steps, the branches and where to stop. A saved workflow should be an editable convenience. Each capability should remain useful on its own when supplied with its required inputs. A missing prerequisite should explain which decision is blocked and what the user can supply externally.
+
+See [capability boundaries](CAPABILITY_MAP.md#standalone-use-and-composition) and [later research](ROADMAP.md#later) for the distinction between current support and target workflows.
 
 ## Horizon
 

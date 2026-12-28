@@ -27,10 +27,14 @@ Investigate O13 first. If no material decision can be affected, move O02 first. 
 
 ## LATER
 
+Code Review remains the priority in NOW and NEXT. These two research questions share [PI-12 · Test design and composition](../research/sdlc/test-design-and-composition.md). They have no delivery date or implementation mandate. The [expansion criteria](PRODUCT_STRATEGY.md#maturity-and-expansion) apply independently to each.
+
 | ID and problem | Evidence and research | Outcome and MVP boundary | Measurement and study | Dependencies and risks | Status |
 | --- | --- | --- | --- | --- | --- |
-| O07 QA may reconstruct review examples manually | R13 R21, [P08](USER_PERSONAS.md), no demand estimate | Reusable acceptance example from one external criterion | X07, M02 M09. Needs QA-owned oracle | Approved rule and permission. Circular expected results | L0, expansion gate applies |
-| O08 Teams may need different lifecycle sequences | R22 R23, [horizon](PRODUCT_VISION.md) | Complete one adjacent job independently. Paper interface for two artifacts | X08, M10 with external inputs | Named owner, provenance. High integration upkeep | L0, explore only after recurring demand |
+| O07 QA may reconstruct review examples manually | R07 R13 R21, [P08](USER_PERSONAS.md), demand unknown | Derive one distinguishing example from an external rule. Compare a manual case and Gherkin for the same decision | X07, M02 M09. QA supplies independent expected results | Inferred behavior can become a false assertion | L0, standalone test design |
+| O08 Teams may need different lifecycle sequences | R22 R23, [horizon](PRODUCT_VISION.md) | Let users start externally, branch into two compatible outputs and stop at either one. Paper study only | X08, M10 with external inputs | Ownership, revision identity, consent and adapter upkeep | L0, explore after recurring demand |
+
+Possible follow-ups if the studies succeed include mapping examples to existing unit and integration tests, identifying missing assertions during review and tracing changes across versions. Evaluate test code generation, pre-implementation design review and repository-wide assurance separately. None is a prerequisite for reviewing a diff. A visual builder remains speculative.
 
 ## DEFERRED
 
@@ -66,8 +70,8 @@ For all new studies, freeze the control, one changed variable, independent answe
 | X04 | Existing impact view versus explicit unresolved edges on independently traced consumers | Reject if unfamiliar readers infer execution from static reachability |
 | X05 | Reconcile attempt share offline, then compare unchanged repair with excerpt reuse only if potential savings justify cost | Stop if upper bound cannot meet approved minimum or evidence changes |
 | X06 | Present the same interrupted fixture with and without a prerequisite explanation | Reject if users retry stale or already completed work |
-| X07 | Manual scenario preparation versus one external criterion template | Stop if QA cannot derive a distinguishing test independently |
-| X08 | Compare existing manual handoff with a paper contract on one real adjacent job | Stop if upstream ARW state is still required or demand is isolated |
+| X07 | Compare manual preparation with one external criterion template. Check the boundary case, the open question and total correction time | Stop if QA cannot derive a distinguishing test independently or an inferred result becomes binding |
+| X08 | Compare manual handoff with a paper contract on one real job. Start with an external artifact, reorder rows, then change one rule | Stop if upstream ARW state is required, stale results carry over or demand is isolated |
 | X09 | Compare current lookup with manually supplied authorized context on known misses | No incremental corrected cases leaves service deferred. A gain alone does not justify infrastructure |
 | X10 | Existing gate-invalid fixture checks rejection of invalid approval | A refusal regression requires investigation. No live auto-approval trial |
 | X11 | Existing p3c-offline-check fixture contrasts staged and working content | Unexpected model access or scope drift invalidates the contract |
