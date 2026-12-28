@@ -13,7 +13,7 @@ process.env.ARW_RUNS_DIR = tmpDir('arw-diet-runs-');
 const git = require('../src/lib/git');
 const { sha256Value, writeJsonAtomic } = require('../src/lib/util');
 const { freezeContext, revisionDir, reviewDir } = require('../src/lib/freeze');
-const { makeSources, validateRebuttal } = require('../src/lib/validate');
+const { makeSources, validateEvidence, validateRebuttal } = require('../src/lib/validate');
 const { computeOutcome } = require('../src/lib/outcome');
 const { huntUnits } = require('../src/lib/plan');
 const { runBatch } = require('../src/lib/driver');
@@ -51,7 +51,7 @@ function makeBigPack() {
   ].join('\n');
 }
 
-function buildDietFixture({ bigPack = true } = {}) {
+function buildDietFixture({ bigPack = true, item } = {}) {
   const repo = makeRepo();
   const runDir = tmpDir('arw-diet-fixture-');
   const patch = git.diffPatch(repo.dir, repo.base, repo.head);
@@ -59,10 +59,10 @@ function buildDietFixture({ bigPack = true } = {}) {
     id: 'B1',
     kind: 'business',
     desc: 'Order discount',
-    covers: [`file:${ORDER}`],
+    covers: [`file:${ORDER}`, ...(item ? [item.id] : [])],
     depends_on: [],
     required: true,
-    roles: ['technical'],
+    roles: item ? ['business'] : ['technical'],
     status: 'NOT_RUN',
   };
   const t1 = {
@@ -87,6 +87,7 @@ function buildDietFixture({ bigPack = true } = {}) {
     review: { units: [b1, t1], required_coverage: [`file:${ORDER}`, `file:${FEES}`], mode: 'multi-agent' },
     inputs: [
       { id: 'evidence-pack', kind: 'evidence', content: packContent },
+      ...(item ? [{ id: 'review-items', kind: 'requirement', content: JSON.stringify([item], null, 2) + '\n' }] : []),
     ],
   });
   writeJsonAtomic(path.join(runDir, 'run.json'), {
@@ -96,6 +97,26 @@ function buildDietFixture({ bigPack = true } = {}) {
   });
   return { repo, runDir, context, b1, t1 };
 }
+
+test('business reviewers can cite a single frozen review-item text line', () => {
+  // 25af968: copying whole JSON blocks caused three repairs in one review.
+  const item = { id: 'I1', kind: 'acceptance', text: 'Apply "member" discount at 500 cents.' };
+  const { runDir, context, b1 } = buildDietFixture({ bigPack: false, item });
+  const prompt = prompts.packetPrompt(runDir, context, {
+    unit: b1, role: 'business', dependencyRefs: [], packetPaths: [], inlineSchema: false,
+  });
+  const guidance = prompt.split('\n').find(line => line.includes('review-items') && /\b(?:one|single|1)[ -]line\b/i.test(line));
+  assert.ok(guidance && /\btext\b/i.test(guidance), 'direct the reviewer to the single text line in review-items');
+
+  const sources = makeSources(runDir, context);
+  const lines = sources.input('review-items');
+  const index = lines.findIndex(line => line.includes(JSON.stringify(item.text)));
+  assert.ok(index >= 0);
+  const citation = { kind: 'input', path: 'review-items', start_line: index + 1, end_line: index + 1, quote: lines[index] };
+  assert.deepEqual(validateEvidence(citation, sources, 'item'), []);
+  const altered = { ...citation, quote: citation.quote.replace('500', '501') };
+  assert.ok(validateEvidence(altered, sources, 'item').length > 0);
+});
 
 test('Prompt Diet keeps shared prefix identical across B1/T1, trims evidence-pack bloat, and hides JSON schema when native', () => {
   const { runDir, context, b1, t1 } = buildDietFixture({ bigPack: true });
