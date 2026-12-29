@@ -76,7 +76,7 @@ const FindingReader = (() => {
       try {
         const s = await api('GET', sourceUrl(d, ev));
         if (request !== version) return;
-        put(holder, h('div', { class: 'mono' }, where, ' · ', s.sha?.slice(0, 10)),
+        put(holder, h('div', { class: 'mono' }, where, ' · ', s.sha?.slice(0, 10), s.archived ? ' · Archived excerpt' : ''),
           compareQuote(ev, s),
           h('pre', { class: 'code' }, s.lines.map((line, i) => {
             const n = s.from + i;

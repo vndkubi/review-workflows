@@ -73,6 +73,31 @@ See [Repository review](docs/repository-review.md) for limits and continuation.
    see which tasks consumed the most tokens. A feedback label leaves the
    approval decision unchanged.
 
+## Keep finding excerpts after a PR review
+
+For one completed, unrestricted PR with an ARW-managed detached worktree,
+preview the estimated bytes and the number of citations. Inspect the path
+and stop editing the worktree before applying.
+
+```sh
+arw archive owner/name 123
+arw archive owner/name 123 --apply
+```
+
+Apply saves compressed source excerpts under the current review revision,
+checks them, then asks Git to remove only that worktree. Changed, untracked
+or ignored files, a busy run or an unverifiable citation stop the operation.
+The dashboard labels saved ranges **Archived excerpt**. These local copies
+include up to eight surrounding lines on each side and may contain private
+code. Protect them like the rest of the run. The checksum detects accidental
+changes and does not authenticate the author.
+
+Only primary-repository finding citations are covered. Related-repository
+citations, reviewer sessions and local diffs are unsupported. Other source
+lines and operations such as revalidation still require a checkout. The
+command keeps review decisions and attempts unchanged. Ordinary `clean`
+does not create an archive.
+
 ## From spec text to review items
 
 Suppose a ticket says “Waive the fee for totals above 100.” At exactly 100,

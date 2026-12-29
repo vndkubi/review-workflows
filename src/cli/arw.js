@@ -118,6 +118,8 @@ Other:
   arw demo [--port 8787] [--no-open] [--no-serve] [--dir <parent>]
                     explore a synthetic read-only review in an isolated local dashboard (no model, no GitHub)
   arw ui [--port 8787] [--no-open]   local dashboard (loopback only)
+  arw archive owner/name PR [--apply]
+                    keep finding excerpts and retire one completed PR worktree (preview by default)
   arw clean [--older-than 14] [--runs] [--no-worktrees] [--no-attempts] [--apply]
                     disk usage and cleanup of old runs (preview unless --apply)
   arw status        list runs
@@ -913,6 +915,15 @@ async function main(argv) {
       return cmdDoctor(rest);
     case 'ui':
       return cmdUi(rest);
+    case 'archive': {
+      if (![2, 3].includes(rest.length) || (rest.length === 3 && rest[2] !== '--apply') || !/^[1-9]\d*$/.test(rest[1])) {
+        throw Error('Usage: arw archive owner/name PR [--apply]');
+      }
+      const result = require('../lib/finding-archive').archive(rest[0], Number(rest[1]), rest[2] === '--apply');
+      console.log(result.applied ? 'Saved finding excerpts and removed worktree' : 'Preview only. Use --apply to save excerpts and remove worktree');
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
     case 'clean':
       return cmdClean(rest);
     default:

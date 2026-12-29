@@ -667,6 +667,15 @@ function sourceSnippet(id, file, { repo, sourceRefId, contextId, revision = 'rev
   if(repo&&(!pinned||revision==='base'))throw httpError(400,'Invalid related source');
   if(repo)require('../lib/freeze').loadContext(dir);
   const rev = pinned||(revision === 'base' ? ctx.source.base_sha : ctx.source.head_sha);
+  // A prior live read can still be in git.showFile's in-process cache.
+  // Never present that as a fresh checkout after the worktree is retired.
+  if (!repo && !fs.existsSync(ctx.source.checkout)) {
+    try {
+      const saved = require('../lib/finding-archive').archivedSource(dir, rev, file, Number(start), Number(end), context);
+      if (saved) return { path: file, revision, sha: rev, highlight: [Number(start), Number(end)], ...saved };
+    } catch { /* missing, stale or unreadable snapshot */ }
+    throw httpError(404, 'Pinned source unavailable. Only saved citation ranges can be opened after archive.');
+  }
   const text = git.showFile(related?.dir||ctx.source.checkout, rev, file);
   if (text == null) throw httpError(404, `${file} does not exist at ${rev.slice(0, 12)}`);
   const lines = text.split('\n');
