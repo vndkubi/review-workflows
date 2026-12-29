@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { tmpDir, sh, write } = require('./helpers');
 
 process.env.ARW_RUNS_DIR = tmpDir('arw-stats-runs-');
@@ -19,13 +20,24 @@ const stats = require('../src/lib/eval-stats');
 
 function repoWithBugs() {
   const dir = tmpDir('arw-stats-repo-');
+  // Pin only the synthetic commits. The evaluator and any other children
+  // still inherit the real environment, including payment isolation.
+  const commit = (message, date) => execFileSync('git', ['-c', 'core.autocrlf=false', 'commit', '-qam', message], {
+    cwd: dir,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_AUTHOR_DATE: date,
+      GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_COMMITTER_DATE: date,
+    },
+  });
   sh(dir, ['init', '-q', '-b', 'main']);
   write(dir, 'billing/total.py', 'def total(items):\n    return sum(items)\n');
   sh(dir, ['add', '-A']);
-  sh(dir, ['commit', '-q', '-m', 'base']);
+  commit('base', '2020-01-01T00:00:00Z');
   const base = sh(dir, ['rev-parse', 'HEAD']);
   write(dir, 'billing/total.py', 'def total(items):\n    n = len(items) - 1  # BUG: off by one drops the last item\n    y = 2  # BUG: unclear rounding of totals\n    return sum(items[:n]) + y\n');
-  sh(dir, ['commit', '-q', '-am', 'change totals']);
+  commit('change totals', '2020-01-01T00:01:00Z');
   return { dir, base, head: sh(dir, ['rev-parse', 'HEAD']) };
 }
 
@@ -35,6 +47,28 @@ function writeCases() {
   fs.writeFileSync(path.join(process.env.ARW_EVAL_DIR, 'cases', 'totals.json'), JSON.stringify({ id: 'totals', repo: r.dir, base: r.base, head: r.head, expected: [{ id: 'E1', path: 'billing/total.py', lines: [2, 2], keywords: ['off by one'] }] }));
   return r;
 }
+
+// A wall-clock Git ID once triggered payment isolation in all four matrix
+// cases. The test then exercised zero calls instead of the three-call budget.
+test('the stats fixture keeps the same revisions under different Git clocks', () => {
+  const saved = { author: process.env.GIT_AUTHOR_DATE, committer: process.env.GIT_COMMITTER_DATE };
+  const at = (date) => {
+    process.env.GIT_AUTHOR_DATE = process.env.GIT_COMMITTER_DATE = date;
+    const { base, head } = repoWithBugs();
+    assert.equal(process.env.GIT_AUTHOR_DATE, date);
+    assert.equal(process.env.GIT_COMMITTER_DATE, date);
+    assert.notEqual(base, head);
+    return { base, head };
+  };
+  try {
+    assert.deepEqual(at('2026-12-30 02:22:51 +0700'), at('2026-12-30 02:22:34 +0700'));
+  } finally {
+    if (saved.author == null) delete process.env.GIT_AUTHOR_DATE;
+    else process.env.GIT_AUTHOR_DATE = saved.author;
+    if (saved.committer == null) delete process.env.GIT_COMMITTER_DATE;
+    else process.env.GIT_COMMITTER_DATE = saved.committer;
+  }
+});
 
 test('McNemar exact test on discordant pairs, two-sided', () => {
   assert.deepEqual(stats.mcnemar(0, 0), { b: 0, c: 0, p: 1 });
@@ -110,6 +144,10 @@ test('matrix: cells run one after another with their env; a budget stop keeps th
   const cells = [{ name: 'cheap-raw', config: 'raw-prompt', env: { CODEX_MODEL: 'cheap' } }, { name: 'cheap-single', config: 'single-agent', env: { CODEX_MODEL: 'cheap' } }];
   const res = await evals.runMatrix({ cells, label: 'm', budget: { calls: 3 } });
   assert.equal(res.cells[0].card.model, 'cheap');
+  assert.deepEqual(res.cells.map(c => c.card.totals.calls), [2, 1]);
+  for (const { card } of res.cells) {
+    for (const row of card.cases) assert.equal(row.status, 'EXECUTED_PASS', row.error);
+  }
   assert.equal(res.cells[0].card.cases.length, 2, 'the first cell completes (2 calls)');
   assert.equal(res.cells[1].card.cases.length, 1, 'stopped before the case that would pass the budget');
   assert.match(res.stopped, /budget: 3 model calls reached/);
