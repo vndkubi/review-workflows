@@ -582,7 +582,7 @@ function reviewSpec(dir, validation, bytes, items) {
 
 // Evidence lives in the accepted packets, not in the shorter validation
 // notes. Reuse the exact bytes checked against this validation and run.
-function specPacketBytes(dir, validation, run) {
+function verifiedPacketBytes(dir, validation, run) {
   if (!run.validation_sha256) return null;
   const bytes = new Map();
   try {
@@ -667,7 +667,12 @@ function prDetail(id, view = null) {
   // Coverage can also be the landing page while waiting for intent.
   const showSpec = validation.items?.length && (!view || view === 'spec' || out.phases.ticket?.status === 'AWAITING_INTENT');
   const showAnswers = showSpec && validation.items.some(item => item.verdicts?.length);
-  const proof = showAnswers ? specPacketBytes(dir, validation, run) : null;
+  const showCost = view === 'cost' && !strict;
+  const proof = showAnswers || showCost ? verifiedPacketBytes(dir, validation, run) : null;
+  // Older history has no binding. Match its original bytes to receipts for
+  // accounting only. A broken binding must never fall back to this path.
+  const costHashes = showCost && (proof || (!run.validation_sha256 && !validation.artifacts))
+    ? new Map() : null;
   const full = new Map();
   const packets = [];
   for (const job of validation.jobs) {
@@ -675,10 +680,15 @@ function prDetail(id, view = null) {
     const rel = packetRel(job.unit_id, job.role);
     let packet;
     try {
-      if (proof) {
-        const bytes = proof.get(rel);
-        if (bytes) packet = JSON.parse(bytes.toString('utf8'));
-        proof.delete(rel);
+      if (proof || costHashes) {
+        const file = path.join(rdir, rel);
+        const bytes = proof ? proof.get(rel) : fs.existsSync(file) && fs.readFileSync(file);
+        proof?.delete(rel);
+        if (bytes) {
+          packet = JSON.parse(bytes.toString('utf8'));
+          if (costHashes && packet?.unit_id === job.unit_id && packet.role === job.role &&
+              packet.context_digest === validation.context_digest) costHashes.set(rel, sha256(bytes));
+        }
       } else packet = readJsonIfExists(path.join(rdir, rel));
     } catch (err) {
       // A damaged packet cannot supply citations. Keep the recorded notes
@@ -722,8 +732,8 @@ function prDetail(id, view = null) {
   const aliasReasonOf = new Map(aliases.map((a) => [a.id, a.reason || '']));
   const scope = memory.memoryScope(run.identity);
   const frozen = readJsonIfExists(path.join(rdir, 'context.json'));
-  if (view === 'cost' && !strict)
-    out.costSnapshot = require('./pr-cost').costSnapshot(dir, rdir, validation, frozen, run.identity);
+  if (showCost) Object.assign(out,
+    require('./pr-cost').costDetail(dir, rdir, validation, frozen, run.identity, costHashes));
   const ctxSource = frozen?.source || null;
   const entries = memory.loadMemory().entries;
   const touchedSet = new Set(touchedFlowFiles);

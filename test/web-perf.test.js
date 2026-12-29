@@ -748,3 +748,137 @@ test('a cost snapshot with malformed scope or offsetting invalid counts cannot e
   a.save();
   assert.match((await read()).reason,/receipts/i);
 });
+
+function jobCostExample(n, bound = true) {
+  const source = costExample(n);
+  const {run, validation, receipts, handle, revision, save} = source;
+  const {sha256} = require('../src/lib/util');
+  const {validationDigest} = require('../src/lib/artifacts');
+  const name = 'packets/technical/U1.json', other = 'packets/business/U1.json';
+  const packet = {unit_id:'U1', role:'technical', context_digest:handle.context_digest, findings:[]};
+  const file = path.join(revision,name);
+  writeJson(file,packet);
+  const digest = sha256(fs.readFileSync(file));
+  const charge = (label, input, rest={}) => ({label, model:'review-model', ...rest,
+    usage:{input_tokens:input, output_tokens:2, cached_input_tokens:2}});
+  delete receipts.job;
+  receipts[name] = [
+    charge('U1-technical',8,{attempt:1,at:'2026-10-01T10:00:00Z'}),
+    charge('U1-technical',20,{mode:'repair',attempt:2,at:'2026-10-01T10:00:01Z',output_sha256:digest}),
+  ];
+  receipts[other] = [charge('U1-business',30,{attempt:1,at:'2026-10-01T10:00:00Z'})];
+  receipts['synthesis.json'] = [charge('U1-business',5)];
+  Object.assign(validation, {status:'EXECUTED_FAIL', complete:false, gaps:['missing'], items:[], findings:[],
+    jobs:[
+      {unit_id:'U1',role:'technical',status:'EXECUTED_PASS'},
+      {unit_id:'U1',role:'business',status:'INCONCLUSIVE'},
+      {unit_id:'U2',role:'technical',status:'NOT_RUN'},
+    ]});
+  if (bound) {
+    validation.artifacts={packets:[{unit_id:'U1',role:'technical',path:name,sha256:digest}]};
+    run.validation_sha256=validationDigest(validation);
+  }
+  const read = (view='cost') => {
+    Object.assign(validation.usage, require('../src/lib/driver').sumUsage(receipts));
+    save();
+    return data.prDetail('sample__meter__'+n,view);
+  };
+  return {...source, read, name, other, packet, file, digest};
+}
+
+test('job costs join the saved job and unique final output without copying receipt details', () => {
+  const {read,receipts,name} = jobCostExample(301);
+  assert.equal(read('summary').jobCosts, undefined);
+  const {costSnapshot, jobCosts} = read();
+  assert.equal(costSnapshot.totalTokens,91);
+  assert.equal(costSnapshot.jobCosts,undefined);
+  assert.deepEqual(jobCosts, {planning:20, other:7, rows:[
+    {calls:2,tokens:32,prior:10,followup:22},
+    {calls:1,tokens:32,prior:null,followup:0},
+    {calls:0,tokens:0,prior:null,followup:0},
+  ]});
+  const rows = receipts[name];
+  rows[1].salvage_outcome = {output_sha256:rows[1].output_sha256};
+  delete rows[1].output_sha256;
+  assert.equal(read().jobCosts.rows[0].prior,10);
+  delete receipts[name];
+  assert.deepEqual(read().jobCosts.rows[0],{calls:0,tokens:0,prior:null,followup:0});
+});
+
+test('job costs keep ambiguous attempts unknown even when totals and labels match', () => {
+  const {read,receipts,name,digest} = jobCostExample(302,false);
+  const r = receipts[name];
+  assert.equal(read().jobCosts.rows[0].prior,10);
+  r[0].output_sha256=digest;
+  assert.equal(read().jobCosts.rows[0].prior,null);
+  delete r[1].output_sha256;
+  assert.equal(read().jobCosts.rows[0].prior,null);
+  delete r[0].output_sha256;
+  assert.equal(read().jobCosts.rows[0].prior,null);
+  r[1].candidate_sha256=digest;
+  assert.equal(read().jobCosts.rows[0].prior,null);
+});
+
+test('job costs are unavailable for changed evidence, missing usage and ambiguous assignments', () => {
+  const {read,validation,receipts,other,file,packet,run} = jobCostExample(303);
+  const unavailable = () => assert.equal(read().jobCosts,null);
+  writeJson(file,{...packet,changed:true});
+  unavailable();
+  writeJson(file,packet);
+  receipts[other][0].missing_usage=['input_tokens'];
+  unavailable();
+  delete receipts[other][0].missing_usage;
+  validation.jobs[0].status='NOT_RUN';
+  unavailable();
+  delete run.validation_sha256;
+  unavailable();
+  delete validation.artifacts;
+  validation.jobs[0].status='EXECUTED_PASS';
+  assert.equal(read().jobCosts.rows[0].prior,10);
+  receipts[other][0].label='U2-business';
+  unavailable();
+  receipts[other][0].label='U1-business';
+  receipts['packets/business/not-in-plan.json']=receipts[other];
+  unavailable();
+  delete receipts['packets/business/not-in-plan.json'];
+  validation.jobs.push(validation.jobs[1]);
+  unavailable();
+  validation.jobs.pop();
+  validation.drift=['source'];
+  unavailable();
+  validation.drift=[];
+  run.identity.head_sha='f'.repeat(40);
+  unavailable();
+});
+
+test('follow-up costs start after the first call, even when the matching result is last', () => {
+  const {read,receipts,name,other} = jobCostExample(304);
+  const chain=receipts[name];
+  chain.splice(1,0,{...chain[0],mode:'repair',usage:{input_tokens:5,output_tokens:1,cached_input_tokens:4}});
+  receipts[other].push({...receipts[other][0],mode:'fresh'});
+  for (const group of [chain,receipts[other]]) group.forEach((r,i)=>{
+    r.attempt=i+1;
+    r.at='2026-10-01T10:00:0'+i+'Z';
+  });
+  const charges=()=>read().jobCosts.rows;
+  assert.deepEqual(charges()[0],{calls:3,tokens:38,prior:16,followup:28});
+  assert.deepEqual(charges()[1],{calls:2,tokens:64,prior:null,followup:32});
+  for (const change of [{at:chain[0].at},{at:'unknown'},{attempt:3},{execution_generation:'next'}]) {
+    const saved=chain[1];
+    chain[1]={...saved,...change};
+    assert.deepEqual(charges()[0],{calls:3,tokens:38,prior:null,followup:null});
+    chain[1]=saved;
+  }
+  chain[0].output_sha256=chain[2].output_sha256;
+  assert.deepEqual(charges()[0],{calls:3,tokens:38,prior:null,followup:28});
+});
+
+test('a lone retained receipt from a later attempt has no first-call baseline', () => {
+  const {read,receipts,name} = jobCostExample(305);
+  receipts[name].shift();
+  const row = () => read().jobCosts.rows[0];
+  assert.deepEqual(row(),{calls:1,tokens:22,prior:null,followup:null});
+  receipts[name][0].attempt=1;
+  receipts[name][0].at=null;
+  assert.deepEqual(row(),{calls:1,tokens:22,prior:null,followup:null});
+});

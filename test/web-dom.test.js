@@ -2465,3 +2465,75 @@ test('cost per completion never divides by zero or presents a partial or unsafe 
     assert.match(text,/unknown|no completed/i);
   }
 });
+
+test('job outcomes expose costly unfinished work, role, cause and missing calls alongside totals', () => {
+  const app=makeContext();
+  const selected=[];
+  const jobs=[
+    {unit_id:'U1',role:'technical',status:'EXECUTED_PASS'},
+    {unit_id:'U1',role:'business',status:'INCONCLUSIVE',errors:['<unknown>']},
+    {unit_id:'U2',role:'technical',status:'NOT_RUN'},
+    {unit_id:'U3',role:'technical',status:'EXECUTED_FAIL',errors:['quote missing']},
+  ];
+  const d={validation:{jobs,gaps:['coverage']},legacyUnbound:true,jobCosts:{planning:10,other:7,rows:[
+    {calls:2,tokens:20,prior:11,followup:9},{calls:1,tokens:4,prior:null,followup:0},
+    {calls:0,tokens:0,prior:null,followup:0},{calls:2,tokens:31,prior:null,followup:17},
+  ]}};
+  const view=app.jobCostView(d,(...path)=>selected.push(path));
+  assert.match(view.textContent,/1 of 4 jobs passed/);
+  assert.match(view.textContent,/35 tokens/);
+  assert.match(view.textContent,/10 planning/);
+  assert.match(view.textContent,/7 other/);
+  assert.match(view.textContent,/older review/i);
+  const button=label=>elements(view).find(e=>e.tagName==='button'&&e.textContent===label);
+  button('Check coverage gaps').listeners.click();
+  button('See calls').listeners.click();
+  assert.deepEqual(selected,[['Spec & Coverage','Verification'],['Diagnostics','Calls']]);
+  const groups=elements(view).filter(el=>el.tagName==='details');
+  assert.equal(groups.length,2);
+  for (const group of groups) { group.open=true; group.listeners.toggle(); }
+  const [open,passed]=groups;
+  assert.match(open.textContent,/U3.*quote missing.*U1.*business.*<unknown>.*U2.*No recorded call/);
+  assert.match(passed.textContent,/9 on follow-up calls.*U1.*technical.*First call 11.*Final 9/);
+  assert.match(open.textContent,/17 on follow-up calls.*First call 14.*Later calls 17/);
+  assert.match(passed.textContent,/Job passed/);
+  assert.match(open.textContent,/Job failed/);
+  assert.doesNotMatch(view.textContent,/Run succeeded|Remaining tokens/);
+  assert.ok(!elements(open).some(e=>e.tagName==='unknown'));
+});
+
+test('passing every job leaves review gaps visible and uncertain attribution stays explicit', () => {
+  const app=makeContext();
+  const jobs=[{unit_id:'U1',role:'technical',status:'EXECUTED_PASS'}];
+  const d={validation:{jobs,gaps:['caller']},jobCosts:{planning:0,other:0,rows:[{calls:3,tokens:10,prior:null,followup:6}]}};
+  const panel=app.jobCostView(d,()=>{});
+  assert.match(panel.textContent,/1 of 1 jobs? passed/);
+  assert.match(panel.textContent,/Check coverage gaps/);
+  const details=elements(panel).find(el=>el.tagName==='details');
+  details.open=true;
+  details.listeners.toggle();
+  assert.match(panel.textContent,/No unique match/);
+  assert.doesNotMatch(panel.textContent,/Final 6/);
+  assert.match(app.jobCostView({...d,jobCosts:null}).textContent,/Job costs unavailable/);
+  assert.equal(app.jobCostView({validation:{jobs}}),null);
+});
+
+test('a job shows a disjoint split and never guesses the cost of out-of-order calls', () => {
+  const app=makeContext();
+  const jobs=[{unit_id:'U1',role:'technical',status:'EXECUTED_PASS'}];
+  const open = entry => {
+    const panel=app.jobCostView({validation:{jobs},jobCosts:{planning:1,other:2,rows:[entry]}},()=>{});
+    const details=elements(panel).find(el=>el.tagName==='details');
+    details.open=true;
+    details.listeners.toggle();
+    return details.textContent;
+  };
+  const data={calls:3,tokens:38,prior:16,followup:28};
+  assert.match(open(data),/38 tokens.*28 on follow-up calls.*First call 10.*Middle 6.*Final 22/);
+  const unknown=open({...data,prior:null,followup:null});
+  assert.match(unknown,/Call order unknown/);
+  assert.doesNotMatch(unknown,/on follow-up calls|First call|Final 22/);
+  const noMatch=open({...data,prior:null});
+  assert.match(noMatch,/First call 10.*Later calls 28/);
+  assert.doesNotMatch(noMatch,/Final 22/);
+});

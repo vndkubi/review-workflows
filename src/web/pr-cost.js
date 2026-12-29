@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { readJsonIfExists, sha256Value } = require('../lib/util');
-const { sumUsage } = require('../lib/driver');
+const { sumUsage, packetRel, STATUS } = require('../lib/driver');
 const { missingInput } = require('../lib/context-budget');
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
@@ -35,17 +35,63 @@ function stage(dir, expected) {
         if (row.mode === 'repair') repairs += (u?.input_tokens || 0) + (u?.output_tokens || 0);
       }
     }
-    return { missing, repairs, cacheKnown, models, unattributed, invalid, proof: proof.length === sums.calls ? proof : null };
+    return { groups, missing, repairs, cacheKnown, models, unattributed, invalid, proof: proof.length === sums.calls ? proof : null };
   } catch {
     return null;
   }
 }
 
-function costSnapshot(dir, revision, validation, frozen, identity) {
+function costDetail(dir, revision, validation, frozen, identity, packets) {
   const v = validation.usage;
   const plan = stage(path.join(dir, 'plan-work'), v?.plan);
   const review = stage(revision, v);
-  return snapshot(validation, frozen, identity, plan, review);
+  const s = snapshot(validation, frozen, identity, plan, review);
+  const row = checkedRow(validation, frozen, identity, plan, review, s);
+  return {
+    costSnapshot: s,
+    jobCosts: !row.reason && s.totalTokens != null && packets
+      ? jobCosts(validation.jobs, v, review.groups, packets) : null,
+  };
+}
+
+// A label can span different jobs. Join by the packet's path within this
+// revision, then cross-check its label. Keep the JSON export independent.
+function jobCosts(jobs, usage, groups, packets) {
+  if (!jobs.length) return null;
+  const amount = r => r.usage.input_tokens + r.usage.output_tokens;
+  const known = new Set();
+  const rows = [];
+  let other = usage.input_tokens + usage.output_tokens;
+  for (const {unit_id, role, status} of jobs) {
+    const key = packetRel(unit_id, role);
+    if (known.has(key) || !Object.values(STATUS).includes(status)) return null;
+    known.add(key);
+    const attempts = groups[key] || [];
+    if (attempts.some(r => r.label !== unit_id + '-' + role)) return null;
+    const tokens = attempts.reduce((n, r) => n + amount(r), 0);
+    other -= tokens;
+
+    // A restart can reset the attempt counter or change the execution.
+    // Count all calls, but split them only within a single ordered chain.
+    const ordered = attempts.every((r, i) =>
+      r.attempt === i + 1 && r.execution_generation === attempts[0].execution_generation &&
+      typeof r.at === 'string' && Number.isFinite(Date.parse(r.at)) &&
+      (!i || Date.parse(r.at) > Date.parse(attempts[i - 1].at)));
+    const followup = !ordered ? null : attempts.length ? tokens - amount(attempts[0]) : 0;
+    let prior = null;
+    if (status === STATUS.PASS) {
+      const hash = packets.get(key);
+      if (!hash) return null;
+      // A proposed candidate, duplicate output or later retry cannot tell us
+      // which attempt supplied the result. Keep the job total in that case.
+      const matches = attempts.filter(r => r.output_sha256 === hash ||
+        r.salvage_outcome?.output_sha256 === hash);
+      if (ordered && matches.length === 1 && matches[0] === attempts.at(-1)) prior = tokens - amount(matches[0]);
+    }
+    rows.push({calls:attempts.length, tokens, prior, followup});
+  }
+  if (Object.keys(groups).some(k => k.startsWith('packets/') && !known.has(k))) return null;
+  return {planning:usage.plan.input_tokens + usage.plan.output_tokens, other, rows};
 }
 
 function snapshot(validation, frozen, identity, plan, review) {
@@ -86,13 +132,17 @@ function snapshot(validation, frozen, identity, plan, review) {
 // extra receipt checks local to this view and the exported snapshot stable.
 function reviewCostRow(dir, revision, validation, frozen, identity) {
   if (!validation) return {reason:'No saved validation'};
+  const plan = stage(path.join(dir, 'plan-work'), validation.usage?.plan);
+  const review = stage(revision, validation.usage);
+  const s = snapshot(validation, frozen, identity, plan, review);
+  return checkedRow(validation, frozen, identity, plan, review, s);
+}
+
+function checkedRow(validation, frozen, identity, plan, review, s) {
   if (!frozen?.source || !frozen.source.head_sha || !frozen.source.base_sha ||
       frozen.source.head_sha !== identity.head_sha || frozen.source.base_sha !== identity.base_sha)
     return {reason:'Revision does not match this review'};
   if (!Array.isArray(validation.drift) || validation.drift.length) return {reason:'Drift check missing or failed'};
-  const plan = stage(path.join(dir, 'plan-work'), validation.usage?.plan);
-  const review = stage(revision, validation.usage);
-  const s = snapshot(validation, frozen, identity, plan, review);
   if (!s.execution || !s.model) return {reason:'Context does not match validation'};
   if (!plan || !review || s.reportedTokens == null || s.calls == null || plan.invalid || review.invalid)
     return {reason:'Receipts missing or inconsistent'};
@@ -107,4 +157,4 @@ function reviewCostRow(dir, revision, validation, frozen, identity) {
   };
 }
 
-module.exports = { costSnapshot, reviewCostRow };
+module.exports = { costDetail, reviewCostRow };

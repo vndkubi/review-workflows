@@ -836,3 +836,18 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
   #review-costs .review-cost-line { grid-template-columns:auto minmax(0,1fr); }
   #review-costs .review-cost-line a { grid-column:1/-1; }
 }
+
+.job-costs { overflow-wrap:anywhere; }
+.job-costs h3 { margin:0; }
+@media (max-width:520px) {
+  .job-costs h3 { flex-basis:100%; }
+  .job-costs > .row > .spacer { display:none; }
+}
+.job-costs details { border-top:1px solid var(--border); padding:9px 0; }
+.job-costs summary { cursor:pointer; font-variant-numeric:tabular-nums; }
+.job-cost-list { padding-left:24px; margin:0; }
+.job-cost-list li { padding:10px 0; border-bottom:1px solid var(--border); }
+.job-cost-list .row { align-items:baseline; font-variant-numeric:tabular-nums; }
+.job-cost-list .row > * { min-width:0; }
+.job-cost-list .small { margin-top:4px; white-space:pre-wrap; }
+.job-cost-list + .row:not(:empty) { margin-top:10px; }

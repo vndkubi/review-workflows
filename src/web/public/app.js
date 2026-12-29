@@ -864,7 +864,7 @@ async function renderPr(id, signal, reviewItem) {
     }
   } else if (current === 'Overview') add(body, overviewView(d));
   else if (current === 'Viewpoints') add(body, viewpointsView(d));
-  else add(body, costView(d), unitsView(d));
+  else add(body, costView(d, selectView), unitsView(d));
 }
 
 // A reviewed expectation belongs to its validation. A ticket decision
@@ -2808,7 +2808,82 @@ function costComparison(current) {
     box, h('div', {class:'row'}, h('button', {type:'button', class:'btn', onclick:compare}, 'Compare costs')), result);
 }
 
-function costView(d) {
+function jobCostView(d, selectView) {
+  const costs = d.jobCosts;
+  if (costs === undefined || !d.validation.jobs?.length) return null;
+  if (!costs) return h('p', {class:'small muted'},
+    'Job costs unavailable. Check usage, receipts and saved review files before comparing jobs.');
+  const jobs = d.validation.jobs.map((job, i) => ({job, ...costs.rows[i]}));
+  const passed = jobs.filter(r => r.job.status === 'EXECUTED_PASS');
+  const open = jobs.filter(r => r.job.status !== 'EXECUTED_PASS');
+  const sum = (list, key) => fmtNum(list.reduce((n, r) => n + r[key], 0));
+  function split({job, calls, tokens, prior, followup}) {
+    if (!calls) return null;
+    if (followup == null) return h('div', {class:'small'}, 'Call order unknown. Only the total is available.');
+    const first = tokens - followup;
+    const unmatched = job.status === 'EXECUTED_PASS' && prior == null;
+    if (calls === 1 && !unmatched) return null;
+    return h('div', {class:'small'},
+      calls > 1 ? ['First call ', fmtNum(first), prior == null ? [' · Later calls ', fmtNum(followup)] : [
+        calls > 2 ? [' · Middle ',fmtNum(prior-first)] : null,
+        ' · Final ', fmtNum(tokens-prior), ' (matches the saved result)']] : null,
+      unmatched ? h('div', {}, 'No unique match to the saved result on the last call.') : null);
+  }
+
+  function group(list, title) {
+    if (!list.length) return null;
+    const rows = h('ol', {class:'job-cost-list'});
+    const controls = h('div', {class:'row'});
+    let shown = 0;
+    function more() {
+      if (!shown) list.sort((a,b) => b.tokens - a.tokens);
+      for (const entry of list.slice(shown, shown + 10)) {
+        const {job, calls, tokens} = entry;
+        const badge = statusBadge(job.status);
+        if (job.status === 'EXECUTED_PASS') badge.textContent = 'Job passed';
+        if (job.status === 'EXECUTED_FAIL') badge.textContent = 'Job failed';
+        if (job.status === 'NOT_RUN') badge.textContent = 'Not run';
+        add(rows, h('li', {},
+          h('div', {class:'row'}, h('strong', {}, job.unit_id, ' · ', job.role),
+            badge, h('span', {class:'spacer'}),
+            calls ? fmtNum(tokens) + ' tokens · ' + fmtNum(calls) + (calls === 1 ? ' call' : ' calls')
+              : 'No recorded call'),
+          split(entry),
+          job.errors?.[0] ? h('div', {class:'small err'}, job.errors[0]) : null));
+        shown++;
+      }
+      if (list.length > 10) {
+        next.disabled = shown === list.length;
+        next.textContent = next.disabled ? 'All jobs shown' : 'Show next ' + Math.min(10,list.length-shown);
+        progress.textContent = fmtNum(shown) + ' of ' + fmtNum(list.length) + ' jobs shown';
+      }
+    }
+    const next = h('button', {type:'button',class:'btn',onclick:more});
+    const progress = h('span', {class:'small',role:'status'});
+    if (list.length > 10) add(controls,next,progress);
+    const details = h('details', {class:'fold',ontoggle:()=>{ if (details.open && !shown) more(); }},
+      h('summary', {}, title, ' (', fmtNum(list.length), ') · ', h('strong', {}, sum(list,'tokens'), ' tokens'),
+        list.some(r=>r.followup == null) ? ' · Follow-up costs unknown' :
+          list.some(r=>r.calls > 1) ? ' · '+sum(list,'followup')+' on follow-up calls (included)' : null),
+      rows, controls);
+    return details;
+  }
+  return h('section', {class:'job-costs panel'},
+    h('div', {class:'row'}, h('h3', {}, 'Cost by job outcome'), h('span',{class:'spacer'}),
+      d.validation.gaps?.length ? h('button', {type:'button',class:'btn',
+        onclick:()=>selectView('Spec & Coverage','Verification')}, 'Check coverage gaps') : null,
+      h('button', {type:'button',class:'btn',onclick:()=>selectView('Diagnostics','Calls')}, 'See calls')),
+    h('p', {}, fmtNum(passed.length), ' of ', fmtNum(jobs.length), jobs.length === 1 ? ' job passed' : ' jobs passed',
+      d.validation.gaps?.length ? ' · '+fmtNum(d.validation.gaps.length)+' coverage gap'+(d.validation.gaps.length===1?'':'s') : null),
+    d.legacyUnbound ? h('p', {class:'notice small'},
+      'Older review. Receipts can match files, but the original validation has no file hashes.') : null,
+    group(open,'Unfinished jobs'), group(passed,'Passed jobs'),
+    h('p', {class:'small'}, 'Also in the total · ',fmtNum(costs.planning),' planning · ',fmtNum(costs.other),' other review tokens'),
+    h('p', {class:'small muted'}, 'Most expensive jobs first. Follow-up calls include every attempt after the first in each job. ',
+      'A pass applies to that job alone. Savings on a re-run are unknown.'));
+}
+
+function costView(d, selectView) {
   const s = d.costSnapshot;
   if (s) {
     const partial = s.totalTokens == null;
@@ -2828,6 +2903,7 @@ function costView(d) {
         stat(s.calls, 'model calls'), stat(s.reportedInput, 'input tokens'), stat(s.reportedOutput, 'output tokens'),
         stat(s.cachedInput, 'cached input (included)'), stat(s.repairTokens, 'repair tokens (included)')),
       h('p', {class:'small muted'}, fmtNum(s.repairCalls), ' repair calls. Compare the same base, head, settings and completed scope. A dash means unknown.'),
+      jobCostView(d, selectView),
       costComparison(s),
       h('details', {class:'panel fold'}, h('summary', {}, 'Snapshot for manual comparison'),
         h('pre', {tabindex:0}, json)),

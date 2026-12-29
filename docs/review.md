@@ -598,4 +598,30 @@ saved snapshots across potentially different tools, models and changes.
 They cannot establish a bill, savings, return on investment or a controlled
 comparison between versions.
 
+### Which jobs used the tokens?
+
+Open **Diagnostics → Cost → Cost by job outcome**. If every job passed
+and the review is still incomplete, choose **Check coverage gaps**.
+A returned result can leave a caller or a required check unresolved.
+If jobs did not pass, expand **Unfinished jobs** to find the most
+expensive one and its first recorded error, then use **See calls** to
+inspect individual attempts. A job with no recorded call may be waiting
+on another job or using an earlier result.
+
+The two job groups, planning and other review work such as synthesis
+share one total. Follow-up tokens are already included. For a job
+with calls costing 100, 20 and 10 tokens, the total is 130. The two
+follow-ups cost 30. The 120 tokens spent before the last call answer
+a different question. None of these amounts predicts savings.
+
+The dashboard separates the final result only when it matches the
+last call alone. A gap in the attempt sequence, unreliable timing or
+a change of execution makes the follow-up cost unknown.
+
+Older reviews can match a receipt to a file without proving the file
+is unchanged since validation. The dashboard flags those reviews.
+If the counts are incomplete, a saved binding fails or the assignments
+cannot be reconciled, the breakdown stays unavailable. The copied
+cost snapshot keeps its original format.
+
 [Documentation index](README.md)
