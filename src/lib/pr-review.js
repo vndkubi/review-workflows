@@ -114,7 +114,12 @@ function prepare({ repo, pr, prepared, session }) {
 // otherwise one item per requirement item, frozen but labelled unapproved.
 // A ticket named in the PR wins when it has a run; otherwise the run of the
 // intent derived from this PR's description (pr-intent.js), when there is one.
-function ticketInputs(run, { ticket, info, repo = null, pr = null }) {
+function ticketInputs(run, { ticket, info, repo = null, pr = null, codeOnly = false }) {
+  if (codeOnly) {
+    run.identity.ticket = null;
+    delete run.identity.ticket_source;
+    return { key: null };
+  }
   const intent = require('./pr-intent');
   let key = ticket || extractTicketKey(info.title, info.headRefName, (info.body || '').slice(0, 2000));
   const origin = key && intent.ticketOrigin(key, repo, pr);
@@ -654,19 +659,19 @@ async function reviewPr(options) {
   return require('./review-owner').withOwner(prDir(options.repo, options.pr), 'review', () => runReview(options));
 }
 
-async function runReview({ session, repo, pr, ticket, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, log = () => {}, prepared, ciApi = null }) {
+async function runReview({ session, repo, pr, ticket, codeOnly = false, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, log = () => {}, prepared, ciApi = null }) {
   if(require('./quality').mode()==='deep'&&(singleAgent||freeReview)) throw Error('Deep quality requires multi-agent review');
   // The single-agent baseline has no seams, red team or synthesis by definition.
   if (singleAgent) [skipSeams, skipRebuttals, skipSynthesis] = [true, true, true];
   const { runDir, run, info, priorBinding } = prepare({ repo, pr, prepared, session });
   log(`run dir ${runDir}; head ${run.identity.head_sha.slice(0, 12)} base ${run.identity.base_sha.slice(0, 12)}`);
   if (session) run.identity.ticket = session.tickets.key;
-  let tickets = session?.tickets || ticketInputs(run, { ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
+  let tickets = session?.tickets || ticketInputs(run, { codeOnly, ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
   if (tickets.key && tickets.source !== 'pr' && !tickets.approved && executor) {
     phase(run, runDir, 'ticket', 'RUNNING', { step: `building the spec of ${tickets.key}` });
     tickets = await ensureTicketSpec({ run, tickets, named: Boolean(ticket), checkout: run.identity.checkout, executor, models, specMode, log });
   }
-  if (prIntent && !ticket && !run.identity.local) {
+  if (!codeOnly && prIntent && !ticket && !run.identity.local) {
     phase(run, runDir, 'ticket', 'RUNNING', { step: 'deriving the intent from the PR' });
     tickets = await ensurePrIntent({ run, tickets, repo, pr, info, checkout: run.identity.checkout, base: run.identity.base_sha, head: run.identity.head_sha, executor, models, specMode, log });
     // confirm mode: review only against an understanding a person confirmed.

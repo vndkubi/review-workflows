@@ -86,6 +86,11 @@ test('PR drafts cannot cross owners, normalized names or truncated prefixes', as
     assert.equal(intake.source, 'github-pr:' + repo + '#501');
     const t = ticketInputs({ identity: {} }, { repo, pr: 501, info: fromPr(501).info });
     assert.equal(t.key, keys[i]);
+    const run = { identity: { ticket: keys[i], ticket_source: 'pr' } };
+    for (const title of ['', keys[i]]) {
+      assert.deepEqual(ticketInputs(run, { repo, pr: 501, info: { title }, codeOnly: true }), { key: null });
+      assert.deepEqual(run.identity, { ticket: null });
+    }
     assert.ok(t.specMarkdown);
   }
 });

@@ -98,6 +98,17 @@ lines and operations such as revalidation still require a checkout. The
 command keeps review decisions and attempts unchanged. Ordinary `clean`
 does not create an archive.
 
+## SPEC selection per PR
+
+In New review, use standard PR review and enter one or more PR numbers.
+Auto uses normal ticket discovery and the configured PR intent policy.
+Provided uses a ticket key (`--ticket PAY-12`). Check its SPEC and approval
+before relying on it. Code only (`--code-only`) skips both ticket discovery
+and PR intent, including previously saved intent. It does not change review
+depth. `--no-pr-intent` alone still allows ticket discovery.
+Selections belong to PR numbers in the current repository. Check them before
+starting the queue. Reviewer sessions retain their separate single-PR rules.
+
 ## PR-derived ticket keys
 
 Automatic intent and `arw ticket --from-pr owner/name#123` use a key

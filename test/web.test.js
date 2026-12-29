@@ -390,6 +390,18 @@ test('dashboard server', async (t) => {
       assert.deepEqual(r.json.jobs.map((j) => j.title), ['acme/shop#3', 'acme/shop#5', 'acme/shop#7'], 'in order, each PR once');
       assert.deepEqual(r.json.jobs[1].args, ['review', '--repo', 'acme/shop', '--pr', '5', '--workers', '2']);
       assert.deepEqual(r.json.jobs.map((j) => j.target.id), ['acme__shop__3', 'acme__shop__5', 'acme__shop__7']);
+      const mixed = specByPr => call(port, 'POST', '/api/reviews/batch', {
+        body: { repo: 'acme/shop', prs: [8, 6, 4, 6], specByPr }, headers: auth });
+      const choices = { 4: { mode: 'auto' }, 6: { mode: 'ticket', ticket: 'PAY-6' }, 8: { mode: 'code' } };
+      const routed = await mixed(choices);
+      assert.deepEqual(routed.json.jobs.map(j => j.args.slice(4)), [['8', '--code-only'], ['6', '--ticket', 'PAY-6'], ['4']]);
+      for (const bad of [null, [], {}, { ...choices, 9: choices[4] }, ...[
+        null, { mode: 'wrong' }, { mode: 'ticket' }, { mode: 'ticket', ticket: 'bad' },
+        { mode: 'code', ticket: 'PAY-6' }, { mode: 'auto', workers: 1 },
+      ].map(row => ({ ...choices, 6: row }))]) assert.equal((await mixed(bad)).status, 400);
+      const singleCode = codeOnly => call(port, 'POST', '/api/reviews', { body: { repo: 'acme/shop', pr: 10, codeOnly }, headers: auth });
+      assert.equal((await singleCode(true)).json.args.at(-1), '--code-only');
+      assert.equal((await singleCode('false')).status, 400);
       const one = await call(port, 'POST', '/api/reviews', { body: { repo: 'acme/shop', pr: 9, ticket: 'SHOP-1' }, headers: auth });
       assert.deepEqual([one.status, one.json.args], [200, ['review', '--repo', 'acme/shop', '--pr', '9', '--ticket', 'SHOP-1']]);
       assert.equal((await call(port, 'POST', '/api/reviews', { body: { repo: 'acme/shop', pr: 9, ticket: 'bad key' }, headers: auth })).status, 400);

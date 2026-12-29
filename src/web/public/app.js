@@ -2693,10 +2693,10 @@ function reviewLimitSummary(limits, batch) {
           'No input token limit is configured.'));
 }
 
-function reviewScope(raw, ticket, local) {
+function reviewScope(raw, local) {
   const numbers = [...new Set(raw.split(/[\s,]+/).filter(Boolean).map(Number))];
   const batch = !local && numbers.length > 1;
-  return { numbers, batch, warn: batch && Boolean(ticket.trim()) };
+  return { numbers, batch };
 }
 
 const REPOSITORY_REVIEWS = '/api/repository-reviews';
@@ -3039,7 +3039,7 @@ function renderNewReview() {
   const repo = repoSelect(false);
   // One PR, or several to queue ("12, 15, 20"): one review job each, run one after another.
   const pr = h('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9][0-9, ]*', placeholder: 'PR number, or several to queue: 12, 15, 20', required: true });
-  const prNumbers = () => reviewScope(pr.value, '', false).numbers;
+  const prNumbers = () => reviewScope(pr.value, false).numbers;
   const togglePr = (n, on) => {
     const list = prNumbers().filter((x) => x !== n);
     if (on) list.push(n);
@@ -3089,7 +3089,7 @@ function renderNewReview() {
         h('button',{type:'button',class:'btn',onclick:loadPrs},'Retry')));
     }
   };
-  repo.addEventListener('change', () => { pr.value = ''; updateScope(); loadPrs(); });
+  repo.addEventListener('change', () => { pr.value = ''; ticket.value = ''; specRows.clear(); updateScope(); loadPrs(); });
   // Local self-review: no PR yet, the diff comes from a directory on disk.
   const source = h('select', { 'aria-label': 'what to review' },
     h('option', { value: 'pr' }, 'A pull request on GitHub'),
@@ -3110,7 +3110,30 @@ function renderNewReview() {
   const maxCalls = h('input', { type: 'number', min: '1', max: '10000', value: '32' });
   const minutes = h('input', { type: 'number', min: '1', max: '1440', value: '30' });
   const inputBudget = h('input', { type: 'number', min: '1', max: '100000000', placeholder: 'Optional input tokens' });
-  const batchHelp = h('p', { class: 'small muted' }, 'Select several PRs or enter their numbers to queue one review at a time. A ticket applies to a single PR only.');
+  const specRows = new Map();
+  const specList = h('div', { class: 'stack' });
+  const batchHelp = h('div', { class: 'stack' },
+    h('strong', {}, 'SPEC per pull request'),
+    h('div', { class: 'small muted' }, 'Auto looks for a ticket or uses PR intent if enabled. Treat inferred intent as unconfirmed until approved. Provided uses your ticket key. Code only skips both.'),
+    specList);
+  function specRow(number) {
+    if (specRows.has(number)) return specRows.get(number);
+    const key = h('input', { type: 'text', size: 16, 'aria-label': 'Ticket for PR #' + number, placeholder: 'Ticket key, e.g. PAY-12',
+      pattern: '[A-Z][A-Z0-9]+-[0-9]+', title: 'Use a ticket key like PAY-12', required: true, disabled: true, hidden: true });
+    const select = h('select', { 'aria-label': 'SPEC for PR #' + number },
+      h('option', { value: 'auto' }, 'Auto SPEC'),
+      h('option', { value: 'ticket' }, 'Provided SPEC'),
+      h('option', { value: 'code' }, 'Code only'));
+    select.addEventListener('change', () => {
+      key.hidden = key.disabled = select.value !== 'ticket';
+    });
+    const row = {
+      element: h('div', { class: 'row' }, h('strong', {}, '#' + number), select, key),
+      choice: () => select.value === 'ticket' ? { mode: 'ticket', ticket: key.value } : { mode: select.value },
+    };
+    specRows.set(number, row);
+    return row;
+  }
   const limits = h('div', { class: 'panel stack', hidden: true },
     h('strong', {}, 'One open PR · Local decision only'),
     h('label',{class:'field'},'Reviewer profile',study),unlimitedOption,studyInfo,
@@ -3164,7 +3187,7 @@ function renderNewReview() {
   const scopeInfo = h('div', { class: 'review-scope', role: 'status' });
   function updateScope() {
     const local = source.value === 'local';
-    const {numbers, batch, warn} = reviewScope(pr.value,ticket.value,local);
+    const {numbers, batch} = reviewScope(pr.value,local);
     const single = !local && !isDemoMode() && repo.value && /^[1-9]\d*$/.test(pr.value.trim()) && Number.isSafeInteger(numbers[0]);
     const targetQuery = single ? 'repo='+encodeURIComponent(repo.value)+'&pr='+numbers[0] : '';
     if (targetQuery !== sizeTarget) {
@@ -3176,7 +3199,11 @@ function renderNewReview() {
     }
     const guarded = !local && reviewer.checked;
     limits.hidden = !guarded;
-    batchHelp.hidden = guarded;
+    batchHelp.hidden = guarded || local;
+    ticket.parentElement.hidden = !guarded;
+    const valid = numbers.length && numbers.length <= 20 && numbers.every(n => Number.isSafeInteger(n) && n > 0);
+    put(specList, batchHelp.hidden ? [] : valid ? numbers.map(n => specRow(n).element)
+      : numbers.length ? 'Enter up to 20 positive PR numbers.' : 'Enter PR numbers to choose how each one is reviewed.');
     const experiment=guarded && Boolean(study.value);
     if(!experiment) unbounded.checked=false;
     unlimitedOption.hidden=studyInfo.hidden=!experiment;
@@ -3192,7 +3219,7 @@ function renderNewReview() {
       if (guarded) box.checked = false;
     }
     ticket.placeholder = guarded ? 'Optional linked SPEC, e.g. ACME-7' : 'Optional ticket, e.g. ACME-7';
-    ticket.disabled = batch || local || experiment;
+    ticket.disabled = !guarded || batch || experiment;
     prList.querySelectorAll('input[type=checkbox]').forEach(el => { el.checked = numbers.includes(Number(el.value)); });
     const target = local ? 'Local ' + mode.value + ' · base ' + (base.value.trim() || 'main')
       : numbers.length ? repo.value + ' #' + numbers.join(', #') : 'Select a pull request';
@@ -3209,8 +3236,7 @@ function renderNewReview() {
     put(submitButton, batch ? 'Start '+numbers.length+' reviews' : 'Start review');
     put(scopeInfo, h('strong', {}, target), batch ? ' · One PR at a time' : '',
       ' · ', depth === 'quick' ? 'Quick triage · No requirement grading' : 'Deep audit',
-      !local && !batch && ticket.value.trim() ? ' · Ticket ' + ticket.value.trim() : '',
-      ' · ', workers.value, ' workers', warn ? h('strong', { class: 'err' }, ' · Your ticket will be excluded.') : null,
+      ' · ', workers.value, ' workers',
       isDemoMode() ? null : reviewLimitSummary(state.config.review_limits, batch),
       local ? h('div', { class: 'small muted' }, 'Local report only. No pull request will be created.') : destination);
   }
@@ -3252,7 +3278,7 @@ function renderNewReview() {
       for (const k of Object.keys(flags)) if (k !== 'refresh') body[k] = boxes[k].checked;
       return send(() => startJob(api('POST', '/api/reviews/local', body), 'Local review'));
     }
-    const {numbers,warn} = reviewScope(pr.value,ticket.value,false);
+    const {numbers} = reviewScope(pr.value,false);
     if (!numbers.length || numbers.some(n => !Number.isSafeInteger(n) || n < 1)) return toast('Enter positive PR numbers.');
     if (reviewer.checked) {
       if (!/^[1-9]\d*$/.test(pr.value.trim())) return toast('Choose one PR number.');
@@ -3265,11 +3291,13 @@ function renderNewReview() {
         }),
       }), 'Reviewer session'));
     }
-    if (warn && !confirm('Start '+numbers.length+' reviews without ticket '+ticket.value.trim()+'?')) return;
+    if (numbers.length > 20) return toast('Choose up to 20 PRs.');
+    const specByPr = Object.fromEntries(numbers.map(n => [n, specRow(n).choice()]));
     const body = { repo: repo.value, workers: Number(workers.value) || undefined, freeReview: depth === 'quick' };
     for (const k of Object.keys(flags)) body[k] = boxes[k].checked;
-    if (numbers.length > 1) return send(() => queueReviews({ ...body, prs: numbers }));
-    return send(() => startJob(api('POST', '/api/reviews', { ...body, pr: numbers[0], ticket: ticket.value.trim() || undefined }), 'Review'));
+    if (numbers.length > 1) return send(() => queueReviews({ ...body, prs: numbers, specByPr }));
+    const choice = specByPr[numbers[0]];
+    return send(() => startJob(api('POST', '/api/reviews', { ...body, pr: numbers[0], ticket: choice.ticket, codeOnly: choice.mode === 'code' }), 'Review'));
   };
   put($main,
     h('div', {class:'row'}, h('h1', {}, 'New review'), h('span',{class:'spacer'}),

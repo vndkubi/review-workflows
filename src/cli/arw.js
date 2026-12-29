@@ -74,7 +74,7 @@ PR review (plan -> freeze -> waves -> validate -> report):
                                                self-review before a PR (--head: one commit range)
   arw review --repo owner/name --pr <n>[,<n>...] [--ticket KEY] [--workers 4] [--single-role]
                                                several PRs: reviewed one after another
-             [--skip-seams] [--skip-rebuttals] [--skip-synthesis] [--refresh] [--no-pr-intent]
+             [--skip-seams] [--skip-rebuttals] [--skip-synthesis] [--refresh] [--no-pr-intent] [--code-only]
              [--single-agent]   baseline: one reviewer over the whole diff, no planner/seams/red team/synthesis
              [--free-review]    baseline: only the free reviews (ARW_HUNT_LENSES) and the plain review, no planned units
   arw review --reviewer --repo owner/name --pr <n> [--ticket KEY] [--max-calls 32] [--minutes 30] [--input-budget N]
@@ -188,7 +188,8 @@ async function cmdTicket(argv) {
 }
 
 async function cmdReview(argv) {
-  const args = parseArgs(argv, ['reviewer', 'unbounded', 'singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noPrIntent', 'formalSpec']);
+  const args = parseArgs(argv, ['reviewer', 'unbounded', 'singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noPrIntent', 'formalSpec', 'codeOnly']);
+  if (args.codeOnly && (args.ticket || args.local || args.formalSpec)) throw Error('--code-only requires a PR without --ticket or --formal-spec');
   if ('allSource' in args || 'dryRun' in args) throw Error('Use review --all-source with the exact option names');
   if (!args.reviewer && (args.unbounded || args.study)) throw Error('Study requires --reviewer');
   if (args.reviewer) {
@@ -241,6 +242,7 @@ async function reviewOne(args, local, pr) {
     repo: args.repo,
     pr,
     ticket: args.ticket,
+    codeOnly: args.codeOnly,
     prIntent: !args.noPrIntent,
     specMode: args.formalSpec ? 'formal' : args.specMode || null,
     executor,

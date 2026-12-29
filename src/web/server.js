@@ -175,12 +175,15 @@ function reviewJob(repo, pr, body) {
     if (spec.ticket) args.push('--ticket', spec.ticket);
     return { kind: 'review', title: repo + '#' + pr + ' · Reviewer', args, target: { type: 'pr', id: repo.replace('/', '__') + '__' + pr + '~' + spec.id } };
   }
+  if (body.codeOnly !== undefined && (typeof body.codeOnly !== 'boolean' || (body.codeOnly && body.ticket)))
+    throw data.httpError(400, 'Choose either Code only or a ticket');
+  if (body.codeOnly) args.push('--code-only');
   if (body.ticket) args.push('--ticket', checkKey(body.ticket));
   if (body.workers) args.push('--workers', String(Math.max(1, Math.min(8, Number(body.workers) || 4))));
   for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh']) {
     if (body[flag]) args.push(`--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
   }
-  return { kind: 'review', title: `${repo}#${pr}`, args, target: { type: 'pr', id: `${repo.replace('/', '__')}__${pr}` } };
+  return { kind: 'review', title: `${repo}#${pr}` + (body.codeOnly ? ' · Code only' : body.ticket ? ' · ' + body.ticket : body.specByPr ? ' · Auto SPEC' : ''), args, target: { type: 'pr', id: `${repo.replace('/', '__')}__${pr}` } };
 }
 
 // What the Insights numbers are made of, as a signature of stat calls only:
@@ -532,6 +535,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['POST', /^\/api\/reviews$/, async (m, q, body) => {
       const repo = knownRepo(String(body.repo || ''));
       if (body.reviewer && !/^[1-9]\d*$/.test(String(body.pr))) throw data.httpError(400, 'Choose exactly one PR');
+      if (body.specByPr !== undefined) throw data.httpError(400, 'Use per-PR selections on the batch endpoint');
       const job = reviewJob(repo, prNumber(body.pr), body);
       if (body.reviewer) {
         const prior = queue.list().find(j => j.target?.id === job.target.id);
@@ -553,7 +557,20 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       } catch (err) {
         throw data.httpError(400, err.message);
       }
-      const jobs = prs.map(pr => reviewJob(repo, pr, { ...body, ticket: undefined }));
+      const choices = body.specByPr;
+      if (body.ticket || body.codeOnly || (choices !== undefined && (!choices || typeof choices !== 'object' ||
+          Array.isArray(choices) || Object.keys(choices).length !== prs.length)))
+        throw data.httpError(400, 'Select a SPEC mode for each PR');
+      // Validate the whole selection before enqueueing anything. Never merge row options into the job.
+      const jobs = prs.map(pr => {
+        if (choices === undefined) return reviewJob(repo, pr, body);
+        const row = choices[pr];
+        const named = row?.mode === 'ticket';
+        if (!['auto', 'code', 'ticket'].includes(row?.mode) || Object.keys(row).length !== (named ? 2 : 1) ||
+            (named && (typeof row.ticket !== 'string' || !data.TICKET_KEY.test(row.ticket))))
+          throw data.httpError(400, 'Invalid SPEC selection for PR #' + pr);
+        return reviewJob(repo, pr, { ...body, codeOnly: row.mode === 'code', ticket: named ? row.ticket : undefined });
+      });
       const existing = jobs.map(checkReviewOwner);
       return { jobs: jobs.map((job, i) => existing[i] || queue.enqueue(job)) };
     }],

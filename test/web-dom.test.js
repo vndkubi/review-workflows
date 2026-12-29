@@ -1544,12 +1544,11 @@ test('standard review limits separate calls, estimated input and missing configu
   assert.doesNotMatch(text({ calls: -1, input: 'bad' }), /uncapped|-1|bad/);
 });
 
-test('batch scope deduplicates PRs and never silently drops a typed ticket', () => {
+test('batch scope deduplicates PRs in selection order', () => {
   const app = makeContext();
-  assert.equal(app.reviewScope('12, 12', 'ABC-1', false).batch, false);
-  assert.equal(app.reviewScope('12 15', 'ABC-1', false).warn, true);
-  assert.equal(app.reviewScope('12 15', '', false).warn, false);
-  assert.equal(app.reviewScope('12, 15', 'ABC-1', true).batch, false);
+  assert.equal(app.reviewScope('12, 12', false).batch, false);
+  assert.deepEqual([...app.reviewScope('15 12 15', false).numbers], [15, 12]);
+  assert.equal(app.reviewScope('12, 15', true).batch, false);
 });
 
 test('preview readiness tracks the latest request and its exact options', () => {
