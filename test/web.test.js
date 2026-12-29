@@ -34,6 +34,11 @@ test('lightweight requirements are readable before any decision table exists', (
     assert.equal(ticket.state,row().state);
     assert.equal(ticket.spec,null);
     assert.equal(ticket.spec_version,null);
+    assert.equal(ticket.requirements_version,require('../src/lib/util').sha256Value(req));
+    save('requirements.json',{...req,items:[{id:'AC1',then:'Keep the new address.'}]});
+    assert.notEqual(ticketDetail(key).requirements_version,ticket.requirements_version);
+    assert.equal(ticket.requirements.items[0].then,'Keep the old address.');
+    save('requirements.json',req);
     assert.equal(ticket.gates.SPEC.valid,false);
     // A damaged extraction must not take the whole review inbox down.
     fs.writeFileSync(path.join(dir,'requirements.json'), '{"items":[');
@@ -41,6 +46,7 @@ test('lightweight requirements are readable before any decision table exists', (
     assert.equal(row().items,0);
     assert.equal(ticketDetail(key).state,row().state);
     assert.equal(ticketDetail(key).requirements,null);
+    assert.equal(ticketDetail(key).requirements_version,null);
     for (const invalid of [{items:[null]}, {items:[{}]}, {...req,ticket:'OTHER-9'}]) {
       save('requirements.json',invalid);
       assert.equal(row().state,'REQUIREMENTS_UNAVAILABLE');

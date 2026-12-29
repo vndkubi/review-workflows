@@ -208,7 +208,8 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .review-spec h3 { margin: 20px 0 8px; font-size: 15px; }
 .review-spec h4 { margin: 0 0 4px; font-size: 16px; line-height: 1.4; }
 .review-spec .check-counts { gap: 12px; }
-.check-counts input { width: min(270px, 100%); margin-left: auto; min-width: 0; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--panel); }
+.check-counts input { width: min(270px, 100%); margin-left: auto; }
+.check-counts input, .test-builder input { min-width: 0; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--panel); }
 .review-check:not([hidden]) { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 12px; }
 .review-check { background: var(--panel); padding: 16px; border: 1px solid var(--border); }
 .review-check + .review-check { border-top: none; }
@@ -247,6 +248,25 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .spec-example summary { padding: 5px 0; }
 .spec-example p { margin: 6px 0; line-height: 1.5; }
 .spec-example pre, .manual-example pre { padding: 10px; margin: 4px 0; border: 1px solid var(--border); border-radius: 6px; white-space: pre-wrap; font-size: 13px; user-select: all; }
+
+.test-plan { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
+.test-plan > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.test-plan p { margin: 6px 0; }
+.test-builder { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }
+.test-builder input { width: 100%; }
+.test-options { max-height: min(50vh, 380px); overflow: auto; margin: 6px 0; }
+.test-choice:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 4px; border-bottom: 1px solid var(--border); }
+.test-choice .small { margin-top: 3px; }
+.test-plan .btn { margin-right: 2px; }
+.test-order > li, .test-choice { scroll-margin-top: 72px; }
+.test-order { margin: 0 0 10px; padding-left: 24px; }
+.test-order > li { margin: 12px 0; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.test-order dd, .test-order strong { white-space: pre-wrap; }
+.test-sheet { font: inherit; user-select: all; white-space: pre-wrap; padding: 12px; background: var(--panel-2); }
+@media (max-width: 860px) {
+  .test-builder { grid-template-columns: minmax(0, 1fr); }
+  .test-options { max-height: 32vh; }
+}
 
 .current-spec { scroll-margin-top: 72px; }
 @media (max-width: 680px) {

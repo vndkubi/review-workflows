@@ -3,7 +3,7 @@
 // disk, so the UI shows exactly what the CLI produced.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readJsonIfExists, sha256 } = require('../lib/util');
+const { readJsonIfExists, sha256, sha256Value } = require('../lib/util');
 const { RUNS, ticketDir, prDir, gateState, GATES } = require('../lib/runs');
 const { revisionDir } = require('../lib/freeze');
 const { packetRel } = require('../lib/driver');
@@ -335,6 +335,7 @@ function ticketDetail(key) {
     evidence,
     handoff,
     requirements,
+    requirements_version: requirements ? sha256Value(requirements) : null,
     spec: bytes ? JSON.parse(bytes.toString('utf8')) : null,
     spec_version: bytes ? sha256(bytes) : null,
     analysis: readJsonIfExists(path.join(dir, 'analysis.json')),

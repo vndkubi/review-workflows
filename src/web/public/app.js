@@ -2230,15 +2230,22 @@ function plainCriterion(ac) {
   return ac.given === 'the change described by the ticket is in place' && ac.when === 'this criterion applies';
 }
 
-function manualExample(ac, ref, item) {
+function exampleParts(ac) {
   const plain = plainCriterion(ac);
   const steps = [plain ? null : ac.given, plain ? null : ac.when, ac.then]
     .map(value => typeof value === 'string' && value.trim() ? value : '');
-  const [given, when, then] = steps;
+  const [given] = steps;
   const quote = ac.evidence?.quote;
   // A saved condition sometimes describes the action itself. Keep the
   // original sentence as a Gherkin bullet instead of writing "Given When".
   const clarify = /^(?:When|Then)\s/i.test(given);
+  const api = [...steps, quote].some(s => /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[ \t]+\//.test(s));
+  return {steps, quote, clarify, api};
+}
+
+function manualExample(ac, ref, item) {
+  const {steps, quote, clarify, api} = exampleParts(ac);
+  const [given, when, then] = steps;
   const assumed = item?.label === 'INFERRED';
   const rule = assumed && item.kind === 'rule';
   const criterion = ac.kind === 'inferred' || (assumed && item.kind === 'ac');
@@ -2253,7 +2260,6 @@ function manualExample(ac, ref, item) {
   // a different example or let an extra line create another scenario.
   const single = value => value && value.trim() === value && !/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(value);
   const draft = steps.every(single) && /^[\w.-]+$/.test(ac.id) && (!ref || single(ref));
-  const api = [...steps, quote].some(s => /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[ \t]+\//.test(s));
   return h('div', {class:'manual-example', dataset:{criterion:ac.id}},
     h('strong', {}, ac.id),
     caution.length ? h('span', {class:'spec-caution'}, ' · ', caution.join(' · ')) : null,
@@ -2344,6 +2350,137 @@ function checkEvidence(d, item, note) {
   return group;
 }
 
+// The saved criteria are examples. Their IDs and links do not tell us
+// which request follows which, or whether a client can take that path.
+function testPlan(criteria, source, items) {
+  if (!criteria?.length || (items != null && !Array.isArray(items))) return null;
+  const byId = new Map(criteria.map(ac => [ac.id, {ac, links:[]}]));
+  if (byId.size !== criteria.length || criteria.some(ac =>
+    !/^AC[1-9]\d*$/.test(ac.id) || typeof ac.then !== 'string' || !ac.then.trim())) return null;
+  for (const row of items || []) {
+    if (typeof row?.id !== 'string' || !row.id.trim()) return null;
+    const ids = row.acs || [];
+    if (!Array.isArray(ids) || new Set(ids).size !== ids.length) return null;
+    for (const id of ids) {
+      const entry = byId.get(id);
+      if (!entry || (row.kind === 'ac' && (ids.length !== 1 || row.expected !== entry.ac.then))) return null;
+      entry.links.push(row);
+    }
+  }
+  const unlinked = items && [...byId.values()].filter(x => !x.links.length).length;
+  const body = h('div', {});
+  const fold = h('details', {class:'test-plan', ontoggle:() => {
+    if (fold.open && !body.children.length) add(body, planSteps([...byId.values()], source, Boolean(items)));
+  }}, h('summary', {}, 'Plan a manual test · ', byId.size, byId.size === 1 ? ' example' : ' examples',
+    unlinked ? h('span', {class:'spec-caution'}, ' · ', unlinked, ' without a review item') : null), body);
+  return fold;
+}
+
+function testSheet(chosen, source) {
+  // Indent continuation lines so a quote cannot introduce a numbered
+  // step or an observed result in the plain-text copy.
+  const field = value => String(value).replace(/\r\n?|[\n\u0085\u2028\u2029]/g, '\n    ');
+  const lines = ['Manual test draft · No test has run',
+    'Confirm each example with its owner. Check the order and test alternative outcomes separately.',
+    'Environment and version · ____', 'Test data · ____'];
+  const sources = ['Sources', field(source)];
+  for (const [i, step] of chosen.entries()) {
+    lines.push('', (i+1)+'. '+field(step.label), '  '+step.setup+' · '+field(step.given),
+      '  Action · '+field(step.when), '  Expect · '+field(step.then),
+      '  Observed · ____', '  Evidence · ____');
+    if (step.quote) sources.push('Step '+(i+1)+' · '+field(step.origin)+' · '+field(step.quote));
+  }
+  if (chosen.some(x => x.api)) lines.push('',
+    'For API calls, record the response status, fields and values. Check what the client shows or sends next.',
+    'Which value carries over? What should the client do if the request fails or times out?');
+  lines.push('', 'Restore test data · ____', 'Open questions · ____', '', ...sources);
+  return lines.join('\n');
+}
+
+function planSteps(entries, source, hasItems) {
+  const chosen = [], rows = [];
+  const count = h('div', {class:'small muted',role:'status'});
+  const total = h('div', {role:'status',class:'small'});
+  const order = h('ol', {class:'test-order'});
+  const draft = h('div', {});
+  const filter = h('input', {type:'search','aria-label':'Find a test example',placeholder:'Find a test example',oninput:() => {
+    const q = filter.value.trim().toLowerCase();
+    let visible = 0;
+    for (const row of rows) {
+      row.hidden = !row.children[0].textContent.toLowerCase().includes(q);
+      if (!row.hidden) visible++;
+    }
+    put(count, !q ? '' : visible ? visible + ' of ' + rows.length + ' shown' : 'No matches. Clear the search to see all examples.');
+  }});
+  function button(name, label, click) {
+    return h('button', {type:'button',class:'btn','aria-label':name,onclick:click}, label);
+  }
+  function refresh() {
+    put(total, chosen.length ? chosen.length + (chosen.length === 1 ? ' step' : ' steps') :
+      'Add an example to see the steps. You can use the same example twice.');
+    const actions = [];
+    put(order, chosen.map((step, i) => {
+      const n = i + 1;
+      const change = j => {
+        chosen.splice(i, 1);
+        if (j !== null) chosen.splice(j, 0, step);
+        const updated = refresh();
+        const next = updated[j ?? Math.min(i, chosen.length - 1)];
+        const target = j === null ? next?.remove : (j < i ? next.up : next.down) || next.row;
+        (target || filter).focus();
+      };
+      const up = i ? button('Move step '+n+' up', 'Up', () => change(i-1)) : null;
+      const down = i+1 < chosen.length ? button('Move step '+n+' down', 'Down', () => change(i+1)) : null;
+      const remove = button('Remove step '+n, 'Remove', () => change(null));
+      const row = h('li', {tabindex:-1}, h('strong', {}, step.then),
+        h('div', {class:'small muted'}, step.label),
+        h('dl', {class:'check-context'}, h('dt', {}, step.setup), h('dd', {}, step.given),
+          h('dt', {}, 'Action'), h('dd', {}, step.when)),
+        h('div', {class:'row'}, up, down, remove));
+      actions.push({row, up, down, remove});
+      return row;
+    }));
+    if (!chosen.length) {
+      put(draft);
+      return actions;
+    }
+    const sheet = h('pre', {class:'test-sheet',tabindex:0}, testSheet(chosen, source));
+    put(draft, h('details', {class:'fold'}, h('summary', {}, 'Test sheet for QA'),
+      h('p', {class:'small muted'}, 'Check for private information before sharing.'),
+      button('Select test sheet text', 'Select test sheet text', () => {
+        sheet.focus();
+        window.getSelection().selectAllChildren(sheet);
+      }), sheet));
+    return actions;
+  }
+  for (const {ac, links} of entries) {
+    const {steps:[given, when, then], clarify, quote, api} = exampleParts(ac);
+    const notes = [ac.id];
+    if (ac.kind === 'inferred' || links.some(r => r.kind === 'ac' && r.label === 'INFERRED')) notes.push('Inferred criterion');
+    if (hasItems && !links.length) notes.push('No linked review item');
+    for (const link of links) {
+      const reason = link.kind === 'gap' ? 'Missing rule' : link.kind === 'contradiction' ? 'Conflicting rules'
+        : link.kind === 'rule' && link.label === 'INFERRED' ? 'Inferred rule' : '';
+      notes.push(reason ? link.id+' ('+reason+')' : link.id);
+    }
+    if (!quote) notes.push('No source quote');
+    if (clarify) notes.push('Check setup');
+    const step = {label:notes.join(' · '), api, quote, then, origin:ac.evidence?.source || 'Source',
+      setup:clarify ? 'Context' : 'Prepare', given:given || 'What must be true before you start?',
+      when:when || 'What action triggers the change?'};
+    const addStep = button('Add '+ac.id, 'Add', () => { chosen.push(step); refresh(); });
+    rows.push(h('div', {class:'test-choice', dataset:{criterion:ac.id}},
+      h('div', {}, h('div', {}, then), h('div', {class:'small muted'}, [given, when].filter(Boolean).join(' · ')),
+        h('div', {class:'small muted'}, step.label)), addStep));
+  }
+  refresh();
+  return h('div', {}, h('p', {}, 'Choose one path in the order you want to try it. Confirm that each step leads to the next.'),
+    h('p', {class:'small muted'}, 'This is a draft. Leaving this view clears your steps. No test runs here.'),
+    h('div', {class:'test-builder'},
+      h('div', {}, filter, count, h('div', {class:'test-options'}, rows)),
+      h('div', {}, total, order, draft)));
+}
+
 function itemsView(d, jump) {
   if (!d.items?.length) return h('p', {class:'muted'}, 'No review items were recorded.');
   const basis = d.reviewSpec || {};
@@ -2418,12 +2555,17 @@ function itemsView(d, jump) {
       found.textContent = term ? n ? n + ' of ' + d.items.length + ' shown' : 'No matches. Clear the search to see all items.' : '';
     },
   });
+  const authority = basis.kind === 'requirement-unapproved' ? 'Unconfirmed at review time' :
+    basis.kind === 'requirement' ? 'Approved at review time' : 'Approval at review time unknown';
+  const source = ['Review ' + (d.validation?.context_id || 'version unavailable'), authority,
+    d.validation?.drift?.length ? 'Historical · inputs changed' : '',
+    d.validation?.complete === false || (d.validation?.status && d.validation.status !== 'EXECUTED_PASS') ? 'Incomplete review' : '',
+  ].filter(Boolean).join(' · ');
   return h('section', {class:'review-spec'},
     h('div', {class:'row'}, h('h2', {}, 'What this review checked'), jump),
     h('p', {class:'muted'}, d.items.length, d.items.length === 1 ? ' expectation' : ' expectations',
       d.identity?.ticket_source === 'pr' ? ' from the PR' : '', ' · ',
-      basis.kind === 'requirement-unapproved' ? 'Unconfirmed at review time' :
-        basis.kind === 'requirement' ? 'Approved at review time' : 'Approval at review time unknown'),
+      authority),
     d.validation?.drift?.length ? h('p', {class:'notice'}, 'Review inputs changed. Treat these results as historical.') :
       d.validation?.complete === false || (d.validation?.status && d.validation.status !== 'EXECUTED_PASS')
         ? h('p', {class:'notice'}, 'The review did not finish successfully. These are the recorded results so far.') : null,
@@ -2431,6 +2573,7 @@ function itemsView(d, jump) {
       ? 'The original review items could not be verified. Only recorded results and notes are available.'
       : 'The requirement source could not be verified. Check the original ticket before relying on these items.') : null,
     basis.citationsUnavailable ? h('p', {class:'notice'}, 'Citations unavailable. The saved answers could not be linked to verified review files.') : null,
+    canRead ? testPlan(criteria, source, d.items) : null,
     h('div', {class:'row check-counts'},
       h('span', {}, [...counts].map(([label, n]) => n + ' ' + label.toLowerCase()).join(' · ')),
       d.items.length > 8 ? [search, found] : null),
@@ -2876,6 +3019,8 @@ function requirementsBrief(t) {
       ? h('p', {class:'muted'}, 'Use these criteria to review the change. No formal approval recorded.')
       : h('p', {class:'notice'}, 'Saved requirements only. Check the run status before using them.'),
     req.note ? h('p', {class:'notice'}, req.note) : null,
+    t.state === 'LIGHTWEIGHT_READY' ? testPlan(items, [t.key, 'Unconfirmed requirements',
+      t.requirements_version || 'Version unavailable'].filter(Boolean).join(' · ')) : null,
     h('ol', {}, items.slice(0, 6).map(row)),
     items.length > 6 ? h('details', {class:'fold'}, h('summary', {}, 'More requirements (' + (items.length - 6) + ')'),
       h('ol', {start:7}, items.slice(6).map(row))) : null,
@@ -3024,6 +3169,8 @@ function specDecision(key, t) {
   return h('div', { class: 'spec-decision' },
     h('section', { class: 'panel' },
       h('h2', {}, 'What the requirements say'),
+      testPlan(items, [key, 'SPEC', t.spec_version || 'Version unavailable', 'Check the decision before use'].join(' · '),
+        s.review_items),
       items.length ? [h('ul', { class: 'spec-sources' }, items.slice(0, 6).map(source)),
         items.length > 6 ? h('details', {class:'fold'}, h('summary', {}, 'More sources (' + (items.length - 6) + ')'),
           h('ul', {class:'spec-sources'}, items.slice(6).map(source))) : null]

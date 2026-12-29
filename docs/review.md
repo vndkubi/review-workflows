@@ -176,6 +176,35 @@ or outcome. Clarify the setup first. Missing steps, placeholders and
 multiline text stay in the manual view. A draft has no step definitions,
 performs no requests and records no test result or approval.
 
+### Plan one path through the examples
+
+Expand **Plan a manual test** in **Coverage → Items** or on a SPEC.
+Start with the result a user should see. Search for a setup, request,
+outcome or criterion and choose **Add** in the order you want to try
+the steps. You can add a step twice, move it up or down, or remove it.
+Changing the search keeps your chosen steps. Leaving the view clears
+them.
+
+For example, choose the request, the waiting state and the failed
+state in the report example. A status request may return HTTP 200 while
+the export itself has failed. Check the error and whether Download
+is hidden. Make a separate plan for the ready state. Before moving to
+the next step, confirm how the client obtains the report ID and how
+it should handle a lost response. An example number or shared field
+does not establish the order of requests.
+
+Use **Test sheet for QA → Select test sheet text** to select a draft
+you can copy. Check the source and remove private data before sharing.
+Record actual observations, evidence and cleanup in your own copy.
+Planning runs no tests, calls no model and changes no decision.
+
+The review uses its frozen requirements. The ticket uses its displayed
+SPEC or saved lightweight criteria. Use the version in **Sources**
+when comparing drafts. A criterion without a linked review item is
+available for discussion even though no item verdict can be attributed
+to it. Confirm inferred behavior and any missing setup with the owner.
+If the sources cannot be matched, check the original requirements.
+
 ## Exit codes
 
 These codes describe the standard workflow. [Reviewer sessions](reviewer-implementation.md#read-the-report) and [offline checks](offline-checks.md) have their own status codes.

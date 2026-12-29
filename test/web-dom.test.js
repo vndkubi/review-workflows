@@ -150,7 +150,11 @@ function makeContext() {
   const body = new Element('body');
   const document = {
     body,
-    createElement: (tag) => new Element(tag),
+    createElement: (tag) => {
+      const el = new Element(tag);
+      el.focus = () => { document.activeElement = el; };
+      return el;
+    },
     createTextNode: (text) => new Text(text),
     getElementById: (id) => {
       if (!byId.has(id)) byId.set(id, new Element('div'));
@@ -488,6 +492,157 @@ test('manual checks never borrow a missing source or settle a conflicting rule',
     show({}, {requirements:[ac,{...ac,then:'Second definition'}]})]){
     assert.ok(!elements(row).some(el=>el.className==='manual-check'));
   }
+});
+
+function openTestPlan(view) {
+  const fold = elements(view).find(el => el.className === 'test-plan');
+  assert.ok(fold, 'Plan a manual test is available');
+  assert.equal(elements(fold).filter(el => el.dataset?.criterion).length, 0);
+  fold.open = true;
+  fold.listeners.toggle();
+  fold.listeners.toggle();
+  const all = () => elements(fold);
+  const by = label => all().find(el => el.getAttribute('aria-label') === label);
+  const click = label => {
+    const btn = by(label);
+    assert.ok(btn, label);
+    assert.equal(btn.tagName, 'button');
+    assert.equal(btn.getAttribute('type'), 'button');
+    btn.listeners.click();
+  };
+  return { fold, by, click, sheet: () => all().find(el => el.className === 'test-sheet')?.textContent };
+}
+
+test('a reader can plan an API failure, repeat a poll and change the branch without joining alternatives by ID', () => {
+  const app = makeContext();
+  const items = ['Queued', 'Keep waiting', 'Offer download', 'Explain failure'].map((then,i) => ({
+    id:'AC'+(i+1), given:i ? 'Request 13' : 'Valid dates',
+    when:['POST /exports returns 202', 'GET /exports/13 returns running',
+      'GET /exports/13 returns ready', 'GET /exports/13 returns failed'][i], then, evidence:{quote:'Export rule '+i},
+  }));
+  const {click,by,sheet} = openTestPlan(app.requirementsBrief({key:'TASK-21', state:'LIGHTWEIGHT_READY', requirements:{items}}));
+  assert.equal(sheet(), undefined);
+  for (const id of [1,4,2,2]) click('Add AC'+id);
+  assert.match(sheet(), /TASK-21.*[Vv]ersion.*[Uu]navailable/s);
+  assert.match(sheet(), /AC1.*AC4.*AC2.*AC2/s);
+  assert.doesNotMatch(sheet(), /Offer download|AC3|Matched/);
+  click('Move step 2 down');
+  click('Move step 4 up');
+  assert.match(sheet(), /Queued.*Keep waiting.*Keep waiting.*Explain failure/s);
+  assert.match(sheet(), /GET \/exports\/13 returns failed.*Explain failure/s);
+  assert.match(sheet(), /response.*client/is);
+  assert.match(sheet(), /Observed.*Evidence/s);
+  assert.match(sheet(), /test data/i);
+  const search = by('Find a test example');
+  search.value = 'no matching example';
+  search.listeners.input();
+  assert.match(sheet(), /AC1.*AC2.*AC2.*AC4/s);
+  click('Remove step 3');
+  assert.match(sheet(), /AC1.*AC2.*AC4/s);
+  assert.equal(sheet().match(/AC2/g).length, 1);
+  for (let i = 0; i < 3; i++) click('Remove step 1');
+  assert.equal(sheet(), undefined);
+});
+
+test('a saved review shows unlinked assumptions separately without borrowing a URL, match or confirmation', () => {
+  const app = makeContext();
+  const details = {
+    items:[{id:'I2', kind:'rule', acs:['AC1','AC2'], label:'INFERRED', text:'Sample', result:'pass'},
+      {id:'I4', kind:'rule', acs:['AC2'], label:'CONFIRMED', text:'Second', result:'pass'}],
+    reviewSpec:{kind:'requirement-unapproved', requirements:[
+      {id:'AC1', given:'Sign in', when:'GET /me', then:'See the profile', evidence:{quote:'GET /me'}},
+      {id:'AC2', given:'No ID', when:'Map response', then:'No property', evidence:{quote:'Omit the ID'}},
+      {id:'AC9', given:'No ID', when:'Read DTO', then:'Field is null', kind:'inferred'},
+    ]}, validation:{context_id:'a0d9b06aeb02ae54', complete:false},
+  };
+  const {fold,click,sheet} = openTestPlan(app.itemsView(details));
+  assert.equal(elements(fold).filter(el => el.className === 'test-choice').length, 3);
+  click('Add AC9');
+  assert.match(sheet(), /a0d9b06aeb02ae54/);
+  assert.match(sheet(), /Unconfirmed/);
+  assert.match(sheet(), /[Ii]ncomplete/);
+  assert.match(sheet(), /No linked review item/);
+  assert.match(sheet(), /Inferred criterion/);
+  assert.match(sheet(), /No source quote/);
+  assert.doesNotMatch(sheet(), /GET|I2|I4|Matched|Approved|Inferred rule/);
+  click('Add AC2');
+  assert.match(sheet(), /Inferred rule/);
+  assert.match(sheet(), /I2/);
+  assert.match(sheet(), /I4/);
+  assert.match(sheet(), /Omit the ID/);
+  assert.doesNotMatch(sheet(), /GET|Matched|Approved/);
+  assert.equal(details.items.length, 2);
+});
+
+test('a formal test plan stays with the selected version and keeps setup and missing action questions open', () => {
+  const app = makeContext();
+  const ac = {id:'AC1', given:'the change described by the ticket is in place',
+    when:'this criterion applies', then:'Giữ <img>\n2. A second line', evidence:{quote:'Giữ dấu'}};
+  const t = {spec_version:'a'.repeat(64), gates:{}, stages:{}, spec:{features:[], questions:[], warnings:[],
+    requirement_items:[ac], review_items:[{id:'I2', kind:'rule', label:'INFERRED', acs:['AC1']}]},
+    requirements:{items:[{...ac,then:'Different extraction'}]}};
+  const {fold,click,sheet} = openTestPlan(app.specDecision('SPEC-9',t));
+  click('Add AC1');
+  assert.ok(sheet().includes(t.spec_version));
+  assert.match(sheet(), /Inferred rule/);
+  assert.match(sheet(), /What.*before.*What.*action.*Giữ <img>\n\s+2\. A second line/is);
+  assert.doesNotMatch(sheet(), /this criterion applies|Different extraction|Approved/);
+  assert.ok(!elements(fold).some(el => el.tagName === 'img'));
+});
+
+test('a plan cannot use ambiguous bindings, bad IDs or missing sources', () => {
+  const app = makeContext();
+  const ac = {id:'AC1',given:'Ready',when:'Submit',then:'Show order'};
+  const row = {id:'I1',kind:'ac',acs:['AC1'],text:'Saved',expected:ac.then,result:'pass'};
+  const present = (requirements, patch = {}, unavailable) => elements(app.itemsView({items:[{...row,...patch}],
+    validation:{context_id:'f'.repeat(16)},reviewSpec:{requirements,unavailable}})).some(el => el.className === 'test-plan');
+  assert.equal(present([ac]),true);
+  assert.equal(present([ac,ac]),false);
+  assert.equal(present([ac],{},'items'),false);
+  assert.equal(present([ac],{},'requirements'),false);
+  assert.equal(present([ac],{expected:'Unrelated'}),false);
+  assert.equal(present([ac],{acs:['AC1','AC5']}),false);
+  assert.equal(present([ac,{...ac,id:'AC2\nFake'}]),false);
+  assert.equal(present([]),false);
+});
+
+test('a reader can search by setup, keep conflicting sources and see where the expected result came from', () => {
+  const app = makeContext();
+  const criteria = [{id:'AC1', given:'When calling GET /me', when:'Read profile', then:'Show the user',
+    evidence:{source:'PR description',quote:'See name'}}, {id:'AC2',then:'Show sign in'}];
+  const items = ['contradiction','gap'].map((kind,i) => ({kind,id:'I'+i,acs:['AC1'],text:'Open question'}));
+  const {fold,by,click,sheet} = openTestPlan(app.itemsView({reviewSpec:{requirements:criteria},items,
+    validation:{context_id:'c'.repeat(16),drift:['new version']}}));
+  const search = by('Find a test example');
+  search.value = 'GET /me';
+  search.listeners.input();
+  assert.deepEqual(elements(fold).filter(e => e.className === 'test-choice' && !e.hidden).map(e => e.dataset.criterion),['AC1']);
+  click('Add AC1');
+  assert.match(sheet(), /Conflicting rules.*Missing rule/s);
+  assert.match(sheet(), /Check setup/);
+  assert.match(sheet(), /Historical/);
+  assert.match(sheet(), /Evidence.*PR description.*See name/s);
+  assert.ok(sheet().indexOf('Show the user') < sheet().indexOf('c'.repeat(16)));
+});
+
+test('moving a step keeps keyboard focus in the updated sequence', () => {
+  const app = makeContext();
+  const items = [1,2,3].map(n => ({id:'AC'+n,then:'Step '+n}));
+  const {by,click,fold} = openTestPlan(app.requirementsBrief({state:'LIGHTWEIGHT_READY',requirements:{items}}));
+  for (const ac of items) click('Add '+ac.id);
+  click('Move step 3 up');
+  assert.equal(app.document.activeElement,by('Move step 2 up'));
+  click('Move step 2 up');
+  assert.ok(elements(fold).includes(app.document.activeElement));
+  assert.notEqual(app.document.activeElement,by('Remove step 1'));
+  click('Remove step 1');
+  assert.ok(elements(fold).includes(app.document.activeElement));
+  const search = by('Find a test example');
+  search.value = 'No match';
+  search.listeners.input();
+  click('Remove step 1');
+  click('Remove step 1');
+  assert.equal(app.document.activeElement,search);
 });
 
 test('a SPEC answer opens its own source without interpreting a quote as markup', async () => {
