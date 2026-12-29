@@ -23,7 +23,7 @@ function guard(script, cwd, filePath, env = {}) {
   });
 }
 
-test('guard-frozen-edit blocks a frozen edit only while this checkout runs a review', async () => {
+test('guard-frozen-edit blocks a frozen edit when this checkout runs a review', async (t) => {
   // Run the same script from a temporary root. The allow case reads a stand-in
   // process list: a real review on this machine (`node src/cli/arw.js review`,
   // a relative path that counts for every checkout) would otherwise block it.
@@ -55,14 +55,48 @@ test('guard-frozen-edit blocks a frozen edit only while this checkout runs a rev
       child.once('spawn', resolve);
       child.once('error', reject);
     });
-    const blocked = guard(script, root, 'src/lib/x.js');
+    let blocked = guard(script, root, 'src/lib/x.js');
     assert.equal(blocked.status, 2, blocked.stderr);
+    // Even a slow host must refuse the edit. A refusal without a successful
+    // lookup does not prove that the live process was actually detected.
+    if (blocked.stderr.includes('Could not check for an active run')) {
+      t.diagnostic('Process lookup unavailable. Checking the same live process once more.');
+      blocked = guard(script, root, 'src/lib/x.js');
+      assert.equal(blocked.status, 2, blocked.stderr);
+    }
     assert.match(blocked.stderr, /src\/lib\/x\.js/);
     assert.match(blocked.stderr, /run of this checkout is in progress/);
   } finally {
     child.stdin?.end();
     await closed;
   }
+});
+
+// Incident: Actions 52588192469 (Windows, Node 26) allowed a frozen edit
+// after 15.47 s. A failed lookup also returned the same answer as an idle
+// checkout. Exercise the error without relying on the speed of the host.
+test('a failed process lookup cannot establish that a frozen edit is safe', () => {
+  const list = path.join(tmpDir('arw-hook-probe-'), 'processes.txt');
+  const env = { ARW_GUARD_PROCESSES: list };
+  const check = file => guard(GUARD, ROOT, file, env);
+
+  const unknown = check('src/lib/x.js');
+  assert.equal(unknown.status, 2, unknown.stderr);
+  assert.match(unknown.stderr, /src\/lib\/x\.js/);
+  assert.match(unknown.stderr, /Could not check for an active run/);
+  assert.doesNotMatch(unknown.stderr, /in progress|ENOENT|processes\.txt/);
+  assert.equal(check('src/web/data.js').status, 0);
+  assert.equal(check('../src/lib/x.js').status, 0);
+  const evidence = check('runs/a.json');
+  assert.equal(evidence.status, 2);
+  assert.match(evidence.stderr, /run data is hash-bound/);
+
+  fs.writeFileSync(list, '');
+  assert.equal(check('src/lib/x.js').status, 0);
+  fs.writeFileSync(list, `"${process.execPath}" "${path.join(ROOT, 'src', 'cli', 'arw.js')}" review\n`);
+  const busy = check('config/schemas/review.schema.json');
+  assert.equal(busy.status, 2, busy.stderr);
+  assert.match(busy.stderr, /run of this checkout is in progress/);
 });
 
 test('pre-commit refuses a staged private path', () => {

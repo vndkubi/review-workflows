@@ -57,9 +57,14 @@ any other local hooks. Make sure both scripts exist in the active checkout.
 
 [guard-frozen-edit](../scripts/hooks/guard-frozen-edit.js) rejects edits to
 run evidence and checks for active ARW processes before allowing edits to
-frozen code and policy. Exit 2 reports the reason. Wait for the run or use a
-separate worktree. Process detection can miss work started elsewhere. The
-runtime independently verifies its frozen inputs.
+frozen code and policy. Exit 2 reports the reason. If a run is active, wait
+for it or use a separate worktree. If the process lookup fails or times out,
+the hook blocks the frozen edit because it cannot tell whether a run is
+active. Check that process listing works and retry the edit. Other files
+outside the frozen paths and run evidence do not require a process lookup.
+
+Process detection can miss work started elsewhere. The runtime independently
+verifies its frozen inputs.
 
 ### After editing
 

@@ -27,12 +27,15 @@ function readStdin() {
 function commandLines() {
   try {
     if (process.env.ARW_GUARD_PROCESSES) return require('node:fs').readFileSync(process.env.ARW_GUARD_PROCESSES, 'utf8').split(/\r?\n/);
+    const options = { encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: 'pipe' };
     if (process.platform === 'win32') {
-      return execFileSync('powershell', ['-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | ForEach-Object { $_.CommandLine }"], { encoding: 'utf8', timeout: 15000, windowsHide: true }).split(/\r?\n/);
+      // A non-terminating CIM error can otherwise look like a successful query.
+      const query = "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction Stop | ForEach-Object { $_.CommandLine }";
+      return execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', query], options).split(/\r?\n/);
     }
-    return execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8', timeout: 15000 }).split('\n');
+    return execFileSync('ps', ['-eo', 'args='], options).split('\n');
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -58,7 +61,12 @@ if (rel.startsWith('runs/')) {
   process.exit(2);
 }
 if (!FROZEN.test(rel)) process.exit(0);
-const live = commandLines().filter((l) => RUNNING.test(l) && ofThisCheckout(l));
+const lines = commandLines();
+if (lines === null) {
+  process.stderr.write(`${rel}: Could not check for an active run. Retry the edit when the process list is available.\n`);
+  process.exit(2);
+}
+const live = lines.filter((l) => RUNNING.test(l) && ofThisCheckout(l));
 if (live.length) {
   process.stderr.write(`${rel} is part of the frozen tool/policy hash, and a run of this checkout is in progress:\n${live.map((l) => `  ${l.trim().slice(0, 200)}`).join('\n')}\nEditing it now aborts that run as drift. Wait for it to finish, or make the change in a worktree.\n`);
   process.exit(2);
