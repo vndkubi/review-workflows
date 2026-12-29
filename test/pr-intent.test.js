@@ -341,6 +341,38 @@ test('each feature is business or technical; technical items can be graded by th
   assert.equal(JSON.parse(fs.readFileSync(path.join(old.dir, 'spec.json'), 'utf8')).features[0].nature, 'business');
 });
 
+test('a pasted SPEC reaches planning unapproved and cannot be substituted or silently skipped', async () => {
+  const { makeRepo } = require('./helpers');
+  const { reviewPr } = require('../src/lib/pr-review');
+  const { prDir } = require('../src/lib/runs');
+  const { reference, save } = require('../src/lib/pasted-spec');
+  const { dir, base, head } = makeRepo();
+  const repo = 'acme/shop', pr = 920, pastedSpec = reference(repo, pr, BODY);
+  const file = save(pastedSpec, BODY);
+  const prepared = { info: { title: 'OTHER-22 unrelated', body: '', headRefName: 'feature', baseRefName: 'main' }, checkout: dir, base, head };
+  const prompts = [];
+  const executor = scriptedExecutor(prompt => {
+    prompts.push(prompt);
+    if (prompt.startsWith('You audit')) return '{"missing":[],"invalid":[]}';
+    if (prompt.startsWith('You model the')) return JSON.stringify(cleanModel(pastedSpec));
+    return { error_class: 'auth', error_message: 'stop at planning' };
+  });
+  const opts = { repo, pr, pastedSpec, prepared, executor, specMode: 'formal' };
+  await assert.rejects(reviewPr({ ...opts, pr: 921 }), /another PR/);
+  assert.equal(prompts.length, 0);
+  await assert.rejects(reviewPr(opts), /planning failed/);
+  assert(prompts.some(prompt => prompt.startsWith('You are a read-only planner') && prompt.includes('Boundary of amount')));
+  const saved = JSON.parse(fs.readFileSync(path.join(prDir(repo, pr), 'run.json')));
+  assert.equal(saved.identity.ticket, pastedSpec);
+  assert.equal(saved.identity.intent, 'unconfirmed');
+  fs.writeFileSync(file, 'changed');
+  await assert.rejects(reviewPr(opts), /changed/);
+  const other = reference(repo, pr, 'Other requirements');
+  save(other, 'Other requirements');
+  await assert.rejects(reviewPr({ ...opts, pastedSpec: other, executor: scriptedExecutor(() =>
+    ({ error_class: 'auth', error_message: 'intake blocked' })) }), /Pasted SPEC could not be prepared/);
+});
+
 test('a review of a PR without a ticket reviews right away against the derived spec; confirm mode waits for a person', async () => {
   const { makeRepo } = require('./helpers');
   const { reviewPr } = require('../src/lib/pr-review');

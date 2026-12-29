@@ -402,6 +402,31 @@ test('dashboard server', async (t) => {
       const singleCode = codeOnly => call(port, 'POST', '/api/reviews', { body: { repo: 'acme/shop', pr: 10, codeOnly }, headers: auth });
       assert.equal((await singleCode(true)).json.args.at(-1), '--code-only');
       assert.equal((await singleCode('false')).status, 400);
+      const text = '## Acceptance Criteria\n- Hội viên được giảm 10%.\n';
+      const paste = { mode: 'paste', text };
+      const batch = await mixed({ ...choices, 4: paste, 6: paste });
+      assert.equal(batch.status, 200);
+      const [codeJob, a, b] = batch.json.jobs;
+      assert.equal(codeJob.args.at(-1), '--code-only');
+      assert.notEqual(a.args.at(-1), b.args.at(-1));
+      for (const job of [a, b]) {
+        assert.equal(job.args.at(-2), '--pasted-spec');
+        assert(!JSON.stringify(job).includes('Hội viên'));
+        assert.equal(fs.readFileSync(path.join(ticketDir(job.args.at(-1)), 'pasted.md'), 'utf8'), text);
+      }
+      const direct = change => call(port, 'POST', '/api/reviews', { body: { repo: 'acme/shop', pr: 6, specText: text, ...change }, headers: auth });
+      assert.deepEqual((await direct({})).json.args, a.args);
+      assert.notEqual((await direct({ specText: text + 'Edited' })).json.args.at(-1), a.args.at(-1));
+      for (const bad of [{ ticket: 'PAY-7' }, { codeOnly: true }, { specText: '  ' }, { specText: 42 }, { freeReview: true }])
+        assert.equal((await direct(bad)).status, 400);
+      for (const bad of [{ ...paste, ticket: 'PAY-9' }, { mode: 'paste', text: '' }, { mode: 'auto', text }])
+        assert.equal((await mixed({ ...choices, 4: bad })).status, 400);
+      const solo = await call(port, 'POST', '/api/tickets', { body: { text }, headers: auth });
+      assert.equal(solo.status, 200);
+      assert.equal(solo.json.args[2], '--from-file');
+      assert.equal(fs.readFileSync(solo.json.args[3], 'utf8'), text);
+      assert.notEqual(solo.json.args[1], a.args.at(-1));
+      assert.equal((await call(port, 'POST', '/api/tickets', { body: { text: ' ' }, headers: auth })).status, 400);
       const one = await call(port, 'POST', '/api/reviews', { body: { repo: 'acme/shop', pr: 9, ticket: 'SHOP-1' }, headers: auth });
       assert.deepEqual([one.status, one.json.args], [200, ['review', '--repo', 'acme/shop', '--pr', '9', '--ticket', 'SHOP-1']]);
       assert.equal((await call(port, 'POST', '/api/reviews', { body: { repo: 'acme/shop', pr: 9, ticket: 'bad key' }, headers: auth })).status, 400);

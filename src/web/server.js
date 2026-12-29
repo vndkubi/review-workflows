@@ -154,8 +154,15 @@ function checkKey(key) {
   return key;
 }
 
+const pastedSpec = require('../lib/pasted-spec');
+function checkSpecText(text) {
+  if (typeof text !== 'string' || !text.trim() || text.includes('\0') || Buffer.from(text).toString() !== text)
+    throw data.httpError(400, 'Paste non-empty SPEC text or Markdown');
+  return text;
+}
+
 // The queue job for reviewing one PR with the options of a request body.
-function reviewJob(repo, pr, body) {
+function reviewJob(repo, pr, body, drafts) {
   const args = ['review', '--repo', repo, '--pr', String(pr)];
   if (body.reviewer) {
     const session = require('../lib/reviewer-session');
@@ -177,13 +184,20 @@ function reviewJob(repo, pr, body) {
   }
   if (body.codeOnly !== undefined && (typeof body.codeOnly !== 'boolean' || (body.codeOnly && body.ticket)))
     throw data.httpError(400, 'Choose either Code only or a ticket');
+  if (body.specText !== undefined) {
+    if (body.ticket || body.codeOnly || body.freeReview) throw data.httpError(400, 'Use Deep Audit with pasted SPEC only');
+    const text = checkSpecText(body.specText);
+    const key = pastedSpec.reference(repo, pr, text);
+    drafts.set(key, text);
+    args.push('--pasted-spec', key);
+  }
   if (body.codeOnly) args.push('--code-only');
   if (body.ticket) args.push('--ticket', checkKey(body.ticket));
   if (body.workers) args.push('--workers', String(Math.max(1, Math.min(8, Number(body.workers) || 4))));
   for (const flag of ['singleRole', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh']) {
     if (body[flag]) args.push(`--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
   }
-  return { kind: 'review', title: `${repo}#${pr}` + (body.codeOnly ? ' · Code only' : body.ticket ? ' · ' + body.ticket : body.specByPr ? ' · Auto SPEC' : ''), args, target: { type: 'pr', id: `${repo.replace('/', '__')}__${pr}` } };
+  return { kind: 'review', title: `${repo}#${pr}` + (body.specText ? ' · Pasted SPEC' : body.codeOnly ? ' · Code only' : body.ticket ? ' · ' + body.ticket : body.specByPr ? ' · Auto SPEC' : ''), args, target: { type: 'pr', id: `${repo.replace('/', '__')}__${pr}` } };
 }
 
 // What the Insights numbers are made of, as a signature of stat calls only:
@@ -536,7 +550,8 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       const repo = knownRepo(String(body.repo || ''));
       if (body.reviewer && !/^[1-9]\d*$/.test(String(body.pr))) throw data.httpError(400, 'Choose exactly one PR');
       if (body.specByPr !== undefined) throw data.httpError(400, 'Use per-PR selections on the batch endpoint');
-      const job = reviewJob(repo, prNumber(body.pr), body);
+      const drafts = new Map();
+      const job = reviewJob(repo, prNumber(body.pr), body, drafts);
       if (body.reviewer) {
         const prior = queue.list().find(j => j.target?.id === job.target.id);
         if (prior && JSON.stringify(prior.args) !== JSON.stringify(job.args)) throw data.httpError(409, 'Reviewer request changed');
@@ -544,7 +559,10 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         if (queue.list().some(j => ['queued','running'].includes(j.status) && j.target?.id?.split('~')[0] === job.target.id.split('~')[0]))
           throw data.httpError(409, 'A review of this PR is already queued or running');
       }
-      return checkReviewOwner(job) || queue.enqueue(job);
+      const active = checkReviewOwner(job);
+      if (active) return active;
+      for (const [key, text] of drafts) pastedSpec.save(key, text);
+      return queue.enqueue(job);
     }],
     // Several PRs of one repository with the same options: one job each,
     // run one after another by the queue.
@@ -558,7 +576,8 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         throw data.httpError(400, err.message);
       }
       const choices = body.specByPr;
-      if (body.ticket || body.codeOnly || (choices !== undefined && (!choices || typeof choices !== 'object' ||
+      const drafts = new Map();
+      if (body.specText !== undefined || body.ticket || body.codeOnly || (choices !== undefined && (!choices || typeof choices !== 'object' ||
           Array.isArray(choices) || Object.keys(choices).length !== prs.length)))
         throw data.httpError(400, 'Select a SPEC mode for each PR');
       // Validate the whole selection before enqueueing anything. Never merge row options into the job.
@@ -566,12 +585,17 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         if (choices === undefined) return reviewJob(repo, pr, body);
         const row = choices[pr];
         const named = row?.mode === 'ticket';
+        if (row?.mode === 'paste') {
+          if (Object.keys(row).length !== 2 || !Object.hasOwn(row, 'text')) throw data.httpError(400, 'Invalid pasted SPEC for PR #' + pr);
+          return reviewJob(repo, pr, { ...body, specText: row.text }, drafts);
+        }
         if (!['auto', 'code', 'ticket'].includes(row?.mode) || Object.keys(row).length !== (named ? 2 : 1) ||
             (named && (typeof row.ticket !== 'string' || !data.TICKET_KEY.test(row.ticket))))
           throw data.httpError(400, 'Invalid SPEC selection for PR #' + pr);
         return reviewJob(repo, pr, { ...body, codeOnly: row.mode === 'code', ticket: named ? row.ticket : undefined });
       });
       const existing = jobs.map(checkReviewOwner);
+      for (const [key, text] of drafts) pastedSpec.save(key, text);
       return { jobs: jobs.map((job, i) => existing[i] || queue.enqueue(job)) };
     }],
     ['POST', /^\/api\/reviews\/local$/, async (m, q, body) => {
@@ -772,7 +796,15 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
 
     ['GET', /^\/api\/tickets\/([^/]+)$/, (m) => data.ticketDetail(m[1])],
     ['POST', /^\/api\/tickets$/, (m, q, body) => {
-      const key = checkKey(String(body.key || ''));
+      if (body.key === undefined || body.key === '') {
+        const text = checkSpecText(body.text);
+        const repo = body.repo ? knownRepo(String(body.repo)) : '';
+        const key = pastedSpec.reference(repo, 0, text);
+        const args = ['ticket', key, '--from-file', pastedSpec.save(key, text)];
+        if (repo) args.push('--repo', repo);
+        return queue.enqueue({ kind: 'ticket', title: key, args, target: { type: 'ticket', key } });
+      }
+      const key = checkKey(String(body.key));
       const args = ['ticket', key];
       if (body.text && String(body.text).trim()) {
         const file = path.join(ensureDir(data.ticketDirFromKey(key)), 'input-ticket.md');

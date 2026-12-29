@@ -659,15 +659,26 @@ async function reviewPr(options) {
   return require('./review-owner').withOwner(prDir(options.repo, options.pr), 'review', () => runReview(options));
 }
 
-async function runReview({ session, repo, pr, ticket, codeOnly = false, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, log = () => {}, prepared, ciApi = null }) {
+async function runReview({ session, repo, pr, ticket, pastedSpec, codeOnly = false, prIntent = true, specMode = null, executor, preflight, models = {}, workers, singleRole, singleAgent = false, freeReview = false, skipSeams, skipRebuttals, skipSynthesis, refresh, log = () => {}, prepared, ciApi = null }) {
   if(require('./quality').mode()==='deep'&&(singleAgent||freeReview)) throw Error('Deep quality requires multi-agent review');
   // The single-agent baseline has no seams, red team or synthesis by definition.
   if (singleAgent) [skipSeams, skipRebuttals, skipSynthesis] = [true, true, true];
   const { runDir, run, info, priorBinding } = prepare({ repo, pr, prepared, session });
   log(`run dir ${runDir}; head ${run.identity.head_sha.slice(0, 12)} base ${run.identity.base_sha.slice(0, 12)}`);
+  if (pastedSpec) {
+    if (session || ticket || codeOnly || freeReview || run.identity.local) throw Error('Incompatible pasted SPEC options');
+    const fromFile = require('./pasted-spec').inputFile(pastedSpec, repo, pr);
+    phase(run, runDir, 'ticket', 'RUNNING', { step: 'processing pasted SPEC ' + pastedSpec });
+    const built = await advanceTicket({ key: pastedSpec, fromFile, repoDir: run.identity.checkout,
+      executor, models, log, stopAtSpec: true, specMode });
+    if (!['LIGHTWEIGHT_READY', 'AWAIT_GATE_SPEC', 'SPEC_APPROVED'].includes(built.state))
+      throw Error('Pasted SPEC could not be prepared: ' + built.message);
+    ticket = pastedSpec;
+  }
   if (session) run.identity.ticket = session.tickets.key;
   let tickets = session?.tickets || ticketInputs(run, { codeOnly, ticket, info, repo: run.identity.local ? null : repo, pr: run.identity.local ? null : pr });
-  if (tickets.key && tickets.source !== 'pr' && !tickets.approved && executor) {
+  if (pastedSpec && !tickets.items?.length) throw Error('Pasted SPEC has no review items');
+  if (!pastedSpec && tickets.key && tickets.source !== 'pr' && !tickets.approved && executor) {
     phase(run, runDir, 'ticket', 'RUNNING', { step: `building the spec of ${tickets.key}` });
     tickets = await ensureTicketSpec({ run, tickets, named: Boolean(ticket), checkout: run.identity.checkout, executor, models, specMode, log });
   }

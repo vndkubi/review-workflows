@@ -215,7 +215,7 @@ function navigation() {
 
 function renderTickets() {
   put($main,h('div',{class:'row'},h('h1',{},'Tickets'),h('span',{class:'spacer'}),
-    h('a',{class:'btn primary',href:'#/new-ticket'},'+ New ticket')),
+    h('a',{class:'btn primary',href:'#/new-ticket'},'+ New SPEC or ticket')),
     h('p',{class:'muted'},'Check requirements and decide whether to continue analysis.'),
     state.runs.tickets.length ? state.runs.tickets.map(t => h('article',{class:'panel row'},
       h('a',{href:'#/ticket/'+t.key},t.key),statusBadge(t.state),t.items+' items')) : h('p',{},'No tickets yet.'));
@@ -3114,22 +3114,30 @@ function renderNewReview() {
   const specList = h('div', { class: 'stack' });
   const batchHelp = h('div', { class: 'stack' },
     h('strong', {}, 'SPEC per pull request'),
-    h('div', { class: 'small muted' }, 'Auto looks for a ticket or uses PR intent if enabled. Treat inferred intent as unconfirmed until approved. Provided uses your ticket key. Code only skips both.'),
+    h('div', { class: 'small muted' }, 'Auto looks for a ticket or uses PR intent if enabled. Treat inferred intent as unconfirmed until approved. Paste your own SPEC, link a ticket or choose Code only to skip both.'),
     specList);
   function specRow(number) {
     if (specRows.has(number)) return specRows.get(number);
     const key = h('input', { type: 'text', size: 16, 'aria-label': 'Ticket for PR #' + number, placeholder: 'Ticket key, e.g. PAY-12',
       pattern: '[A-Z][A-Z0-9]+-[0-9]+', title: 'Use a ticket key like PAY-12', required: true, disabled: true, hidden: true });
+    const text = h('textarea', { class: 'wide', rows: 5, required: true, disabled: true,
+      'aria-label': 'SPEC text for PR #' + number, placeholder: 'Paste requirements or Markdown for PR #' + number });
+    const editor = h('div', { class: 'stack', hidden: true }, text,
+      h('span', { class: 'small muted' }, 'Saved locally for this PR and sent to the configured model. Requires Deep Audit for this batch. Pasting does not grant approval.'));
+    text.addEventListener('input', () => text.setCustomValidity(text.value.trim() ? '' : 'Enter requirements for PR #' + number));
     const select = h('select', { 'aria-label': 'SPEC for PR #' + number },
       h('option', { value: 'auto' }, 'Auto SPEC'),
-      h('option', { value: 'ticket' }, 'Provided SPEC'),
+      h('option', { value: 'paste' }, 'Paste SPEC'),
+      h('option', { value: 'ticket' }, 'Link ticket'),
       h('option', { value: 'code' }, 'Code only'));
     select.addEventListener('change', () => {
       key.hidden = key.disabled = select.value !== 'ticket';
+      editor.hidden = text.disabled = select.value !== 'paste';
+      syncPasteDepth();
     });
     const row = {
-      element: h('div', { class: 'row' }, h('strong', {}, '#' + number), select, key),
-      choice: () => select.value === 'ticket' ? { mode: 'ticket', ticket: key.value } : { mode: select.value },
+      element: h('div', { class: 'stack' }, h('div', { class: 'row' }, h('strong', {}, '#' + number), select, key), editor),
+      choice: () => select.value === 'paste' ? { mode: 'paste', text: text.value } : select.value === 'ticket' ? { mode: 'ticket', ticket: key.value } : { mode: select.value },
     };
     specRows.set(number, row);
     return row;
@@ -3183,6 +3191,12 @@ function renderNewReview() {
     h('label', { class: 'field' }, 'Base branch', base),
     h('label', { class: 'field' }, 'What to review', mode),
     h('p', { class: 'small muted' }, 'Staged and working-tree reviews use a snapshot commit; your branch, index and files are not changed. The result cannot be published until a PR exists.'));
+  function syncPasteDepth() {
+    const pasted = Boolean(specList.querySelector('textarea:enabled'));
+    quickRadio.disabled = source.value !== 'local' && reviewer.checked;
+    quickRadio.setCustomValidity(pasted && depth === 'quick'
+      ? 'Pasted SPEC requires Deep Audit. Choose Deep Audit for this batch or remove the pasted SPEC.' : '');
+  }
   const submitButton = h('button', {class:'btn primary',type:'submit'}, 'Start review');
   const scopeInfo = h('div', { class: 'review-scope', role: 'status' });
   function updateScope() {
@@ -3213,7 +3227,7 @@ function renderNewReview() {
     inputBudget.disabled = maxCalls.disabled = minutes.disabled = !guarded || unbounded.checked;
     maxCalls.required = minutes.required = guarded && !unbounded.checked;
     if (guarded && depth === 'quick') syncDepth('deep');
-    quickRadio.disabled = guarded;
+    syncPasteDepth();
     for (const box of Object.values(boxes)) {
       box.disabled = guarded;
       if (guarded) box.checked = false;
@@ -3297,7 +3311,7 @@ function renderNewReview() {
     for (const k of Object.keys(flags)) body[k] = boxes[k].checked;
     if (numbers.length > 1) return send(() => queueReviews({ ...body, prs: numbers, specByPr }));
     const choice = specByPr[numbers[0]];
-    return send(() => startJob(api('POST', '/api/reviews', { ...body, pr: numbers[0], ticket: choice.ticket, codeOnly: choice.mode === 'code' }), 'Review'));
+    return send(() => startJob(api('POST', '/api/reviews', { ...body, pr: numbers[0], ticket: choice.ticket, specText: choice.text, codeOnly: choice.mode === 'code' }), 'Review'));
   };
   put($main,
     h('div', {class:'row'}, h('h1', {}, 'New review'), h('span',{class:'spacer'}),
@@ -3319,12 +3333,17 @@ function renderNewReview() {
 }
 
 function renderNewTicket() {
-  const key = h('input', { type: 'text', placeholder: 'ABC-123', required: true, pattern: '[A-Z][A-Z0-9]+-[0-9]+' });
+  const key = h('input', { type: 'text', placeholder: 'Optional with pasted text', pattern: '[A-Z][A-Z0-9]+-[0-9]+' });
   const repo = repoSelect(true);
-  const text = h('textarea', { placeholder: 'Paste ticket text or Markdown here.' });
+  const text = h('textarea', { placeholder: 'Paste SPEC, acceptance criteria or Markdown here.' });
   const intake = h('p', { class: 'small muted', role: 'status' });
-  const describe = () => put(intake, text.value.trim() ? 'Using pasted text · ' + text.value.length + ' characters' :
-    'Without pasted text, ticket intake needs a configured source. ', text.value.trim() ? null : h('a', { href: '#/settings/workspace' }, 'Check ticket source'));
+  const describe = () => {
+    text.required = !key.value.trim();
+    text.setCustomValidity(text.required && !text.value.trim() ? 'Paste a SPEC or enter a ticket key.' : '');
+    put(intake, text.value.trim() ? 'Using pasted text · ' + text.value.length + ' characters' :
+      'Without pasted text, ticket intake needs a configured source. ', text.value.trim() ? null : h('a', { href: '#/settings/workspace' }, 'Check ticket source'));
+  };
+  key.addEventListener('input', describe);
   text.addEventListener('input', describe);
   describe();
   const submit = (e) => {
@@ -3332,12 +3351,12 @@ function renderNewTicket() {
     startJob(api('POST', '/api/tickets', { key: key.value.trim(), repo: repo.value || undefined, text: text.value }), 'Ticket');
   };
   put($main, 
-    h('h1', {}, 'New ticket'),
-    h('p', { class: 'muted' }, 'Extracts checkable requirement items, then stops for your approval before analysing the repository.'),
+    h('h1', {}, 'New SPEC or ticket'),
+    h('p', { class: 'muted' }, 'Paste a standalone SPEC without a ticket key. ARW saves it locally, assigns a reference and extracts requirements using the configured model.'),
     h('form', { class: 'stack', onsubmit: submit },
       h('label', { class: 'field' }, 'Ticket key', key),
       h('label', { class: 'field' }, 'Repository for the analysis (read-only)', repo),
-      h('label', { class: 'field' }, 'Ticket text', text),
+      h('label', { class: 'field' }, 'SPEC or ticket text', text),
       intake,
       h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Extract requirements'))),
   );

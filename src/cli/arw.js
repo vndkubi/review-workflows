@@ -189,6 +189,8 @@ async function cmdTicket(argv) {
 
 async function cmdReview(argv) {
   const args = parseArgs(argv, ['reviewer', 'unbounded', 'singleRole', 'singleAgent', 'freeReview', 'skipSeams', 'skipRebuttals', 'skipSynthesis', 'refresh', 'noPrIntent', 'formalSpec', 'codeOnly']);
+  if ('pastedSpec' in args && (typeof args.pastedSpec !== 'string' || !args.pastedSpec || args.ticket || args.local || args.codeOnly || args.freeReview))
+    throw Error('A pasted SPEC requires a deep PR review without a separate ticket');
   if (args.codeOnly && (args.ticket || args.local || args.formalSpec)) throw Error('--code-only requires a PR without --ticket or --formal-spec');
   if ('allSource' in args || 'dryRun' in args) throw Error('Use review --all-source with the exact option names');
   if (!args.reviewer && (args.unbounded || args.study)) throw Error('Study requires --reviewer');
@@ -211,7 +213,7 @@ async function cmdReview(argv) {
   if (!args.repo || !args.pr) throw new Error('usage: arw review --repo owner/name --pr <n>[,<n>...]  |  arw review --local [dir]');
   // --pr 12,15,20 reviews them one after another; one failing does not stop the rest.
   const prs = local ? [Number(args.pr)] : github.parsePrList(args.pr);
-  if (prs.length > 1 && args.ticket) throw new Error('--ticket names the ticket of one PR; leave it out when reviewing several PRs');
+  if (prs.length > 1 && (args.ticket || args.pastedSpec)) throw new Error('--ticket names the ticket of one PR; leave it out when reviewing several PRs');
   // Exit codes are not ordered by number: 3 (AWAITING_INTENT) is only a wait,
   // so a failure (1) or an error/drift (2) of another PR outranks it.
   const RANK = { 0: 0, 3: 1, 1: 2, 2: 3 };
@@ -242,6 +244,7 @@ async function reviewOne(args, local, pr) {
     repo: args.repo,
     pr,
     ticket: args.ticket,
+    pastedSpec: args.pastedSpec,
     codeOnly: args.codeOnly,
     prIntent: !args.noPrIntent,
     specMode: args.formalSpec ? 'formal' : args.specMode || null,
@@ -251,7 +254,7 @@ async function reviewOne(args, local, pr) {
     workers: Number(args.workers) || envInt('ARW_WORKERS', 4),
     singleRole: args.singleRole,
     singleAgent: defaults.singleAgent,
-    freeReview: defaults.freeReview,
+    freeReview: args.pastedSpec ? false : defaults.freeReview,
     skipSeams: args.skipSeams,
     skipRebuttals: args.skipRebuttals,
     skipSynthesis: args.skipSynthesis,

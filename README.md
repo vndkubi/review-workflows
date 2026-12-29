@@ -102,7 +102,13 @@ does not create an archive.
 
 In New review, use standard PR review and enter one or more PR numbers.
 Auto uses normal ticket discovery and the configured PR intent policy.
-Provided uses a ticket key (`--ticket PAY-12`). Check its SPEC and approval
+Paste SPEC accepts text or Markdown per PR without a ticket key. Use Deep
+Audit for this mode. The dashboard stores the input locally and processes
+it with the configured model. A change of repository, PR number or text
+creates a separate reference. If extraction fails the affected review stops.
+For standalone use, open Tickets → New SPEC or ticket, paste text and leave
+the key blank. You can link the generated reference in a later review.
+Link ticket uses a ticket key (`--ticket PAY-12`). Check its SPEC and approval
 before relying on it. Code only (`--code-only`) skips both ticket discovery
 and PR intent, including previously saved intent. It does not change review
 depth. `--no-pr-intent` alone still allows ticket discovery.
