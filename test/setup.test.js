@@ -195,6 +195,12 @@ test('arw setup: --check reports and changes nothing; --preset applies one', asy
     fs.writeFileSync(codex, "console.log(process.argv[2] === 'login' ? 'Logged in' : 'codex-cli 0.0.0');\n");
     const env = { ...process.env, CODEX_BIN: codex, ARW_ENV_FILE: path.join(dir, '.env'), ARW_REPOS_FILE: path.join(dir, 'repos.json') };
     const check = spawnSync(process.execPath, [path.join(ROOT, 'src', 'cli', 'arw.js'), 'setup', '--check'], { encoding: 'utf8', env, timeout: 120000 });
+    assert.ifError(check.error);
+    assert.equal(check.status, 0, check.stderr);
+    assert.match(check.stdout, /Offline checks\s+READY\b/i);
+    assert.match(check.stdout, /Model review\s+READY\b/i);
+    assert.match(check.stdout, /arw demo/i);
+    assert.match(check.stdout, /arw check --offline/i);
     assert.match(check.stdout, /Presets/);
     assert.match(check.stdout, /fast .*Fast/);
     assert.ok(!fs.existsSync(path.join(dir, '.env')), '--check writes nothing');

@@ -22,9 +22,16 @@ test('P3C-3: setup separates offline_ready from model ready, arw --help lists ch
   assert.match(help.stdout, /\barw check --offline\b/);
   assert.match(help.stdout, /\barw demo\b/);
 
-  const setupOut = spawnSync(process.execPath, [CLI, 'setup', '--check'], { encoding: 'utf8', timeout: 20000 });
-  assert.match(setupOut.stdout, /Offline checks/i);
-  assert.match(setupOut.stdout, /Model review/i);
+  // The Windows runner sometimes spent the entire timeout probing the
+  // host before printing anything. setup.test.js exercises those probes.
+  const offline = path.join(__dirname, 'fixtures', 'setup-offline-only.js');
+  const setupOut = spawnSync(process.execPath, ['--require', offline, CLI, 'setup', '--check'], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  assert.ifError(setupOut.error);
+  assert.equal(setupOut.status, 1, setupOut.stderr);
+  assert.match(setupOut.stdout, /Offline checks\s+READY\b/i);
+  assert.match(setupOut.stdout, /Model review\s+NOT READY\b/i);
   assert.match(setupOut.stdout, /arw demo/i);
   assert.match(setupOut.stdout, /arw check --offline/i);
 
