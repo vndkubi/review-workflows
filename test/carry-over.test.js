@@ -15,6 +15,56 @@ const { reviewPr } = require('../src/lib/pr-review');
 const { ticketDir, recordGate } = require('../src/lib/runs');
 const fake = require('./fixtures/fake-review-executor');
 
+test('same-head reuse follows the selected SPEC, its evidence and approval', async () => {
+  const { loadContext, readInput } = require('../src/lib/freeze');
+  const { dir, head, base } = makeRepo();
+  const info = { title: 'Review changes', body: '', headRefName: 'change', baseRefName: 'main', url: null };
+  const keys = ['PAY-51', 'PAY-52'];
+  for (const key of keys) {
+    const t = ticketDir(key);
+    write(t, 'run.json', JSON.stringify({ ticket: key, stages: { intake: { source: 'file:fixture' } } }));
+    write(t, 'spec.json', JSON.stringify({ review_items: [], requirement_items: [] }));
+    write(t, 'spec.md', 'Discount limit is 10');
+  }
+  async function review(ticket) {
+    const calls = [];
+    const { runDir, validation } = await reviewPr({
+      repo: 'acme/shop', pr: 51, prepared: { info, checkout: dir, head, base }, ticket, prIntent: false,
+      executor: async opts => { calls.push(opts.label); return fake(opts); },
+      skipSeams: true, skipRebuttals: true, skipSynthesis: true, ciApi: () => ({ check_runs: [], statuses: [] }),
+    });
+    assert.equal(validation.status, 'EXECUTED_PASS');
+    const ctx = loadContext(runDir);
+    return { calls: calls.sort(), id: ctx.context_id, kind: ctx.inputs.find(i => i.id === 'spec')?.kind,
+      spec: readInput(runDir, ctx, 'spec'), evidence: readInput(runDir, ctx, 'ticket-evidence') };
+  }
+  const first = await review(keys[0]);
+  const repeat = await review(keys[0]);
+  assert.equal(repeat.id, first.id);
+  assert.equal(repeat.calls.length, 0);
+  const switched = await review(keys[1]);
+  assert.notEqual(switched.id, first.id, 'same wording but different ticket');
+  assert.deepEqual(switched.calls, first.calls, 'plan and review are recomputed');
+  const t = ticketDir(keys[1]);
+  write(t, 'spec.md', 'Discount limit is 20');
+  const edited = await review(keys[1]);
+  assert.equal(edited.spec, 'Discount limit is 20');
+  assert.deepEqual(edited.calls, first.calls);
+  write(t, 'ticket-evidence.md', 'Finance supplied the limit');
+  const sourced = await review(keys[1]);
+  assert.equal(sourced.evidence, 'Finance supplied the limit');
+  assert.deepEqual(sourced.calls, first.calls);
+  assert.equal(sourced.kind, 'requirement-unapproved');
+  recordGate(t, 'SPEC', 'approved', { by: 'test' });
+  const approved = await review(keys[1]);
+  assert.equal(approved.kind, 'requirement');
+  assert.deepEqual(approved.calls, first.calls);
+  const removed = await review(undefined);
+  assert.equal(removed.spec, null);
+  assert.equal(removed.evidence, null);
+  assert.deepEqual(removed.calls, first.calls);
+});
+
 test('unitKey ignores volatile risk, effort_boost, from.line, and global C<n> numbering', () => {
   const a = {
     id: 'T1', kind: 'technical', covers: ['file:src/A.java'], roles: ['technical'],

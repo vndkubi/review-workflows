@@ -128,7 +128,7 @@ function revisionDir(runDir, contextId) {
 // inputs: [{ id, kind, content }] — content is written to inputs/<id>.txt.
 // project: the reviewed repository (owner/name), whose project policy is
 // frozen with the shared one.
-function freezeContext({ runDir, checkout, base, head, changed, reviewable, patch, review, inputs, project = null, related = [], assuranceDigest }) {
+function freezeContext({ runDir, checkout, base, head, changed, reviewable, patch, review, inputs, project = null, related = [], assuranceDigest, gradingDigest }) {
   if (!git.isClean(checkout)) throw new Error(`checkout ${checkout} has uncommitted or untracked changes`);
   const actualHead = git.revParse(checkout, 'HEAD');
   if (actualHead !== head) throw new Error(`checkout HEAD ${actualHead} != frozen head ${head}`);
@@ -157,6 +157,7 @@ function freezeContext({ runDir, checkout, base, head, changed, reviewable, patc
       ...(related.length ? { related: require('./related').freezeRelated(related) } : {}),
     },
     plan_sha256: planDigest(review),
+    ...(gradingDigest ? { grading_sha256: gradingDigest } : {}),
     tool_sha256: toolDigest(),
     execution: executionManifest(),
     inputs: allInputs.map((input) => ({

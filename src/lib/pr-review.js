@@ -224,6 +224,23 @@ function relatedRepos(repoCfg, log = () => {}) {
   return resolved.filter((x) => !x.error);
 }
 
+// A clean checkout only proves the old snapshot is intact. Compare the
+// grading inputs selected now before reusing either a plan or its results.
+// Exclude transient fields such as local ticket paths and status messages.
+function gradingInputs(tickets) {
+  const requirements = tickets.requirements?.items?.length ? tickets.requirements : null;
+  const items = tickets.items?.length ? tickets.items : null;
+  const binding = {
+    key: tickets.key || null, source: tickets.source || null, approved: tickets.approved === true,
+    requirements, items, spec: tickets.specMarkdown || null, evidence: tickets.evidence || null,
+  };
+  // Failed intent extraction may leave author notes alone on a later push.
+  // They are volatile PR evidence, with no requirements to grade against.
+  const notesOnly = binding.source === 'pr' && !requirements && !items && !binding.spec && !binding.approved;
+  const digest = !notesOnly && Object.values(binding).some(Boolean) ? require('./util').sha256(JSON.stringify(binding)) : undefined;
+  return { requirements, items, digest };
+}
+
 function reviewMode({ singleAgent, freeReview }) {
   return singleAgent ? 'single-agent' : freeReview ? 'free-review' : 'multi-agent';
 }
@@ -323,8 +340,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   const reviewable = pack.reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
   const deleted = pack.reviewable.filter((f) => f.status === 'D').map((f) => f.path);
   const stats = Object.fromEntries(parsed.map((p) => [p.path, { added: p.added, removed: p.removed }]));
-  const requirements = tickets.requirements && tickets.requirements.items.length ? tickets.requirements : null;
-  const items = tickets.items && tickets.items.length ? tickets.items : null;
+  const { requirements, items, digest: gradingDigest } = gradingInputs(tickets);
   if (!reviewable.length) throw new Error('the PR changes no reviewable files');
   const risks = fileRisks(parsed, reviewable, pack.signals, cochange);
 
@@ -335,7 +351,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
   // reviewable files and items, or patched incrementally when only a few
   // files were added/removed so unchanged units keep their IDs and carry over.
   let plan = null;
-  if (cached && (cached.head_sha === head || incremental) && cached.items_sha === JSON.stringify(items)) {
+  if (cached && cached.grading_sha256 === gradingDigest && (cached.head_sha === head || incremental) && cached.items_sha === JSON.stringify(items)) {
     const sameFiles = JSON.stringify([...(cached.reviewable || [])].sort()) === JSON.stringify([...reviewable].sort());
     if (sameFiles || cached.head_sha === head) {
       built = buildUnits(cached.plan, reviewable, items, { singleRole, risks });
@@ -396,7 +412,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
       built = graphBuilt;
       plan = graphBuilt.plan;
       log(`graph planner (0-token): ${reviewable.length} file(s) -> ${graphBuilt.meta.communities} community unit(s) [${graphBuilt.meta.sizes.join(', ')}], 0 seams`);
-      writeJsonAtomic(planFile, { head_sha: head, items_sha: JSON.stringify(items), reviewable, plan });
+      writeJsonAtomic(planFile, { head_sha: head, grading_sha256: gradingDigest, items_sha: JSON.stringify(items), reviewable, plan });
     }
   }
   if (!built) {
@@ -431,7 +447,7 @@ async function planPhase({ runDir, run, info, executor, models, log, singleRole,
     if (!res.ok) throw new Error(`planning failed: ${res.errors.join('; ')}`);
     plan = res.value;
     built = buildUnits(plan, reviewable, items, { singleRole, risks });
-    writeJsonAtomic(planFile, { head_sha: head, items_sha: JSON.stringify(items), reviewable, plan });
+    writeJsonAtomic(planFile, { head_sha: head, grading_sha256: gradingDigest, items_sha: JSON.stringify(items), reviewable, plan });
   }
   // The viewpoint matrix: which checklist viewpoints each unit must answer,
   // from what its changed lines touch (code decides, never the planner).
@@ -608,6 +624,7 @@ function freezePhase({ runDir, run, info, tickets, planned }) {
     patch: planned.patch,
     review: run.review,
     assuranceDigest:planned.assuranceDigest,
+    gradingDigest: gradingInputs(tickets).digest,
     inputs,
     project: run.identity.repo,
     related: planned.related || [],
@@ -683,6 +700,7 @@ async function runReview({ session, repo, pr, ticket, prIntent = true, specMode 
       const wantMode = reviewMode({ singleAgent, freeReview });
       if (run.review && (run.review.mode || 'multi-agent') !== wantMode) drift.push(`review mode changed to ${wantMode}`);
       if (context.source.base_sha !== run.identity.base_sha) drift.push('PR merge-base changed');
+      if (context.grading_sha256 !== gradingInputs(tickets).digest) drift.push('ticket or SPEC inputs changed');
       if (drift.length || context.source.head_sha !== run.identity.head_sha) {
         log(`frozen context ${context.context_id} is stale: ${drift.join('; ') || 'PR head moved'}`);
         previous = context;

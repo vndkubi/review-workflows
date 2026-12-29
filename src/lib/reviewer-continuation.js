@@ -107,6 +107,7 @@ function restore(parent,runDir,run) {
   for(const unit of run.review.units) delete unit.status;
   const ctx=freezeContext({runDir,checkout:run.identity.checkout,base:run.identity.base_sha,head:run.identity.head_sha,
     changed:old.source.changed_files,reviewable:old.source.reviewable,review:run.review,project:old.project,inputs,
+    gradingDigest:old.grading_sha256,
     patch:fs.readFileSync(path.join(rev,'review.patch'),'utf8')});
   const stable=({context_digest,context_id,frozen_at,source:{checkout,...source},inputs,...rest})=>
     sha256Value({...rest,source,inputs:inputs.filter(i=>i.id!=='reviewer-snapshot')});

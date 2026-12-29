@@ -160,6 +160,7 @@ function carryOver({ runDir, from, to, units, grading, log = () => {} }) {
   };
   if (from.context_id === to.context_id) return done('same context');
   if (from.tool_sha256 !== to.tool_sha256) return done('the review tool changed');
+  if (from.grading_sha256 !== to.grading_sha256) return done('ticket or SPEC inputs changed');
   if (JSON.stringify(from.execution || null) !== JSON.stringify(to.execution || null)) return done('the executor or its settings (model, effort, Node) changed');
   if (JSON.stringify(stableInputs(from)) !== JSON.stringify(stableInputs(to))) return done('review items, spec or policies changed');
   const oldDir = revisionDir(runDir, from.context_id);
@@ -319,7 +320,7 @@ function computeFindingDelta({ runDir, fromContextId, toValidation }) {
 // Never write candidate packets, modify receipts or bypass a scheduled job.
 function reuseContract(c) {
   const derived=new Set(['plan','static','context-plan','flow-graph','evidence-pack','evidence-graph']);
-  return sha256Value([c.project||null,c.tool_sha256,c.execution,c.source.related||[],
+  return sha256Value([c.project||null,c.tool_sha256,c.execution,c.source.related||[],c.grading_sha256||null,
     c.inputs.filter(i=>!derived.has(i.id)).map(i=>[i.id,i.kind,i.sha256])]);
 }
 
