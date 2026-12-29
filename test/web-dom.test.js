@@ -309,7 +309,10 @@ test('Coverage reads the reviewed behavior before a different or unavailable tic
     for (const field of ['A selected widget.', 'Open its menu.', 'Copy the name.', 'Recorded rule', 'U1', 'Menu inspected.',
       'Original issue', '<img> Copy widget name', 'Hide the menu.', 'Empty state not shown.', 'Inferred', 'bed0'])
       assert.ok(text.includes(field), field);
-    assert.ok(text.indexOf('Hide the menu.') < text.indexOf('Copy the name.'));
+    // Closed picker options also contain expectations. Check the actual result order.
+    const checks = elements(view).filter(el => el.tagName === 'article');
+    assert.match(checks[0].textContent, /Hide the menu\./);
+    assert.match(checks[1].textContent, /Copy the name\./);
     assert.ok(!elements(view).some(el => el.tagName === 'img'));
   }
   const latest = { state:'AWAIT_GATE_SPEC', spec_version:'a'.repeat(64), gates:{}, stages:{},
@@ -701,6 +704,164 @@ test('Items prioritizes uncertainty and keeps each original answer without imply
   assert.match(app.itemsView({items:[],validation:{}}).textContent,/No review items/);
   assert.match(app.itemsView({items,validation:{complete:false}}).textContent,/did not finish successfully/);
   assert.match(app.itemsView({items,validation:{drift:['input changed']}}).textContent,/historical/);
+});
+
+// The text search for AC1 also finds AC10, comments and other mentions.
+// Use the links from this review, even when two examples sound identical.
+function filterRequirements(app, extra = []) {
+  const shared = {id:'AC1',given:'The user has an export',when:'GET /exports',then:'Show the download'};
+  const requirements = [shared, {...shared,id:'AC10',given:'A guest'},
+    {id:'AC2',kind:'inferred',then:'Empty <b>message</b>',evidence:{source:'PR',quote:'No files'}}];
+  const items = [
+    {id:'I1',kind:'rule',acs:['AC1','AC10'],text:'Shared rule',result:'pass',verdicts:[
+      {verdict:'pass',note:'Allowed'}, {verdict:'cannot_determine',note:'Unknown client'}]},
+    {id:'I2',kind:'gap',acs:['AC1'],text:'Missing condition',result:'cannot_determine'},
+    {id:'I3',kind:'ac',acs:['AC10'],text:'Also mentions AC1',expected:shared.then,result:'fail'},
+    ...extra,
+  ];
+  const view = app.itemsView({items,reviewSpec:{kind:'requirement-unapproved',requirements},
+    validation:{drift:['new ticket']}});
+  const by = name => elements(view).find(e => e.getAttribute('aria-label') === name);
+  const picker = by('Read by requirement');
+  assert.ok(picker);
+  const choose = id => { picker.value=id; picker.listeners.change(); };
+  const visible = () => elements(view).filter(e => e.tagName === 'article' && !e.hidden).map(e => e.dataset.item);
+  const status = () => elements(view).find(e => e.className === 'check-totals' && e.getAttribute('role') === 'status').textContent;
+  return {view,by,picker,choose,visible,status};
+}
+
+test('read by requirement isolates the exact items and preserves competing answers', () => {
+  const {view,picker,choose,visible,status} = filterRequirements(makeContext());
+  assert.deepEqual(visible(),['I3','I1','I2']);
+  assert.deepEqual(picker.children.map(e => e.getAttribute('value')),['','AC1','AC10','AC2']);
+  assert.match(picker.textContent,/AC1.*Show the download/);
+  choose('AC1');
+  assert.deepEqual(visible(),['I1','I2']);
+  assert.match(status(),/2 of 3 shown/);
+  assert.match(status(),/1 matched/);
+  assert.match(status(),/1 unclear/);
+  assert.doesNotMatch(status(),/mismatch/);
+  const item = elements(view).find(e => e.dataset.item === 'I1');
+  assert.match(item.textContent,/Mixed answers.*Unknown client.*Allowed/s);
+  const notes = elements(item).find(e => e.tagName === 'details');
+  notes.open=true;
+  choose('AC10');
+  assert.deepEqual(visible(),['I3','I1']);
+  assert.match(status(),/1 mismatch/);
+  assert.doesNotMatch(status(),/unclear/);
+  assert.match(view.textContent,/Unconfirmed at review time.*historical/s);
+  choose('');
+  assert.deepEqual(visible(),['I3','I1','I2']);
+  assert.ok(notes.open);
+});
+
+test('an unlinked requirement keeps its own source and uncertainty without inheriting a result', () => {
+  const {view,choose,visible,status} = filterRequirements(makeContext());
+  choose('AC2');
+  assert.deepEqual(visible(),[]);
+  assert.match(status(),/No review item links to this requirement/);
+  assert.doesNotMatch(status(),/matched|unclear|mismatch|No matches/i);
+  const detail = elements(view).find(e => e.className === 'requirement-detail');
+  assert.match(detail.textContent,/Inferred criterion/);
+  assert.match(detail.textContent,/Empty <b>message<\/b>/);
+  assert.match(detail.textContent,/No files/);
+  assert.ok(!elements(view).some(e => e.tagName === 'b'));
+  choose('AC1');
+  assert.doesNotMatch(detail.textContent,/No files/);
+  assert.match(detail.textContent,/The user has an export/);
+  assert.match(detail.textContent,/GET \/exports/);
+  assert.match(detail.textContent,/No source quote/);
+  assert.match(detail.textContent,/Show the download/);
+});
+
+test('search narrows the chosen requirement and updates visible counts without changing the manual plan', () => {
+  const extra = Array.from({length:6},(_,i) => ({id:'B'+i,kind:'boundary',acs:[],text:'Unknown client',result:'pass'}));
+  const {view,by,choose,visible,status} = filterRequirements(makeContext(),extra);
+  const {click,sheet} = openTestPlan(view);
+  click('Add AC1');
+  const original = sheet();
+  const search = by('Filter review items');
+  const type = term => { search.value=term; search.listeners.input(); };
+  choose('AC1');
+  type('unknown CLIENT');
+  assert.deepEqual(visible(),['I1']);
+  const heading = elements(view).find(e => e.tagName === 'h3' && e.textContent.includes('closer look'));
+  assert.equal(heading.textContent,'Needs a closer look · 1');
+  assert.match(status(),/1 of 9 shown.*1 matched/);
+  type('missing condition');
+  assert.deepEqual(visible(),['I2']);
+  assert.match(status(),/1 unclear/);
+  const mixed = elements(view).find(e => e.tagName === 'p' && e.textContent.includes('mixed answers'));
+  assert.ok(!mixed || mixed.hidden);
+  type('archived');
+  assert.deepEqual(visible(),[]);
+  assert.match(status(),/No matches/);
+  choose('AC10');
+  assert.equal(search.value,'');
+  assert.deepEqual(visible(),['I3','I1']);
+  choose('');
+  assert.equal(visible().length,9);
+  assert.equal(sheet(),original);
+});
+
+test('ambiguous requirement or item links leave the original results readable without a selector', () => {
+  const app = makeContext();
+  const ac = {id:'AC1',then:'Visible'};
+  const row = {id:'I1',kind:'ac',acs:['AC1'],expected:'Visible',result:'pass'};
+  const present = (requirements, items, unavailable) => {
+    const view = app.itemsView({items,reviewSpec:{requirements,unavailable}});
+    assert.equal(elements(view).filter(el => el.tagName === 'article').length,items.length);
+    return elements(view).some(el => el.getAttribute('aria-label') === 'Read by requirement');
+  };
+  assert.ok(present([ac],[row]));
+  assert.ok(!present([ac],[row],'requirements'));
+  assert.ok(!present([ac,ac],[row]));
+  assert.ok(!present([ac],[row,row]));
+  for (const patch of [{expected:'Drift'},{acs:[]},{acs:['AC2']},{acs:['AC1','AC1']},{acs:'AC1'},{id:''}])
+    assert.ok(!present([ac],[{...row,...patch}]));
+});
+
+test('a late ticket response leaves the reader at their selected requirement', async () => {
+  const app = makeContext();
+  const {document} = app;
+  const {state} = vm.runInContext('({state})', app);
+  app.AbortController = AbortController;
+  state.hasRuns = true;
+  state.route = '#/pr/old';
+  app.location = {hash:state.route};
+  const tab = document.getElementById('sub-0');
+  tab.focus = () => { document.activeElement=tab; };
+  const {view,picker} = filterRequirements(app);
+  document.getElementById('main').contains = el => elements(view).includes(el);
+  document.querySelector = selector => selector === '.review-spec:focus-within' && document.activeElement === picker ? view : null;
+  for (const interacted of [true,false]) {
+    let finish;
+    app.renderPr = () => new Promise(resolve => { finish=resolve; });
+    state.tabFocus = {hash:state.route,id:'sub-0'};
+    document.activeElement = document.body;
+    const pending = app.render();
+    if (interacted) picker.focus();
+    finish();
+    await pending;
+    assert.equal(document.activeElement,interacted ? picker : tab);
+    assert.equal(state.tabFocus,null);
+  }
+});
+
+test('a single direct check already shows its example and keeps the source a disclosure away', () => {
+  const app = makeContext();
+  const requirements = [{id:'AC1',given:'In progress',when:'Refresh',then:'Wait',evidence:{source:'PR',quote:'Keep waiting'}}];
+  const direct = {id:'I1',kind:'ac',label:'CONFIRMED',acs:['AC1'],expected:'Wait',result:'pass',text:'Wait'};
+  const other = {id:'I2',kind:'rule',acs:[],text:'Separate concern',result:'fail'};
+  const view = app.itemsView({items:[direct,other],reviewSpec:{requirements}});
+  const picker = elements(view).find(e => e.getAttribute('aria-label') === 'Read by requirement');
+  picker.value='AC1';
+  picker.listeners.change();
+  const detail = elements(view).find(e => e.className === 'requirement-detail');
+  assert.ok(detail.hidden || !detail.textContent);
+  const only = elements(view).find(e => e.tagName === 'article' && !e.hidden);
+  assert.match(only.textContent,/Wait.*In progress.*Refresh.*Keep waiting/);
+  assert.ok(elements(view).some(e => e.tagName === 'h3' && e.textContent.includes('Expected behavior')));
 });
 
 test('review rules keep all conditions and fall back to the exact saved wording', () => {

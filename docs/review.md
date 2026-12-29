@@ -104,6 +104,17 @@ and mixed answers in reach. The totals count each item once. Open
 assessment. **Original item and review ID** shows the exact saved wording.
 **Coverage → Items** opens the same checks without the current ticket.
 
+Use **Read by requirement** to see which items considered a particular
+example. For instance, two rules may check the same response under
+different conditions. Read both results, including any disagreement.
+A requirement with no linked item still needs a separate check. The
+links come from the review snapshot and do not show that a test ran.
+
+On longer lists, search within the selection. The counts follow the
+visible items. Choosing another requirement clears the search. Choose
+**All review items** to return to the full list, including checks with
+no linked requirement.
+
 To check a particular answer, expand its **code references**. Choose a
 file and line to read the surrounding code at the reviewed revision.
 The shaded range shows the cited lines. When the saved quote covers

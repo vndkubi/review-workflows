@@ -414,7 +414,9 @@ async function render(options) {
   const focus = state.tabFocus;
   state.tabFocus = null;
   const tab = focus?.hash === hash && document.getElementById(focus.id);
-  if (tab) tab.focus();
+  // The reviewed items are usable while Spec still awaits the current
+  // ticket. Do not move a reader who already entered those items.
+  if (tab && !document.querySelector('.review-spec:focus-within')) tab.focus();
   else if (!$main.contains(document.activeElement)) $main.focus({ preventScroll: true });
 }
 
@@ -2350,27 +2352,36 @@ function checkEvidence(d, item, note) {
   return group;
 }
 
-// The saved criteria are examples. Their IDs and links do not tell us
-// which request follows which, or whether a client can take that path.
-function testPlan(criteria, source, items) {
-  if (!criteria?.length || (items != null && !Array.isArray(items))) return null;
+// Use the saved links in both directions. Matching words (or even
+// identical outcomes) cannot identify a criterion across different setups.
+function criterionLinks(criteria, items) {
+  if (!Array.isArray(criteria) || !criteria.length || (items != null && !Array.isArray(items))) return null;
   const byId = new Map(criteria.map(ac => [ac.id, {ac, links:[]}]));
   if (byId.size !== criteria.length || criteria.some(ac =>
-    !/^AC[1-9]\d*$/.test(ac.id) || typeof ac.then !== 'string' || !ac.then.trim())) return null;
+    typeof ac.id !== 'string' || !/^AC[1-9]\d*$/.test(ac.id) || typeof ac.then !== 'string' || !ac.then.trim())) return null;
+  const seen = new Set();
   for (const row of items || []) {
-    if (typeof row?.id !== 'string' || !row.id.trim()) return null;
-    const ids = row.acs || [];
-    if (!Array.isArray(ids) || new Set(ids).size !== ids.length) return null;
+    if (typeof row?.id !== 'string' || !row.id.trim() || seen.has(row.id)) return null;
+    seen.add(row.id);
+    const ids = row.acs ?? [];
+    if (!Array.isArray(ids) || new Set(ids).size !== ids.length || (row.kind === 'ac' && ids.length !== 1)) return null;
     for (const id of ids) {
       const entry = byId.get(id);
-      if (!entry || (row.kind === 'ac' && (ids.length !== 1 || row.expected !== entry.ac.then))) return null;
+      if (!entry || (row.kind === 'ac' && row.expected !== entry.ac.then)) return null;
       entry.links.push(row);
     }
   }
-  const unlinked = items && [...byId.values()].filter(x => !x.links.length).length;
+  return byId;
+}
+
+// The saved examples do not tell us which request follows which,
+// or whether a client can take that path.
+function testPlan(byId, source, hasItems = false) {
+  if (!byId) return null;
+  const unlinked = hasItems && [...byId.values()].filter(x => !x.links.length).length;
   const body = h('div', {});
   const fold = h('details', {class:'test-plan', ontoggle:() => {
-    if (fold.open && !body.children.length) add(body, planSteps([...byId.values()], source, Boolean(items)));
+    if (fold.open && !body.children.length) add(body, planSteps([...byId.values()], source, hasItems));
   }}, h('summary', {}, 'Plan a manual test · ', byId.size, byId.size === 1 ? ' example' : ' examples',
     unlinked ? h('span', {class:'spec-caution'}, ' · ', unlinked, ' without a review item') : null), body);
   return fold;
@@ -2481,24 +2492,107 @@ function planSteps(entries, source, hasItems) {
       h('div', {}, total, order, draft)));
 }
 
+function requirementDetail({ac, links}) {
+  const {steps:[given, when, then], quote, clarify} = exampleParts(ac);
+  const inferred = ac.kind === 'inferred' || links.some(r => r.kind === 'ac' && r.label === 'INFERRED');
+  return [
+    h('strong', {}, ac.id),
+    inferred ? h('span', {class:'spec-caution'}, ' · Inferred criterion') : null,
+    !quote ? h('span', {class:'muted'}, ' · No source quote') : null,
+    h('dl', {class:'check-context'},
+      given ? [h('dt', {}, clarify ? 'Context' : 'Given'), h('dd', {}, given)] : null,
+      when ? [h('dt', {}, 'Action'), h('dd', {}, when)] : null,
+      h('dt', {}, 'Expect'), h('dd', {}, then)),
+    quote ? h('details', {}, h('summary', {}, 'Source wording · ', ac.evidence.source || ac.id),
+      h('blockquote', {}, quote)) : null,
+  ];
+}
+
+function reviewItemList(issues, other, byId) {
+  const rows = [...issues, ...other];
+  const mixedNotice = h('p', {class:'muted'});
+  function group(part) {
+    if (!part.length) return null;
+    const heading = h('h3', {});
+    const node = h('section', {}, heading, part === issues ? mixedNotice : null, part.map(row => row.entry));
+    return {node, update() {
+      const n = part.filter(r => !r.entry.hidden).length;
+      node.hidden = !n;
+      const title = part === issues ? 'Needs a closer look' :
+        issues.some(r => !r.entry.hidden) ? 'Other expectations' : 'Expected behavior';
+      heading.textContent = title + (issues.length ? ' · ' + n : '');
+    }};
+  }
+  const groups = [group(issues), group(other)].filter(Boolean);
+  const detail = h('div', {class:'requirement-detail'});
+  const found = h('div', {role:'status', class:'check-totals'});
+  // Expanding an answer should never change a later search.
+  const search = rows.length > 8 ? h('input', {type:'search', 'aria-label':'Filter review items',
+    placeholder:'Find a requirement or note', oninput:filter}) : null;
+  if (search) for (const row of rows) row.text = row.entry.textContent.toLowerCase();
+  const picker = byId && h('select', {'aria-label':'Read by requirement', onchange:() => {
+    const selected = byId.get(picker.value);
+    put(detail, selected ? requirementDetail(selected) : null);
+    if (search) {
+      search.value = '';
+      search.disabled = selected?.links.length === 0;
+    }
+    filter();
+  }}, h('option', {value:''}, 'All review items'),
+  [...byId.values()].map(({ac,links}) => h('option', {value:ac.id},
+    ac.id, links.length ? ' · ' : ' · No linked item · ', ac.then)));
+  function filter() {
+    const term = search?.value.trim().toLowerCase();
+    const selected = picker && byId.get(picker.value);
+    const included = selected && new Set(selected.links);
+    const counts = new Map();
+    let shown = 0, disagreements = 0;
+    for (const {entry, item, status, text, mixed} of rows) {
+      entry.hidden = !!((included && !included.has(item)) || (term && !text.includes(term)));
+      if (entry.hidden) continue;
+      shown++;
+      if (mixed) disagreements++;
+      counts.set(status, (counts.get(status) || 0) + 1);
+    }
+    // A direct item already shows the full example and links its quote.
+    // Keep the separate context when it carries an extra warning.
+    const single = selected?.links.length === 1 && selected.links[0];
+    detail.hidden = Boolean(shown && single?.kind === 'ac' && selected.ac.evidence?.quote &&
+      (selected.ac.kind !== 'inferred' || single.label === 'INFERRED'));
+    for (const g of groups) g.update();
+    mixedNotice.hidden = !disagreements;
+    mixedNotice.textContent = disagreements ? disagreements + (disagreements === 1 ? ' item has' : ' items have') +
+      ' mixed answers. Totals use one result per item.' : '';
+    const totals = [...counts].map(([label, n]) => n + ' ' + label.toLowerCase()).join(' · ');
+    found.textContent = !shown ? selected?.links.length === 0
+      ? 'No review item links to this requirement. Check it separately.'
+      : 'No matches. Clear the search to see all items in this selection.'
+      : (selected || term ? shown + ' of ' + rows.length + ' shown · ' : '') + totals;
+  }
+  filter();
+  return [
+    picker || search ? h('div', {class:'row check-counts'},
+      picker ? h('label', {}, 'Read by requirement', picker) : null, search) : null,
+    detail, found, groups.map(g => g.node),
+  ];
+}
+
 function itemsView(d, jump) {
   if (!d.items?.length) return h('p', {class:'muted'}, 'No review items were recorded.');
   const basis = d.reviewSpec || {};
   const criteria = basis.requirements || [];
   const sources = new Map(criteria.map(r => [r.id, r]));
   const canRead = !basis.unavailable && criteria.length === sources.size;
-  const mismatches = [], concerns = [], other = [], counts = new Map();
-  let mixedCount = 0;
+  const byId = canRead ? criterionLinks(criteria, d.items) : null;
+  const mismatches = [], concerns = [], other = [];
   for (const r of d.items) {
     const notes = r.verdicts || [];
     const mixed = new Set(notes.map(n => n.verdict)).size > 1;
-    if (mixed) mixedCount++;
     const assumed = r.label === 'INFERRED';
     const open = mixed || assumed || !['pass','not_applicable'].includes(r.result) ||
       ['gap','contradiction'].includes(r.kind) || !r.text || r.label === 'UNKNOWN';
     const status = ITEM_RESULT[r.result] || 'Unknown';
-    counts.set(status, (counts.get(status) || 0) + 1);
-    const linked = (r.acs || []).map(id => sources.get(id)).filter(Boolean);
+    const linked = Array.isArray(r.acs) ? r.acs.map(id => sources.get(id)).filter(Boolean) : [];
     const canTry = canRead && linked.length && linked.length === r.acs.length && new Set(r.acs).size === linked.length &&
       (r.kind === 'rule' || (r.kind === 'ac' && linked.length === 1 && linked[0].then === r.expected));
     const reason = notes.find(n => n.verdict === 'fail') || notes.find(n => n.verdict === 'cannot_determine');
@@ -2530,31 +2624,10 @@ function itemsView(d, jump) {
             h('div', {class:'check-original'}, r.text),
             r.expected && !r.text?.includes(r.expected) ? h('p', {}, 'Expected · ', r.expected) : null)),
         canTry ? manualCheck(linked, r, d.validation?.context_id) : null));
-    if (r.result === 'fail') mismatches.push(entry);
-    else (open ? concerns : other).push(entry);
+    const row = {item:r, entry, status, mixed};
+    if (r.result === 'fail') mismatches.push(row);
+    else (open ? concerns : other).push(row);
   }
-  const issues = [...mismatches, ...concerns];
-  const group = (heading, rows) => rows.length ? h('section', {},
-    h('h3', {}, heading, issues.length ? ' · ' + rows.length : null),
-    rows === issues && mixedCount ? h('p', {class:'muted'}, mixedCount +
-      (mixedCount === 1 ? ' item has' : ' items have') + ' mixed answers. Totals use one result per item.') : null,
-    rows) : null;
-  const groups = [group('Needs a closer look', issues), group(issues.length ? 'Other expectations' : 'Expected behavior', other)].filter(Boolean);
-  const found = h('span', {role:'status', class:'muted small'});
-  // Expanding a citation must not silently change which checks match.
-  const searchable = d.items.length > 8 ? [...issues, ...other].map(row => [row, row.textContent.toLowerCase()]) : [];
-  const search = h('input', {type:'search', 'aria-label':'Filter review items', placeholder:'Find a requirement or note',
-    oninput:() => {
-      const term = search.value.trim().toLowerCase();
-      let n = 0;
-      for (const [row, text] of searchable) {
-        row.hidden = !text.includes(term);
-        if (!row.hidden) n++;
-      }
-      for (const g of groups) g.hidden = !g.querySelector('article:not([hidden])');
-      found.textContent = term ? n ? n + ' of ' + d.items.length + ' shown' : 'No matches. Clear the search to see all items.' : '';
-    },
-  });
   const authority = basis.kind === 'requirement-unapproved' ? 'Unconfirmed at review time' :
     basis.kind === 'requirement' ? 'Approved at review time' : 'Approval at review time unknown';
   const source = ['Review ' + (d.validation?.context_id || 'version unavailable'), authority,
@@ -2573,11 +2646,8 @@ function itemsView(d, jump) {
       ? 'The original review items could not be verified. Only recorded results and notes are available.'
       : 'The requirement source could not be verified. Check the original ticket before relying on these items.') : null,
     basis.citationsUnavailable ? h('p', {class:'notice'}, 'Citations unavailable. The saved answers could not be linked to verified review files.') : null,
-    canRead ? testPlan(criteria, source, d.items) : null,
-    h('div', {class:'row check-counts'},
-      h('span', {}, [...counts].map(([label, n]) => n + ' ' + label.toLowerCase()).join(' · ')),
-      d.items.length > 8 ? [search, found] : null),
-    groups);
+    testPlan(byId, source, true),
+    reviewItemList([...mismatches, ...concerns], other, byId));
 }
 
 // The viewpoint matrix: checklist viewpoints the runtime assigned to each
@@ -3095,7 +3165,7 @@ function requirementsBrief(t) {
       ? h('p', {class:'muted'}, 'Use these criteria to review the change. No formal approval recorded.')
       : h('p', {class:'notice'}, 'Saved requirements only. Check the run status before using them.'),
     req.note ? h('p', {class:'notice'}, req.note) : null,
-    t.state === 'LIGHTWEIGHT_READY' ? testPlan(items, [t.key, 'Unconfirmed requirements',
+    t.state === 'LIGHTWEIGHT_READY' ? testPlan(criterionLinks(items), [t.key, 'Unconfirmed requirements',
       t.requirements_version || 'Version unavailable'].filter(Boolean).join(' · ')) : null,
     h('ol', {}, items.slice(0, 6).map(row)),
     items.length > 6 ? h('details', {class:'fold'}, h('summary', {}, 'More requirements (' + (items.length - 6) + ')'),
@@ -3245,8 +3315,8 @@ function specDecision(key, t) {
   return h('div', { class: 'spec-decision' },
     h('section', { class: 'panel' },
       h('h2', {}, 'What the requirements say'),
-      testPlan(items, [key, 'SPEC', t.spec_version || 'Version unavailable', 'Check the decision before use'].join(' · '),
-        s.review_items),
+      testPlan(criterionLinks(items, s.review_items),
+        [key, 'SPEC', t.spec_version || 'Version unavailable', 'Check the decision before use'].join(' · '), Boolean(s.review_items)),
       items.length ? [h('ul', { class: 'spec-sources' }, items.slice(0, 6).map(source)),
         items.length > 6 ? h('details', {class:'fold'}, h('summary', {}, 'More sources (' + (items.length - 6) + ')'),
           h('ul', {class:'spec-sources'}, items.slice(6).map(source))) : null]

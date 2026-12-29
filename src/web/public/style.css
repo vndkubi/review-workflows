@@ -209,13 +209,14 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .review-spec h4 { margin: 0 0 4px; font-size: 16px; line-height: 1.4; }
 .review-spec .check-counts { gap: 12px; }
 .check-counts input { width: min(270px, 100%); margin-left: auto; }
-.check-counts input, .test-builder input { min-width: 0; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--panel); }
+.check-counts label { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 340px; font-weight: 600; }
+.check-counts select, .check-counts input, .test-builder input { min-width: 0; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--panel); }
+.check-counts select { flex: 1; font-weight: normal; text-overflow: ellipsis; }
 .review-check:not([hidden]) { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 12px; }
 .review-check { background: var(--panel); padding: 16px; border: 1px solid var(--border); }
-.review-check + .review-check { border-top: none; }
-.review-check:first-of-type { border-radius: 8px 8px 0 0; }
-.review-check:last-of-type { border-radius: 0 0 8px 8px; }
-.review-check:only-of-type { border-radius: 8px; }
+.review-check:not([hidden]) ~ .review-check { border-top: none; }
+.review-check:nth-child(1 of .review-check:not([hidden])) { border-top-left-radius: 8px; border-top-right-radius: 8px; }
+.review-check:nth-last-child(1 of .review-check:not([hidden])) { border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }
 .check-status { display: flex; flex-direction: column; gap: 4px; }
 .check-status .bad { color: var(--bad); }
 .check-status .warn { color: var(--warn); }
@@ -234,7 +235,11 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .check-copy .check-note { border-color: var(--warn); }
 .check-copy p > strong { text-transform: capitalize; font-size: 13px; }
 .check-copy .check-note strong { color: var(--warn); }
-.check-counts [role=status]:empty { display: none; }
+.check-totals { margin: 10px 0; }
+.requirement-detail:not(:empty) { margin: 12px 0; padding: 12px 16px; background: var(--panel); border-left: 3px solid var(--accent); }
+.requirement-detail dd, .requirement-detail blockquote { margin: 0; white-space: pre-wrap; }
+.requirement-detail summary { color: var(--accent); cursor: pointer; }
+.requirement-detail blockquote { margin-top: 6px; color: var(--muted); }
 .check-copy details details summary { color: var(--muted); }
 .check-copy .check-original, .check-copy blockquote { display: block; white-space: pre-wrap; }
 .manual-check { margin: 4px 0 0; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -273,6 +278,7 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
   .review-check:not([hidden]) { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px; }
   .check-status { flex-direction: row; flex-wrap: wrap; gap: 8px; }
   .check-status .muted { margin-left: auto; }
+  .check-counts label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .check-counts input { margin: 0; width: 100%; }
 }
 .ticket-title, .spec-decision, .requirements-brief { overflow-wrap: anywhere; }
