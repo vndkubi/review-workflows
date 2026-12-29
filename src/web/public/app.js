@@ -1246,7 +1246,7 @@ function sessionUsage(u) {
       u.calls + (u.maxCalls==null?'':'/'+u.maxCalls) + ' calls', u.inflight + ' in flight',
       u.remaining_ms!=null && fmtMs(u.remaining_ms)+' until worker cutoff',
       'elapsed ' + fmtMs(u.elapsed_ms), 'reported input ' + fmtNum(u.tokens_in),
-      'cached ' + fmtNum(u.cached), 'output ' + fmtNum(u.tokens_out),
+      cacheLabel(u.tokens_in, u.cacheKnown ? u.cached : null), 'output ' + fmtNum(u.tokens_out),
       u.inputBudget && 'soft input budget ' + fmtNum(u.inputBudget),
       u.reserved_input && 'pending estimate ' + fmtNum(u.reserved_input)
     ].filter(Boolean).join(' · ')),
@@ -2985,48 +2985,105 @@ function jobCostView(d, selectView) {
       'A pass applies to that job alone. Savings on a re-run are unknown.'));
 }
 
+function cacheRate(input, cached) {
+  if (!Number.isSafeInteger(input) || input <= 0 || !Number.isSafeInteger(cached) ||
+      cached < 0 || cached > input) return null;
+  const percent = value => value.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2}) + '%';
+  const rate = cached / input * 100;
+  if (cached > 0 && rate < 0.01) return '<' + percent(0.01);
+  if (cached < input && rate > 99.99) return '>' + percent(99.99);
+  return percent(rate);
+}
+
+function cacheLabel(input, cached) {
+  const rate = cacheRate(input, cached);
+  if (!rate) return input === 0 && cached === 0 ? 'No input tokens' : 'Input cache unknown';
+  return rate + ' cached · ' + fmtNum(cached) + ' of ' + fmtNum(input) + ' input tokens';
+}
+
+function costCount(n, noun) {
+  return fmtNum(n) + ' ' + noun + (n === 1 ? '' : 's');
+}
+
+function costStage(name, usage, cost) {
+  const input = usage?.input_tokens;
+  const cache = cost?.cachedInput;
+  const rate = cacheRate(input, cache);
+  return h('section', {class:'cost-stage', 'aria-label':name},
+    h('div', {}, h('strong', {}, name), ' · ', costCount(usage?.calls,'call'),
+      usage?.repair_calls ? ' · ' + costCount(usage.repair_calls, 'repair call') : null,
+      usage?.elapsed_ms == null ? null : ' · ' + fmtMs(usage.elapsed_ms) + ' model time'),
+    h('div', {class:'small'}, !cost ? name + ' receipts missing or inconsistent'
+      : cost.missingCalls ? 'Incomplete usage for ' + costCount(cost.missingCalls,'call')
+      : cacheLabel(input, cache)),
+    h('div', {class:'small muted'},
+      !rate ? fmtNum(input) + ' reported input · ' : null,
+      fmtNum(usage?.output_tokens), ' output',
+      cost?.repairTokens != null && (cost.repairTokens || usage?.repair_calls)
+        ? ' · ' + fmtNum(cost.repairTokens) + ' repair tokens included' : null));
+}
+
+function costSummary(s, usage, stages) {
+  const partial = s.totalTokens == null;
+  const cache = partial ? null : s.cachedInput;
+  const rate = cacheRate(s.reportedInput, cache);
+  const missing = ['Planning','Review'].filter(name => !stages?.[name.toLowerCase()]);
+  const reason = missing.length ? missing.join(' and ') + ' receipts are missing or do not match this review.'
+    : s.missingCalls ? 'Incomplete usage for ' + costCount(s.missingCalls,'call') + '.'
+    : 'The combined counts cannot be verified.';
+  return h('section', {class:'cost-overview', 'aria-label':'Planning and review usage'},
+    partial ? h('p', {class:'notice'}, 'Total unknown. ', reason, ' Only reported subtotals are shown.') : null,
+    h('div', {class:'cost-totals'},
+      h('div', {}, h('div', {class:'muted'}, partial ? 'Reported tokens' : 'Total tokens'),
+        h('strong', {}, fmtNum(s.reportedTokens)),
+        h('div', {class:'small'}, fmtNum(s.reportedInput), ' input + ', fmtNum(s.reportedOutput), ' output')),
+      h('div', {class:'cost-cache'}, h('div', {class:'muted'}, 'Input from cache'),
+        h('strong', {}, rate || (s.reportedInput === 0 && cache === 0 ? 'No input' : 'Unknown')),
+        rate ? [
+          h('meter', {min:0, max:s.reportedInput, value:cache, 'aria-hidden':'true'}),
+          h('div', {class:'small'}, fmtNum(cache), ' of ', fmtNum(s.reportedInput), ' input'),
+          h('div', {class:'small muted'}, fmtNum(s.reportedInput - cache), ' uncached'),
+        ] : h('div', {class:'small'}, partial ? 'See the available stages below.'
+          : cache == null ? 'Missing or invalid cache counts.' : 'No rate to calculate.')),
+      h('div', {}, h('div', {class:'muted'}, 'Repair tokens'),
+        h('strong', {}, s.repairTokens == null ? 'Unknown' : fmtNum(s.repairTokens)),
+        h('div', {class:'small'}, costCount(s.repairCalls, 'repair call'), ' · ', costCount(s.calls, 'call'), ' in total'))),
+    h('div', {class:'cost-stages'},
+      costStage('Planning', usage?.plan, stages?.planning),
+      costStage('Review', usage, stages?.review)),
+    h('p', {class:'small muted'}, 'Cached tokens count as input. Repair tokens are already included in the totals.'));
+}
+
 function costView(d, selectView) {
   const s = d.costSnapshot;
+  const u = d.validation.usage || {};
   if (s) {
-    const partial = s.totalTokens == null;
     const json = JSON.stringify(s, null, 2);
     return [
-      h('div', {class:'row'}, h('h2', {}, 'Planning + review'),
+      h('div', {class:'row cost-title'}, h('h2', {}, 'Planning + review'),
         h('span', {class:'spacer'}),
         h('button', {class:'btn', onclick:()=>copyText(json, 'Cost snapshot copied')}, 'Copy cost snapshot')),
-      partial ? h('p', {class:'notice'}, !s.missingCalls
-        ? 'Total unknown. Receipts are missing or do not match validation. Figures below are reported subtotals.'
-        : 'Total unknown. Incomplete usage for ' + fmtNum(s.missingCalls) + ' call(s). Figures below are reported subtotals.') : null,
       h('p', {class:s.reviewComplete && s.status === 'EXECUTED_PASS' ? 'small' : 'notice'},
-        s.status || 'Unknown status', s.reviewComplete ? ' · Review complete' : ' · Review incomplete',
-        ' · ', fmtNum(s.gaps), ' gaps · ', fmtNum(s.planningCalls), ' planning calls'),
-      h('div', {class:'stats'},
-        stat(s.reportedTokens, partial ? 'reported tokens' : 'total tokens'),
-        stat(s.calls, 'model calls'), stat(s.reportedInput, 'input tokens'), stat(s.reportedOutput, 'output tokens'),
-        stat(s.cachedInput, 'cached input (included)'), stat(s.repairTokens, 'repair tokens (included)')),
-      h('p', {class:'small muted'}, fmtNum(s.repairCalls), ' repair calls. Compare the same base, head, settings and completed scope. A dash means unknown.'),
+        statusText(s.status), s.reviewComplete ? ' · Review complete' : ' · Review incomplete',
+        ' · ', costCount(s.gaps, 'gap')),
+      costSummary(s, u, d.costStages),
+      !d.jobCosts ? h('button',{type:'button',class:'btn',onclick:()=>selectView('Diagnostics','Calls')}, 'See calls') : null,
       jobCostView(d, selectView),
       costComparison(s),
       h('details', {class:'panel fold'}, h('summary', {}, 'Snapshot for manual comparison'),
         h('pre', {tabindex:0}, json)),
-      h('h3', {}, 'Review stage'),
-      h('p', {class:'small'}, fmtNum(d.validation.usage?.calls), ' calls · ',
-        fmtNum(d.validation.usage?.input_tokens), ' input · ', fmtNum(d.validation.usage?.output_tokens), ' output · ',
-        d.validation.usage?.elapsed_ms == null ? '–' : fmtMs(d.validation.usage.elapsed_ms), ' model time (sum)',
-        !partial && s.cachedInput != null && d.validation.usage.input_tokens
-          ? ' · ' + Math.round(100 * d.validation.usage.cached_input_tokens / d.validation.usage.input_tokens) + '% cached' : null),
-      h('p', {class:'small'}, 'Planning · ', fmtNum(d.validation.usage?.plan?.input_tokens), ' input · ',
-        fmtNum(d.validation.usage?.plan?.output_tokens), ' output'),
     ];
   }
-  const u = d.validation.usage;
+  if (d.costStages) return h('div', {class:'cost-stages'},
+    costStage('Planning', u.plan, d.costStages.planning),
+    costStage('Review', u, d.costStages.review));
   const p = u.plan || {};
-  const cached = u.input_tokens ? Math.round((100 * u.cached_input_tokens) / u.input_tokens) : 0;
   return [
     h('div', { class: 'stats mt12' },
-      stat(u.calls, 'review calls'), stat(u.repair_calls, 'repairs'), stat(u.input_tokens, 'input tokens'), stat(`${cached}%`, 'cached'),
+      stat(u.calls, 'review calls'), stat(u.repair_calls, 'repairs'), stat(u.input_tokens, 'input tokens'),
       stat(u.output_tokens, 'output tokens'), stat(fmtMs(u.elapsed_ms), 'model time (sum)')),
-    h('p', { class: 'muted small' }, `Planning: ${fmtNum(p.calls)} call(s), ${fmtNum(p.input_tokens)} input / ${fmtNum(p.output_tokens)} output tokens. Token counts come from codex turn.completed events.`),
+    h('p', { class: 'muted small' }, 'Planning · ', costCount(p.calls, 'call'), ' · ',
+      fmtNum(p.input_tokens), ' input · ', fmtNum(p.output_tokens), ' output. See Calls for recorded cache counts.'),
   ];
 }
 
@@ -4787,17 +4844,20 @@ function toolResults(s) {
 
 function callBreakdown(s) {
   const time = n => n == null ? '–' : fmtMs(n);
-  const groups = (title, data) => table([title, 'Calls', 'Input', 'Share', 'Cached', 'Uncached', 'Output', 'Reasoning', 'Model time'],
+  const groups = (title, data) => table([title, 'Calls', 'Input', 'Input share', 'Cached', 'Uncached', 'Output', 'Reasoning', 'Model time'],
     Object.entries(data).map(([key, b]) => [key, b.calls, fmtNum(b.input),
       s.total.input && b.input != null ? Math.round(1000*b.input/s.total.input)/10 + '%' : '–',
-      fmtNum(b.cached), fmtNum(b.uncached), fmtNum(b.output), fmtNum(b.reasoning), time(b.elapsed_ms)]));
+      h('div', {}, fmtNum(b.cached), h('div', {class:'small muted'}, cacheRate(b.input, b.cached))),
+      fmtNum(b.uncached), fmtNum(b.output), fmtNum(b.reasoning), time(b.elapsed_ms)]));
   return h('section', {class:'vp-wrap', id:'call-breakdown'},
     h('h3', {}, 'Token attribution'),
+    h('p', {class:'call-cache'}, h('strong', {}, cacheLabel(s.total.input, s.total.cached)),
+      ' · Recorded calls only. Open Cost to check for missing receipts.'),
     h('p', {}, `${s.total.calls} calls · ${fmtNum(s.total.input)} input · ${fmtNum(s.total.output)} output · ${fmtNum(s.retry_input)} retry input · ${s.rejected} rejected · ${s.recovered} recovered · ${s.warnings.length} evidence warnings`),
     h('p', {class:'muted small'}, `Summed model time ${time(s.total.elapsed_ms)} · Latest job wall time ${time(s.wall_ms)}. Each table groups the same calls. A dash means unknown.`),
     groups('Stage', s.stages), groups('Attempt', s.attempts),
     table(['Job','Attempt','Prompt B','Output B','Tools','JSON recovery','Evidence warnings'], s.calls.map(c => [
-      c.label, (c.number ? '#'+c.number+' ' : '')+c.attempt, fmtNum(c.prompt_bytes), fmtNum(c.output_bytes),
+      c.label || c.stage, (c.number ? '#'+c.number+' ' : '')+c.attempt, fmtNum(c.prompt_bytes), fmtNum(c.output_bytes),
       c.toolsFromReceipt ? fmtNum(c.tools)+' (receipt)' : fmtNum(c.tools),
       c.recovery ? c.recovery.mode + (c.recovery.validation_passed ? ' validated' : ' rejected') : '–',
       c.evidence.filter(e => e.warning).map(e => e.id+' '+(e.diagnostics
@@ -4958,7 +5018,8 @@ function callsTable(rows, fileUrl, stats = null) {
   const shared = rows.filter(r=>r.ambiguous).length;
   const tin = rows.reduce((n, r) => n + r.tokens_in, 0);
   const tout = rows.reduce((n, r) => n + r.tokens_out, 0);
-  const cached = rows.reduce((n, r) => n + r.tokens_cached, 0);
+  const cached = rows.every(r => Number.isSafeInteger(r.tokens_cached))
+    ? rows.reduce((n, r) => n + r.tokens_cached, 0) : null;
   const mismatch = stats && stats.calls?.length !== rows.length;
   if (mismatch) stats = null;
   const receipts = table(['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r, i) => [
@@ -4977,7 +5038,7 @@ function callsTable(rows, fileUrl, stats = null) {
     shared ? h('p',{class:'notice'},shared+' calls share attempt folders. Token counts come from receipts. '+
       'Files cannot be attributed to individual calls.'+(stats?' Shared logs are excluded from observed tool results.':'')) : null,
     mismatch ? h('p', {class:'notice'}, 'Receipt breakdown unavailable. Reload to refresh.') :
-    stats ? callBreakdown(stats) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (cached ${tin ? Math.round((100 * cached) / tin) : 0}%) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
+    stats ? callBreakdown(stats) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (${cacheLabel(tin, cached)}) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
     stats ? receiptFilters(stats.calls, receipts, stats.assignmentFolders) : null,
     receipts,
   ];

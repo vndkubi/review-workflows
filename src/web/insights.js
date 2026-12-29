@@ -297,6 +297,15 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
   return out;
 }
 
+// Some executors initialize counters before receiving usage. Keep the
+// receipt, but do not turn an unreported cache count into a measured zero.
+function withCacheCount(r) {
+  const cached = r.usage?.cached_input_tokens;
+  if (!r.missingInput && !missingInput(r) && !r.missing_usage?.includes('cached_input_tokens') &&
+      Number.isSafeInteger(cached) && cached >= 0 && cached <= r.usage.input_tokens) return r;
+  return { ...r, usage:{ ...r.usage, cached_input_tokens:null } };
+}
+
 function callRow(r, prefix) {
   const {output} = r;
   return {
@@ -311,7 +320,7 @@ function callRow(r, prefix) {
     model: r.model,
     elapsed_ms: r.elapsed_ms,
     tokens_in: (r.usage && r.usage.input_tokens) || 0,
-    tokens_cached: (r.usage && r.usage.cached_input_tokens) || 0,
+    tokens_cached: r.usage.cached_input_tokens,
     tokens_out: (r.usage && r.usage.output_tokens) || 0,
     turns: r.turns,
     commands: r.commands,
@@ -458,6 +467,7 @@ function prCalls(id, jobs = null) {
   const rev = currentRevision(dir);
   const usage = require('../lib/token-attribution');
   const snapshot = usage.reviewAttempts(dir, rev?.dir);
+  snapshot.rows = snapshot.rows.map(withCacheCount);
   const rows = snapshot.rows.map(r=>callRow(r, r.planning ? 'plan-work/' : `review/revisions/${rev.id}/`));
   attachFiles(dir, rows, snapshot.shared);
   if (jobs) {
@@ -486,7 +496,7 @@ function prCalls(id, jobs = null) {
 function ticketCalls(key) {
   const dir = ticketDirFromKey(key);
   const {receiptAttempts,sharedAttempts} = require('../lib/token-attribution');
-  const rows = receiptAttempts(path.join(dir,'work')).map(r=>callRow(r,'work/'));
+  const rows = receiptAttempts(path.join(dir,'work')).map(r=>callRow(withCacheCount(r),'work/'));
   for (const r of rows) {
     if (r.attempt != null && (!r.dir || !fs.existsSync(path.join(dir, r.dir)))) r.dir = `work/attempts/${r.output}-${r.attempt}`;
   }

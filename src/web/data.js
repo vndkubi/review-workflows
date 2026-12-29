@@ -732,8 +732,8 @@ function prDetail(id, view = null) {
   const aliasReasonOf = new Map(aliases.map((a) => [a.id, a.reason || '']));
   const scope = memory.memoryScope(run.identity);
   const frozen = readJsonIfExists(path.join(rdir, 'context.json'));
-  if (showCost) Object.assign(out,
-    require('./pr-cost').costDetail(dir, rdir, validation, frozen, run.identity, costHashes));
+  if (view === 'cost') Object.assign(out,
+    require('./pr-cost').costDetail(dir, rdir, validation, frozen, run.identity, costHashes, {stagesOnly:strict}));
   const ctxSource = frozen?.source || null;
   const entries = memory.loadMemory().entries;
   const touchedSet = new Set(touchedFlowFiles);

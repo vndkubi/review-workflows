@@ -115,3 +115,23 @@ test('folder costs require an exact frozen unit, role and packet destination',()
   assert.equal(get().assignmentFolders,undefined);
   assert.equal(get().calls.length,4);
 });
+
+test('Calls hides an unsupported cache count without dropping its receipt', () => {
+  const dir=prDir('owner/repo',149);
+  const file=path.join(dir,'plan-work/receipts.json');
+  const receipt=call('2026-10-17T08:00Z','planner',10);
+  const testRow=change=>{
+    save(file,{plan:[{...receipt,...change}]});
+    const {rows,stats}=prCalls('owner__repo__149',[]);
+    assert.equal(rows.length,1);
+    assert.equal(stats.total.calls,1);
+    return [rows[0].tokens_cached,stats.total.cached];
+  };
+  assert.deepEqual(testRow({}),[0,0]);
+  assert.deepEqual(testRow({usage:{...receipt.usage,cached_input_tokens:7}}),[7,7]);
+  for(const bad of [{usage:{input_tokens:10,output_tokens:1}}, {missingInput:true},
+    {missing_usage:['cached_input_tokens']}, {turns:0}, {usage_events:{started:2,completed:1,reported:1}},
+    {usage:{...receipt.usage,cached_input_tokens:11}}]) {
+    assert.deepEqual(testRow(bad),[null,null]);
+  }
+});

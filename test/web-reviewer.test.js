@@ -181,3 +181,24 @@ test('continuation confirms a fresh input limit and preserves the previous defau
   }
   assert.equal(render({...data,reviewer:{...data.reviewer,historical:true}}),null);
 });
+
+test('a Reviewer session distinguishes zero cached input from an unreported cache counter', () => {
+  const {reviewerMetrics}=require('../src/web/reviewer-metrics');
+  const dir=tmpDir('rv-cache-');
+  writeJsonAtomic(path.join(dir,'session.json'),{started:'2026-01-01T00:00:00Z'});
+  const ledger = (calls, active=false) => {
+    writeJsonAtomic(path.join(dir,'ledger.json'),{calls});
+    return reviewerMetrics(dir,active);
+  };
+  const full={input_tokens:20,output_tokens:3,cached_input_tokens:0};
+  assert.equal(ledger([{usage:full}]).cacheKnown,true);
+  const hit={usage:{...full,cached_input_tokens:15}};
+  assert.equal(ledger([hit,{usage:full}]).cached,15);
+  for(const bad of [{missingInput:true,usage:full},{usage:full,missing_usage:['cached_input_tokens']},
+    {usage:full,turns:0},{usage:full,usage_events:{started:2,completed:1,reported:1}},
+    {usage:{input_tokens:20,output_tokens:3}},{usage:{...full,cached_input_tokens:21}},
+    {usage:{...full,cached_input_tokens:-1}},{usage:{...full,input_tokens:'20'}},
+    {usage:{...full,input_tokens:Number.MAX_SAFE_INTEGER}},{status:'reserved'}]) {
+    assert.equal(ledger([hit,bad],true).cacheKnown,false);
+  }
+});

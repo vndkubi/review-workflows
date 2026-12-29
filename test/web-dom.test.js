@@ -2782,3 +2782,70 @@ test('a job shows a disjoint split and never guesses the cost of out-of-order ca
   assert.match(noMatch,/First call 10.*Later calls 28/);
   assert.doesNotMatch(noMatch,/Final 22/);
 });
+
+test('Cost gives the weighted input cache rate, stage denominators and repair tokens without counting them twice', () => {
+  const app=makeContext();
+  const planning={calls:1,input_tokens:23170,cached_input_tokens:0,output_tokens:255,elapsed_ms:5681};
+  const usage={plan:planning,calls:6,input_tokens:730380,cached_input_tokens:507904,output_tokens:12814,elapsed_ms:160143};
+  const snapshot={snapshotVersion:1,status:'EXECUTED_PASS',reviewComplete:true,gaps:0,calls:7,
+    repairCalls:1,planningCalls:1,reportedInput:753550,reportedOutput:13069,reportedTokens:766619,
+    totalTokens:766619,cachedInput:507904,repairTokens:65487,missingCalls:0};
+  const stages={planning:{missingCalls:0,cachedInput:0,repairTokens:0},
+    review:{missingCalls:0,cachedInput:507904,repairTokens:65487}};
+  const render=(s,costStages)=>app.h('div',{},app.costView({costSnapshot:s,costStages,validation:{usage}},()=>{}));
+  const page=render(snapshot,stages);
+  const text=page.textContent;
+  assert.match(text,/67[.,]40%/);
+  assert.ok(text.includes(app.fmtNum(507904)+' of '+app.fmtNum(753550)));
+  assert.ok(text.includes(app.fmtNum(245646)+' uncached'));
+  assert.match(text,/Planning.*0[.,]00%.*Review.*69[.,]54%/);
+  assert.ok(text.includes(app.fmtNum(65487)));
+  assert.ok(!text.includes('1 planning calls')&&!text.includes('1 repair calls'));
+  assert.equal(elements(page).find(el=>el.tagName==='pre').textContent,JSON.stringify(snapshot,null,2));
+  const partial={...snapshot,missingCalls:null,totalTokens:null,cachedInput:null,repairTokens:null};
+  const view=render(partial,{...stages,planning:null});
+  assert.match(view.textContent,/Planning receipts.*69[.,]54%/);
+  assert.ok(view.textContent.includes(app.fmtNum(507904)+' of '+app.fmtNum(730380)));
+  assert.ok(view.textContent.includes(app.fmtNum(65487)));
+  assert.doesNotMatch(view.textContent,/67[.,]40%|0[.,]00%/);
+  assert.match(view.textContent,/reported tokens/i);
+  const reverse=render(partial,{...stages,review:null});
+  assert.match(reverse.textContent,/Review receipts/);
+  assert.match(reverse.textContent,/0[.,]00%/);
+  assert.doesNotMatch(reverse.textContent,/69[.,]54%|67[.,]40%/);
+  const missing=render({...partial,missingCalls:2},{...stages,review:{missingCalls:2,cachedInput:null,repairTokens:null}});
+  assert.match(missing.textContent,/2 calls/);
+  assert.doesNotMatch(missing.textContent,/69[.,]54%|67[.,]40%/);
+});
+
+test('input cache percentages distinguish unknown, none, complete and almost complete', () => {
+  const {cacheRate}=makeContext();
+  for (const pair of [[0,0],[null,0],[10,null],[1,2],[-1,0],[1,-1],[NaN,0],[10,'3'],
+    [100,0.2],[Number.MAX_SAFE_INTEGER+1,1]]) assert.equal(cacheRate(...pair),null);
+  assert.match(cacheRate(25,0),/^0[.,]00%$/);
+  assert.match(cacheRate(25,25),/^100[.,]00%$/);
+  assert.match(cacheRate(3,2),/^66[.,]67%$/);
+  assert.match(cacheRate(1000000,1),/^<0[.,]01%$/);
+  assert.match(cacheRate(1000000,999999),/^>99[.,]99%$/);
+});
+
+test('Calls labels the receipt denominator separately from input share and session cache', () => {
+  const app=makeContext();
+  const {summarize}=require('../src/lib/token-attribution');
+  const row=(input_tokens,cached_input_tokens)=>({label:'B1',usage:{input_tokens,cached_input_tokens,output_tokens:2}});
+  const read=rows=>app.callBreakdown({...summarize(rows),tools:[],incomplete_logs:1,cross_reads:0}).textContent;
+  const text=read([row(80,60),row(20,0)]);
+  assert.match(text,/60[.,]00%.*60 of 100/);
+  assert.match(text,/Input share/);
+  const split=read([{...row(80,60),planning:true,label:null},row(20,0)]);
+  assert.match(split,/75[.,]00%/);
+  assert.match(split,/0[.,]00%/);
+  assert.equal((split.match(/Planning/g)||[]).length,2);
+  assert.match(text,/recorded calls/i);
+  assert.match(read([row(80,60),row(20,null)]),/cache.*unknown/i);
+  assert.doesNotMatch(read([row(80,60),row(20,21)]),/81[.,]00%/);
+  const session={calls:3,inflight:0,elapsed_ms:3000,tokens_in:120,tokens_out:15,cached:60,cacheKnown:true};
+  assert.match(app.sessionUsage(session).textContent,/50[.,]00%.*60 of 120/);
+  assert.doesNotMatch(app.sessionUsage({...session,cacheKnown:false}).textContent,/50[.,]00%/);
+  assert.doesNotMatch(app.h('div',{},app.costView({validation:{usage:{input_tokens:0,calls:0}}})).textContent,/%|NaN/);
+});

@@ -623,6 +623,24 @@ saved snapshots across potentially different tools, models and changes.
 They cannot establish a bill, savings, return on investment or a controlled
 comparison between versions.
 
+### How much input came from cache?
+
+Open **Diagnostics → Cost**. Read **Input from cache** for planning
+and review together. Divide cached input by input tokens in the same
+scope. For example, planning with 20 input tokens and no cache hits,
+then review with 60 cached out of 80 input tokens, gives 60% overall
+and 75% for review. Cached input is part of input. Repair tokens are
+also included in the total. A percentage alone cannot tell you what
+you paid.
+
+Check the two stages separately if one receipt file is missing or
+disagrees with the saved counts. A stage with matching receipts can
+still show its own rate. A missing count is unknown. Zero input has no
+rate. **Calls** covers only the recorded calls. Its **Input share**
+column shows how much of that input went to a group. In Reviewer mode,
+the session total includes preflight. The packet stages below it cover
+only part of that work.
+
 ### Which jobs used the tokens?
 
 Open **Diagnostics → Cost → Cost by job outcome**. If every job passed

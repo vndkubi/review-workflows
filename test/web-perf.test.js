@@ -882,3 +882,61 @@ test('a lone retained receipt from a later attempt has no first-call baseline', 
   receipts[name][0].at=null;
   assert.deepEqual(row(),{calls:1,tokens:22,prior:null,followup:null});
 });
+
+test('Cost keeps the review cache and repair amount when the planning file is missing or stale', () => {
+  const pr = mkPr('perf/stages', 149);
+  const file = path.join(pr.dir, 'plan-work/receipts.json');
+  const packets = path.join(path.dirname(pr.validation), 'receipts.json');
+  const v = JSON.parse(fs.readFileSync(pr.validation, 'utf8'));
+  const plan = {input_tokens:20,cached_input_tokens:0,output_tokens:3};
+  const usage = {input_tokens:80,cached_input_tokens:60,output_tokens:7};
+  v.usage = {...usage,calls:1,repair_calls:1,plan:{...plan,calls:1,repair_calls:0}};
+  writeJson(pr.validation, v);
+  const read = () => data.prDetail('perf__stages__149', 'cost');
+  const matched = {missingCalls:0,cachedInput:60,repairTokens:87};
+  writeJson(packets, {job:[{mode:'repair',usage}]});
+  const partial = read();
+  assert.equal(partial.costSnapshot.cachedInput,null);
+  assert.equal(partial.costSnapshot.totalTokens,null);
+  assert.equal(partial.costSnapshot.repairTokens,null);
+  assert.deepEqual(partial.costStages,{planning:null,review:matched});
+  assert.equal(partial.jobCosts,null);
+  assert.equal(data.prDetail('perf__stages__149','summary').costStages,undefined);
+  writeJson(file,{plan:[{usage:{...plan,cached_input_tokens:1}}]});
+  assert.deepEqual(read().costStages,partial.costStages);
+  writeJson(file,{plan:[{usage:plan}]});
+  const full = read();
+  assert.deepEqual(full.costStages,{planning:{missingCalls:0,cachedInput:0,repairTokens:0},review:matched});
+  assert.equal(full.costSnapshot.totalTokens,110);
+  assert.equal(full.costSnapshot.cachedInput,60);
+  assert.equal(full.costSnapshot.repairTokens,87);
+  assert.equal(full.costSnapshot.costStages,undefined);
+  assert.equal(full.costSnapshot.snapshotVersion,1);
+  for (const bad of [{turns:0},{missingInput:true},{missing_usage:['output_tokens']},
+    {usage_events:{started:2,completed:1,reported:1}}]) {
+    writeJson(packets,{job:[{mode:'repair',usage,...bad}]});
+    assert.deepEqual(read().costStages,{planning:full.costStages.planning,
+      review:{missingCalls:1,cachedInput:null,repairTokens:null}});
+  }
+  writeJson(packets,{job:[{mode:'repair',usage,missing_usage:['cached_input_tokens']}]});
+  assert.deepEqual(read().costStages.review,{missingCalls:0,cachedInput:null,repairTokens:87});
+  fs.writeFileSync(packets,'{');
+  assert.deepEqual(read().costStages,{planning:full.costStages.planning,review:null});
+  writeJson(file,{plan:[{usage:{input_tokens:20,output_tokens:3}}]});
+  assert.equal(read().costStages.planning.cachedInput,null);
+  v.usage.cached_input_tokens=81;
+  writeJson(pr.validation,v);
+  writeJson(packets,{job:[{mode:'repair',usage:{...usage,cached_input_tokens:81}}]});
+  assert.equal(read().costStages.review.cachedInput,null);
+});
+
+test('session Cost can show checked packet stages without creating a second session total', () => {
+  const {costDetail}=require('../src/web/pr-cost');
+  const pr=mkPr('perf/session',149);
+  const rev=path.dirname(pr.validation);
+  const usage={input_tokens:12,cached_input_tokens:4,output_tokens:1};
+  const v={usage:{calls:1,repair_calls:0,...usage}};
+  writeJson(path.join(rev,'receipts.json'),{review:[{usage}]});
+  const detail=costDetail(pr.dir,rev,v,null,null,null,{stagesOnly:true});
+  assert.deepEqual(detail,{costStages:{planning:null,review:{missingCalls:0,cachedInput:4,repairTokens:0}}});
+});

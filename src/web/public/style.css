@@ -845,6 +845,38 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
   #review-costs .review-cost-line a { grid-column:1/-1; }
 }
 
+.cost-title h2 { margin:0; }
+.cost-overview, .cost-stages, .call-cache { font-variant-numeric:tabular-nums; }
+.cost-overview { margin:12px 0; container-type:inline-size; }
+.cost-totals, .cost-stages { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.cost-totals {
+  grid-template-columns:1.15fr 1.3fr 1fr;
+  padding:16px; border:1px solid var(--border); border-radius:var(--radius); background:var(--panel);
+}
+.cost-totals > div { display:grid; align-content:start; justify-items:start; gap:5px; min-width:0; }
+.cost-totals > div + div { border-inline-start:1px solid var(--border); padding-inline-start:16px; }
+.cost-totals strong { font-size:22px; line-height:1.25; }
+.cost-cache meter { width:100%; height:10px; border:0; }
+.cost-cache meter::-webkit-meter-bar { background:var(--border); border:0; }
+.cost-cache meter::-webkit-meter-optimum-value { background:var(--accent); }
+.cost-cache meter::-moz-meter-bar { background:var(--accent); }
+.cost-stages { margin-top:14px; gap:10px 24px; }
+.cost-stage { min-width:0; display:grid; align-content:start; gap:4px; }
+.cost-overview > p:last-child { margin:12px 0 0; }
+.call-cache { padding:9px 12px; background:var(--panel); border-inline-start:3px solid var(--accent); }
+@container (max-width:610px) {
+  .cost-totals { padding:12px; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+  .cost-cache { grid-row:1; grid-column:1/-1; border-bottom:1px solid var(--border); padding-bottom:12px; }
+  .cost-totals > .cost-cache { border-inline-start:0; padding-inline-start:0; }
+  .cost-totals strong { font-size:19px; }
+  .cost-stages { grid-template-columns:1fr; }
+}
+@media (max-width:640px) {
+  .cost-stages { grid-template-columns:1fr; }
+  .cost-title h2 { font-size:16px; }
+  .cost-title .spacer { display:none; }
+}
+
 .job-costs { overflow-wrap:anywhere; }
 .job-costs h3 { margin:0; }
 @media (max-width:520px) {

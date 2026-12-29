@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const {missingInput} = require('../lib/context-budget');
 const {readJsonIfExists, readJson, sha256Value, sha256} = require('../lib/util');
 
 // One source for Progress, Cost and the session header. Receipts are a
@@ -26,7 +27,16 @@ function reviewerMetrics(dir, active = false, finishedAt) {
       metrics.repairs=require('../lib/reviewer-study').repairMetrics(read('review/revisions/'+id+'/receipts'));
     metrics.runningLabels=active&&!end?calls.filter(c=>c.status==='reserved').map(c=>c.label):[];
   }
+  // The legacy cached subtotal defaults to zero even for omitted counters.
+  // Only display a rate when every completed call supplied its own count.
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  metrics.cacheKnown = calls.length > 0;
   for (const row of calls) {
+    const usage = row.usage;
+    if (row.status === 'reserved' || row.missingInput || row.missing_usage?.length ||
+        missingInput(row) || !count(usage.output_tokens) ||
+        !count(usage.cached_input_tokens) || usage.cached_input_tokens > usage.input_tokens)
+      metrics.cacheKnown = false;
     // This is only the unreported portion. Never add a sample to a
     // completed turn, or count it twice with the pending estimate.
     if (row.missingInput || !Number.isSafeInteger(row.usage?.input_tokens)) {
@@ -42,6 +52,7 @@ function reviewerMetrics(dir, active = false, finishedAt) {
     metrics.tokens_out += row.usage?.output_tokens || 0;
     metrics.cached += row.usage?.cached_input_tokens || 0;
   }
+  if (!count(metrics.tokens_in) || !count(metrics.cached)) metrics.cacheKnown = false;
   return metrics;
 }
 

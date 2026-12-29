@@ -41,14 +41,29 @@ function stage(dir, expected) {
   }
 }
 
-function costDetail(dir, revision, validation, frozen, identity, packets) {
+// Keep matched stages readable even when the other receipt file is absent.
+// These display fields never complete a snapshot or qualify a comparison.
+function stageCost(stage, usage) {
+  if (!stage) return null;
+  const complete = !stage.invalid && !stage.missing && count(usage.input_tokens + usage.output_tokens);
+  return {
+    missingCalls: stage.missing,
+    cachedInput: complete && stage.cacheKnown ? usage.cached_input_tokens : null,
+    repairTokens: complete ? stage.repairs : null,
+  };
+}
+
+function costDetail(dir, revision, validation, frozen, identity, packets, {stagesOnly = false} = {}) {
   const v = validation.usage;
   const plan = stage(path.join(dir, 'plan-work'), v?.plan);
   const review = stage(revision, v);
+  const costStages = { planning:stageCost(plan, v?.plan), review:stageCost(review, v) };
+  if (stagesOnly) return { costStages }; // Reviewer sessions have a separate ledger, including preflight.
   const s = snapshot(validation, frozen, identity, plan, review);
   const row = checkedRow(validation, frozen, identity, plan, review, s);
   return {
     costSnapshot: s,
+    costStages,
     jobCosts: !row.reason && s.totalTokens != null && packets
       ? jobCosts(validation.jobs, v, review.groups, packets) : null,
   };
