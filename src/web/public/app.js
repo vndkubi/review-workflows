@@ -2387,18 +2387,37 @@ function testPlan(byId, source, hasItems = false) {
   return fold;
 }
 
-function testSheet(chosen, source) {
+// The reader chooses the order. A step's starting condition is a question
+// to check against the last result, never evidence that the two are linked.
+function clientTransition(chosen, i) {
+  const next = chosen[i+1];
+  return next
+    ? ['Before step '+(i+2)+' · '+next.label, next.condition || 'Confirm the missing setup before continuing.']
+    : ['End of this path', 'Check the final result from the user’s point of view.'];
+}
+
+const CLIENT_FLOW_HINT = 'Check each reply or cached value against what the client shows or does. ' +
+  'Continue only if the next setup holds. If there is no reply, stop here and check recovery separately.';
+
+function testSheet(chosen, source, flow) {
   // Indent continuation lines so a quote cannot introduce a numbered
   // step or an observed result in the plain-text copy.
   const field = value => String(value).replace(/\r\n?|[\n\u0085\u2028\u2029]/g, '\n    ');
   const lines = ['Manual test draft · No test has run',
     'Confirm each example with its owner. Check the order and test alternative outcomes separately.',
     'Environment and version · ____', 'Test data · ____'];
+  if (flow) lines.push('', 'Client flow · Your chosen order', CLIENT_FLOW_HINT);
   const sources = ['Sources', field(source)];
   for (const [i, step] of chosen.entries()) {
     lines.push('', (i+1)+'. '+field(step.label), '  '+step.setup+' · '+field(step.given),
-      '  Action · '+field(step.when), '  Expect · '+field(step.then),
-      '  Observed · ____', '  Evidence · ____');
+      '  Action · '+field(step.when), '  Expect · '+field(step.then));
+    if (flow) lines.push('  HTTP status and fields, or cached data · ____', '  Client display or action · ____');
+    lines.push('  Observed · ____', '  Evidence · ____');
+    if (flow) {
+      const [title, check] = clientTransition(chosen, i);
+      lines.push('  '+field(title), '    '+field(check));
+      if (i+1 < chosen.length) lines.push('  Value or evidence to continue · ____');
+    }
     if (step.quote) sources.push('Step '+(i+1)+' · '+field(step.origin)+' · '+field(step.quote));
   }
   if (chosen.some(x => x.api)) lines.push('',
@@ -2414,6 +2433,9 @@ function planSteps(entries, source, hasItems) {
   const total = h('div', {role:'status',class:'small'});
   const order = h('ol', {class:'test-order'});
   const draft = h('div', {});
+  let flow = false;
+  const toggle = button('Client flow', 'Client flow', () => { flow = !flow; refresh(); });
+  const hint = h('p', {class:'small muted'}, CLIENT_FLOW_HINT);
   const filter = h('input', {type:'search','aria-label':'Find a test example',placeholder:'Find a test example',oninput:() => {
     const q = filter.value.trim().toLowerCase();
     let visible = 0;
@@ -2427,6 +2449,11 @@ function planSteps(entries, source, hasItems) {
     return h('button', {type:'button',class:'btn','aria-label':name,onclick:click}, label);
   }
   function refresh() {
+    if (!chosen.length) flow = false;
+    toggle.disabled = !chosen.length;
+    toggle.setAttribute('aria-pressed', String(flow));
+    put(toggle, flow ? 'Client flow · On' : 'Client flow · Off');
+    hint.hidden = !flow;
     put(total, chosen.length ? chosen.length + (chosen.length === 1 ? ' step' : ' steps') :
       'Add an example to see the steps. You can use the same example twice.');
     const actions = [];
@@ -2443,10 +2470,14 @@ function planSteps(entries, source, hasItems) {
       const up = i ? button('Move step '+n+' up', 'Up', () => change(i-1)) : null;
       const down = i+1 < chosen.length ? button('Move step '+n+' down', 'Down', () => change(i+1)) : null;
       const remove = button('Remove step '+n, 'Remove', () => change(null));
-      const row = h('li', {tabindex:-1}, h('strong', {}, step.then),
+      const [title, check] = flow ? clientTransition(chosen, i) : [];
+      const row = h('li', {tabindex:-1}, !flow && h('strong', {}, step.then),
         h('div', {class:'small muted'}, step.label),
         h('dl', {class:'check-context'}, h('dt', {}, step.setup), h('dd', {}, step.given),
-          h('dt', {}, 'Action'), h('dd', {}, step.when)),
+          h('dt', {}, 'Action'), h('dd', {}, step.when),
+          flow && [h('dt', {}, 'Expect'), h('dd', {}, h('strong', {}, step.then))]),
+        flow && h('div', {class:'test-transition'},
+          h('div', {class:'small muted'}, title), h('div', {}, check)),
         h('div', {class:'row'}, up, down, remove));
       actions.push({row, up, down, remove});
       return row;
@@ -2455,8 +2486,8 @@ function planSteps(entries, source, hasItems) {
       put(draft);
       return actions;
     }
-    const sheet = h('pre', {class:'test-sheet',tabindex:0}, testSheet(chosen, source));
-    put(draft, h('details', {class:'fold'}, h('summary', {}, 'Test sheet for QA'),
+    const sheet = h('pre', {class:'test-sheet',tabindex:0}, testSheet(chosen, source, flow));
+    put(draft, h('details', {class:'fold',open:draft.children[0]?.open}, h('summary', {}, 'Test sheet for QA'),
       h('p', {class:'small muted'}, 'Check for private information before sharing.'),
       button('Select test sheet text', 'Select test sheet text', () => {
         sheet.focus();
@@ -2477,6 +2508,7 @@ function planSteps(entries, source, hasItems) {
     if (!quote) notes.push('No source quote');
     if (clarify) notes.push('Check setup');
     const step = {label:notes.join(' · '), api, quote, then, origin:ac.evidence?.source || 'Source',
+      condition:!clarify && given,
       setup:clarify ? 'Context' : 'Prepare', given:given || 'What must be true before you start?',
       when:when || 'What action triggers the change?'};
     const addStep = button('Add '+ac.id, 'Add', () => { chosen.push(step); refresh(); });
@@ -2489,7 +2521,7 @@ function planSteps(entries, source, hasItems) {
     h('p', {class:'small muted'}, 'This is a draft. Leaving this view clears your steps. No test runs here.'),
     h('div', {class:'test-builder'},
       h('div', {}, filter, count, h('div', {class:'test-options'}, rows)),
-      h('div', {}, total, order, draft)));
+      h('div', {}, h('div', {class:'row'}, total, toggle), hint, order, draft)));
 }
 
 function requirementDetail({ac, links}) {

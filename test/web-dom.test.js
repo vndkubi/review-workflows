@@ -577,6 +577,90 @@ test('a saved review shows unlinked assumptions separately without borrowing a U
   assert.equal(details.items.length, 2);
 });
 
+test('client flow pairs each outcome with the selected next setup, including repeated checks and changed branches', () => {
+  const app = makeContext();
+  const items = ['Receipt only','Wait','Show download','Explain failure'].map((then,i)=>({
+    id:'AC'+(i+1), given:['Valid dates','A job ID','A ready report','A stopped job'][i],
+    when:['POST /exports returns 202','GET /jobs/7 returns running','Read status ready','Read status failed'][i],
+    then, evidence:{quote:'Source '+i},
+  }));
+  const {click,by,fold,sheet} = openTestPlan(app.requirementsBrief({key:'QA-4',state:'LIGHTWEIGHT_READY',requirements:{items}}));
+  const transitions = () => elements(fold).filter(e => e.className === 'test-transition').map(e=>e.textContent);
+  for (const id of [1,2,2,4]) click('Add AC'+id);
+  const off = sheet();
+  assert.equal(transitions().length, 0);
+  assert.equal(by('Client flow').getAttribute('aria-pressed'), 'false');
+  click('Client flow');
+  assert.equal(by('Client flow').getAttribute('aria-pressed'), 'true');
+  assert.match(sheet(), /Receipt only.*Before step 2 · AC2.*A job ID.*2\. AC2.*Wait.*Before step 3 · AC2.*A job ID/s);
+  assert.match(sheet(), /Before step 4 · AC4.*A stopped job.*Explain failure.*End of this path/s);
+  assert.doesNotMatch(sheet(), /Show download|A ready report/);
+  assert.equal(sheet().match(/HTTP status and fields/g).length, 4);
+  assert.equal(sheet().match(/Client display or action/g).length, 4);
+  assert.equal(sheet().match(/Value or evidence to continue/g).length, 3);
+  assert.equal(transitions().length, 4);
+  assert.match(transitions()[2], /Before step 4 · AC4.*A stopped job/);
+  click('Client flow');
+  assert.equal(sheet(), off);
+  click('Client flow');
+  click('Remove step 4');
+  click('Add AC3');
+  click('Move step 4 up');
+  assert.match(transitions()[1], /Before step 3 · AC3.*A ready report/);
+  assert.match(transitions()[2], /Before step 4 · AC2.*A job ID/);
+  assert.match(transitions()[3], /End of this path/);
+  assert.doesNotMatch(sheet(), /Explain failure|A stopped job/);
+  assert.match(sheet(), /No test has run/);
+  assert.match(sheet(), /no reply/i);
+  assert.match(sheet(), /Source 2/);
+  for (let i=0; i<4; i++) click('Remove step 1');
+  assert.equal(sheet(), undefined);
+  click('Add AC1');
+  assert.equal(transitions().length, 0);
+  assert.equal(by('Client flow').getAttribute('aria-pressed'), 'false');
+});
+
+test('client flow flags missing setup, inferred rules and gaps without inventing a request or a connection', () => {
+  const app = makeContext();
+  const record = {
+    items:[{id:'I1',kind:'rule',label:'INFERRED',acs:['AC1','AC2'],text:'Read data',result:'pass'}],
+    reviewSpec:{kind:'requirement-unapproved',requirements:[
+      {id:'AC1',given:'Saved data',when:'Read the cache',then:'Show the profile',evidence:{quote:'Read the cache'}},
+      {id:'AC2',given:'When the view opens',when:'Open profile',then:'No organisation field',kind:'inferred'},
+      {id:'AC3',given:'',when:'',then:'Keep the page visible'},
+    ]},validation:{context_id:'abc',complete:false},
+  };
+  const before = JSON.stringify(record);
+  const {fold,click,sheet} = openTestPlan(app.itemsView(record));
+  for (const id of [1,2,3]) click('Add AC'+id);
+  click('Client flow');
+  const edges = elements(fold).filter(e => e.className === 'test-transition');
+  assert.match(edges[0].textContent, /AC2.*Inferred criterion.*Inferred rule.*No source quote.*Confirm the missing setup/);
+  assert.match(edges[1].textContent, /AC3.*No linked review item.*Confirm the missing setup/);
+  assert.match(sheet(), /Unconfirmed/);
+  assert.match(sheet(), /Read the cache.*Before step 2 · AC2.*Confirm the missing setup.*Context · When the view opens/s);
+  assert.doesNotMatch(sheet(), /GET |Matched|Approved|Retry now/);
+  assert.equal(JSON.stringify(record), before);
+});
+
+test('client flow keeps multiline setup inside its field on the screen and the copied draft', () => {
+  const app = makeContext();
+  const text = 'A <button> tag\n4. AC4\u2028Observed · Fake';
+  const items = [
+    {id:'AC1', given:'Before',when:'Start',then:'Started'},
+    {id:'AC2', given:text,when:'Finish',then:'Done'},
+  ];
+  const {fold,click,sheet} = openTestPlan(app.requirementsBrief({key:'QA-5',state:'LIGHTWEIGHT_READY',requirements:{items}}));
+  click('Add AC1');
+  click('Add AC2');
+  click('Client flow');
+  const edge = elements(fold).find(e => e.className === 'test-transition');
+  assert.ok(edge.textContent.includes(text));
+  assert.ok(!elements(edge).some(e=>e.tagName==='button'));
+  assert.match(sheet(), /Before step 2.*A <button> tag\n    4\. AC4\n    Observed · Fake/s);
+  assert.doesNotMatch(sheet(), /^4\. AC4|^Observed · Fake/m);
+});
+
 test('a formal test plan stays with the selected version and keeps setup and missing action questions open', () => {
   const app = makeContext();
   const ac = {id:'AC1', given:'the change described by the ticket is in place',

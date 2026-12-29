@@ -267,6 +267,8 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .test-order { margin: 0 0 10px; padding-left: 24px; }
 .test-order > li { margin: 12px 0; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .test-order dd, .test-order strong { white-space: pre-wrap; }
+.test-plan .btn[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
+.test-transition { padding: 8px 12px; margin: 8px 0; background: var(--panel-2); border-left: 3px solid var(--accent); white-space: pre-wrap; }
 .test-sheet { font: inherit; user-select: all; white-space: pre-wrap; padding: 12px; background: var(--panel-2); }
 @media (max-width: 860px) {
   .test-builder { grid-template-columns: minmax(0, 1fr); }

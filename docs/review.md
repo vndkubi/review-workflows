@@ -204,6 +204,20 @@ the next step, confirm how the client obtains the report ID and how
 it should handle a lost response. An example number or shared field
 does not establish the order of requests.
 
+After adding steps, turn on **Client flow**. Each step shows its setup,
+action and expected result. **Before step** shows the starting condition
+of the next example in your order. Compare it with the current result.
+If a report request only acknowledges receipt, where does the client get
+the report ID for the next request? Stop if you cannot establish that
+link. Moving, repeating or removing an example updates both the screen
+and the test sheet. Turn the option off for the shorter sheet.
+
+In your copy, record the status and response fields or the cached data
+used, then what the client showed or did. Record what lets you continue,
+such as the same report ID. A lost reply leaves the outcome unknown.
+Check recovery on a separate path before assuming that another request
+is safe. No request is sent by this view.
+
 Use **Test sheet for QA → Select test sheet text** to select a draft
 you can copy. Check the source and remove private data before sharing.
 Record actual observations, evidence and cleanup in your own copy.
