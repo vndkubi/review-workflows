@@ -3,7 +3,7 @@
 // disk, so the UI shows exactly what the CLI produced.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readJsonIfExists } = require('../lib/util');
+const { readJsonIfExists, sha256 } = require('../lib/util');
 const { RUNS, ticketDir, prDir, gateState, GATES } = require('../lib/runs');
 const { revisionDir } = require('../lib/freeze');
 const { packetRel } = require('../lib/driver');
@@ -243,6 +243,9 @@ function ticketDetail(key) {
   }
   const evidence = fs.existsSync(path.join(dir, 'ticket-evidence.md')) ? fs.readFileSync(path.join(dir, 'ticket-evidence.md'), 'utf8') : null;
   const handoff = fs.existsSync(path.join(dir, 'handoff.md')) ? fs.readFileSync(path.join(dir, 'handoff.md'), 'utf8') : null;
+  // Parse and fingerprint the same read, even if a rebuild replaces the file.
+  const specFile = path.join(dir, 'spec.json');
+  const bytes = fs.existsSync(specFile) ? fs.readFileSync(specFile) : null;
   return {
     key,
     state: ticketState(dir, run.stages || {}),
@@ -251,7 +254,8 @@ function ticketDetail(key) {
     evidence,
     handoff,
     requirements: readJsonIfExists(path.join(dir, 'requirements.json')),
-    spec: readJsonIfExists(path.join(dir, 'spec.json')),
+    spec: bytes ? JSON.parse(bytes.toString('utf8')) : null,
+    spec_version: bytes ? sha256(bytes) : null,
     analysis: readJsonIfExists(path.join(dir, 'analysis.json')),
     usage: sumReceipts(readJsonIfExists(path.join(dir, 'work', 'receipts.json'), {})),
   };

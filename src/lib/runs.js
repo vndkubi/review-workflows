@@ -134,7 +134,13 @@ function writeGate(runDir, gate, decision, { by = os.userInfo().username, note =
     if (expected !== reviewVersion(runDir)) throw Error('Review changed while deciding. Reload.');
     audit = { history, request_id: requestId, payload, expected, observed, evidence: strict ? reviewVersion(runDir, false) : undefined };
   }
-  const record = { gate, decision, by, at: nowIso(), note, bound: gateBinding(runDir, gate), ...audit };
+  // Compare the exact binding we save. A rebuild must never transfer an
+  // approval (or feedback) from the version the reviewer saw to a new one.
+  const bound = gateBinding(runDir, gate);
+  if (gate === 'SPEC' && expected !== undefined && bound.sha256 !== expected) {
+    throw Object.assign(Error('The SPEC changed. Read the current version before deciding.'), { code: 'SPEC_CHANGED' });
+  }
+  const record = { gate, decision, by, at: nowIso(), note, bound, ...audit };
   writeJsonAtomic(file, record);
   return record;
 }

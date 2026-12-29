@@ -2622,16 +2622,20 @@ function specGate(key, t) {
   const g = t.gates.SPEC || { decision: 'NOT_RECORDED' };
   const link = h('input', { type: 'text', placeholder: 'Optional reviewer link: owner/repo#123', value: g.for_pr || '' });
   const note = h('textarea', { class: 'wide', placeholder: 'Rejection note: what is wrong or missing. It is sent to the model to rebuild the spec.' });
+  const problem = h('div', { class: 'notice', role: 'alert', hidden: true });
   const decide = (decision) => async () => {
+    if (!t.spec_version) return toast('Reload to read the current SPEC before deciding.');
     if (decision === 'rejected' && !note.value.trim()) return toast('Write what is wrong first: the note drives the rebuild.');
     if (!confirm(`${decision === 'approved' ? 'Approve' : 'Reject'} the requirements for ${key}? ${decision === 'approved' ? 'Approval applies to this version.' : 'A model will rebuild them using your note.'}`)) return;
     try {
-      await api('POST', `/api/tickets/${encodeURIComponent(key)}/gate`, { gate: 'SPEC', decision, note: note.value, for_pr: link.value.trim() });
+      await api('POST', `/api/tickets/${encodeURIComponent(key)}/gate`, { gate: 'SPEC', expected: t.spec_version, decision, note: note.value, for_pr: link.value.trim() });
       toast(`SPEC ${decision}`);
       if (decision === 'rejected') startJob(api('POST', `/api/tickets/${encodeURIComponent(key)}/advance`, {}), 'Spec rebuild');
       else render();
     } catch (err) {
-      toast(err.message);
+      problem.hidden = false;
+      put(problem, err.message, ' ', h('a', { href: '#/ticket/' + encodeURIComponent(key), target: '_blank', rel: 'noopener' },
+        'Open the current SPEC in a new tab'), '. Your draft stays here.');
     }
   };
   return h('div', { class: 'panel' },
@@ -2639,7 +2643,7 @@ function specGate(key, t) {
       g.decision !== 'NOT_RECORDED' ? h('span', { class: 'small muted' }, `${g.by || ''} ${fmtTime(g.at)}${g.valid ? '' : ' — not bound to the current spec'}`) : null),
     g.note ? h('p', { class: 'small' }, h('span', { class: 'label' }, 'Last note '), g.note) : null,
     h('label', { class: 'field' }, 'Reviewer PR link (optional)', link),
-    note,
+    note, problem,
     h('div', { class: 'row mt8' }, h('button', { class: 'btn primary', onclick: decide('approved') }, 'Approve spec'), h('button', { class: 'btn danger', onclick: decide('rejected') }, 'Reject and rebuild'),
       prReviewAfterIntent(t, g)));
 }

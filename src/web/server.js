@@ -829,7 +829,19 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       if (decision === 'rejected' && !String(body.note || '').trim()) throw data.httpError(400, 'say what is wrong: the note is fed back to the next spec attempt');
       const forPr = decision === 'approved' ? String(body.for_pr || '').trim() : '';
       if (forPr && !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+#[1-9]\d*$/.test(forPr)) throw data.httpError(400, 'Expected owner/repo#number');
-      return recordGate(dir, 'SPEC', decision, { by: who, note: String(body.note || ''), forPr });
+      if (typeof body.expected !== 'string' || !/^[0-9a-f]{64}$/.test(body.expected))
+        throw data.httpError(400, 'SPEC version required. Reload before deciding.');
+      const file = path.join(dir, 'spec.json');
+      if (!fs.existsSync(file)) throw data.httpError(409, 'This SPEC is no longer available.');
+      try {
+        return require('../lib/review-owner').withOwner(dir, 'spec-gate', () =>
+          recordGate(dir, 'SPEC', decision, { by: who, note: String(body.note || ''), forPr, expected: body.expected }));
+      } catch (err) {
+        if (err.code === 'SPEC_CHANGED') throw data.httpError(409, err.message);
+        if (!fs.existsSync(file)) throw data.httpError(409, 'This SPEC is no longer available.');
+        if (fs.existsSync(path.join(dir, 'owner.lock'))) throw data.httpError(409, 'This ticket is busy. Check Jobs before trying again.');
+        throw err;
+      }
     }],
     // Onboarding sessions: the engine's questions answered from the page.
     ...require('./onboard-api').routes({ executor, onboardFn }),

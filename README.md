@@ -115,6 +115,11 @@ depth. `--no-pr-intent` alone still allows ticket discovery.
 Selections belong to PR numbers in the current repository. Check them before
 starting the queue. Reviewer sessions retain their separate single-PR rules.
 
+When a SPEC changes while the dashboard is open, read the current version
+before approving or rejecting it. The original tab keeps your unsent note.
+Dashboard API clients must send the ticket detail's `spec_version` as
+`expected` on a SPEC decision. A conflict requires checking the ticket again.
+
 ## PR-derived ticket keys
 
 Automatic intent and `arw ticket --from-pr owner/name#123` use a key

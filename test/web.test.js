@@ -176,6 +176,40 @@ test('dashboard server', async (t) => {
     assert.equal((await call(port, 'GET', '/api/tickets/..%2F..%2Fetc')).status, 400);
   });
 
+  await t.test('only the SPEC actually displayed can receive a dashboard decision', async () => {
+    const dir = ticketDir('WEB-1'), file = path.join(dir, 'spec.json');
+    const original = fs.readFileSync(file);
+    const get = async () => (await call(port, 'GET', '/api/tickets/WEB-1')).json;
+    const opened = await get();
+    const decide = (expected, decision = 'approved') => call(port, 'POST', '/api/tickets/WEB-1/gate', {
+      body: { gate: 'SPEC', decision, expected, note: 'Recheck the amount.' }, headers: auth });
+    try {
+      fs.writeFileSync(file, JSON.stringify({ ...opened.spec, notes: 'changed in a different tab' }));
+      assert.equal((await decide(opened.spec_version)).status, 409);
+      assert.equal((await decide(opened.spec_version, 'rejected')).status, 409);
+      assert.notEqual((await get()).spec_version, opened.spec_version);
+      assert.equal((await decide(undefined)).status, 400);
+      assert.equal((await decide('wrong')).status, 400);
+      fs.unlinkSync(file);
+      assert.equal((await decide(opened.spec_version)).status, 409);
+      assert.equal((await get()).spec_version, null);
+    } finally {
+      fs.writeFileSync(file, original);
+    }
+    const lease = require('../src/lib/review-owner').acquire(dir, 'ticket');
+    try {
+      assert.equal((await decide(opened.spec_version)).status, 409);
+      lease.check();
+    } finally { lease.release(); }
+    assert.equal(gateState(dir, 'SPEC').decision, 'NOT_RECORDED');
+    assert.equal((await get()).spec_version, opened.spec_version);
+    const rejected = await decide(opened.spec_version, 'rejected');
+    assert.equal(rejected.status, 200);
+    assert.equal(rejected.json.bound.sha256, opened.spec_version);
+    assert.equal((await decide('0'.repeat(64))).status, 409);
+    assert.equal(gateState(dir, 'SPEC').decision, 'rejected');
+  });
+
   await t.test('spec detail; a rejection needs a note; approval binds the spec', async () => {
     const d = await call(port, 'GET', '/api/tickets/WEB-1');
     assert.equal(d.json.spec.features[0].boundaries[0].at.join('|'), '-1|0');
@@ -183,7 +217,7 @@ test('dashboard server', async (t) => {
     const noNote = await call(port, 'POST', '/api/tickets/WEB-1/gate', { body: { gate: 'SPEC', decision: 'rejected' }, headers: auth });
     assert.equal(noNote.status, 400);
     assert.equal((await call(port, 'PUT', '/api/tickets/WEB-1/requirements', { body: { items: [] }, headers: auth })).status, 404, 'no editing: approve or reject only');
-    const ok = await call(port, 'POST', '/api/tickets/WEB-1/gate', { body: { gate: 'SPEC', decision: 'approved', note: 'checked' }, headers: auth });
+    const ok = await call(port, 'POST', '/api/tickets/WEB-1/gate', { body: { gate: 'SPEC', decision: 'approved', expected: d.json.spec_version, note: 'checked' }, headers: auth });
     assert.equal(ok.status, 200);
     assert.match(ok.json.by, /\(dashboard\)$/);
     assert.equal(gateState(ticketDir('WEB-1'), 'SPEC').valid, true);
@@ -193,7 +227,7 @@ test('dashboard server', async (t) => {
     const { authority } = require('../src/lib/reviewer-snapshot');
     const selected = { repo: 'acme/web', pr: 9, ticket: 'WEB-1' };
     assert.throws(() => authority(selected), /human approval/);
-    const approval = await call(port, 'POST', '/api/tickets/WEB-1/gate', { body: { gate: 'SPEC', decision: 'approved', for_pr: 'acme/web#9' }, headers: auth });
+    const approval = await call(port, 'POST', '/api/tickets/WEB-1/gate', { body: { gate: 'SPEC', decision: 'approved', expected: (await call(port, 'GET', '/api/tickets/WEB-1')).json.spec_version, for_pr: 'acme/web#9' }, headers: auth });
     assert.equal(approval.status, 200);
     assert.equal(authority(selected).scope.mode, 'approved-spec');
     assert.throws(() => authority({ ...selected, repo: 'other/web' }), /human approval/);
