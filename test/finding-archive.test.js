@@ -16,13 +16,15 @@ const { validationDigest } = require('../src/lib/artifacts');
 const { sourceSnippet } = require('../src/web/data');
 const repo = 'acme/shop', file = 'billing/fees.py';
 
-function fixture(pr) {
+function fixture(pr, { spec = false, findings = true } = {}) {
   const { dir: source, base, head } = makeRepo({ maven: true });
   writeJsonAtomic(process.env.ARW_REPOS_FILE, { repos: { [repo]: { checkout: source } } });
   const wt = worktreeDir(repo, pr), dir = prDir(repo, pr);
   git(source, ['worktree', 'add', '--detach', wt, head]);
+  const item = { id: 'I1', kind: 'ac', text: 'Late fee applies after 30 days' };
+  const inputs = spec ? [{ id: 'review-items', kind: 'requirement-unapproved', content: JSON.stringify([item]) }] : [];
   const ctx = freezeContext({ runDir: dir, checkout: wt, base, head, changed: [{ path: file, status: 'M' }],
-    reviewable: [file], patch: git(source, ['diff', base, head]), review: { units: [] }, inputs: [] });
+    reviewable: [file], patch: git(source, ['diff', base, head]), review: { units: [] }, inputs });
   const rev = revisionDir(dir, ctx.context_id);
   const packet = 'packets/technical/T1.json';
   const evidence = ['base', 'reviewed'].map(revision => {
@@ -30,10 +32,15 @@ function fixture(pr) {
     const index = lines.findIndex((l, i) => i > 0 && l.trim());
     return { kind: 'code', revision, path: file, start_line: index + 1, end_line: index + 1, quote: lines[index] };
   });
-  writeJsonAtomic(path.join(rev, packet), { findings: [{ id: 'F1', evidence }] });
   const job = { unit_id: 'T1', role: 'technical', status: 'EXECUTED_PASS' };
+  const note = { unit_id: job.unit_id, role: job.role, verdict: 'pass', note: 'Checked the fee calculation.' };
+  const input = { kind: 'input', path: 'review-items', start_line: 1, end_line: 1, quote: item.text };
+  writeJsonAtomic(path.join(rev, packet), { context_digest: ctx.context_digest, role: job.role, unit_id: job.unit_id,
+    findings: findings ? [{ id: 'F1', evidence }] : [],
+    item_verdicts: spec ? [{ item: item.id, verdict: note.verdict, note: note.note, evidence: [...evidence, input] }] : [] });
   const validation = { context_id: ctx.context_id, context_digest: ctx.context_digest, complete: true, status: 'EXECUTED_PASS',
-    gaps: [], drift: [], findings: [{ id: 'F1' }], jobs: [job], artifacts: { packets: [{ ...job, path: packet, sha256: sha256File(path.join(rev, packet)) }] } };
+    gaps: [], drift: [], findings: findings ? [{ id: 'F1' }] : [], jobs: [job],
+    items: spec ? [{ ...item, verdicts: [note] }] : [], artifacts: { packets: [{ ...job, path: packet, sha256: sha256File(path.join(rev, packet)) }] } };
   writeJsonAtomic(path.join(rev, 'validation.json'), validation);
   const run = { kind: 'pr-review', identity: { repo, pr, checkout: wt, source_checkout: source, base_sha: base, head_sha: head },
     phases: { batch: { status: 'EXECUTED_PASS' } }, validation_sha256: validationDigest(validation) };
@@ -48,13 +55,12 @@ test('archive preserves cited base and head lines offline without approving or c
   const f = fixture(71);
   const before = f.evidence.map(e => f.read(e));
   const archive = require('../src/lib/finding-archive').archive;
+  assert.throws(() => archive(repo, 71, true, { includeSpec: true }), /no SPEC code/i);
   assert.equal(archive(repo, 71).applied, false);
   assert.ok(fs.existsSync(f.wt));
   const saved = path.join(f.rev, 'finding-source.json.gz');
   assert.ok(!fs.existsSync(saved));
-  const cli = path.resolve(__dirname, '../src/cli/arw.js');
-  const command = (...args) => require('node:child_process').execFileSync(process.execPath,
-    [cli, 'archive', repo, '71', ...args], { encoding: 'utf8', stdio: 'pipe' });
+  const command = (...args) => archiveCommand(71, ...args);
   assert.throws(() => command('--apply=false'));
   assert.match(command(), /Preview only/);
   assert.ok(fs.existsSync(f.wt));
@@ -71,6 +77,86 @@ test('archive preserves cited base and head lines offline without approving or c
   assert.throws(() => f.read(f.evidence[0]), /unavailable/);
   fs.writeFileSync(saved, 'corrupt');
   assert.throws(() => f.read(f.evidence[0]), /unavailable/);
+});
+
+function archiveCommand(pr, ...args) {
+  const cli = path.resolve(__dirname, '../src/cli/arw.js');
+  return require('node:child_process').execFileSync(process.execPath,
+    [cli, 'archive', repo, String(pr), ...args], { encoding: 'utf8', stdio: 'pipe' });
+}
+
+test('archive can keep SPEC source even when there is no finding, only on request', () => {
+  const f = fixture(74, { spec: true, findings: false });
+  const before = f.evidence.map(e => f.read(e));
+  const command = (...args) => archiveCommand(74, ...args);
+  const data = s => JSON.parse(s.slice(s.indexOf('{')));
+  const saved = path.join(f.rev, 'finding-source.json.gz');
+  assert.equal(data(command()).citations, 0);
+  for (const typo of ['--include-spec=false', '--include-spec', '--apply=false']) {
+    assert.throws(() => command('--include-spec', typo, '--apply'), /Usage/);
+  }
+  const message = command('--include-spec');
+  assert.match(message, /arw archive acme\/shop 74 --include-spec --apply/);
+  const preview = data(message);
+  assert.equal(preview.applied, false);
+  assert.equal(preview.specCitations, 2);
+  assert.equal(preview.citations, 2);
+  assert.ok(fs.existsSync(f.wt) && !fs.existsSync(saved));
+  const applied = data(command('--apply', '--include-spec'));
+  assert.deepEqual(applied, { ...preview, applied: true });
+  assert.ok(!fs.existsSync(f.wt));
+  assert.equal(fs.statSync(saved).size + 64, preview.archiveBytes);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.dir, 'run.json'))), f.run);
+  for (const [i, ev] of f.evidence.entries()) assert.deepEqual(f.read(ev), { ...before[i], archived: true });
+  assert.doesNotMatch(require('node:zlib').gunzipSync(fs.readFileSync(saved)).toString(), /Late fee applies/);
+});
+
+test('finding and SPEC citations share overlapping excerpts but keep base and reviewed code separate', () => {
+  const f = fixture(75, { spec: true });
+  const archive = require('../src/lib/finding-archive').archive;
+  assert.equal(archive(repo, 75).citations, 2);
+  const result = archive(repo, 75, true, { includeSpec: true });
+  assert.equal(result.citations, 4);
+  assert.equal(result.specCitations, 2);
+  const saved = path.join(f.rev, 'finding-source.json.gz');
+  const body = JSON.parse(require('node:zlib').gunzipSync(fs.readFileSync(saved)));
+  assert.equal(body.pieces.length, 2);
+  assert.equal(new Set(body.pieces.map(p => p.rev)).size, 2);
+  for (const e of f.evidence) assert.ok(f.read(e).archived);
+});
+
+test('an unreadable SPEC or unmatched answer cannot silently fall back to findings during archive', () => {
+  const f = fixture(76, { spec: true });
+  const apply = () => require('../src/lib/finding-archive').archive(repo, 76, true, { includeSpec: true });
+  const file = path.join(f.rev, 'inputs', 'review-items.txt');
+  const text = fs.readFileSync(file);
+  fs.writeFileSync(file, '{');
+  assert.throws(apply, /review items/i);
+  fs.writeFileSync(file, '[]');
+  assert.throws(apply, /review items/i);
+  fs.writeFileSync(file, text);
+  const original = JSON.parse(fs.readFileSync(f.packet));
+  const validationFile = path.join(f.rev, 'validation.json');
+  const validation = JSON.parse(fs.readFileSync(validationFile));
+  for (const [change, error] of [
+    [v => { v.note = 'other answer'; }, /SPEC answer/],
+    [v => { v.evidence = []; }, /no SPEC code/i],
+    [v => { v.evidence[0].repo = 'acme/other'; }, /Unsupported/],
+    [v => { v.evidence[0].quote = 'not present in this revision'; }, /does not match/],
+    [v => { v.evidence[0].end_line = 20; }, /range/],
+    [v => { v.evidence[0].revision = 'unrecorded'; }, /Unsupported/],
+    [v => { v.evidence[0].source_ref_id = 'a'.repeat(40); }, /Unsupported/],
+  ]) {
+    const copy = structuredClone(original);
+    change(copy.item_verdicts[0]);
+    writeJsonAtomic(f.packet, copy);
+    validation.artifacts.packets[0].sha256 = sha256File(f.packet);
+    writeJsonAtomic(validationFile, validation);
+    writeJsonAtomic(path.join(f.dir, 'run.json'), { ...f.run, validation_sha256: validationDigest(validation) });
+    assert.throws(apply, error);
+  }
+  assert.ok(fs.existsSync(f.wt));
+  assert.ok(!fs.existsSync(path.join(f.rev, 'finding-source.json.gz')));
 });
 
 test('archive refuses active, dirty, ignored, incomplete and unbound worktrees', () => {

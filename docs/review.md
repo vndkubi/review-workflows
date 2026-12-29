@@ -96,6 +96,11 @@ file and line to read the surrounding code at the reviewed revision.
 References marked **(base)** show the earlier revision. When a reviewer
 described the earlier behavior, look for **Before this change**.
 
+To keep this code available offline, [preview the archive with
+`--include-spec`](../README.md#keep-code-excerpts-after-a-pr-review) while
+the PR worktree is still present. The default archive saves code cited by
+findings. A matched expectation can have useful code and no finding.
+
 A source match only tells you the quoted text occurs at that location.
 Inspect the condition and the test assertions yourself. A quoted test
 does not establish that it ran. **Saved quote** keeps the original text

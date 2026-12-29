@@ -73,16 +73,25 @@ See [Repository review](docs/repository-review.md) for limits and continuation.
    see which tasks consumed the most tokens. A feedback label leaves the
    approval decision unchanged.
 
-## Keep finding excerpts after a PR review
+## Keep code excerpts after a PR review
 
 For one completed, unrestricted PR with an ARW-managed detached worktree,
-preview the estimated bytes and the number of citations. Inspect the path
-and stop editing the worktree before applying.
+choose which code you want to read later. A PR can have no findings and
+still have code cited under **Coverage → Spec**.
 
-```sh
-arw archive owner/name 123
-arw archive owner/name 123 --apply
-```
+| Keep code cited by | Preview |
+|---|---|
+| Findings | `arw archive owner/name 123` |
+| Findings and SPEC answers | `arw archive owner/name 123 --include-spec` |
+
+Inspect the path and byte estimates. With `--include-spec`, `citations`
+counts all selected code references and `specCitations` counts the ones
+from SPEC answers. Overlapping ranges share storage within a file and
+revision. The original input quotes stay in the review.
+
+Stop editing the worktree. To proceed, repeat the same command with
+`--apply`. For example, to keep both sets of excerpts, run
+`arw archive owner/name 123 --include-spec --apply`.
 
 Apply saves compressed source excerpts under the current review revision,
 checks them, then asks Git to remove only that worktree. Changed, untracked
@@ -92,11 +101,16 @@ include up to eight surrounding lines on each side and may contain private
 code. Protect them like the rest of the run. The checksum detects accidental
 changes and does not authenticate the author.
 
-Only primary-repository finding citations are covered. Related-repository
-citations, reviewer sessions and local diffs are unsupported. Other source
-lines and operations such as revalidation still require a checkout. The
-command keeps review decisions and attempts unchanged. Ordinary `clean`
-does not create an archive.
+If the SPEC has no code citations or ARW cannot match an answer to the
+reviewed items and packets, `--include-spec` stops and keeps the worktree.
+Older archives can only show ranges they already saved. This command
+cannot recover an excerpt after its worktree is gone.
+
+Only code from the primary repository is supported. Related-repository
+citations, reviewer sessions and local diffs are unsupported. Other lines
+and operations such as revalidation still require a checkout. The command
+keeps decisions and attempts unchanged. Ordinary `clean` does not create
+an archive.
 
 ## SPEC selection per PR
 

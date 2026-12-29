@@ -123,8 +123,8 @@ Other:
   arw demo [--port 8787] [--no-open] [--no-serve] [--dir <parent>]
                     explore a synthetic read-only review in an isolated local dashboard (no model, no GitHub)
   arw ui [--port 8787] [--no-open]   local dashboard (loopback only)
-  arw archive owner/name PR [--apply]
-                    keep finding excerpts and retire one completed PR worktree (preview by default)
+  arw archive owner/name PR [--include-spec] [--apply]
+                    keep finding excerpts and optionally SPEC code before removing a PR worktree (preview by default)
   arw clean [--older-than 14] [--runs] [--no-worktrees] [--no-attempts] [--apply]
                     disk usage and cleanup of old runs (preview unless --apply)
   arw status        list runs
@@ -926,11 +926,18 @@ async function main(argv) {
     case 'ui':
       return cmdUi(rest);
     case 'archive': {
-      if (![2, 3].includes(rest.length) || (rest.length === 3 && rest[2] !== '--apply') || !/^[1-9]\d*$/.test(rest[1])) {
-        throw Error('Usage: arw archive owner/name PR [--apply]');
+      const flags = rest.slice(2);
+      if (rest.length < 2 || !/^[1-9]\d*$/.test(rest[1]) || new Set(flags).size !== flags.length ||
+          flags.some(f => f !== '--apply' && f !== '--include-spec')) {
+        throw Error('Usage: arw archive owner/name PR [--include-spec] [--apply]');
       }
-      const result = require('../lib/finding-archive').archive(rest[0], Number(rest[1]), rest[2] === '--apply');
-      console.log(result.applied ? 'Saved finding excerpts and removed worktree' : 'Preview only. Use --apply to save excerpts and remove worktree');
+      const includeSpec = flags.includes('--include-spec');
+      const result = require('../lib/finding-archive').archive(rest[0], Number(rest[1]), flags.includes('--apply'), { includeSpec });
+      const scope = includeSpec ? 'finding and SPEC' : 'finding';
+      if (result.applied) console.log('Saved ' + scope + ' excerpts and removed worktree');
+      else if (includeSpec) console.log('Preview only. To save these excerpts and remove the worktree, run arw archive ' +
+        rest[0] + ' ' + rest[1] + ' --include-spec --apply');
+      else console.log('Preview only. Use --apply to save excerpts and remove worktree');
       console.log(JSON.stringify(result, null, 2));
       return;
     }
