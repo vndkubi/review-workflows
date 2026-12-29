@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Checks what arw needs and offers to install what is missing:
-    required  Node 20+ (npm comes with it), git, codex CLI (+ codex login)
+    required  Node LTS (22, 24 or 26) (npm comes with it), git, codex CLI (+ codex login)
     for PRs   GitHub CLI (+ gh auth login): GitHub PR reviews and publishing
     optional  JDK 17 (-WithJava): precise Java impact analysis (javac)
   Then runs `arw setup` (project files, -Preset fast|thorough) and `arw doctor`.
@@ -74,9 +74,9 @@ function Install-Winget($id, $what) {
 function Install-PortableNode {
   try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $base = 'https://nodejs.org/dist/latest-v22.x'
+    $base = 'https://nodejs.org/dist/latest-v26.x'
     $sums = (Invoke-WebRequest -UseBasicParsing "$base/SHASUMS256.txt").Content
-    $line = ($sums -split "`n") | Where-Object { $_ -match '^([0-9a-f]{64})\s+(node-v22\.[\d.]+-win-x64\.zip)\s*$' } | Select-Object -First 1
+    $line = ($sums -split "`n") | Where-Object { $_ -match '^([0-9a-f]{64})\s+(node-v26\.[\d.]+-win-x64\.zip)\s*$' } | Select-Object -First 1
     if (-not $line -or $line -notmatch '^([0-9a-f]{64})\s+(\S+)') { Say '  could not find the Node zip in SHASUMS256.txt'; return $false }
     $hash = $Matches[1]; $file = $Matches[2]
     $zip = Join-Path $env:TEMP $file
@@ -107,10 +107,10 @@ function Install-PortableNode {
   }
 }
 
-function Node-Major {
-  if (-not (Has 'node')) { return 0 }
-  $v = & node -p "process.versions.node.split('.')[0]"
-  return [int]$v
+function Test-NodeSupport {
+  if (-not (Has 'node')) { return $false }
+  & node (Join-Path $Root 'src\lib\node-support.js')
+  return $LASTEXITCODE -eq 0
 }
 
 function Codex-Js {
@@ -136,14 +136,14 @@ if ($IsAdmin) { Say 'admin: yes' } else { Say 'admin: no (per-user installs)' }
 Say ''
 Say 'Tools'
 
-# Node 20+ (the runtime; npm comes with it)
-if ((Node-Major) -lt 20 -and (Has 'winget')) {
-  if (Ask 'Node 20+ is required. Install Node LTS with winget?') { [void](Install-Winget 'OpenJS.NodeJS.LTS' 'Node 20+') }
+# Node LTS (22, 24 or 26) (the runtime; npm comes with it)
+if (-not (Test-NodeSupport) -and (Has 'winget')) {
+  if (Ask 'Node LTS (22, 24 or 26) is required. Install Node LTS with winget?') { [void](Install-Winget 'OpenJS.NodeJS.LTS' 'Node LTS (22, 24 or 26)') }
 }
-if ((Node-Major) -lt 20) {
-  if (Ask 'Install Node 22 for this user only (zip from nodejs.org, checksum-checked, no admin rights)?') { [void](Install-PortableNode) }
+if (-not (Test-NodeSupport)) {
+  if (Ask 'Install Node 26 for this user only (zip from nodejs.org, checksum-checked, no admin rights)?') { [void](Install-PortableNode) }
 }
-if ((Node-Major) -ge 20) { Ok 'node' (& node --version) } else { Miss 'node' 'Node 20+ is required: https://nodejs.org' }
+if ((Test-NodeSupport)) { Ok 'node' (& node --version) } else { Miss 'node' 'Node LTS (22, 24 or 26) is required: https://nodejs.org' }
 
 # git
 if (-not (Has 'git')) {
@@ -198,7 +198,7 @@ if (-not $SkipLogin) {
 }
 
 # Project files and the preset: the same core as the dashboard's setup wizard.
-if ((Node-Major) -ge 20) {
+if ((Test-NodeSupport)) {
   Say ''
   Say 'arw setup'
   $setupArgs = @('setup')
@@ -207,7 +207,7 @@ if ((Node-Major) -ge 20) {
   & node (Join-Path $Root 'src\cli\arw.js') @setupArgs
 }
 
-if (-not $SkipDoctor -and -not $CheckOnly -and (Node-Major) -ge 20) {
+if (-not $SkipDoctor -and -not $CheckOnly -and (Test-NodeSupport)) {
   Say ''
   Say 'arw doctor (one tiny codex call)'
   & node (Join-Path $Root 'src\cli\arw.js') doctor

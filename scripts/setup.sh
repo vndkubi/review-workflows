@@ -2,7 +2,7 @@
 # One-step setup of agent-review-workflows on macOS and Linux.
 #
 # Checks what arw needs and offers to install what is missing:
-#   required  Node 20+ (npm comes with it), git, codex CLI (+ codex login)
+#   required  Node LTS (22, 24 or 26) (npm comes with it), git, codex CLI (+ codex login)
 #   for PRs   GitHub CLI (+ gh auth login): GitHub PR reviews and publishing
 #   optional  JDK 17 (--with-java): precise Java impact analysis (javac)
 # Then runs `arw setup` (project files, --preset fast|thorough) and `arw doctor`.
@@ -62,7 +62,7 @@ install() {
   return 1
 }
 
-node_major() { has node && node -p "process.versions.node.split('.')[0]" || echo 0; }
+node_supported() { has node && node "$ROOT/src/lib/node-support.js"; }
 
 echo
 echo "agent-review-workflows setup ($ROOT)"
@@ -70,15 +70,18 @@ echo "agent-review-workflows setup ($ROOT)"
 echo
 echo "Tools"
 
-# Node 20+: distribution packages are often older, so apt/dnf are not used for it.
-if [ "$(node_major)" -lt 20 ]; then
+# Node LTS (22, 24 or 26): distribution packages are often older, so apt/dnf are not used for it.
+if ! node_supported; then
   if [ "$PM" = brew ]; then
-    ask "Node 20+ is required. Install it with brew?" && install node "" "" "Node 20+"
+    if ask "Install Node 26 LTS with brew?" && install node@26 "" "" "Node 26 LTS"; then
+      export PATH="$(brew --prefix node@26)/bin:$PATH"
+      echo '  For future shells, add $(brew --prefix node@26)/bin to PATH.'
+    fi
   else
-    echo "  Node 20+ is required: install it from https://nodejs.org or with nvm/fnm (distribution packages are often older)."
+    echo "  Node LTS (22, 24 or 26) is required: install it from https://nodejs.org or with nvm/fnm (distribution packages are often older)."
   fi
 fi
-if [ "$(node_major)" -ge 20 ]; then ok node "$(node --version)"; else miss node "Node 20+ is required: https://nodejs.org"; fi
+if node_supported; then ok node "$(node --version)"; else miss node "Node LTS (22, 24 or 26) is required: https://nodejs.org"; fi
 
 if ! has git; then ask "git is required. Install it?" && install git git git "git"; fi
 if has git; then ok git "$(git --version)"; else miss git "required"; fi
@@ -120,7 +123,7 @@ if [ "$SKIP_LOGIN" = 0 ]; then
 fi
 
 # Project files and the preset: the same core as the dashboard's setup wizard.
-if [ "$(node_major)" -ge 20 ]; then
+if node_supported; then
   echo
   echo "arw setup"
   if [ "$CHECK_ONLY" = 1 ]; then node "$ROOT/src/cli/arw.js" setup --check
@@ -128,7 +131,7 @@ if [ "$(node_major)" -ge 20 ]; then
   else node "$ROOT/src/cli/arw.js" setup; fi
 fi
 
-if [ "$SKIP_DOCTOR" = 0 ] && [ "$CHECK_ONLY" = 0 ] && [ "$(node_major)" -ge 20 ]; then
+if [ "$SKIP_DOCTOR" = 0 ] && [ "$CHECK_ONLY" = 0 ] && node_supported; then
   echo
   echo "arw doctor (one tiny codex call)"
   node "$ROOT/src/cli/arw.js" doctor

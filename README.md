@@ -12,7 +12,7 @@ that its quotes match the pinned source. You still need to check the conclusion.
 
 ## Quickstart
 
-Run these commands from the ARW checkout with Node.js 20 or later and Git.
+Run these commands from the ARW checkout with a supported Node.js LTS release (22, 24 or 26) and Git.
 There are no npm dependencies. Choose the example that fits your task.
 
 ```bash

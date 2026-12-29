@@ -11,9 +11,34 @@ const { resolveCodex } = require('../src/lib/codex');
 
 const ROOT = path.join(__dirname, '..');
 
+test('setup accepts supported stable Node lines until their UTC retirement date', () => {
+  const { supportsNode } = require('../src/lib/node-support');
+  for (const version of ['20.19.0', '21.0.0', '23.1.0', '25.0.0', '26.0.0-rc.1', '27.0.0', '28.0.0']) {
+    assert.equal(supportsNode(version, '2026-12-29'), false, version);
+  }
+  for (const [major, year] of [[22, 2027], [24, 2028], [26, 2029]]) {
+    assert.equal(supportsNode(major + '.1.0', year + '-04-29'), true);
+    assert.equal(supportsNode(major + '.1.0', year + '-04-30'), false);
+  }
+  assert.equal(require('../package.json').engines.node, '22.x || 24.x || 26.x');
+});
+
+test('unsupported Node stops setup and doctor before loading providers or writing configuration', () => {
+  const preload = path.join(tmpDir(), 'node20.cjs');
+  fs.writeFileSync(preload, "Object.defineProperty(process.versions, 'node', {value: '20.19.0'});");
+  for (const cmd of ['setup', 'doctor']) {
+    const result = spawnSync(process.execPath, ['--require', preload, path.join(ROOT, 'src/cli/arw.js'), cmd], {
+      encoding: 'utf8', cwd: path.dirname(preload),
+      env: { ...process.env, ARW_EXECUTOR_MODULE: path.join(path.dirname(preload), 'never-load.cjs') },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Unsupported Node.js 20\.19\.0/);
+  }
+});
+
 test('doctor hints name the install command for the platform', () => {
-  assert.match(fixHint('node >= 20', 'win32'), /winget install OpenJS\.NodeJS\.LTS/);
-  assert.match(fixHint('node >= 20', 'darwin'), /brew install node/);
+  assert.match(fixHint('node LTS', 'win32'), /winget install OpenJS\.NodeJS\.LTS/);
+  assert.match(fixHint('node LTS', 'darwin'), /brew install node/);
   assert.match(fixHint('git', 'linux'), /apt install git|your package manager/);
   assert.match(fixHint('gh auth', 'win32'), /winget install GitHub\.cli[\s\S]*gh auth login/);
   assert.match(fixHint('codex', 'darwin'), /npm i -g @openai\/codex[\s\S]*codex login/);

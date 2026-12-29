@@ -16,6 +16,6 @@
     "start": "node src/cli/arw.js ui"
   },
   "engines": {
-    "node": ">=20"
+    "node": "22.x || 24.x || 26.x"
   }
 }

@@ -53,12 +53,12 @@ macOS / Linux:
 scripts/setup.sh --check-only
 ```
 
-If Node 20+ is already there, `node src/cli/arw.js setup --check` gives the same report. Show the user a
+If Node LTS (22, 24 or 26) is already there, `node src/cli/arw.js setup --check` gives the same report. Show the user a
 short table: item, found or missing, needed for what.
 
 | Item | Needed for |
 |---|---|
-| Node ≥ 20, git | everything |
+| Node LTS (22, 24 or 26), git | everything |
 | codex CLI, signed in (subscription) or configured with a provider key (BYOK) | every model call |
 | GitHub CLI, signed in | reviews of GitHub PRs (not local reviews or tickets from a file) |
 | JDK 11+ (optional) | precise Java call resolution; without it a structural index is used |

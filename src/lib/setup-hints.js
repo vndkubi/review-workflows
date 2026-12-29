@@ -6,9 +6,9 @@ const SETUP = { win32: 'or run scripts\\setup.ps1', darwin: 'or run scripts/setu
 
 const HINTS = [
   [/^node\b/, {
-    win32: 'winget install OpenJS.NodeJS.LTS (Node 20+; npm comes with it)',
-    darwin: 'brew install node@22 (Node 20+; npm comes with it)',
-    linux: 'install Node 20+ from https://nodejs.org or with nvm/fnm (npm comes with it)',
+    win32: 'winget install OpenJS.NodeJS.LTS (Node LTS (22, 24 or 26); npm comes with it)',
+    darwin: 'brew install node@26 (Node LTS (22, 24 or 26); npm comes with it)',
+    linux: 'install Node LTS (22, 24 or 26) from https://nodejs.org or with nvm/fnm (npm comes with it)',
   }],
   [/^git$/, { win32: 'winget install Git.Git', darwin: 'xcode-select --install (or brew install git)', linux: 'sudo apt install git (or your package manager)' }],
   [/^gh auth$/, {

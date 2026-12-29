@@ -32,7 +32,7 @@ const PRESETS = [
 
 // id, label, required, the doctor check name its fix hint is filed under.
 const TOOLS = [
-  ['node', 'Node 20+', true, 'node >= 20'],
+  ['node', 'Node LTS (22, 24 or 26)', true, 'node LTS'],
   ['git', 'git', true, 'git'],
   ['codex', 'codex CLI', true, 'codex'],
   ['codex login', 'codex signed in', true, null],
@@ -153,8 +153,8 @@ function defaultProbe(id) {
   };
   switch (id) {
     case 'node': {
-      const major = Number(process.versions.node.split('.')[0]);
-      return { ok: major >= 20, detail: process.version };
+      const { supportsNode } = require('./node-support');
+      return { ok: supportsNode(), detail: process.version };
     }
     case 'git': {
       const r = run('git', ['--version']);

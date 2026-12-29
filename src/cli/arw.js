@@ -4,6 +4,11 @@
 // BEFORE loadEnv(), executor backend resolution, ARW_EXECUTOR_MODULE, or runs.js.
 if (require.main === module) {
   const earlyCmd = process.argv[2];
+  if ((earlyCmd === 'setup' || earlyCmd === 'doctor') && !require('../lib/node-support').supportsNode()) {
+    console.error(`Unsupported Node.js ${process.versions.node}. ${require('../lib/setup-hints').fixHint('node LTS')}`);
+    process.exitCode = 1;
+    return;
+  }
   // Planning a complete tree must never fall through to a live PR review.
   if (earlyCmd === 'review' && process.argv.slice(3).some(a => /^--(?:all-source|dry-run|preview-id|expected-scope|repository-evidence)(?:=|$)/.test(a))) {
     require('./repository').runRepositoryCli(process.argv.slice(3)).then(
@@ -725,7 +730,7 @@ function cmdSetup(argv) {
   console.log('  fast         arw setup --preset fast                  model-assisted single-agent review (20-call cap)');
   console.log('  thorough     arw setup --preset thorough              full multi-agent review (units, seams, red team, synthesis)');
   console.log(`\nReadiness`);
-  console.log(`  Offline checks   ${env.offline_ready ? 'READY' : 'NOT READY — Node 20+ and git required'}`);
+  console.log(`  Offline checks   ${env.offline_ready ? 'READY' : 'NOT READY — supported Node LTS and git required'}`);
   console.log(`  Model review     ${env.ready ? 'READY' : 'NOT READY — Codex CLI sign-in (or BYOK) required'}`);
   console.log('\nPresets (arw setup --preset <id>, or Settings in the dashboard)');
   for (const p of setup.PRESETS) {
@@ -746,8 +751,8 @@ async function cmdDoctor(argv) {
       checks.push([name, 'FAIL', err.message.split('\n')[0]]);
     }
   };
-  tryRun('node >= 20', () => {
-    if (Number(process.versions.node.split('.')[0]) < 20) throw new Error(process.version);
+  tryRun('node LTS', () => {
+    if (!require('../lib/node-support').supportsNode()) throw new Error(process.version);
     return process.version;
   });
   tryRun('git', () => execFileSync('git', ['--version'], { encoding: 'utf8' }).trim());

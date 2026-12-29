@@ -16,7 +16,13 @@ login only matters when you need a model.
 
 ## Choose an installer
 
-If you already have Node.js 20 or later and Git, you can skip installation
+Use the latest patch of Node.js 26 LTS for a new installation. If you have
+Node 20, upgrade before running setup. The installers, setup and doctor
+check the major version and the [Node.js support schedule](https://github.com/nodejs/Release/blob/main/schedule.json)
+offline. ARW retires 22, 24 and 26 on April 30 UTC in 2027, 2028 and
+2029 respectively. This check does not verify patch freshness.
+
+If you already have a supported Node.js LTS release (22, 24 or 26) and Git, you can skip installation
 for the offline workflow. For a guided setup, use the script for your OS.
 These commands skip the live diagnostic while you configure the provider.
 
@@ -37,7 +43,7 @@ or `--byok` to skip the Codex login offer. Follow the
 
 | Task | Requirements |
 | --- | --- |
-| Demo or offline diff | Node.js 20 or later and Git |
+| Demo or offline diff | a supported Node.js LTS release (22, 24 or 26) and Git |
 | Model review | Codex CLI and `codex login` or a [configured provider key](../AI-SETUP.md#step-3b-codex-with-your-own-provider-key-byok) |
 | GitHub PR review | GitHub CLI, `gh auth login` and a mapped clone |
 | Java compiler analysis | JDK 11 or later. Without it ARW can use the structural index. |
