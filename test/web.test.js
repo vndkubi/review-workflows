@@ -15,6 +15,56 @@ process.env.ARW_EVAL_DIR = tmpDir('arw-web-evals-');
 
 const { createServer } = require('../src/web/server');
 
+test('Coverage joins only the exact requirement inputs of this validation', () => {
+  const { prDetail } = require('../src/web/data');
+  const { sha256, sha256Value } = require('../src/lib/util');
+  const id = 'acme__shop__765', dir = path.join(process.env.ARW_RUNS_DIR,'prs',id);
+  const requirements = JSON.stringify({items:[{id:'AC1',given:'Existing account',when:'Save',then:'Already saved',
+    evidence:{quote:'Only one save',source:'Description'}}]});
+  const items = JSON.stringify([{id:'I1',kind:'ac',acs:['AC1'],text:'Recorded behavior',expected:'Already saved',label:'CONFIRMED'}]);
+  const input = (id, bytes) => ({id,kind:'requirement-unapproved',snapshot:'inputs/'+id+'.txt',sha256:sha256(bytes)});
+  const body = { inputs:[input('requirements', requirements),input('review-items',items)] };
+  const digest = sha256Value(body), pointer = {context_id:digest.slice(0,16),context_digest:digest};
+  const rev = path.join(dir,'review','revisions',pointer.context_id);
+  const row = {id:'I1',kind:'ac',result:'cannot_determine',verdicts:[]};
+  const validation = {...pointer, status:'EXECUTED_PASS', jobs:[], findings:[], items:[row], gaps:[], usage:{}};
+  const write = (name, value) => fs.writeFileSync(path.join(rev,name),typeof value==='string' ? value : JSON.stringify(value));
+  const read = () => prDetail(id,'spec');
+  try {
+    fs.mkdirSync(path.join(rev,'inputs'),{recursive:true});
+    fs.writeFileSync(path.join(dir,'run.json'),JSON.stringify({identity:{repo:'acme/shop',pr:765},phases:{}}));
+    fs.writeFileSync(path.join(dir,'review/context.json'),JSON.stringify(pointer));
+    write('context.json',{...body,...pointer});
+    write('validation.json',validation);
+    write('inputs/review-items.txt',items);
+    write('inputs/requirements.txt',requirements);
+    const d = read();
+    assert.equal(d.reviewSpec?.kind, 'requirement-unapproved');
+    assert.equal(d.reviewSpec.requirements[0].evidence.quote, 'Only one save');
+    assert.deepEqual(d.items[0].acs, ['AC1']);
+    for (const view of ['summary','findings','common']) assert.equal(prDetail(id,view).reviewSpec,undefined);
+    write('inputs/requirements.txt',requirements.replace('Only one save','Changed quote'));
+    assert.deepEqual(read().reviewSpec.requirements,[]);
+    assert.equal(read().items[0].text,'Recorded behavior');
+    write('inputs/requirements.txt',requirements);
+    for (const problem of [{context_digest:'old'}, {items:[{...row,kind:'gap'}]}]) {
+      write('validation.json',{...validation,...problem});
+      assert.deepEqual(read().reviewSpec.requirements,[]);
+      assert.equal(read().items[0].text,'');
+    }
+    write('validation.json',validation);
+    for (const invalid of [items.replace('Recorded behavior','New behavior'),'{']) {
+      write('inputs/review-items.txt',invalid);
+      const unavailable = read();
+      assert.deepEqual(unavailable.reviewSpec.requirements,[]);
+      assert.equal(unavailable.items[0].text,'');
+      assert.equal(unavailable.items[0].result,'cannot_determine');
+    }
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
 test('the inbox separates only a proven local range suffix from the subject', () => {
   const id='local__example__872151', dir=path.join(process.env.ARW_RUNS_DIR,'prs',id);
   const head='b'.repeat(40),base='a'.repeat(40),subject='Fix (old vs new)';

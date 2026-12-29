@@ -277,6 +277,102 @@ test('dashboard polling skips hidden pages, resumes once and never overlaps', as
   assert.equal(resume,null);
 });
 
+// A lightweight review can have answers without a formal ticket SPEC.
+// A rebuilt ticket can also reuse an ID with a different meaning.
+test('Coverage reads the reviewed behavior before a different or unavailable ticket', async () => {
+  const app = makeContext();
+  const intent = { key:'SHOP-9', source:'pr', state:'READY' };
+  const spec = vm.runInContext('prSpecView', app);
+  const d = {
+    validation: { context_id: 'bed0', status: 'EXECUTED_PASS' },
+    reviewSpec: { kind: 'requirement-unapproved', requirements: [
+      { id:'AC1', given:'A selected widget.', when:'Open its menu.', then:'Copy the name.',
+        evidence:{ source:'Original issue', quote:'<img> Copy widget name' } },
+    ] },
+    items: [
+      { id:'I1', kind:'ac', acs:['AC1'], label:'CONFIRMED', text:'Recorded rule', expected:'Copy the name.',
+        result:'pass', verdicts:[{unit_id:'U1', role:'technical', verdict:'pass', note:'Menu inspected.'}] },
+      { id:'I2', kind:'rule', label:'INFERRED', text:'Empty selection', expected:'Hide the menu.',
+        result:'cannot_determine', verdicts:[{unit_id:'U2', role:'business', verdict:'cannot_determine', note:'Empty state not shown.'}] },
+    ],
+  };
+  for (const input of [null, {...intent, state:null}, intent]) {
+    const view = await spec(input, d);
+    const text = view.textContent;
+    assert.match(text, /What this review checked/);
+    assert.match(text, /unconfirmed/i);
+    assert.doesNotMatch(text, /not built yet|review the PR again|No spec:|Approve spec/i);
+    for (const field of ['A selected widget.', 'Open its menu.', 'Copy the name.', 'Recorded rule', 'U1', 'Menu inspected.',
+      'Original issue', '<img> Copy widget name', 'Hide the menu.', 'Empty state not shown.', 'Inferred', 'bed0'])
+      assert.ok(text.includes(field), field);
+    assert.ok(text.indexOf('Hide the menu.') < text.indexOf('Copy the name.'));
+    assert.ok(!elements(view).some(el => el.tagName === 'img'));
+  }
+  const latest = { state:'AWAIT_GATE_SPEC', spec_version:'a'.repeat(64), gates:{}, stages:{},
+    spec:{clean:true,stats:{},features:[],questions:[],warnings:[],review_items:[],
+      requirement_items:[{id:'AC1',then:'A newer expectation',evidence:{quote:'Replacement quote'}}]} };
+  app.fetch = async () => ({ok:true,json:async()=>latest});
+  const view = await spec(intent, d);
+  const [reader] = elements(view).filter(el=>el.className === 'review-spec');
+  assert.doesNotMatch(reader.textContent, /Replacement quote|A newer expectation|Approve spec/);
+  assert.match(view.textContent, /Current ticket.*Replacement quote.*Approve spec/s);
+  assert.equal(elements(view).filter(el => el.textContent === 'Approve spec' && el.tagName === 'button').length,1);
+});
+
+test('Items prioritizes uncertainty and keeps each original answer without implying agreement', () => {
+  const app = makeContext();
+  const items = ['pass','not_applicable','not_graded','fail','cannot_determine','pass'].map((result,i) => ({
+    id:'I'+i,kind:'ac',text:'Original '+i,expected:'Expectation '+i,risk:'normal',result,
+    verdicts: result === 'not_graded' ? [] : [{unit_id:'B1',role:'business',verdict:result,note:'Note '+i}],
+  }));
+  items[5].verdicts.push({unit_id:'B1',role:'technical',verdict:'cannot_determine',note:'No runtime trace.'});
+  const view = app.h('div',{},app.itemsView({items,reviewSpec:{kind:'requirement',requirements:[]},validation:{context_id:'cafe'}}));
+  const text = view.textContent;
+  for (const phrase of ['Not graded','Not applicable','Unclear','Mismatch','Mixed answers','No runtime trace.', 'Note 5'])
+    assert.ok(text.includes(phrase),phrase);
+  for (const i of [2,3,4,5]) assert.ok(text.indexOf('Expectation '+i)<text.indexOf('Expectation 0'));
+  assert.equal(elements(view).filter(el=>el.tagName==='article').length,items.length);
+  assert.match(app.itemsView({items:[],validation:{}}).textContent,/No review items/);
+  assert.match(app.itemsView({items,validation:{complete:false}}).textContent,/did not finish successfully/);
+  assert.match(app.itemsView({items,validation:{drift:['input changed']}}).textContent,/historical/);
+});
+
+test('review rules keep all conditions and fall back to the exact saved wording', () => {
+  const app = makeContext();
+  const result = 'shipping_cost=Free, taxes=Included';
+  const first = {id:'I1',kind:'rule',label:'INFERRED',result:'pass',expected:result,
+    text:'R1 (Delivery): when zone ∈ {North AND West} AND speed ∈ {Standard} → '+result};
+  const items = [first, {...first,id:'I2',kind:'gap',text:'What about express?'},
+    {...first,id:'I3',kind:'contradiction',text:'Two prices apply.'},
+    {...first,id:'I4',text:'A different legacy format.'}];
+  const view = app.itemsView({items});
+  const entries = elements(view).filter(el=>el.tagName === 'article');
+  const body = entries[0].children[1];
+  const shown = body.children.filter(el=>el.tagName!=='details').map(el=>el.textContent).join(' ');
+  for (const part of ['Delivery','North AND West','Standard','shipping cost','Free','taxes','Included'])
+    assert.ok(shown.includes(part),part);
+  assert.match(entries[1].textContent,/Missing rule.*What about express/);
+  assert.match(entries[2].textContent,/Conflicting rules.*Two prices apply/);
+  assert.match(entries[3].textContent,/A different legacy format/);
+});
+
+test('the review stays readable during a ticket fetch and on failure', async () => {
+  const app = makeContext();
+  let reject;
+  app.fetch = () => new Promise((_,fail) => { reject = fail; });
+  const host = app.h('div',{});
+  const pending = app.prSpecView({key:'ABC-1',state:'READY'},{
+    reviewSpec:{unavailable:'items'},validation:{context_id:'c0de'},
+    items:[{id:'I1',result:'fail',verdicts:[{unit_id:'U1',role:'business',verdict:'fail',note:'Wrong price.'}]}],
+  },host);
+  assert.match(host.textContent,/could not be verified.*Wrong price.*Loading current ticket/s);
+  reject(Error('offline'));
+  await pending;
+  assert.match(host.textContent,/Wrong price.*Could not load.*Retry/s);
+  assert.equal(host.textContent.match(/Wrong price/g).length,1);
+  assert.doesNotMatch(host.textContent,/Approve spec|Loading current/);
+});
+
 test('Coverage skips the ticket request when detail already found no ticket run', async () => {
   const app = makeContext();
   let reads = 0;

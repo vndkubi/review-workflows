@@ -64,6 +64,38 @@ Read `runs/prs/your-org__payment-api__123/report.md`. If the command
 stops at `AWAITING_INTENT`, inspect the ticket key printed in the log
 and [check its specification](#how-arw-turns-a-ticket-into-checks).
 
+## Read the requirements behind a PR review
+
+Open **Coverage → Spec**. Start with **What this review checked**. The
+first group puts mismatches, unclear answers, ungraded items, assumptions
+and mixed answers in reach. The totals count each item once. Open
+**Source and review notes** for the original quote and each role's
+assessment. **Original item and review ID** shows the exact saved wording.
+**Coverage → Items** opens the same checks without the current ticket.
+
+For example, a PR promises to leave an existing workflow unchanged.
+If the reviewed files never show that workflow, check the existing test or
+ask the author to demonstrate it. A review can have no blocking findings
+and still leave that question open.
+
+- **Matched** means the review recorded a match. Check the notes to learn
+  whether anyone ran a test. **Mixed answers** means the individual
+  verdicts differ, even when the aggregate is a match.
+- **Unclear** means the review could not establish the answer.
+  **Not graded** means no verdict was recorded. **Not applicable** means
+  the check did not apply in the reviewed scope.
+- **Inferred** marks an assumption. A rule's source label and the approval
+  of a specification are separate. A match against an unconfirmed
+  expectation is advisory.
+
+A PR can use acceptance criteria without a full decision table. These
+checks come from the saved review, even if the ticket has since changed.
+If the original inputs cannot be verified, ARW identifies the missing
+evidence and keeps the recorded results. **Read current ticket** takes
+you to the version you can approve or reject when a formal SPEC exists.
+A decision there does not change the earlier review. Run a new review
+to evaluate the updated expectations.
+
 ## Exit codes
 
 These codes describe the standard workflow. [Reviewer sessions](reviewer-implementation.md#read-the-report) and [offline checks](offline-checks.md) have their own status codes.

@@ -600,7 +600,12 @@ function tabList(prefix, label, names, selected, choose) {
     const id = (prefix || 'primary')+'-'+i;
     const active = name === selected;
     const activate = () => {
-      if (active) return;
+      if (active) {
+        if (['Spec & Coverage','Spec','Items'].includes(name)) {
+          document.querySelector('.tabs:has(+ #review-panel .review-spec)')?.scrollIntoView({block:'start'});
+        }
+        return;
+      }
       state.tabFocus = {hash:location.hash,id};
       choose(name);
     };
@@ -633,7 +638,8 @@ async function renderPr(id, signal) {
   const picked = resolvePrView(TabState.get(`pr-tab:${id}`));
   const saved = resolvePrView(TabState.get('pr-tab'));
   const tab = picked || saved;
-  const view = ['Flows', 'Impact', 'Overview', 'Plan', 'Cost', 'Viewpoints', 'Behavior'].includes(tab?.[1])
+  const view = ['Spec','Items'].includes(tab?.[1]) ? 'spec'
+    : ['Flows', 'Impact', 'Overview', 'Plan', 'Cost', 'Viewpoints', 'Behavior'].includes(tab?.[1])
     ? tab[1].toLowerCase() : !tab || tab[0] === 'Brief & Decide' ? 'summary' : tab[0] === 'Findings' ? 'findings' : 'common';
   try {
     const base = '/api/prs/' + encodeURIComponent(id);
@@ -712,16 +718,16 @@ async function renderPr(id, signal) {
     reading.banner,
     job ? livePanel(job, first => prProgressView(id, first ? progress : null)) : progress ? cliReviewPanel(id, progress) || h('details', { class: 'fold my10', open: !v },
       h('summary', {}, 'Execution timeline · ' + progress.steps.length + ' steps'), stepsView(progress.steps)) : null,
-    !job && awaiting
-      ? h('div', { class: 'notice' }, 'No ticket. Review is waiting for confirmation of the author’s intent. Open Coverage → Spec, approve it or reject with a note, then review the PR.')
-      : null,
+    awaiting && (!job || v) ? h('div', { class: 'notice' },
+      !job ? 'Check the current requirements under Coverage → Spec before reviewing again. ' : null,
+      v ? 'The results below are from an earlier review.' : null) : null,
     !job && !awaiting && d.phases.ticket && d.phases.ticket.intent === 'unconfirmed'
       ? h('div', { class: 'notice' }, intent && intent.source === 'ticket'
-        ? `Review used an unapproved spec for ${intent.key}. Check Coverage → Spec and re-run after approval.`
-        : 'No ticket. Review used unconfirmed PR intent. Check Coverage → Spec and re-run after approval.')
+        ? `Requirements from ${intent.key} were unconfirmed. See Coverage → Spec.`
+        : 'This review used unconfirmed expectations from the PR. See Coverage → Spec.')
       : null,
-    d.intent && d.intent.error ? h('div', { class: 'notice' }, `No intent: ${d.intent.error}. The review graded the code without requirement items.`) : null,
-    v && awaiting ? h('div', { class: 'notice' }, 'The results below are from an earlier review that did not use a confirmed intent. They are replaced when you review again after confirming it.') : null,
+    d.intent?.error ? h('div', { class:'notice' }, 'PR intent unavailable. ', d.intent.error,
+      d.items?.length ? ' Earlier checks are shown under Coverage.' : '') : null,
     d.reviewer ? reviewerStatus(d) : d.legacyUnbound ? h('div', { class: 'notice' }, 'Historical report without a validation binding. Read only. Start a new reviewer session to verify this PR.') : null,
     v ? prSummary(d, selectView, progress) : job || awaiting ? null : h('div', { class: 'notice' }, 'This review has no validation yet.'),
     v && firstDetail ? h('div',{class:'row my10'},
@@ -744,7 +750,11 @@ async function renderPr(id, signal) {
     }
     return;
   }
-  if (current === 'Spec') return add(body, await prSpecView(intent, d));
+  if (current === 'Spec' || current === 'Items') {
+    const content = current === 'Spec' ? prSpecView(intent, d, body) : add(body, itemsView(d));
+    if (d.items?.length && state.tabFocus?.hash === location.hash) tabBar.scrollIntoView({block:'start'});
+    return content;
+  }
   if (current === 'Logs') return add(body, await prLogsView(id));
   // Progress, calls and timeline are useful while a run is still going.
   if (current === 'Progress' || current === 'Calls') {
@@ -815,34 +825,60 @@ async function renderPr(id, signal) {
       }
     }
   } else if (current === 'Overview') add(body, overviewView(d));
-  else if (current === 'Items') add(body, itemsView(d));
   else if (current === 'Viewpoints') add(body, viewpointsView(d));
   else add(body, costView(d), unitsView(d));
 }
 
-// The spec the review is graded by, with its gate: the same tables and
-// decision as the ticket page, so the spec is confirmed where it is reviewed.
-async function prSpecView(intent, d) {
+// A reviewed expectation belongs to its validation. A ticket decision
+// always belongs to the current ticket, even if it reuses the same IDs.
+async function prSpecView(intent, d, host = h('div', {})) {
+  const reviewed = Boolean(d.items?.length);
+  const jump = h('div', { class:'review-jump' });
+  if (reviewed) add(host, itemsView(d, jump));
   if (!intent) {
-    const why = d.intent && d.intent.error ? ` Deriving it from the PR failed: ${d.intent.error}.` : '';
-    return h('div', { class: 'notice' }, `No spec: this review has no ticket and no intent derived from the PR.${why} Name a ticket (arw review --ticket KEY, or its key in the PR title) and review again: a ticket whose spec is not built yet gets it built during the review.`);
+    if (!reviewed) add(host, h('p', { class:'muted' }, d.validation
+      ? 'No requirement checks were recorded for this review. You can provide a spec when starting a deep audit.'
+      : 'No requirement results yet. Check the review progress.'));
+    return host;
   }
-  const whose = intent.source === 'ticket' ? `Spec of ticket ${intent.key}` : `Intent derived from the PR (${intent.key})`;
-  const notBuilt = (state) => h('p', { class: 'muted' }, `${whose}: not built yet${state ? ` (${state})` : ''}. Review the PR again: the review builds it (requirements, spec tables) and stops at the SPEC gate.`);
-  if (intent.state === null) return notBuilt(null);
+  const link = h('a', { href: '#/ticket/' + encodeURIComponent(intent.key) }, intent.key);
+  if (intent.state === null) {
+    if (!reviewed) add(host, h('p', { class:'muted' }, 'Ticket specification not built yet. Check the run status before retrying.'));
+    return host;
+  }
+  const current = h('section', { class:'current-spec' });
+  const loading = h('p', { role:'status', class:'muted' }, 'Loading current ticket…');
+  add(host, current);
+  add(current, loading);
   let t;
   try {
-    t = await api('GET', `/api/tickets/${encodeURIComponent(intent.key)}`);
+    t = await api('GET', '/api/tickets/' + encodeURIComponent(intent.key));
   } catch {
-    return notBuilt(null);
+    put(current, h('p', { role:'alert', class:'notice' }, 'Could not load the current ticket. ', link, ' ',
+      h('button', { class:'btn', onclick:() => render() }, 'Retry')));
+    return host;
   }
-  if (!t.spec) return notBuilt(t.state);
-  return h('div', {},
-    h('h3', {}, whose),
-    h('div', { class: 'row my10' }, statusBadge(t.state), h('span', { class: `badge ${t.spec.clean ? 'ok' : 'warn'}` }, t.spec.clean ? 'spec clean' : 'spec needs a decision'),
-      h('a', { class: 'small', href: `#/ticket/${intent.key}` }, `${intent.key}: evidence, requirement items, model calls`)),
-    specDecision(intent.key, t),
-    specView(t.spec));
+  if (!t.spec) {
+    if (reviewed) put(current, h('p', { class:'small muted' }, 'Current ticket · ', link));
+    else put(current, h('p', {}, 'Current ticket · ', link), t.requirements?.items?.length
+      ? requirementsTable(t.requirements) : h('p', { class:'muted' }, 'Formal specification not built yet.'));
+    return host;
+  }
+  if (reviewed) {
+    current.setAttribute('tabindex', '-1');
+    add(jump, h('button', {
+      class:'btn', onclick:() => { current.focus({preventScroll:true}); current.scrollIntoView({block:'start'}); },
+    }, 'Read current ticket'));
+  }
+  put(current,
+    h('h2', {}, 'Current ticket · ', link),
+    reviewed ? h('p', {class:'muted'}, 'This version may have changed. A decision here applies only to this ticket version.') : null,
+    h('div', {class:'row my10'}, statusBadge(t.state),
+      h('span', {}, intent.source === 'ticket' ? 'Provided requirements' : 'Derived from the PR'),
+      h('span', {}, t.spec.review_items.length + ' review items'),
+      h('span', {class:'muted'}, t.spec.clean ? 'No gaps or conflicting rules in the table' : 'Check the rules and open questions')),
+    specDecision(intent.key, t), specView(t.spec));
+  return host;
 }
 
 // Logs of a run that stay readable after its job ended: the latest
@@ -2111,18 +2147,122 @@ function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null) {
   return out;
 }
 
-function itemsView(d) {
-  if (!d.items || !d.items.length) return [h('p', { class: 'muted' }, 'No review items: the PR has no ticket spec or requirement items.')];
-  const tally = {};
-  for (const r of d.items) tally[r.result] = (tally[r.result] || 0) + 1;
-  const cls = { pass: 'ok', fail: 'bad', not_applicable: '', cannot_determine: 'warn', not_graded: 'warn' };
-  return [
-    h('div', { class: 'stats mt12' }, Object.entries(tally).map(([k, n]) => stat(n, k))),
-    table(['Item', 'Kind', 'Risk', 'Result', 'Expected', 'Reviewer verdicts'], d.items.map((r) => [
-      h('strong', { title: r.text }, r.id), r.kind, r.risk, h('span', { class: `badge ${cls[r.result] || ''}` }, r.result), r.expected,
-      h('div', { class: 'small' }, r.verdicts.map((v) => h('div', {}, h('span', { class: 'mono' }, `${v.unit_id}/${v.role} `), `${v.verdict} — ${v.note}`))),
-    ])),
+const ITEM_RESULT = {
+  pass: 'Matched', fail: 'Mismatch', cannot_determine: 'Unclear',
+  not_graded: 'Not graded', not_applicable: 'Not applicable',
+};
+
+// Present the existing words. Never infer a condition from a current
+// ticket, or treat a matched assumption as an approved requirement.
+function itemBehavior(row, sources) {
+  const ac = row.kind === 'ac' && sources.length === 1 && sources[0].then === row.expected && sources[0];
+  if (ac) return [
+    h('h4', {}, ac.then),
+    h('dl', {class:'check-context'},
+      ac.given ? [h('dt', {}, 'Context'), h('dd', {}, ac.given)] : null,
+      ac.when ? [h('dt', {}, 'When'), h('dd', {}, ac.when)] : null),
   ];
+  // The rule format is produced by spec.js. Keep all keys and values
+  // together, and fall back to the original if the format is unfamiliar.
+  const suffix = ' → ' + row.expected;
+  const rule = row.kind === 'rule' && row.text?.endsWith(suffix) &&
+    /^\w+ \((.+)\): when (.+)$/.exec(row.text.slice(0, -suffix.length));
+  if (rule) {
+    const label = key => key.replace(/_/g, ' ');
+    const field = (name, value) => h('div', {}, h('span', {class:'muted'}, label(name) + ' · '), value);
+    return [h('h4', {}, rule[1]),
+      rule[2].split(/ AND (?=\w+ ∈ \{)/).map(s => {
+        const part = /^(\w+) ∈ \{(.+)\}$/.exec(s);
+        return part ? field(part[1], part[2]) : h('div', {}, s);
+      }),
+      row.expected.split(/, (?=\w+=)/).map(s => {
+        const part = /^(\w+)=(.+)$/.exec(s);
+        return part ? field(part[1], h('strong', {}, part[2])) : h('div', {}, s);
+      })];
+  }
+  return h('h4', {}, row.text || row.expected || 'Original requirement unavailable');
+}
+
+function itemsView(d, jump) {
+  if (!d.items?.length) return h('p', {class:'muted'}, 'No review items were recorded.');
+  const basis = d.reviewSpec || {};
+  const sources = new Map((basis.requirements || []).map(r => [r.id, r]));
+  const mismatches = [], concerns = [], other = [], counts = new Map();
+  let mixedCount = 0;
+  for (const r of d.items) {
+    const notes = r.verdicts || [];
+    const mixed = new Set(notes.map(n => n.verdict)).size > 1;
+    if (mixed) mixedCount++;
+    const assumed = r.label === 'INFERRED';
+    const open = mixed || assumed || !['pass','not_applicable'].includes(r.result) ||
+      ['gap','contradiction'].includes(r.kind) || !r.text || r.label === 'UNKNOWN';
+    const status = ITEM_RESULT[r.result] || 'Unknown';
+    counts.set(status, (counts.get(status) || 0) + 1);
+    const linked = (r.acs || []).map(id => sources.get(id)).filter(Boolean);
+    const reason = notes.find(n => n.verdict === 'fail') || notes.find(n => n.verdict === 'cannot_determine');
+    const note = n => h('p', {class:n === reason ? 'check-note' : ''},
+      h('strong', {}, n.role, ' · ', n.unit_id, ' · ', ITEM_RESULT[n.verdict] || n.verdict),
+      h('span', {class:'check-original'}, n.note));
+    const entry = h('article', {class:'review-check', dataset:{item:r.id}, 'aria-label':'Review item ' + r.id},
+      h('div', {class:'check-status'},
+        h('strong', {class:r.result === 'fail' ? 'bad' : open ? 'warn' : ''}, status),
+        mixed ? h('span', {}, 'Mixed answers') : null,
+        r.label === 'UNKNOWN' ? h('span', {}, 'Unspecified') : null,
+        assumed ? h('span', {}, 'Inferred') : null,
+        ['gap','contradiction'].includes(r.kind) ? h('span', {}, r.kind === 'gap' ? 'Missing rule' : 'Conflicting rules') : null,
+        h('span', {class:'muted'}, r.id)),
+      h('div', {class:'check-copy'},
+        itemBehavior(r, linked),
+        reason ? note(reason) : null,
+        h('details', {}, h('summary', {'aria-label':'Source and review notes for ' + r.id}, 'Source and review notes'),
+          linked.length ? linked.map(ac => h('blockquote', {},
+            h('div', {class:'muted small'}, ac.id, ' · ', ac.evidence?.source || 'Source'),
+            ac.evidence?.quote || 'No source quote recorded.')) : h('p', {}, 'No linked source quote.'),
+          notes.length ? notes.filter(n => n !== reason).map(note) : h('p', {}, 'No review notes recorded.'),
+          h('details', {}, h('summary', {'aria-label':'Original item and review ID for ' + r.id}, 'Original item and review ID'),
+            h('p', {class:'small muted'}, [r.id, r.kind, r.risk, r.result, d.validation?.context_id].filter(Boolean).join(' · ')),
+            r.label ? h('div', {class:'small muted'}, 'Source label · ', r.label) : null,
+            h('div', {class:'check-original'}, r.text),
+            r.expected && !r.text?.includes(r.expected) ? h('p', {}, 'Expected · ', r.expected) : null))));
+    if (r.result === 'fail') mismatches.push(entry);
+    else (open ? concerns : other).push(entry);
+  }
+  const issues = [...mismatches, ...concerns];
+  const group = (heading, rows) => rows.length ? h('section', {},
+    h('h3', {}, heading, issues.length ? ' · ' + rows.length : null),
+    rows === issues && mixedCount ? h('p', {class:'muted'}, mixedCount +
+      (mixedCount === 1 ? ' item has' : ' items have') + ' mixed answers. Totals use one result per item.') : null,
+    rows) : null;
+  const groups = [group('Needs a closer look', issues), group(issues.length ? 'Other expectations' : 'Expected behavior', other)].filter(Boolean);
+  const found = h('span', {role:'status', class:'muted small'});
+  const search = h('input', {type:'search', 'aria-label':'Filter review items', placeholder:'Find a requirement or note',
+    oninput:() => {
+      const term = search.value.trim().toLowerCase();
+      let n = 0;
+      for (const row of [...issues, ...other]) {
+        row.hidden = !row.textContent.toLowerCase().includes(term);
+        if (!row.hidden) n++;
+      }
+      for (const g of groups) g.hidden = !g.querySelector('article:not([hidden])');
+      found.textContent = term ? n ? n + ' of ' + d.items.length + ' shown' : 'No matches. Clear the search to see all items.' : '';
+    },
+  });
+  return h('section', {class:'review-spec'},
+    h('div', {class:'row'}, h('h2', {}, 'What this review checked'), jump),
+    h('p', {class:'muted'}, d.items.length, d.items.length === 1 ? ' expectation' : ' expectations',
+      d.identity?.ticket_source === 'pr' ? ' from the PR' : '', ' · ',
+      basis.kind === 'requirement-unapproved' ? 'Unconfirmed at review time' :
+        basis.kind === 'requirement' ? 'Approved at review time' : 'Approval at review time unknown'),
+    d.validation?.drift?.length ? h('p', {class:'notice'}, 'Review inputs changed. Treat these results as historical.') :
+      d.validation?.complete === false || (d.validation?.status && d.validation.status !== 'EXECUTED_PASS')
+        ? h('p', {class:'notice'}, 'The review did not finish successfully. These are the recorded results so far.') : null,
+    basis.unavailable ? h('p', {class:'notice'}, basis.unavailable === 'items'
+      ? 'The original review items could not be verified. Only recorded results and notes are available.'
+      : 'The requirement source could not be verified. Check the original ticket before relying on these items.') : null,
+    h('div', {class:'row check-counts'},
+      h('span', {}, [...counts].map(([label, n]) => n + ' ' + label.toLowerCase()).join(' · ')),
+      d.items.length > 8 ? [search, found] : null),
+    groups);
 }
 
 // The viewpoint matrix: checklist viewpoints the runtime assigned to each

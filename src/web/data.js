@@ -471,6 +471,36 @@ function detailFlow(dir, view) {
   }
 }
 
+// Only the inputs of this validation can explain a review. The ticket may
+// have been rebuilt and can reuse the same IDs for different behaviors.
+function reviewSpec(dir, validation, bytes, items) {
+  const missing = { kind: null, requirements: [], unavailable: 'items' };
+  let context;
+  try { context = require('../lib/freeze').loadContext(dir); } catch { return missing; }
+  if (context.context_id !== validation.context_id || context.context_digest !== validation.context_digest) return missing;
+  if (!Array.isArray(context.inputs)) return missing;
+  const input = id => context.inputs.find(i => i?.id === id && i.snapshot === 'inputs/' + id + '.txt');
+  const entry = input('review-items');
+  if (!entry || !bytes || sha256(bytes) !== entry.sha256) return missing;
+  const byId = new Map(items.map(i => [i.id, i.kind]));
+  if (byId.size !== items.length || validation.items.some(i => !byId.has(i.id) || byId.get(i.id) !== i.kind)) return missing;
+
+  const basis = { kind: entry.kind, requirements: [] };
+  const source = input('requirements');
+  if (!source) return basis;
+  try {
+    const data = fs.readFileSync(path.join(revisionDir(dir, context.context_id), 'inputs', 'requirements.txt'));
+    if (source.kind === entry.kind && sha256(data) === source.sha256) {
+      const rows = JSON.parse(data.toString('utf8')).items;
+      if (Array.isArray(rows) && rows.every(r => r?.id) && new Set(rows.map(r => r.id)).size === rows.length) {
+        basis.requirements = rows.map(({ id, given, when, then, evidence }) => ({ id, given, when, then, evidence }));
+        return basis;
+      }
+    }
+  } catch { /* Keep the independently recorded outcomes and notes. */ }
+  return { ...basis, unavailable: 'requirements' };
+}
+
 function prDetail(id, view = null) {
   const { dir: versionDir } = prDirFromId(id);
   const { reviewVersion } = require('../lib/runs');
@@ -633,9 +663,26 @@ function prDetail(id, view = null) {
   out.evidenceRepair = require('../lib/evidence-integrity').summary(validation.evidence_integrity);
   out.validation = { ...rest, counts: countBySeverity(validation.findings, new Set(aliasOf.keys())) };
   out.overview = synthesis ? { flows: synthesis.overview, unverified: synthesis.unverified } : null;
-  const frozenItems = readJsonIfExists(path.join(rdir, 'inputs', 'review-items.txt'), []);
-  const itemText = new Map(frozenItems.map((i) => [i.id, i]));
-  out.items = (validation.items || []).map((r) => ({ ...r, text: (itemText.get(r.id) || {}).text || '', expected: (itemText.get(r.id) || {}).expected || '', label: (itemText.get(r.id) || {}).label || '' }));
+  const itemFile = path.join(rdir, 'inputs', 'review-items.txt');
+  let bytes, frozenItems = [];
+  try {
+    if (fs.existsSync(itemFile)) {
+      bytes = fs.readFileSync(itemFile);
+      const parsed = JSON.parse(bytes.toString('utf8'));
+      if (Array.isArray(parsed) && parsed.every(i => i?.id)) frozenItems = parsed;
+    }
+  } catch { /* Missing text does not erase the recorded verdicts. */ }
+  // Coverage is the default landing page while waiting for intent, even
+  // when the last tab saved for a different PR was something else.
+  if (validation.items?.length && (!view || view === 'spec' || out.phases.ticket?.status === 'AWAITING_INTENT')) {
+    out.reviewSpec = reviewSpec(dir, validation, bytes, frozenItems);
+  }
+  const itemText = new Map(frozenItems.map(i => [i.id, i]));
+  out.items = (validation.items || []).map(r => {
+    const item = out.reviewSpec?.unavailable === 'items' ? null : itemText.get(r.id);
+    return { ...r, text: item?.text || '', expected: item?.expected || '', label: item?.label || '',
+      ...(out.reviewSpec ? { acs: item?.acs || [] } : {}) };
+  });
   // The brief the report opens with, as data for the Brief tab.
   try {
     out.brief = require('../lib/brief').loadBrief(dir, validation, run.identity,
