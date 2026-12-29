@@ -228,7 +228,18 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
   .check-status .muted { margin-left: auto; }
   .check-counts input { margin: 0; width: 100%; }
 }
-.spec-decision { overflow-wrap: anywhere; }
+.ticket-title, .spec-decision, .requirements-brief { overflow-wrap: anywhere; }
+.requirements-brief { margin: 14px 0; line-height: 1.55; }
+.requirements-brief ol { padding-left: 26px; }
+.requirements-brief li { padding: 10px 0 10px 6px; border-top: 1px solid var(--border); }
+.requirements-brief li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
+.requirements-brief .spec-quote { margin-bottom: 4px; }
+.spec-caution { color: var(--warn); font-weight: 600; }
+.spec-examples h4 { margin: 12px 0 6px; font-size: 14px; }
+.spec-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 8px; }
+.spec-side { background: var(--panel-2); padding: 10px 14px; border-radius: 6px; line-height: 1.55; }
+.spec-side > strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
+.spec-side .small { margin-top: 4px; }
 .spec-decision h2 { margin-top: 0; }
 .spec-decision ul { padding-left: 20px; }
 .spec-decision .spec-sources { padding: 0; list-style: none; }

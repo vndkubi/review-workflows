@@ -15,6 +15,53 @@ process.env.ARW_EVAL_DIR = tmpDir('arw-web-evals-');
 
 const { createServer } = require('../src/web/server');
 
+test('lightweight requirements are readable before any decision table exists', () => {
+  const { ticketDetail, listRuns } = require('../src/web/data');
+  const key = 'READ-522', dir = path.join(process.env.ARW_RUNS_DIR,'tickets',key);
+  const req = {ticket:key,items:[{id:'AC1',then:'Keep the old address.'}]};
+  const state = { requirements:{status:'EXECUTED_PASS',items:1}, spec:{status:'SKIPPED',mode:'lightweight',items:1} };
+  const save = (name, data) => fs.writeFileSync(path.join(dir,name),JSON.stringify(data));
+  const row = () => listRuns().tickets.find(t=>t.key===key);
+  try {
+    fs.mkdirSync(dir,{recursive:true});
+    save('run.json',{stages:state});
+    save('requirements.json',req);
+    assert.notEqual(row().state,'LIGHTWEIGHT_READY');
+    fs.writeFileSync(path.join(dir,'spec-lightweight.md'),'# Lightweight spec');
+    assert.equal(row().state,'LIGHTWEIGHT_READY');
+    assert.equal(row().items,1);
+    const ticket = ticketDetail(key);
+    assert.equal(ticket.state,row().state);
+    assert.equal(ticket.spec,null);
+    assert.equal(ticket.spec_version,null);
+    assert.equal(ticket.gates.SPEC.valid,false);
+    // A damaged extraction must not take the whole review inbox down.
+    fs.writeFileSync(path.join(dir,'requirements.json'), '{"items":[');
+    assert.equal(row().state,'REQUIREMENTS_UNAVAILABLE');
+    assert.equal(row().items,0);
+    assert.equal(ticketDetail(key).state,row().state);
+    assert.equal(ticketDetail(key).requirements,null);
+    for (const invalid of [{items:[null]}, {items:[{}]}, {...req,ticket:'OTHER-9'}]) {
+      save('requirements.json',invalid);
+      assert.equal(row().state,'REQUIREMENTS_UNAVAILABLE');
+      assert.equal(ticketDetail(key).requirements,null);
+    }
+    save('requirements.json',req);
+    assert.equal(row().state,'LIGHTWEIGHT_READY');
+    save('requirements.json',{...req,items:[]});
+    assert.notEqual(row().state,'LIGHTWEIGHT_READY');
+    assert.notEqual(ticketDetail(key).state,'LIGHTWEIGHT_READY');
+    save('requirements.json',req);
+    save('run.json',{stages:{...state,requirements:{status:'EXECUTED_FAIL'}}});
+    assert.match(row().state,/FAIL/);
+    save('run.json',{stages:state});
+    fs.unlinkSync(path.join(dir,'spec-lightweight.md'));
+    assert.notEqual(row().state,'LIGHTWEIGHT_READY');
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
 test('Coverage joins only the exact requirement inputs of this validation', () => {
   const { prDetail } = require('../src/web/data');
   const { sha256, sha256Value } = require('../src/lib/util');

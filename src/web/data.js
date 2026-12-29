@@ -75,10 +75,11 @@ function ticketSummary(tdir, key) {
   if (!run) return null;
   const stages = run.stages || {};
   const spec = readJsonIfExists(path.join(tdir, key, 'spec.json'));
+  const state = ticketState(path.join(tdir, key), stages, spec);
   return {
     key,
-    state: ticketState(path.join(tdir, key), stages),
-    items: spec ? spec.review_items.length : 0,
+    state,
+    items: spec ? spec.review_items.length : state === 'LIGHTWEIGHT_READY' ? stages.spec.items : 0,
     clean: spec ? spec.clean : null,
     updated_at: latest(Object.values(stages).map((s) => s.at)) || run.created_at,
   };
@@ -147,7 +148,8 @@ function contextIdOf(dir) {
 // The sidebar lists every run on every refresh. A run's row is kept while
 // the files it is made of keep their modification times (the run, the context
 // pointer, the validation and the synthesis it points at; for a ticket the
-// run, the spec and its gate), so only a changed run is read again.
+// run, the spec, the extracted requirements and the gate), so only a
+// changed run is read again.
 function listRuns() {
   const tickets = [];
   const prs = [];
@@ -155,7 +157,10 @@ function listRuns() {
   if (fs.existsSync(tdir)) {
     for (const key of fs.readdirSync(tdir).filter((k) => TICKET_KEY.test(k))) {
       const dir = path.join(tdir, key);
-      const row = cache.cached(`runs:ticket:${dir}`, () => cache.filesSig([path.join(dir, 'run.json'), path.join(dir, 'spec.json'), path.join(dir, 'gates', 'SPEC.json')]), () => ticketSummary(tdir, key));
+      const row = cache.cached(`runs:ticket:${dir}`, () => cache.filesSig([
+        path.join(dir, 'run.json'), path.join(dir, 'spec.json'), path.join(dir, 'gates', 'SPEC.json'),
+        path.join(dir, 'requirements.json'), path.join(dir, 'spec-lightweight.md'),
+      ]), () => ticketSummary(tdir, key));
       if (row) tickets.push(row);
     }
   }
@@ -191,7 +196,20 @@ function latest(dates) {
   return dates.filter(Boolean).sort().pop() || null;
 }
 
-function ticketState(dir, stages) {
+// A single damaged extraction must not prevent listing unrelated reviews.
+// Keep formal SPEC decisions independent of the latest extraction.
+function savedRequirements(dir) {
+  let req;
+  try {
+    req = readJsonIfExists(path.join(dir, 'requirements.json'));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(req?.items) || (req.ticket && req.ticket !== path.basename(dir))) return null;
+  return req.items.every(i => typeof i?.then === 'string' && i.then.trim()) ? req : null;
+}
+
+function ticketState(dir, stages, spec, requirements) {
   if (stages.ready) return 'READY';
   const failed = Object.entries(stages).find(([, s]) => /FAIL|BLOCKED/.test(s.status));
   if (failed) return `${failed[0]}: ${failed[1].status}`;
@@ -199,6 +217,15 @@ function ticketState(dir, stages) {
     // A PR review stops at the approved spec (no analysis): approved, not waiting.
     const g = safeGate(dir, 'SPEC');
     return g && g.decision === 'approved' && g.valid ? 'SPEC_APPROVED' : 'AWAIT_GATE_SPEC';
+  }
+  // The lightweight pipeline finishes without a formal SPEC or an approval.
+  // Count the saved criteria only when the completed stages still agree.
+  const stage = stages.spec;
+  if (!spec && stage?.status === 'SKIPPED' && stage.mode === 'lightweight') {
+    const req = requirements === undefined ? savedRequirements(dir) : requirements;
+    if (stage.items > 0 && req?.items.length === stage.items && stages.requirements?.status === 'EXECUTED_PASS' &&
+        stages.requirements.items === stage.items && fs.existsSync(path.join(dir, 'spec-lightweight.md'))) return 'LIGHTWEIGHT_READY';
+    return 'REQUIREMENTS_UNAVAILABLE';
   }
   return 'IN_PROGRESS';
 }
@@ -225,7 +252,7 @@ function prIntent(identity) {
   if (!run) return out;
   const spec = readJsonIfExists(path.join(dir, 'spec.json'));
   const g = safeGate(dir, 'SPEC');
-  return { ...out, state: ticketState(dir, run.stages || {}), gate: g ? { decision: g.decision, valid: g.valid } : null, stats: spec ? spec.stats : null, questions: spec ? spec.questions.length : 0 };
+  return { ...out, state: ticketState(dir, run.stages || {}, spec), gate: g ? { decision: g.decision, valid: g.valid } : null, stats: spec ? spec.stats : null, questions: spec ? spec.questions.length : 0 };
 }
 
 function ticketDetail(key) {
@@ -246,14 +273,15 @@ function ticketDetail(key) {
   // Parse and fingerprint the same read, even if a rebuild replaces the file.
   const specFile = path.join(dir, 'spec.json');
   const bytes = fs.existsSync(specFile) ? fs.readFileSync(specFile) : null;
+  const requirements = savedRequirements(dir);
   return {
     key,
-    state: ticketState(dir, run.stages || {}),
+    state: ticketState(dir, run.stages || {}, bytes, requirements),
     stages: run.stages || {},
     gates,
     evidence,
     handoff,
-    requirements: readJsonIfExists(path.join(dir, 'requirements.json')),
+    requirements,
     spec: bytes ? JSON.parse(bytes.toString('utf8')) : null,
     spec_version: bytes ? sha256(bytes) : null,
     analysis: readJsonIfExists(path.join(dir, 'analysis.json')),

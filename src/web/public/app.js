@@ -84,6 +84,7 @@ function fmtMs(ms) {
 function statusText(status) {
   return ({
     EXECUTED_PASS:'Run succeeded', EXECUTED_FAIL:'Run failed', AWAIT_GATE_SPEC:'Review requirements',
+    LIGHTWEIGHT_READY:'Requirements extracted', REQUIREMENTS_UNAVAILABLE:'Incomplete requirements',
     changes_requested:'Changes requested', no_blocking_findings:'No blocking findings',
     needs_investigation:'Investigation needed', ENVIRONMENT_BLOCKED:'Environment blocked',
     INCONCLUSIVE:'Inconclusive', NOT_RECORDED:'No decision', awaiting:'Awaiting decision',
@@ -92,7 +93,7 @@ function statusText(status) {
 }
 
 function statusBadge(status, pending = false) {
-  const cls = /PASS|READY|succeeded|approved|no_blocking/.test(status) ? 'ok' : /FAIL|BLOCKED|INVALID|EXCEEDED|failed|rejected|changes_requested/.test(status) ? 'bad' : 'warn';
+  const cls = status === 'LIGHTWEIGHT_READY' ? '' : /PASS|READY|succeeded|approved|no_blocking/.test(status) ? 'ok' : /FAIL|BLOCKED|INVALID|EXCEEDED|failed|rejected|changes_requested/.test(status) ? 'bad' : 'warn';
   return h('span', { class: `badge ${pending && cls === 'ok' ? 'warn' : cls}` , title:status }, statusText(status));
 }
 
@@ -386,7 +387,10 @@ async function render() {
     }
     else if (view === 'compare') await renderReviewComparison(arg,signal);
     else if (view === 'analysis') await renderReviewAnalysis(arg,signal);
-    else if (view === 'ticket') await renderTicket(decodeURIComponent(arg));
+    else if (view === 'ticket') {
+      if (changedRoute) put($main, h('p', {role:'status', class:'muted'}, 'Loading requirements…'));
+      await renderTicket(decodeURIComponent(arg), signal);
+    }
     else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}?view=common`, undefined, signal));
     else if (view === 'benchmark') renderTaskBenchmark();
     else if (view === 'new-review') renderNewReview();
@@ -861,7 +865,7 @@ async function prSpecView(intent, d, host = h('div', {})) {
   if (!t.spec) {
     if (reviewed) put(current, h('p', { class:'small muted' }, 'Current ticket · ', link));
     else put(current, h('p', {}, 'Current ticket · ', link), t.requirements?.items?.length
-      ? requirementsTable(t.requirements) : h('p', { class:'muted' }, 'Formal specification not built yet.'));
+      ? requirementsBrief(t) : h('p', { class:'muted' }, 'Formal specification not built yet.'));
     return host;
   }
   if (reviewed) {
@@ -877,7 +881,7 @@ async function prSpecView(intent, d, host = h('div', {})) {
       h('span', {}, intent.source === 'ticket' ? 'Provided requirements' : 'Derived from the PR'),
       h('span', {}, t.spec.review_items.length + ' review items'),
       h('span', {class:'muted'}, t.spec.clean ? 'No gaps or conflicting rules in the table' : 'Check the rules and open questions')),
-    specDecision(intent.key, t), specView(t.spec));
+    specDecision(intent.key, t), specTables(t.spec));
   return host;
 }
 
@@ -2677,46 +2681,152 @@ function handoffView(t) {
     h('pre', { class: 'log' }, t.handoff));
 }
 
-async function renderTicket(key) {
+// Read the saved requirements as-is. Only suppress the exact placeholder
+// pair that splitGWT adds to single-sentence criteria. The raw table stays available.
+function requirementsBrief(t) {
+  const req = t.requirements;
+  const items = req.items;
+  const missing = t.stages?.spec?.missing_dimensions;
+  const row = item => {
+    const plain = item.given === 'the change described by the ticket is in place' && item.when === 'this criterion applies';
+    const quote = item.evidence?.quote;
+    const source = item.evidence?.source || 'Source';
+    const label = item.id + ' · ' + (quote ? source : 'No source quote');
+    return h('li', {},
+      item.kind === 'inferred' ? h('strong', {class:'spec-caution'}, 'Inferred') : null,
+      h('div', {class:'spec-quote'}, item.then),
+      !plain && item.given ? h('div', {}, h('span', {class:'muted'}, 'Context · '), item.given) : null,
+      !plain && item.when ? h('div', {}, h('span', {class:'muted'}, 'When · '), item.when) : null,
+      quote && quote !== item.then
+        ? h('details', {class:'fold small'}, h('summary', {}, label), h('div', {class:'spec-quote'}, quote))
+        : h('div', {class:'small muted'}, label));
+  };
+  return h('section', {class:'requirements-brief'},
+    h('h2', {}, 'What should happen · ' + items.length),
+    t.state === 'LIGHTWEIGHT_READY'
+      ? h('p', {class:'muted'}, 'Use these criteria to review the change. No formal approval recorded.')
+      : h('p', {class:'notice'}, 'Saved requirements only. Check the run status before using them.'),
+    req.note ? h('p', {class:'notice'}, req.note) : null,
+    h('ol', {}, items.slice(0, 6).map(row)),
+    items.length > 6 ? h('details', {class:'fold'}, h('summary', {}, 'More requirements (' + (items.length - 6) + ')'),
+      h('ol', {start:7}, items.slice(6).map(row))) : null,
+    missing > 0 ? h('p', {class:'spec-caution'}, 'Topics to clarify · ' + missing,
+      t.handoff ? '. See the developer and QA handoff.' : '') : null);
+}
+
+function ticketTitle(t) {
+  const origin = t.stages.intake;
+  const fromPR = origin?.intent === 'pr';
+  if (!fromPR && !/^PASTE[A-F0-9]{24}-\d+$/.test(t.key)) return t.key;
+  const heading = !t.spec && t.evidence?.match(/^#[ \t]+([^\r\n]{1,160})$/m)?.[1]?.trim();
+  return heading || (fromPR ? 'Pull request requirements' : 'Pasted specification');
+}
+
+async function renderTicket(key, signal) {
   const job = activeJobFor('ticket', key);
   let t;
   try {
-    t = await api('GET', `/api/tickets/${encodeURIComponent(key)}`);
+    t = await api('GET', `/api/tickets/${encodeURIComponent(key)}`, undefined, signal);
   } catch (err) {
+    if (signal?.aborted) return;
     // A brand-new ticket has no run yet while its first job is running.
     if (job) return put($main, h('h1', {}, key), livePanel(job));
     throw err;
   }
   const extras = await ticketExtras(key).catch(() => []);
-  if (location.hash !== '#/ticket/' + encodeURIComponent(key) && location.hash !== '#/ticket/' + key) return;
+  if (signal?.aborted || (location.hash !== '#/ticket/' + encodeURIComponent(key) && location.hash !== '#/ticket/' + key)) return;
   const repo = repoSelect(true);
   const advance = (redo) => () => startJob(api('POST', `/api/tickets/${encodeURIComponent(key)}/advance`, { repo: repo.value || undefined, redo }), 'Ticket');
   const s = t.spec;
+  const title = ticketTitle(t);
+  const fromPR = t.stages.intake?.intent === 'pr';
+  const light = t.state === 'LIGHTWEIGHT_READY';
   put($main,
     h('a', { href: '#/tickets', class: 'small' }, '← Tickets'),
-    h('h1', {}, key),
-    h('div', { class: 'row' }, statusBadge(t.state), s ? h('span', { class: `badge ${s.clean ? 'ok' : 'warn'}` }, s.clean ? 'spec clean' : 'spec needs a decision') : null,
-      h('span', { class: 'muted small' }, `model calls ${t.usage.calls} · ${fmtNum(t.usage.input_tokens)} input tokens`)),
-    t.state === 'AWAIT_GATE_SPEC' ? h('p',{class:'notice'},'Check the requirements below. Approve this version or explain what to rebuild.') : null,
-    t.stages.intake && t.stages.intake.intent === 'pr'
-      ? h('div', { class: 'notice' }, `No ticket: this intent was read from ${t.stages.intake.source.replace(/^github-pr:/, '')} — the description, linked issues, commit messages and the comments and test names its author added, never the code. It is the author's claim. Approving the spec confirms that this is what the change should do; no policy approves it for you.`)
-      : null,
+    h('h1', {class:'ticket-title'}, title),
+    h('div', { class: 'row' }, statusBadge(t.state),
+      s ? h('span', {class:'muted'}, s.clean ? 'No open rule gaps or conflicts' : 'Check the assumptions and open questions') : null),
+    fromPR ? h('p', {class:'muted'}, 'Based on the author’s description and related material from ',
+      String(t.stages.intake.source).replace(/^github-pr:/, ''), '. Confirm the intent with the owner.') : null,
     job ? livePanel(job) : null,
-    s ? specDecision(key, t) : null,
+    s ? specDecision(key, t) : t.requirements?.items?.length ? requirementsBrief(t)
+      : h('p', {class:'notice'}, t.state === 'REQUIREMENTS_UNAVAILABLE'
+        ? 'Could not read the saved requirements. Check the original text and stage history.'
+        : 'No requirements available yet. Check the input and stage history.'),
     h('div', { class: 'panel' },
       h('div', { class: 'row' }, h('span', { class: 'label' }, 'Pipeline'), repo,
         h('button', { class: 'btn primary', onclick: advance() }, 'Continue'),
         h('button', { class: 'btn', onclick: advance('spec') }, 'Rebuild spec'),
         h('button', { class: 'btn', onclick: advance('analysis') }, 'Redo analysis')),
-      h('p', { class: 'small muted' }, 'Stops at the SPEC gate. After approval the analysis reads the repository (read-only) for every review item.')),
-    s ? specView(s) : section('Spec', h('p', { class: 'muted' }, 'Not built yet.')),
-    handoffView(t),
+      h('p', { class: 'small muted' }, light
+        ? 'You can read and use these criteria now. Decision tables and approval require a formal spec.'
+        : 'A formal spec needs approval before repository analysis.')),
     t.analysis ? analysisView(t.analysis, s) : [],
-    section('Requirement items', t.requirements ? requirementsTable(t.requirements) : h('p', { class: 'muted' }, 'Not extracted yet.')),
-    extras,
-    section('Ticket evidence', t.evidence ? h('details', {}, h('summary', {}, 'Show ticket text (untrusted)'), h('pre', { class: 'log' }, t.evidence)) : h('p', { class: 'muted' }, 'None.')),
+    t.evidence ? h('details', {class:'panel fold'}, h('summary', {}, 'Original ticket text (untrusted)'),
+      h('pre', {class:'log'}, t.evidence)) : null,
+    t.handoff ? h('details', {class:'panel fold'}, h('summary', {}, 'Developer and QA handoff'), handoffView(t)) : null,
+    s ? specTables(s) : null,
+    t.requirements ? h('details', {class:'panel fold'}, h('summary', {}, 'Extracted requirements and quotes'), requirementsTable(t.requirements)) : null,
+    h('details', {class:'panel fold'}, h('summary', {}, 'Run details and model usage'),
+      h('p', {class:'ticket-title'}, key),
+      h('p', {}, `Model calls ${t.usage.calls} · ${fmtNum(t.usage.input_tokens)} input tokens`), extras),
     h('details', { class: 'panel fold' }, h('summary', {}, 'Stage history (' + Object.keys(t.stages).length + ')'), h('table', {}, h('tbody', {}, Object.entries(t.stages).map(([name, st]) => h('tr', {}, h('td', {}, name), h('td', {}, statusBadge(st.status)), h('td', { class: 'small muted' }, fmtTime(st.at))))))),
   );
+}
+
+function specTables(s) {
+  return h('details', {class:'panel fold'}, h('summary', {}, 'Decision tables, scenarios and review items'), specView(s));
+}
+
+function specLabel(label) {
+  return String(label).replace(/_/g, ' ');
+}
+
+// Pair scenarios by their saved IDs within the feature. Matching a value
+// by itself would lose other inputs, and scenario order can differ.
+function boundaryExamples(features) {
+  const pairs = [];
+  for (const f of features) {
+    if (!f.boundaries?.length) continue;
+    const scenarios = new Map(f.scenarios.map(s => [s.id, s]));
+    const rules = new Map(f.decision_table.map(r => [r.rule, r]));
+    const units = new Map(f.variables.map(v => [v.id, v.unit]));
+    const value = (id, v) => units.get(id) && v !== '(missing)' ? v + ' ' + units.get(id) : v;
+    const side = (id, variable) => {
+      const sc = scenarios.get(id);
+      if (!sc || sc.values?.[variable] == null) return h('div', {class:'spec-caution'}, 'Example unavailable');
+      const matches = sc.rules.map(r => rules.get(r));
+      // Compatible overlapping rules can have different prose. Use structured
+      // fields only for the exact recorded outcome, never the first rule by default.
+      const match = matches.find(r => r && Object.entries(r.results).map(([k,v]) => k + '=' + v).join(', ') === sc.expected);
+      const gap = sc.kind === 'gap';
+      const conflict = sc.kind === 'conflict' || sc.kind === 'contradiction';
+      const inferred = matches.some(r => r?.label === 'INFERRED');
+      const sourced = sc.kind === 'rule' && match?.quote && match.acs?.length && matches.every(r => r?.label === 'CONFIRMED');
+      const label = gap ? 'No rule' : conflict ? 'Conflicting rules' : inferred ? 'Inferred'
+        : sourced ? 'Rule linked to ' + match.acs.join(', ') : 'Check the source';
+      return h('div', {class:'spec-side'},
+        h('strong', {}, value(variable, sc.values[variable])),
+        Object.entries(sc.values).filter(([k]) => k !== variable).map(([k,v]) =>
+          h('div', {}, specLabel(k), ' · ', value(k,v))),
+        h('div', {class:sourced ? 'muted' : 'spec-caution'}, label),
+        sc.kind === 'rule' && match ? Object.entries(match.results).map(([k,v]) =>
+          h('div', {}, specLabel(k), ' · ', h('strong', {}, v))) : gap ? null : h('div', {}, sc.expected),
+        h('div', {class:'small muted'}, [sc.id, ...sc.rules].join(' · ')));
+    };
+    for (const b of f.boundaries) {
+      const [left, right] = b.scenarios;
+      pairs.push(h('div', {class:'spec-pair'},
+        h('h4', {}, specLabel(f.name), ' · ', specLabel(b.variable)),
+        h('div', {class:'spec-sides'}, side(left, b.variable), side(right, b.variable))));
+    }
+  }
+  if (!pairs.length) return null;
+  return h('section', {class:'spec-examples'},
+    h('h3', {}, 'Boundary examples'),
+    h('p', {class:'muted'}, 'What should happen on each side of the limit? The examples show expectations only.'),
+    pairs.slice(0, 2),
+    pairs.length > 2 ? h('details', {class:'fold'}, h('summary', {}, 'More comparisons (' + (pairs.length - 2) + ')'), pairs.slice(2)) : null);
 }
 
 // Use the requirements captured in this SPEC. Separately extracted items
@@ -2727,15 +2837,14 @@ function specDecision(key, t) {
   const source = item => {
     const quote = item.evidence?.quote;
     return h('li', {},
-      h('div', { class: 'small muted' }, item.id, quote ? ' · ' + (item.evidence.source || 'Source') : ' · No source quote'),
+      h('div', { class: 'small muted' }, item.id, item.kind === 'inferred' ? ' · Inferred' : '', quote ? ' · ' + (item.evidence.source || 'Source') : ' · No source quote'),
       quote ? h('div', { class: 'spec-quote' }, quote) : null,
       item.then && item.then !== quote ? h('div', {}, h('strong', {}, 'Expected result · '), item.then) : null);
   };
-  const readable = label => String(label).replace(/_/g, ' ');
   const assumptions = s.features.flatMap(f => f.decision_table.filter(r => r.label === 'INFERRED').map(r =>
-    h('li', {}, h('strong', {}, readable(f.name) + ' · ' + r.rule),
-      h('div', {}, h('strong', {}, 'When '), Object.entries(r.conditions).map(([k, v]) => readable(k) + ' = ' + v.join(' or ')).join(' and ')),
-      h('div', {}, h('strong', {}, 'Then '), Object.entries(r.results).map(([k, v]) => readable(k) + ' = ' + v).join(', ')))));
+    h('li', {}, h('strong', {}, specLabel(f.name) + ' · ' + r.rule),
+      h('div', {}, h('strong', {}, 'When '), Object.entries(r.conditions).map(([k, v]) => specLabel(k) + ' = ' + v.join(' or ')).join(' and ')),
+      h('div', {}, h('strong', {}, 'Then '), Object.entries(r.results).map(([k, v]) => specLabel(k) + ' = ' + v).join(', ')))));
   const questions = new Map();
   const names = new Map(s.features.map(f => [f.id, f.name]));
   for (const q of s.questions) {
@@ -2745,14 +2854,17 @@ function specDecision(key, t) {
   return h('div', { class: 'spec-decision' },
     h('section', { class: 'panel' },
       h('h2', {}, 'What the requirements say'),
-      items.length ? h('ul', { class: 'spec-sources' }, items.map(source))
+      items.length ? [h('ul', { class: 'spec-sources' }, items.slice(0, 6).map(source)),
+        items.length > 6 ? h('details', {class:'fold'}, h('summary', {}, 'More sources (' + (items.length - 6) + ')'),
+          h('ul', {class:'spec-sources'}, items.slice(6).map(source))) : null]
         : h('p', { class: 'notice' }, 'No requirement items in this SPEC. Check the original evidence before deciding.'),
+      boundaryExamples(s.features),
       assumptions.length ? h('div', {}, h('h3', {}, 'Inferred rules · ' + assumptions.length),
         h('p', { class: 'small muted' }, 'Check these assumptions against the intended behavior.'),
         h('ul', {}, assumptions)) : null,
       s.questions.length ? h('div', {}, h('h3', {}, 'Open questions · ' + s.questions.length),
         [...questions].map(([id, rows]) => h('details', { class: 'fold', open: s.questions.length <= 3 },
-          h('summary', {}, (id ? id + ' · ' : '') + readable(names.get(id) || 'Other questions') + ' (' + rows.length + ')'),
+          h('summary', {}, (id ? id + ' · ' : '') + specLabel(names.get(id) || 'Other questions') + ' (' + rows.length + ')'),
           h('ul', {}, rows.map(q => h('li', {}, h('strong', {}, q.id), ' (' + q.kind + ') ' + q.text)))))) : null,
       s.warnings.length ? h('div', { class: 'notice' }, s.warnings.join(' · ')) : null),
     specGate(key, t));
@@ -2832,7 +2944,7 @@ function table(cols, rows) {
 
 function requirementsTable(req) {
   return [
-    h('p', { class: 'small muted' }, `extraction ${req.extraction} · sources ${req.sources.join(', ')}`),
+    h('p', { class: 'small muted' }, `extraction ${req.extraction || 'unknown'} · sources ${Array.isArray(req.sources) ? req.sources.join(', ') : 'unknown'}`),
     req.note ? h('div', { class: 'notice' }, req.note) : null,
     table(['ID', 'Kind', 'Risk', 'Given', 'When', 'Then', 'Quote'], req.items.map((i) => [i.id, i.kind, i.risk, i.given, i.when, i.then, h('span', { class: 'small muted' }, i.evidence?.quote || 'No source quote')])),
   ];
@@ -3533,7 +3645,7 @@ function renderNewTicket() {
   };
   put($main, 
     h('h1', {}, 'New SPEC or ticket'),
-    h('p', { class: 'muted' }, 'Paste a standalone SPEC without a ticket key. ARW saves it locally, assigns a reference and extracts requirements using the configured model.'),
+    h('p', { class: 'muted' }, 'Paste a SPEC without a ticket key. ARW saves the text locally and assigns it a reference. Extraction may use the configured model.'),
     h('form', { class: 'stack', onsubmit: submit },
       h('label', { class: 'field' }, 'Ticket key', key),
       h('label', { class: 'field' }, 'Repository for the analysis (read-only)', repo),

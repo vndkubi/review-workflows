@@ -38,8 +38,26 @@ node src/cli/arw.js ticket ACME-7 --repo your-org/payment-api
 node src/cli/arw.js ticket ACME-7 --from-file ACME-7.md --repo-dir ../payment-api
 ```
 
-Read `runs/tickets/ACME-7/spec.md` and check the rules, open questions and
-review items. Record one decision. To approve a specification you have read,
+In the dashboard, open **Tickets → New SPEC or ticket**. Paste plain text
+or Markdown in **SPEC or ticket text** and select **Extract requirements**. This
+standalone input needs no issue key. Open **Tickets** to read it later.
+
+- **Requirements extracted** means the lightweight path saved one review
+  item per criterion. Read **What should happen** first. Expand the source
+  next to an interpretation to compare it with the original words. The
+  default path produces `spec-lightweight.md` without an approval step.
+- For decision tables, pass `--formal-spec` to the ticket command. Read
+  **What the requirements say**, then compare the boundary examples if
+  available. For example, a rule for refunds *above* $500 leaves exactly
+  $500 open unless another rule covers it. Ask about **No rule** or
+  **Conflicting rules** and verify any **Inferred** outcome before deciding.
+  These are expectations. Check the PR review for code evidence.
+- The original text, developer handoff, extraction details and run history
+  are available separately when saved. An extraction can be newer than a
+  formal spec. Check the sources shown with the decision.
+
+For a formal spec, read `runs/tickets/ACME-7/spec.md` or the dashboard
+and check the rules, open questions and review items. To approve it,
 run `node src/cli/arw.js gate approve --ticket ACME-7 --gate SPEC`.
 If the refund rule is missing, for example, you can reject it instead.
 

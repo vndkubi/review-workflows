@@ -1640,6 +1640,88 @@ test('standard review limits separate calls, estimated input and missing configu
   assert.doesNotMatch(text({ calls: -1, input: 'bad' }), /uncapped|-1|bad/);
 });
 
+test('read a pasted expectation once without generated filler or a formal approval', async () => {
+  const app = makeContext();
+  const key = 'PASTE' + 'A'.repeat(24) + '-0';
+  const copy = 'Giữ nguyên phí sau khi thanh toán.';
+  const req = {items:[{id:'AC1',given:'the change described by the ticket is in place',when:'this criterion applies',
+    then:copy,evidence:{quote:copy,source:'ticket'}},
+    {id:'AC2',given:'Address changed',when:'Quote failed',then:'Keep old address',kind:'inferred'}],
+    extraction:'deterministic',sources:['ticket']};
+  const t = {key,stages:{intake:{},spec:{mode:'lightweight',missing_dimensions:2}},state:'LIGHTWEIGHT_READY',
+    handoff:'# Raw developer handoff',requirements:req,usage:{calls:0,input_tokens:0},gates:{},evidence:'# Delivery'};
+  const {state,renderTicket}=vm.runInContext('({state,renderTicket})',app);
+  state.config={repos:[]};
+  app.location={hash:'#/ticket/'+key};
+  app.fetch=async url=>url.endsWith(key)?{ok:true,json:async()=>t}:{ok:false,json:async()=>({error:'unavailable'})};
+  await renderTicket(key);
+  const main=app.document.getElementById('main');
+  const content = main.textContent;
+  assert.doesNotMatch(content,/Not built yet|Stops at the SPEC gate|Approve spec|Reject and rebuild/);
+  const brief=elements(main).find(el=>el.className==='requirements-brief');
+  assert.ok(brief);
+  assert.equal(brief.textContent.split(copy).length,2);
+  assert.doesNotMatch(brief.textContent,/this criterion applies|the change described/);
+  assert.match(brief.textContent,/Address changed/);
+  assert.match(brief.textContent,/Quote failed/);
+  assert.match(brief.textContent,/Inferred/);
+  assert.ok(content.indexOf(copy)<content.indexOf('Continue'));
+  assert.match(content,/Raw developer handoff/);
+  assert.match(content,/this criterion applies/);
+});
+
+test('a SPEC reader compares both sides of a boundary before a version decision', () => {
+  const app=makeContext();
+  const feature={id:'F1',name:'Refund',variables:[{id:'amount',unit:'USD'}],
+    decision_table:[{rule:'R1',label:'CONFIRMED',conditions:{},results:{approver_count:'2'}}],
+    scenarios:[{id:'S1',kind:'gap',values:{amount:'500.00'},rules:[],expected:'UNSPECIFIED'},
+      {id:'S2',kind:'rule',values:{amount:'500.01'},rules:['R1'],expected:'approver_count=2'}],
+    boundaries:[{variable:'amount',scenarios:['S1','S2']}]};
+  const spec={requirement_items:[{id:'AC1',then:'Two approvers above 500.'}],features:[feature],warnings:[],questions:[]};
+  const t={spec,gates:{},stages:{},requirements:{items:[{id:'AC1',then:'Unrelated new extraction'}]}};
+  const render=()=>app.specDecision('ABC-1',t);
+  const text=render().textContent;
+  assert.match(text,/500.00 USD.*No rule.*500.01 USD.*[Aa]pprover count.*2.*Approve spec/s);
+  assert.doesNotMatch(text,/Unrelated new extraction/);
+  feature.scenarios[0].kind='contradiction';
+  feature.scenarios[1].values.amount='<img>';
+  feature.decision_table[0].label='INFERRED';
+  const mixed=render();
+  assert.match(mixed.textContent,/Conflicting rules/);
+  assert.match(mixed.textContent,/<img>.*Inferred/s);
+  assert.ok(!elements(mixed).some(el=>el.tagName==='img'));
+  feature.scenarios.pop();
+  assert.match(render().textContent,/Example unavailable/);
+  delete feature.boundaries;
+  assert.doesNotMatch(render().textContent,/Boundary examples/);
+});
+
+test('boundary comparisons preserve the other inputs and the recorded result on overlapping rules', () => {
+  const app = makeContext();
+  const scenario = {id:'S2', kind:'rule', values:{days:'30', plan:'Team'}, rules:['A','B'], expected:'fee=waived'};
+  const feature = {name:'Expiry', variables:[{id:'days',unit:'days'},{id:'plan'}],
+    scenarios:[scenario, {id:'S1', kind:'conflict', values:{days:'29',plan:'Team'}, rules:[], expected:'CONFLICT (A vs B)'}],
+    decision_table:[{rule:'A', results:{fee:'first match'}, label:'CONFIRMED'},
+      {rule:'B', results:{fee:'waived'}, label:'INFERRED'}],
+    boundaries:[{variable:'days', scenarios:['S1','S2']}]};
+  const draw = () => app.boundaryExamples([feature]).textContent;
+  assert.match(draw(), /29 days.*plan.*Team.*Conflicting rules.*30 days.*Inferred.*waived/s);
+  assert.doesNotMatch(draw(), /first match/);
+  scenario.expected = 'fee=needs discussion';
+  assert.match(draw(), /fee=needs discussion/);
+  assert.doesNotMatch(draw(), /waived/);
+  scenario.rules = ['missing'];
+  assert.match(draw(), /Check the source/);
+});
+
+test('saved requirements with incomplete stages never claim readiness or a source', () => {
+  const app = makeContext();
+  const items = Array.from({length:120}, (_,i) => ({id:'AC'+i, then:'Keep '+i, kind:'inferred'}));
+  const view = app.requirementsBrief({state:'IN_PROGRESS', requirements:{items}});
+  assert.match(view.textContent, /Saved requirements only.*Inferred.*No source quote.*More requirements \(114\).*Keep 119/s);
+  assert.doesNotMatch(view.textContent, /Use these criteria/);
+});
+
 test('SPEC shows the source, assumptions and open questions before approval', () => {
   const app = makeContext();
   const item = { id: 'AC1', then: 'Derived interpretation', evidence: { source: 'ticket', quote: '<img> Keep the original text' } };
