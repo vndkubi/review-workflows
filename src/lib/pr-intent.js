@@ -5,7 +5,8 @@
 // defect would match it. The result is the author's claim, so it goes through
 // the usual requirements -> spec -> SPEC gate and a person confirms it.
 const { execFileSync } = require('node:child_process');
-const { envInt, sha256Value } = require('./util');
+const path = require('node:path');
+const { envInt, sha256Value, readJsonIfExists } = require('./util');
 
 // Stable digest of the PR's stated intent (title, body, linked issue refs),
 // ignoring volatile commit churn and diff comments so an approved SPEC gate
@@ -20,10 +21,33 @@ function stableIntentDigest({ repo, pr, info }) {
   });
 }
 
-// A ticket key for the PR: PR<NAME>-<number>, NAME from the repository name.
-function prTicketKey(repo, pr) {
+// Legacy keys dropped the owner and punctuation and truncated long names.
+function legacyPrTicketKey(repo, pr) {
   const name = String(repo).split('/').pop().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15);
   return `PR${name}-${Number(pr)}`;
+}
+
+// The suffix is a routing hint. Only the intake record establishes ownership.
+function prTicketKey(repo, pr) {
+  const slug = String(repo).toLowerCase();
+  const label = slug.split('/').pop().replace(/[^a-z0-9]/g, '').slice(0, 8);
+  return ('PR' + label + sha256Value(slug).slice(0, 16)).toUpperCase() + '-' + Number(pr);
+}
+
+function ticketOrigin(key, repo, pr) {
+  const dir = require('./runs').ticketDir(key);
+  const intake = readJsonIfExists(path.join(dir, 'run.json'))?.stages?.intake;
+  if (!intake?.source) return 'unknown';
+  const source = String(intake.source).toLowerCase();
+  if (intake?.intent !== 'pr' && !source.startsWith('github-pr:')) return 'external';
+  return repo && pr && source === 'github-pr:' + repo.toLowerCase() + '#' + Number(pr) ? 'same' : 'other';
+}
+
+function resolvePrTicketKey(repo, pr) {
+  const scoped = prTicketKey(repo, pr);
+  const legacy = legacyPrTicketKey(repo, pr);
+  if (ticketOrigin(scoped, repo, pr) === 'same') return scoped;
+  return ticketOrigin(legacy, repo, pr) === 'same' ? legacy : scoped;
 }
 
 // Issues and PRs the description refers to, in order, without the PR itself.
@@ -155,4 +179,4 @@ function enabled() {
   return mode() !== 'off';
 }
 
-module.exports = { prTicketKey, linkedRefs, authorNotes, stableIntentDigest, prIntentEvidence, commitMessages, ghIssue, ghCommits, mode, enabled };
+module.exports = { prTicketKey, legacyPrTicketKey, resolvePrTicketKey, ticketOrigin, linkedRefs, authorNotes, stableIntentDigest, prIntentEvidence, commitMessages, ghIssue, ghCommits, mode, enabled };

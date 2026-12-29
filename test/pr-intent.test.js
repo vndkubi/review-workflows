@@ -72,7 +72,88 @@ const fromPr = (pr = 7, extra = {}) => ({
   ...extra,
 });
 
-test('a PR ticket key is a valid, repository-specific ticket key', () => {
+test('PR drafts cannot cross owners, normalized names or truncated prefixes', async () => {
+  const sources = ['acme/shop', 'other/shop', 'acme/s-hop', 'acme/abcdefghijklmnoA', 'acme/abcdefghijklmnoB'];
+  const keys = sources.map(repo => prTicketKey(repo, 501));
+  assert.equal(new Set(keys).size, sources.length);
+  assert.equal(prTicketKey('ACME/Shop', 501), keys[0]);
+  for (const key of keys) assert.match(key, /^[A-Z][A-Z0-9]+-501$/);
+  await Promise.all(sources.slice(0, 2).map((repo, i) => advanceTicket({
+    key: keys[i], fromPr: fromPr(501, { repo }), executor: executorFor(keys[i]), stopAtSpec: true,
+  })));
+  for (const [i, repo] of sources.slice(0, 2).entries()) {
+    const intake = JSON.parse(fs.readFileSync(path.join(ticketDir(keys[i]), 'run.json'))).stages.intake;
+    assert.equal(intake.source, 'github-pr:' + repo + '#501');
+    const t = ticketInputs({ identity: {} }, { repo, pr: 501, info: fromPr(501).info });
+    assert.equal(t.key, keys[i]);
+    assert.ok(t.specMarkdown);
+  }
+});
+
+test('legacy approval belongs to its original PR even if another refresh fails', async () => {
+  const key = 'PRSHOP-502', original = fromPr(502);
+  await advanceTicket({ key, fromPr: original, executor: executorFor(key), stopAtSpec: true });
+  require('../src/lib/runs').recordGate(ticketDir(key), 'SPEC', 'approved', { by: 'test' });
+  const snapshot = () => ['run.json', 'spec.md', 'spec.json'].map(name => fs.readFileSync(path.join(ticketDir(key), name), 'utf8'));
+  const before = snapshot();
+  const own = ticketInputs({ identity: {} }, original);
+  assert.equal(own.approved, true);
+  assert.equal(own.key, key);
+  const reuse = await ensurePrIntent({ ...original, run: { identity: {} }, tickets: own,
+    executor: async () => { throw Error('unexpected rebuild'); } });
+  assert.equal(reuse.approved, true);
+  assert.equal(require('../src/lib/pr-intent').resolvePrTicketKey(original.repo, original.pr), key);
+  const other = fromPr(502, { repo: 'other/shop' });
+  const run = { identity: {} }, tickets = ticketInputs(run, other);
+  assert.ok(!tickets.specMarkdown);
+  const failed = await ensurePrIntent({ ...other, run, tickets, executor: async () => { throw Error('offline'); } });
+  assert.match(run.identity.intent_error, /offline/);
+  assert.ok(!failed.specMarkdown && !failed.approved);
+  for (const info of [other.info, { ...other.info, title: key }]) {
+    const found = ticketInputs({ identity: {} }, { ...other, info });
+    assert.ok(!found.specMarkdown && !found.approved);
+  }
+  await assert.rejects(advanceTicket({ key, fromPr: other, executor: executorFor(key), stopAtSpec: true }), /source|belongs/i);
+  assert.deepEqual(snapshot(), before);
+  assert.equal(gateState(ticketDir(key), 'SPEC').valid, true);
+});
+
+test('a generated key alone is not proof of PR ownership', async () => {
+  const input = fromPr(503), key = prTicketKey(input.repo, input.pr);
+  const file = path.join(tmpDir(), 'external.md');
+  fs.writeFileSync(file, BODY);
+  await advanceTicket({ key, fromFile: file, executor: executorFor(key), stopAtSpec: true });
+  const before = fs.readFileSync(path.join(ticketDir(key), 'run.json'), 'utf8');
+  assert.ok(!ticketInputs({ identity: {} }, input).specMarkdown);
+  assert.ok(ticketInputs({ identity: {} }, { ...input, ticket: key }).specMarkdown);
+  await assert.rejects(advanceTicket({ key, fromPr: input, executor: executorFor(key), stopAtSpec: true }), /source|belongs/i);
+  assert.equal(fs.readFileSync(path.join(ticketDir(key), 'run.json'), 'utf8'), before);
+});
+
+test('concurrent standalone drafts cannot share an explicitly chosen key', async () => {
+  const key = 'SHARED-504';
+  const write = repo => advanceTicket({ key, fromPr: fromPr(504, { repo }), executor: executorFor(key), stopAtSpec: true });
+  const first = write('acme/shop');
+  await assert.rejects(write('other/shop'), /busy|source|belongs/i);
+  await first;
+  const dir = ticketDir(key);
+  assert.equal(fs.existsSync(path.join(dir, 'owner.lock')), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'run.json'))).stages.intake.source, 'github-pr:acme/shop#504');
+  assert.throws(() => ticketInputs({ identity: {} }, { ...fromPr(504, { repo: 'other/shop' }), ticket: key }), /different PR/);
+});
+
+test('a title mentioning a legacy PR draft without intake metadata cannot attach it', () => {
+  const dir = ticketDir('PRSHOP-505');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({ review_items: [{ id: 'foreign' }] }));
+  fs.writeFileSync(path.join(dir, 'spec.md'), 'Unattributed');
+  const info = { title: 'PRSHOP-505 update' };
+  const tickets = ticketInputs({ identity: {} }, { repo: 'other/shop', pr: 505, info });
+  assert.ok(!tickets.items && !tickets.specMarkdown);
+});
+
+test('legacy PR ticket keys remain available for identifying older runs', () => {
+  const { legacyPrTicketKey: prTicketKey } = require('../src/lib/pr-intent');
   assert.equal(prTicketKey('appsmithorg/appsmith', 42411), 'PRAPPSMITH-42411');
   assert.equal(prTicketKey('Anuken/Mindustry', 12707), 'PRMINDUSTRY-12707');
   assert.equal(prTicketKey('a/my-repo.js', 1), 'PRMYREPOJS-1');

@@ -172,7 +172,7 @@ async function cmdTicket(argv) {
     const intent = require('../lib/pr-intent');
     const patch = execFileSync('gh', ['pr', 'diff', m[2], '--repo', m[1]], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     fromPr = { repo: m[1], pr: Number(m[2]), info: github.prView(m[1], Number(m[2])), commits: intent.ghCommits(m[1], Number(m[2])), patch };
-    if (!args._[0]) args._[0] = intent.prTicketKey(m[1], m[2]);
+    if (!args._[0]) args._[0] = intent.resolvePrTicketKey(m[1], m[2]);
     if (!args.repo && !args.repoDir && github.reposConfig().repos[m[1]]) args.repo = m[1];
   }
   const key = args._[0];

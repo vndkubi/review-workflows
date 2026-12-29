@@ -98,6 +98,16 @@ lines and operations such as revalidation still require a checkout. The
 command keeps review decisions and attempts unchanged. Ordinary `clean`
 does not create an archive.
 
+## PR-derived ticket keys
+
+Automatic intent and `arw ticket --from-pr owner/name#123` use a key
+derived from the full repository name and PR number. Use the key ARW
+prints. A legacy draft is reused only when its intake source identifies
+the same PR. An explicit key already belonging to another source cannot
+be replaced by PR intake. Concurrent ticket writers must wait for the
+current writer to finish. If interrupted, check the process and ticket
+directory before recovering an abandoned `owner.lock`.
+
 ## From spec text to review items
 
 Suppose a ticket says “Waive the fee for totals above 100.” At exactly 100,

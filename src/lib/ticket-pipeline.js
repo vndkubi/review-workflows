@@ -248,7 +248,20 @@ function resolveSpecMode(explicit, env = process.env) {
 }
 
 // Advance the pipeline; returns { dir, state, message }.
-async function advanceTicket({ key, fromFile, fromPr, extras, images: imageFiles = [], repoDir, executor, models = {}, log = () => {}, redo, stopAtSpec = false, specMode = null, mcpClientFactory }) {
+async function advanceTicket(options) {
+  const { key, fromPr } = options;
+  const dir = ticketDir(key);
+  return require('./review-owner').withOwner(dir, 'ticket', () => {
+    // Check before intake can replace any evidence, including explicit --from-pr keys.
+    if (fromPr && fs.readdirSync(dir).some(name => name !== 'owner.lock') &&
+        require('./pr-intent').ticketOrigin(key, fromPr.repo, fromPr.pr) !== 'same') {
+      throw Error('Ticket belongs to another source. Choose a different ticket key.');
+    }
+    return advanceOwnedTicket(options);
+  });
+}
+
+async function advanceOwnedTicket({ key, fromFile, fromPr, extras, images: imageFiles = [], repoDir, executor, models = {}, log = () => {}, redo, stopAtSpec = false, specMode = null, mcpClientFactory }) {
   const dir = ensureDir(ticketDir(key));
   const run = loadRun(dir, key);
   if (redo && redo !== 'intake') {

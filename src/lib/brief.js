@@ -125,7 +125,9 @@ function buildBrief({ identity, validation, plan, items = [], specMd = '', findi
   const confirmed = identity.intent === 'confirmed';
   // Runs from before identity.intent existed: a PR<NAME>-<n> key is still an
   // intent derived from the PR, whether it was confirmed is not recorded.
-  const derivedKey = identity.ticket && identity.repo && identity.pr && identity.ticket === require('./pr-intent').prTicketKey(identity.repo, identity.pr);
+  const { legacyPrTicketKey, prTicketKey } = require('./pr-intent');
+  const derivedKey = identity.ticket && identity.repo && identity.pr && [legacyPrTicketKey, prTicketKey]
+    .some(key => identity.ticket === key(identity.repo, identity.pr));
   const intent = identity.intent
     ? { text: `derived from the PR as ${identity.ticket} — ${confirmed ? 'confirmed at the SPEC gate' : 'not confirmed: the situations below may grade against a misreading'}`, confirmed }
     : derivedKey

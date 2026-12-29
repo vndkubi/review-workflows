@@ -115,13 +115,25 @@ function prepare({ repo, pr, prepared, session }) {
 // A ticket named in the PR wins when it has a run; otherwise the run of the
 // intent derived from this PR's description (pr-intent.js), when there is one.
 function ticketInputs(run, { ticket, info, repo = null, pr = null }) {
-  const key = ticket || extractTicketKey(info.title, info.headRefName, (info.body || '').slice(0, 2000));
+  const intent = require('./pr-intent');
+  let key = ticket || extractTicketKey(info.title, info.headRefName, (info.body || '').slice(0, 2000));
+  const origin = key && intent.ticketOrigin(key, repo, pr);
+  // An inferred PR-shaped key with no recorded source is ambiguous.
+  if (!ticket && origin === 'unknown' && key.startsWith('PR') && fs.existsSync(ticketDir(key))) key = null;
+  if (origin === 'other') {
+    if (ticket) throw Error('The named SPEC belongs to a different PR');
+    key = null;
+  }
   run.identity.ticket = key || null;
+  delete run.identity.ticket_source;
   const t = key ? approvedTicketInputs(key) : null;
-  if (t) return { key, ...t };
+  if (t) {
+    if (origin === 'same') run.identity.ticket_source = 'pr';
+    return { key, ...t, ...(origin === 'same' ? { source: 'pr' } : {}) };
+  }
   if (!ticket && repo && pr) {
-    const prKey = require('./pr-intent').prTicketKey(repo, pr);
-    const fromPr = approvedTicketInputs(prKey);
+    const prKey = intent.resolvePrTicketKey(repo, pr);
+    const fromPr = intent.ticketOrigin(prKey, repo, pr) === 'same' && approvedTicketInputs(prKey);
     if (fromPr) {
       run.identity.ticket = prKey;
       run.identity.ticket_source = 'pr';
@@ -166,7 +178,7 @@ async function ensurePrIntent({ run, tickets, repo, pr, info, checkout = null, b
   // the author edited what they wrote the spec is rebuilt (and an approval of
   // the old one no longer binds).
   if ((tickets.items && tickets.source !== 'pr') || !repo || !pr || !executor || !intent.enabled()) return tickets;
-  const key = intent.prTicketKey(repo, pr);
+  const key = intent.resolvePrTicketKey(repo, pr);
   // Once a person approved the derived SPEC gate, keep it across pushes as
   // long as PR title, description, and linked issues did not change (ignore
   // commit-message or diff-comment churn).
