@@ -529,6 +529,41 @@ function reviewSpec(dir, validation, bytes, items) {
   return { ...basis, unavailable: 'requirements' };
 }
 
+// Evidence lives in the accepted packets, not in the shorter validation
+// notes. Reuse the exact bytes checked against this validation and run.
+function specPacketBytes(dir, validation, run) {
+  if (!run.validation_sha256) return null;
+  const bytes = new Map();
+  try {
+    require('../lib/artifacts').verifyArtifacts(dir, validation, run, bytes);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+// An item can be answered by several roles and units. Never use another
+// answer to fill a missing citation, even if the verdicts happen to agree.
+function specAnswers(validation, packets) {
+  const key = (item, row) => JSON.stringify([item, row.unit_id, row.role]);
+  const index = new Map();
+  for (const row of packets) {
+    const p = row.packet;
+    if (p.context_digest !== validation.context_digest || p.unit_id !== row.unit_id || p.role !== row.role) continue;
+    if (!Array.isArray(p.item_verdicts)) continue;
+    for (const answer of p.item_verdicts) {
+      const id = key(answer.item, row);
+      index.set(id, index.has(id) ? null : answer);
+    }
+  }
+  return (item, note) => {
+    const answer = index.get(key(item, note));
+    const matches = answer && answer.verdict === note.verdict && answer.note === note.note &&
+      require('node:util').isDeepStrictEqual(answer.before, note.before) && Array.isArray(answer.evidence);
+    return { ...note, evidence: matches ? answer.evidence : null };
+  };
+}
+
 function prDetail(id, view = null) {
   const { dir: versionDir } = prDirFromId(id);
   const { reviewVersion } = require('../lib/runs');
@@ -600,13 +635,29 @@ function prDetail(id, view = null) {
   const rdir = revisionDir(dir, validation.context_id);
   const rawSynthesis = readJsonIfExists(path.join(rdir, 'synthesis.json'));
   out.verification = verificationCounts(validation, rawSynthesis);
+  // Coverage can also be the landing page while waiting for intent.
+  const showSpec = validation.items?.length && (!view || view === 'spec' || out.phases.ticket?.status === 'AWAITING_INTENT');
+  const showAnswers = showSpec && validation.items.some(item => item.verdicts?.length);
+  const proof = showAnswers ? specPacketBytes(dir, validation, run) : null;
   const full = new Map();
   const packets = [];
   for (const job of validation.jobs) {
     if (job.status !== 'EXECUTED_PASS') continue;
-    const packet = readJsonIfExists(path.join(rdir, packetRel(job.unit_id, job.role)));
+    const rel = packetRel(job.unit_id, job.role);
+    let packet;
+    try {
+      if (proof) {
+        const bytes = proof.get(rel);
+        if (bytes) packet = JSON.parse(bytes.toString('utf8'));
+        proof.delete(rel);
+      } else packet = readJsonIfExists(path.join(rdir, rel));
+    } catch (err) {
+      // A damaged packet cannot supply citations. Keep the recorded notes
+      // visible in Coverage, with the verification warning below.
+      if (!showAnswers || proof) throw err;
+    }
     if (packet) packets.push({ unit_id: job.unit_id, role: job.role, packet });
-    if (packet) for (const f of packet.findings) full.set(f.id, f);
+    if (packet) for (const f of packet.findings || []) full.set(f.id, f);
   }
   if (!view || view === 'viewpoints') {
     // The shared checklist, then the repository's own PRJ viewpoints.
@@ -700,16 +751,18 @@ function prDetail(id, view = null) {
       if (Array.isArray(parsed) && parsed.every(i => i?.id)) frozenItems = parsed;
     }
   } catch { /* Missing text does not erase the recorded verdicts. */ }
-  // Coverage is the default landing page while waiting for intent, even
-  // when the last tab saved for a different PR was something else.
-  if (validation.items?.length && (!view || view === 'spec' || out.phases.ticket?.status === 'AWAITING_INTENT')) {
+  let answer;
+  if (showSpec) {
     out.reviewSpec = reviewSpec(dir, validation, bytes, frozenItems);
+    if (proof && out.reviewSpec.unavailable !== 'items') answer = specAnswers(validation, packets);
+    else if (showAnswers) out.reviewSpec.citationsUnavailable = true;
   }
   const itemText = new Map(frozenItems.map(i => [i.id, i]));
   out.items = (validation.items || []).map(r => {
     const item = out.reviewSpec?.unavailable === 'items' ? null : itemText.get(r.id);
     return { ...r, text: item?.text || '', expected: item?.expected || '', label: item?.label || '',
-      ...(out.reviewSpec ? { acs: item?.acs || [] } : {}) };
+      ...(out.reviewSpec ? { acs: item?.acs || [] } : {}),
+      ...(answer && r.verdicts?.length ? { verdicts: r.verdicts.map(n => answer(r.id, n)) } : {}) };
   });
   // The brief the report opens with, as data for the Brief tab.
   try {

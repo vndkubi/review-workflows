@@ -62,6 +62,73 @@ test('lightweight requirements are readable before any decision table exists', (
   }
 });
 
+test('SPEC citations stay with the exact recorded answer and its accepted packet', () => {
+  const { prDetail } = require('../src/web/data');
+  const { sha256, sha256Value } = require('../src/lib/util');
+  const { validationDigest, packetHashes } = require('../src/lib/artifacts');
+  const id = 'acme__store__219', dir = path.join(process.env.ARW_RUNS_DIR,'prs',id);
+  const items = JSON.stringify([{id:'I1',kind:'ac',text:'Show the previous price.'}]);
+  const body = {inputs:[{id:'review-items',snapshot:'inputs/review-items.txt',kind:'requirement',sha256:sha256(items)}]};
+  const digest = sha256Value(body), pointer = {context_id:digest.slice(0,16),context_digest:digest};
+  const rev = path.join(dir,'review','revisions',pointer.context_id);
+  const jobs = ['business','technical','business'].map((role,i)=>({unit_id:i === 2 ? 'B2' : 'B1',role,status:'EXECUTED_PASS'}));
+  const notes = jobs.map(({unit_id, role})=>({unit_id, role, note:'Price checked', verdict:'pass'}));
+  const validation = {...pointer,status:'EXECUTED_PASS',findings:[],jobs,items:[
+    {id:'I1',kind:'ac',result:'pass',verdicts:notes}],gaps:[],usage:{}};
+  const write = (f, data) => fs.writeFileSync(path.join(rev,f),typeof data==='string'?data:JSON.stringify(data));
+  const bind = () => {
+    validation.artifacts={packets:packetHashes(dir,pointer.context_id,jobs)};
+    write('validation.json',validation);
+    fs.writeFileSync(path.join(dir,'run.json'),JSON.stringify({identity:{repo:'acme/store',pr:219},phases:{},
+      validation_sha256:validationDigest(validation)}));
+  };
+  const details = (view='spec') => prDetail(id,view);
+  const read = () => details().items[0].verdicts;
+  try {
+    for (const name of ['inputs','packets/business','packets/technical']) fs.mkdirSync(path.join(rev,name),{recursive:true});
+    fs.writeFileSync(path.join(dir,'review/context.json'),JSON.stringify(pointer));
+    write('context.json',{...body,...pointer});
+    write('inputs/review-items.txt',items);
+    const packets = jobs.map(({unit_id,role},i)=>({unit_id,role,...pointer,findings:[],item_verdicts:[
+      {item:'I1',verdict:'pass',note:'Price checked',evidence:[{kind:'code',path:'price.js',
+        revision:i===2?'base':'reviewed',start_line:i+1,end_line:i+1,quote:'read('+i+')'}]}]}));
+    for (const packet of packets) write('packets/'+packet.role+'/'+packet.unit_id+'.json',packet);
+    bind();
+    assert.deepEqual(read().map(v=>v.evidence),packets.map(p=>p.item_verdicts[0].evidence));
+    assert.deepEqual(details().validation.items[0].verdicts,notes);
+    for (const view of ['summary','findings','common']) assert.deepEqual(details(view).items[0].verdicts, notes);
+    const file = 'packets/business/B1.json';
+    write(file,{...packets[0],item_verdicts:packets[1].item_verdicts});
+    assert.deepEqual(read(),notes);
+    assert.ok(details().reviewSpec.citationsUnavailable);
+    write(file,'{');
+    assert.deepEqual(read(),notes);
+    assert.ok(details().reviewSpec.citationsUnavailable);
+    write(file,packets[0]);
+    write('validation.json',{...validation,complete:false});
+    assert.deepEqual(read(),notes);
+    bind();
+    const answer=packets[0].item_verdicts[0];
+    for(const change of [{unit_id:'B2'},{role:'technical'},{context_digest:'stale'},
+      {item_verdicts:[answer,answer]}, {item_verdicts:[{...answer,item:'I2'}]},
+      {item_verdicts:[{...answer,before:{status:'new',text:'Different account'}}]},
+      {item_verdicts:[{...answer,note:'Other answer'}]}, {item_verdicts:[{...answer,verdict:'fail'}]}]) {
+      write(file,{...packets[0],...change});
+      bind();
+      const [first,second]=read();
+      assert.equal(first.evidence,null);
+      assert.deepEqual(second.evidence,packets[1].item_verdicts[0].evidence);
+    }
+    write(file,packets[0]);
+    bind();
+    write('inputs/review-items.txt',items.replace('price','total'));
+    assert.deepEqual(read(),notes);
+    assert.ok(details().reviewSpec.citationsUnavailable);
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
 test('Coverage joins only the exact requirement inputs of this validation', () => {
   const { prDetail } = require('../src/web/data');
   const { sha256, sha256Value } = require('../src/lib/util');

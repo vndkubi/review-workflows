@@ -211,7 +211,15 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .check-status { display: flex; flex-direction: column; gap: 4px; }
 .check-status .bad { color: var(--bad); }
 .check-status .warn { color: var(--warn); }
-.check-copy { max-width: 78ch; font-size: 15px; line-height: 1.5; }
+.check-copy { min-width: 0; max-width: 78ch; font-size: 15px; line-height: 1.5; }
+.check-copy .check-evidence { margin: 0 0 12px; }
+.check-copy .check-evidence > summary { color: var(--accent); padding: 3px 0; }
+.check-evidence ul { list-style: none; padding: 0; margin: 2px 0 0; }
+.check-evidence li { padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; overflow-wrap: anywhere; }
+.check-evidence button { display: block; text-align: left; white-space: normal; overflow-wrap: anywhere; padding: 4px 0; }
+.check-evidence pre .src-line { min-width: max-content; }
+.check-evidence code, .check-evidence q { white-space: pre-wrap; }
+.check-evidence pre { max-width: 100%; overflow: auto; }
 .check-copy summary { color: var(--accent); padding: 6px 0 2px; cursor: pointer; font-size: 14px; }
 .check-copy p { margin: 8px 0; }
 .check-copy blockquote, .check-copy .check-note { margin: 10px 0 4px; padding-left: 12px; border-left: 3px solid var(--border); }

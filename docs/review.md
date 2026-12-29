@@ -91,6 +91,18 @@ and mixed answers in reach. The totals count each item once. Open
 assessment. **Original item and review ID** shows the exact saved wording.
 **Coverage → Items** opens the same checks without the current ticket.
 
+To check a particular answer, expand its **code references**. Choose a
+file and line to read the surrounding code at the reviewed revision.
+References marked **(base)** show the earlier revision. When a reviewer
+described the earlier behavior, look for **Before this change**.
+
+A source match only tells you the quoted text occurs at that location.
+Inspect the condition and the test assertions yourself. A quoted test
+does not establish that it ran. **Saved quote** keeps the original text
+available if the source cannot be opened. **Citations unavailable** means
+the saved files could not be tied to these answers. This can happen with
+older reviews. The recorded notes remain visible.
+
 For example, a PR promises to leave an existing workflow unchanged.
 If the reviewed files never show that workflow, check the existing test or
 ask the author to demonstrate it. A review can have no blocking findings

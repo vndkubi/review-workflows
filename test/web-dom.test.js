@@ -319,6 +319,46 @@ test('Coverage reads the reviewed behavior before a different or unavailable tic
   assert.equal(elements(view).filter(el => el.textContent === 'Approve spec' && el.tagName === 'button').length,1);
 });
 
+test('a SPEC answer opens its own source without interpreting a quote as markup', async () => {
+  const app=makeContext();
+  const note={role:'technical',unit_id:'U1',verdict:'cannot_determine',note:'Original invoice unavailable.',
+    before:{status:'changed',text:'Used to charge once.'}, evidence:[
+      {kind:'code',revision:'base',path:'bill.js',start_line:5,end_line:6,quote:'<img> bill()'},
+      {kind:'input',path:'review-items',start_line:3,end_line:3,quote:'<img> charge once'}]};
+  const d={id:'shop__bill__5',validation:{context_id:'abc1'},reviewSpec:{},items:[{
+    id:'I3',kind:'ac',text:'Charge once.',result:'cannot_determine',verdicts:[note]}]};
+  const draw=()=>app.itemsView(d);
+  const root=draw();
+  assert.match(root.textContent,/Original invoice unavailable/);
+  assert.match(root.textContent,/Used to charge once/);
+  const more=elements(root).find(el=>el.className==='check-evidence');
+  assert.ok(more);
+  assert.ok(!elements(more).some(el=>el.tagName==='button'));
+  more.open=true;
+  more.listeners.toggle({currentTarget:more});
+  more.listeners.toggle({currentTarget:more});
+  assert.ok(!elements(more).some(el=>el.tagName==='img'));
+  assert.match(more.textContent,/<img> charge once/);
+  const buttons=elements(more).filter(el=>el.tagName==='button');
+  assert.equal(buttons.length,1);
+  let url;
+  app.fetch=async request=>{url=new URL(request,'http://localhost'); return {ok:false,json:async()=>({error:'Stale source context'})};};
+  await buttons[0].listeners.click();
+  assert.equal(url.searchParams.get('revision'),'base');
+  assert.equal(url.searchParams.get('context'),'abc1');
+  assert.match(more.textContent,/Stale source context/);
+  note.evidence=[];
+  assert.match(draw().textContent,/No citations recorded/);
+  note.evidence=null;
+  assert.match(draw().textContent,/Could not match/);
+  delete note.evidence;
+  d.reviewSpec.citationsUnavailable=true;
+  note.evidence=[{kind:'code',path:'unbound.js',quote:'not a verified reference'}];
+  const legacy=draw();
+  assert.match(legacy.textContent,/Citations unavailable/);
+  assert.ok(!elements(legacy).some(el=>el.className==='check-evidence'));
+});
+
 test('Items prioritizes uncertainty and keeps each original answer without implying agreement', () => {
   const app = makeContext();
   const items = ['pass','not_applicable','not_graded','fail','cannot_determine','pass'].map((result,i) => ({

@@ -2187,6 +2187,27 @@ function itemBehavior(row, sources) {
   return h('h4', {}, row.text || row.expected || 'Original requirement unavailable');
 }
 
+// Keep source panels out of the initial DOM and load surrounding lines
+// only when the reader actually asks for a particular file and revision.
+function checkEvidence(d, item, note) {
+  const refs = note.evidence;
+  if (refs === undefined) return null;
+  if (!refs) return h('p', {class:'small muted'}, 'Could not match citations to this answer.');
+  if (!refs.length) return h('p', {class:'small muted'}, 'No citations recorded for this answer.');
+  const code = refs.filter(e => e.kind === 'code');
+  const other = refs.filter(e => e.kind !== 'code');
+  const type = other.every(e => e.kind === 'input') ? 'input' : 'other source';
+  const label = [code.length && (code.length === 1 ? '1 code reference' : code.length + ' code references'),
+    other.length && (other.length + ' ' + type + (other.length === 1 ? '' : 's'))].filter(Boolean).join(' · ');
+  const list = h('ul', {});
+  const group = h('details', {class:'check-evidence', dataset:{unit:note.unit_id, role:note.role},
+    ontoggle:() => {
+      if (!group.open || list.children.length) return;
+      add(list, [...code, ...other].map(ev => FindingReader.citation(d, ev, {compact:true})));
+    }}, h('summary', {'aria-label':label + ' for ' + item + ' · ' + note.role + ' · ' + note.unit_id}, label), list);
+  return group;
+}
+
 function itemsView(d, jump) {
   if (!d.items?.length) return h('p', {class:'muted'}, 'No review items were recorded.');
   const basis = d.reviewSpec || {};
@@ -2204,9 +2225,11 @@ function itemsView(d, jump) {
     counts.set(status, (counts.get(status) || 0) + 1);
     const linked = (r.acs || []).map(id => sources.get(id)).filter(Boolean);
     const reason = notes.find(n => n.verdict === 'fail') || notes.find(n => n.verdict === 'cannot_determine');
-    const note = n => h('p', {class:n === reason ? 'check-note' : ''},
-      h('strong', {}, n.role, ' · ', n.unit_id, ' · ', ITEM_RESULT[n.verdict] || n.verdict),
-      h('span', {class:'check-original'}, n.note));
+    const note = n => h('div', {class:n === reason ? 'check-note' : ''},
+      h('p', {}, h('strong', {}, n.role, ' · ', n.unit_id, ' · ', ITEM_RESULT[n.verdict] || n.verdict),
+        h('span', {class:'check-original'}, n.note)),
+      n.before ? h('p', {class:'small muted'}, 'Before this change · ', n.before.text) : null,
+      basis.citationsUnavailable ? null : checkEvidence(d, r.id, n));
     const entry = h('article', {class:'review-check', dataset:{item:r.id}, 'aria-label':'Review item ' + r.id},
       h('div', {class:'check-status'},
         h('strong', {class:r.result === 'fail' ? 'bad' : open ? 'warn' : ''}, status),
@@ -2239,12 +2262,14 @@ function itemsView(d, jump) {
     rows) : null;
   const groups = [group('Needs a closer look', issues), group(issues.length ? 'Other expectations' : 'Expected behavior', other)].filter(Boolean);
   const found = h('span', {role:'status', class:'muted small'});
+  // Expanding a citation must not silently change which checks match.
+  const searchable = d.items.length > 8 ? [...issues, ...other].map(row => [row, row.textContent.toLowerCase()]) : [];
   const search = h('input', {type:'search', 'aria-label':'Filter review items', placeholder:'Find a requirement or note',
     oninput:() => {
       const term = search.value.trim().toLowerCase();
       let n = 0;
-      for (const row of [...issues, ...other]) {
-        row.hidden = !row.textContent.toLowerCase().includes(term);
+      for (const [row, text] of searchable) {
+        row.hidden = !text.includes(term);
         if (!row.hidden) n++;
       }
       for (const g of groups) g.hidden = !g.querySelector('article:not([hidden])');
@@ -2263,6 +2288,7 @@ function itemsView(d, jump) {
     basis.unavailable ? h('p', {class:'notice'}, basis.unavailable === 'items'
       ? 'The original review items could not be verified. Only recorded results and notes are available.'
       : 'The requirement source could not be verified. Check the original ticket before relying on these items.') : null,
+    basis.citationsUnavailable ? h('p', {class:'notice'}, 'Citations unavailable. The saved answers could not be linked to verified review files.') : null,
     h('div', {class:'row check-counts'},
       h('span', {}, [...counts].map(([label, n]) => n + ' ' + label.toLowerCase()).join(' · ')),
       d.items.length > 8 ? [search, found] : null),
