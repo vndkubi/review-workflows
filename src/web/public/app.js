@@ -2224,6 +2224,74 @@ const ITEM_RESULT = {
   not_graded: 'Not graded', not_applicable: 'Not applicable',
 };
 
+// Read one criterion at a time. An item can link several examples,
+// but the order of their IDs does not establish a sequence of actions.
+function plainCriterion(ac) {
+  return ac.given === 'the change described by the ticket is in place' && ac.when === 'this criterion applies';
+}
+
+function manualExample(ac, ref, item) {
+  const plain = plainCriterion(ac);
+  const steps = [plain ? null : ac.given, plain ? null : ac.when, ac.then]
+    .map(value => typeof value === 'string' && value.trim() ? value : '');
+  const [given, when, then] = steps;
+  const quote = ac.evidence?.quote;
+  // A saved condition sometimes describes the action itself. Keep the
+  // original sentence as a Gherkin bullet instead of writing "Given When".
+  const clarify = /^(?:When|Then)\s/i.test(given);
+  const assumed = item?.label === 'INFERRED';
+  const rule = assumed && item.kind === 'rule';
+  const criterion = ac.kind === 'inferred' || (assumed && item.kind === 'ac');
+  const caution = [];
+  if (rule && criterion) caution.push('Inferred rule and criterion');
+  else if (rule) caution.push('Inferred rule');
+  else if (criterion) caution.push('Inferred criterion');
+  if (!quote) caution.push('No source quote');
+  if (clarify) caution.push('Check setup');
+  const label = [ref, ac.id].filter(Boolean).join(' · ');
+  // Keep an exact, single step per line. Never flatten quoted data into
+  // a different example or let an extra line create another scenario.
+  const single = value => value && value.trim() === value && !/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(value);
+  const draft = steps.every(single) && /^[\w.-]+$/.test(ac.id) && (!ref || single(ref));
+  const api = [...steps, quote].some(s => /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[ \t]+\//.test(s));
+  return h('div', {class:'manual-example', dataset:{criterion:ac.id}},
+    h('strong', {}, ac.id),
+    caution.length ? h('span', {class:'spec-caution'}, ' · ', caution.join(' · ')) : null,
+    h('dl', {class:'check-context'},
+      h('dt', {}, clarify ? 'Context' : 'Prepare'), h('dd', {}, given || 'What must be true before you start?'),
+      h('dt', {}, 'Action'), h('dd', {}, when || 'What action triggers the change?'),
+      h('dt', {}, 'Expect'), h('dd', {}, then || 'What should you see or receive?')),
+    clarify ? h('p', {class:'spec-caution'}, 'What must be true before this action?') : null,
+    api ? h('p', {}, h('strong', {}, 'Client check · '),
+      'Check the response status, fields and values. What should the client show or do next? What if the request fails or times out?') : null,
+    quote && !steps.includes(quote) ? h('details', {class:'manual-source'},
+      h('summary', {'aria-label':'Source wording for ' + label}, 'Source wording'),
+      h('blockquote', {}, quote)) : null,
+    draft ? h('details', {}, h('summary', {'aria-label':'Gherkin draft for ' + label}, 'Gherkin draft'),
+      h('pre', {tabindex:0}, [
+        '# Draft for discussion only' + (caution.length ? ' · ' + caution.join(' · ') : ''),
+        'Feature: ' + label,
+        '  Scenario: ' + then,
+        (clarify ? '    * ' : '    Given ') + given,
+        '    When ' + when,
+        '    Then ' + then,
+      ].join('\n'))) : null);
+}
+
+function manualCheck(links, item = null, context = null) {
+  if (!links.length) return null;
+  const ref = item ? [context, item.id].filter(Boolean).join(' · ') : '';
+  const body = h('div', {});
+  const panel = h('details', {class:'manual-check', ontoggle:() => {
+    if (!panel.open || body.children.length) return;
+    add(body, h('p', {class:'small muted'}, links.length > 1
+      ? 'Try each example separately. No test runs here.' : 'Use test data. No test runs here.'),
+      links.map(ac => manualExample(ac, ref, item)));
+  }}, h('summary', {'aria-label':'Check by hand for ' + (item?.id || links[0].id)},
+    'Check by hand', links.length > 1 ? ' · ' + links.length + ' examples' : ''), body);
+  return panel;
+}
+
 // Present the existing words. Never infer a condition from a current
 // ticket, or treat a matched assumption as an approved requirement.
 function itemBehavior(row, sources) {
@@ -2279,7 +2347,9 @@ function checkEvidence(d, item, note) {
 function itemsView(d, jump) {
   if (!d.items?.length) return h('p', {class:'muted'}, 'No review items were recorded.');
   const basis = d.reviewSpec || {};
-  const sources = new Map((basis.requirements || []).map(r => [r.id, r]));
+  const criteria = basis.requirements || [];
+  const sources = new Map(criteria.map(r => [r.id, r]));
+  const canRead = !basis.unavailable && criteria.length === sources.size;
   const mismatches = [], concerns = [], other = [], counts = new Map();
   let mixedCount = 0;
   for (const r of d.items) {
@@ -2292,6 +2362,8 @@ function itemsView(d, jump) {
     const status = ITEM_RESULT[r.result] || 'Unknown';
     counts.set(status, (counts.get(status) || 0) + 1);
     const linked = (r.acs || []).map(id => sources.get(id)).filter(Boolean);
+    const canTry = canRead && linked.length && linked.length === r.acs.length && new Set(r.acs).size === linked.length &&
+      (r.kind === 'rule' || (r.kind === 'ac' && linked.length === 1 && linked[0].then === r.expected));
     const reason = notes.find(n => n.verdict === 'fail') || notes.find(n => n.verdict === 'cannot_determine');
     const note = n => h('div', {class:n === reason ? 'check-note' : ''},
       h('p', {}, h('strong', {}, n.role, ' · ', n.unit_id, ' · ', ITEM_RESULT[n.verdict] || n.verdict),
@@ -2311,14 +2383,16 @@ function itemsView(d, jump) {
         reason ? note(reason) : null,
         h('details', {}, h('summary', {'aria-label':'Source and review notes for ' + r.id}, 'Source and review notes'),
           linked.length ? linked.map(ac => h('blockquote', {},
-            h('div', {class:'muted small'}, ac.id, ' · ', ac.evidence?.source || 'Source'),
+            h('div', {class:'muted small'}, ac.id, ac.kind === 'inferred' ? ' · Inferred criterion' : '',
+              ' · ', ac.evidence?.source || 'Source'),
             ac.evidence?.quote || 'No source quote recorded.')) : h('p', {}, 'No linked source quote.'),
           notes.length ? notes.filter(n => n !== reason).map(note) : h('p', {}, 'No review notes recorded.'),
           h('details', {}, h('summary', {'aria-label':'Original item and review ID for ' + r.id}, 'Original item and review ID'),
             h('p', {class:'small muted'}, [r.id, r.kind, r.risk, r.result, d.validation?.context_id].filter(Boolean).join(' · ')),
             r.label ? h('div', {class:'small muted'}, 'Source label · ', r.label) : null,
             h('div', {class:'check-original'}, r.text),
-            r.expected && !r.text?.includes(r.expected) ? h('p', {}, 'Expected · ', r.expected) : null))));
+            r.expected && !r.text?.includes(r.expected) ? h('p', {}, 'Expected · ', r.expected) : null)),
+        canTry ? manualCheck(linked, r, d.validation?.context_id) : null));
     if (r.result === 'fail') mismatches.push(entry);
     else (open ? concerns : other).push(entry);
   }
@@ -2782,7 +2856,7 @@ function requirementsBrief(t) {
   const items = req.items;
   const missing = t.stages?.spec?.missing_dimensions;
   const row = item => {
-    const plain = item.given === 'the change described by the ticket is in place' && item.when === 'this criterion applies';
+    const plain = plainCriterion(item);
     const quote = item.evidence?.quote;
     const source = item.evidence?.source || 'Source';
     const label = item.id + ' · ' + (quote ? source : 'No source quote');
@@ -2793,7 +2867,8 @@ function requirementsBrief(t) {
       !plain && item.when ? h('div', {}, h('span', {class:'muted'}, 'When · '), item.when) : null,
       quote && quote !== item.then
         ? h('details', {class:'fold small'}, h('summary', {}, label), h('div', {class:'spec-quote'}, quote))
-        : h('div', {class:'small muted'}, label));
+        : h('div', {class:'small muted'}, label),
+      manualCheck([item]));
   };
   return h('section', {class:'requirements-brief'},
     h('h2', {}, 'What should happen · ' + items.length),
@@ -2933,7 +3008,8 @@ function specDecision(key, t) {
     return h('li', {},
       h('div', { class: 'small muted' }, item.id, item.kind === 'inferred' ? ' · Inferred' : '', quote ? ' · ' + (item.evidence.source || 'Source') : ' · No source quote'),
       quote ? h('div', { class: 'spec-quote' }, quote) : null,
-      item.then && item.then !== quote ? h('div', {}, h('strong', {}, 'Expected result · '), item.then) : null);
+      item.then && item.then !== quote ? h('div', {}, h('strong', {}, 'Expected result · '), item.then) : null,
+      manualCheck([item]));
   };
   const assumptions = s.features.flatMap(f => f.decision_table.filter(r => r.label === 'INFERRED').map(r =>
     h('li', {}, h('strong', {}, specLabel(f.name) + ' · ' + r.rule),
@@ -3422,6 +3498,31 @@ async function renderRepository(arg,signal) {
     repositoryStart(doc,preview),repositoryInventory(doc)));
 }
 
+// This is selectable text, never a form value. Keep the open question
+// outside the list that the acceptance criteria parser reads.
+function specWritingExample(pr) {
+  const title = 'See a SPEC example';
+  return h('details', {class:'fold spec-example'},
+    h('summary', {'aria-label':pr ? title + ' for PR #' + pr : title}, title),
+    h('p', {}, 'Use one bullet per case. Keep Given, When and Then on one line. Say what the user should see after each response.'),
+    h('pre', {tabindex:0}, [
+      '# Download a report',
+      '',
+      '## Acceptance criteria',
+      '- Given valid dates When POST /exports returns 202 and queued Then show “Request received” and hide Download.',
+      '',
+      '- Given report 73 is pending When GET /exports/73 returns 200 and running Then keep waiting and hide Download.',
+      '',
+      '- Given report 73 is pending When GET /exports/73 returns 200 and ready Then show Download for report 73.',
+      '',
+      '- Given report 73 is pending When GET /exports/73 returns 200 and failed Then show an error and hide Download.',
+      '',
+      '## Open question',
+      'How can the user find the request if the client gets no response?',
+    ].join('\n')),
+    h('p', {class:'small muted'}, 'Here, 200 means the client read the status. Only ready means the user can download the file.'));
+}
+
 function renderNewReview() {
   const repo = repoSelect(false);
   // One PR, or several to queue ("12, 15, 20"): one review job each, run one after another.
@@ -3510,7 +3611,8 @@ function renderNewReview() {
     const text = h('textarea', { class: 'wide', rows: 5, required: true, disabled: true,
       'aria-label': 'SPEC text for PR #' + number, placeholder: 'Paste requirements or Markdown for PR #' + number });
     const editor = h('div', { class: 'stack', hidden: true }, text,
-      h('span', { class: 'small muted' }, 'Saved locally for this PR and sent to the configured model. Requires Deep Audit for this batch. Pasting does not grant approval.'));
+      h('span', { class: 'small muted' }, 'Saved locally for this PR and sent to the configured model. Requires Deep Audit for this batch. Pasting does not grant approval.'),
+      specWritingExample(number));
     text.addEventListener('input', () => text.setCustomValidity(text.value.trim() ? '' : 'Enter requirements for PR #' + number));
     const select = h('select', { 'aria-label': 'SPEC for PR #' + number },
       h('option', { value: 'auto' }, 'Auto SPEC'),
@@ -3744,6 +3846,7 @@ function renderNewTicket() {
       h('label', { class: 'field' }, 'Ticket key', key),
       h('label', { class: 'field' }, 'Repository for the analysis (read-only)', repo),
       h('label', { class: 'field' }, 'SPEC or ticket text', text),
+      specWritingExample(),
       intake,
       h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Extract requirements'))),
   );

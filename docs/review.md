@@ -148,6 +148,34 @@ you to the version you can approve or reject when a formal SPEC exists.
 A decision there does not change the earlier review. Run a new review
 to evaluate the updated expectations.
 
+### Check an expectation by hand
+
+When writing a SPEC, expand **See a SPEC example** next to the text
+box on **New SPEC or ticket** or **Paste SPEC** for a PR. You can select
+the example without changing your input. Give each case its own bullet
+under **Acceptance criteria**. Write Given, When and Then on one line.
+Put unresolved questions under a separate heading. For example, a client
+can successfully read a failed job's status. Describe what the user
+should see in that case.
+
+In **Coverage → Items**, open **Check by hand** under an item with linked
+criteria. The same option is available on the ticket's SPEC. For a past
+review, use the version in Coverage. A ticket can change after review.
+
+Read the setup, action and observable result for each example separately.
+A rule and its example can have different sources. **Inferred criterion**
+means you should confirm that example, even if the rule is confirmed.
+If a profile should omit a field, check whether the response actually
+leaves it out. Returning the field with a null value is a different result.
+An HTTP operation in the original text is a clue to what to check. Confirm
+what the client should display or request next, including on failure.
+
+Open **Gherkin draft** to read the same example in Given, When, Then
+form. An asterisk keeps a condition that already reads like an action
+or outcome. Clarify the setup first. Missing steps, placeholders and
+multiline text stay in the manual view. A draft has no step definitions,
+performs no requests and records no test result or approval.
+
 ## Exit codes
 
 These codes describe the standard workflow. [Reviewer sessions](reviewer-implementation.md#read-the-report) and [offline checks](offline-checks.md) have their own status codes.

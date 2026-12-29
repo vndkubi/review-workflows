@@ -516,7 +516,10 @@ function reviewSpec(dir, validation, bytes, items) {
     if (source.kind === entry.kind && sha256(data) === source.sha256) {
       const rows = JSON.parse(data.toString('utf8')).items;
       if (Array.isArray(rows) && rows.every(r => r?.id) && new Set(rows.map(r => r.id)).size === rows.length) {
-        basis.requirements = rows.map(({ id, given, when, then, evidence }) => ({ id, given, when, then, evidence }));
+        // A confirmed rule may refer to an inferred example and vice versa.
+        basis.requirements = rows.map(({ id, given, when, then, evidence, kind }) => ({
+          id, given, when, then, evidence, ...(kind === 'inferred' ? { kind } : {}),
+        }));
         return basis;
       }
     }

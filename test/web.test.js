@@ -134,7 +134,9 @@ test('Coverage joins only the exact requirement inputs of this validation', () =
   const { sha256, sha256Value } = require('../src/lib/util');
   const id = 'acme__shop__765', dir = path.join(process.env.ARW_RUNS_DIR,'prs',id);
   const requirements = JSON.stringify({items:[{id:'AC1',given:'Existing account',when:'Save',then:'Already saved',
-    evidence:{quote:'Only one save',source:'Description'}}]});
+    evidence:{quote:'Only one save',source:'Description'}},
+    {id:'AC2',kind:'inferred',given:'Signed in',when:'Read',then:'Omit the field'},
+    {id:'AC3',kind:'unexpected',given:'Signed out',when:'Read',then:'Ask for sign-in'}]});
   const items = JSON.stringify([{id:'I1',kind:'ac',acs:['AC1'],text:'Recorded behavior',expected:'Already saved',label:'CONFIRMED'}]);
   const input = (id, bytes) => ({id,kind:'requirement-unapproved',snapshot:'inputs/'+id+'.txt',sha256:sha256(bytes)});
   const body = { inputs:[input('requirements', requirements),input('review-items',items)] };
@@ -155,6 +157,7 @@ test('Coverage joins only the exact requirement inputs of this validation', () =
     const d = read();
     assert.equal(d.reviewSpec?.kind, 'requirement-unapproved');
     assert.equal(d.reviewSpec.requirements[0].evidence.quote, 'Only one save');
+    assert.deepEqual(d.reviewSpec.requirements.map(r => r.kind), [undefined, 'inferred', undefined]);
     assert.deepEqual(d.items[0].acs, ['AC1']);
     const report = () => require('../src/lib/report').renderReport(dir,
       { ...validation, human_gate:{recorded:'NOT_RECORDED'}, checks:[], impacts:[], leads:[] },

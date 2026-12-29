@@ -319,6 +319,177 @@ test('Coverage reads the reviewed behavior before a different or unavailable tic
   assert.equal(elements(view).filter(el => el.textContent === 'Approve spec' && el.tagName === 'button').length,1);
 });
 
+test('the paste example separates a successful status read from a successful export', () => {
+  const app = makeContext();
+  const { parseDeterministicAC, splitGWT } = require('../src/lib/requirements');
+  const example = app.specWritingExample();
+  const nodes = elements(example);
+  assert.equal(example.tagName, 'details');
+  assert.ok(!example.open);
+  assert.equal(nodes.some(el => ['a','button','input','textarea'].includes(el.tagName)), false);
+  const [block] = nodes.filter(el => el.tagName === 'pre');
+  const text = block.textContent;
+  const rows = parseDeterministicAC(text).map(splitGWT);
+  assert.equal(rows.length, 4);
+  assert.match(rows[0].when, /POST \/exports .*202.*queued/);
+  assert.match(rows[0].then, /received.*hide Download/);
+  for (const [index, state] of ['running', 'ready', 'failed'].entries()) {
+    const ac = rows[index + 1];
+    assert.match(ac.given, /report/i);
+    assert.match(ac.when, /GET \/exports\/73 .*200/);
+    assert.ok(ac.when.endsWith(state));
+    assert.equal(ac.then.includes('show Download'), state === 'ready');
+    assert.equal(ac.then.includes('hide Download'), state !== 'ready');
+  }
+  assert.match(rows[3].then, /error/);
+  assert.match(text, /## Open question\n.*no response/);
+  assert.ok(rows.every(ac => !JSON.stringify(ac).includes('no response')));
+  const perPr = app.specWritingExample(73);
+  assert.equal(elements(perPr).find(el => el.tagName === 'pre').textContent, text);
+  assert.match(elements(perPr).find(el => el.tagName === 'summary').getAttribute('aria-label'), /PR #73/);
+});
+
+test('opening a new standalone SPEC offers an example without supplying any input', () => {
+  const app = makeContext();
+  const create = app.document.createElement;
+  app.document.createElement = tag => {
+    const node = create(tag);
+    node.setCustomValidity = () => {};
+    return node;
+  };
+  vm.runInContext('state.config = {repos:[]}; renderNewTicket()', app);
+  const nodes = elements(app.document.getElementById('main'));
+  assert.ok(nodes.some(el => el.tagName === 'summary' && el.textContent === 'See a SPEC example'));
+  assert.equal(nodes.filter(el => el.tagName === 'textarea').length, 1);
+  assert.equal(nodes.find(el => el.tagName === 'textarea').value, '');
+});
+
+function openManualCheck(root) {
+  const panel = elements(root).find(el => el.className === 'manual-check');
+  assert.ok(panel, 'the reader can open Check by hand');
+  assert.equal(elements(panel).filter(el => el.tagName === 'pre').length, 0);
+  panel.open = true;
+  panel.listeners.toggle();
+  panel.listeners.toggle();
+  return elements(panel).filter(el => el.className === 'manual-example');
+}
+
+test('manual checks keep each linked example independent of the review outcome and other requests', () => {
+  const app = makeContext();
+  const first = {id:'AC1', given:'The export exists', when:'Read `GET /exports/{id}`',
+    then:'Show a link', evidence:{source:'PR', quote:'GET /exports/{id}'}};
+  const second = {id:'AC2', given:'No file', when:'Open the result', then:'Omit the link',
+    evidence:{quote:'No link'}};
+  const items = [{id:'I2', kind:'rule', text:'Saved rule', acs:['AC2','AC1'], result:'pass', label:'INFERRED',
+    verdicts:[{role:'business',note:'Actual answer is separate',verdict:'pass'}]}];
+  const view = app.itemsView({items, reviewSpec:{kind:'requirement-unapproved',requirements:[first,second]},
+    validation:{context_id:'1234abcd'}});
+  const [a,b,...extra] = openManualCheck(view);
+  assert.equal(extra.length,0);
+  assert.match(a.textContent,/AC2.*Prepare.*No file.*Action.*Open the result.*Expect.*Omit the link/s);
+  assert.doesNotMatch(a.textContent,/GET |Actual answer|Matched|Show a link/);
+  assert.match(b.textContent,/GET \/exports\/\{id\}.*client/i);
+  assert.match(b.textContent,/response/i);
+  assert.match(b.textContent,/time.?out|times out/i);
+  const [draft] = elements(a).filter(el=>el.tagName==='pre');
+  assert.match(draft.textContent,/Draft.*[Ii]nferred.*1234abcd.*I2.*AC2/s);
+  assert.match(draft.textContent,/\n    Given No file\n    When Open the result\n    Then Omit the link$/);
+  assert.ok(!elements(view).some(el=>el.tagName==='a'||el.tagName==='button'));
+  assert.match(view.textContent,/Actual answer is separate/);
+});
+
+test('manual checks distinguish the source of a rule from the source of each example', () => {
+  const app = makeContext();
+  const ac = {id:'AC1', given:'Signed in', when:'Read the profile', then:'Omit the field'};
+  for (const label of ['INFERRED', 'CONFIRMED']) {
+    for (const quote of ['', 'Return the profile']) {
+      const row = {id:'I3', kind:'rule', text:'Profile fields', acs:['AC1','AC2'], label,
+        result:'pass', verdicts:[]};
+      const requirements = [{...ac, kind:'inferred', evidence:{quote}}, {...ac, id:'AC2', evidence:{quote}}];
+      const view = app.itemsView({items:[row], reviewSpec:{requirements}});
+      const [first, second] = openManualCheck(view);
+      const sources = elements(view).filter(el => el.tagName === 'blockquote');
+      assert.match(sources[0].textContent, /AC1 · Inferred criterion/);
+      assert.doesNotMatch(sources[1].textContent, /Inferred/);
+      assert.ok(view.textContent.includes('Source label · ' + label));
+      for (const [card, expected] of [
+        [first, label === 'INFERRED' ? 'Inferred rule and criterion' : 'Inferred criterion'],
+        [second, label === 'INFERRED' ? 'Inferred rule' : ''],
+      ]) {
+        const heading = elements(card).find(el => el.tagName === 'span')?.textContent || '';
+        const draft = elements(card).find(el => el.tagName === 'pre').textContent.split('\n')[0];
+        for (const text of [heading, draft]) {
+          if (expected) assert.ok(text.includes(expected));
+          else assert.doesNotMatch(text, /Inferred/);
+          if (card === second) assert.doesNotMatch(text, /criterion/);
+          assert.equal(text.includes('No source quote'), !quote);
+        }
+      }
+    }
+  }
+});
+
+test('the same manual example uses the captured formal source and the selected standalone requirement', () => {
+  const app=makeContext();
+  const item={id:'AC7',given:'Đã chọn đơn',when:'Xem <img> giá',then:'Giữ nguyên 5.00',
+    evidence:{quote:'Giữ nguyên 5.00',source:'Ticket'}};
+  const newer={...item,then:'Newer unrelated rule'};
+  const t={state:'LIGHTWEIGHT_READY',requirements:{items:[newer]},stages:{},gates:{},
+    spec:{features:[],questions:[],warnings:[],requirement_items:[item]}};
+  const [formal]=openManualCheck(app.specDecision('APP-100',t));
+  const [light]=openManualCheck(app.requirementsBrief(t));
+  assert.match(formal.textContent,/Đã chọn đơn.*Xem <img> giá.*Giữ nguyên 5\.00/s);
+  assert.doesNotMatch(formal.textContent,/Newer unrelated/);
+  assert.match(light.textContent,/Newer unrelated/);
+  assert.ok(!elements(formal).some(el=>el.tagName==='img'));
+  assert.match(elements(formal).find(el=>el.tagName==='pre').textContent,/Draft/);
+});
+
+test('a plain sentence, missing setup and a multiline instruction cannot manufacture Gherkin steps', () => {
+  const app=makeContext();
+  const show=ac=>openManualCheck(app.requirementsBrief({requirements:{items:[{id:'AC1',...ac}]}}))[0];
+  const plain=show({given:'the change described by the ticket is in place',when:'this criterion applies',then:'Show a receipt'});
+  assert.match(plain.textContent,/What.*before.*What.*action.*Show a receipt/is);
+  assert.doesNotMatch(plain.textContent,/this criterion applies|change described|Given |Scenario:/);
+  for(const patch of [{given:''},{when:'Open\n    Then Sneak in'},{then:'Close\rScenario: Hidden'},
+    {id:'AC1\nFeature: Another'},{when:'Two\u2028lines'},{when:'Missing\u0000part'}]){
+    const example=show({given:'Open',when:'Click',then:'Saved',...patch});
+    assert.ok(!elements(example).some(el=>el.tagName==='pre'));
+  }
+  const weak=show({given:'Open',when:'Click',then:'Saved',kind:'inferred'});
+  assert.match(weak.textContent,/Inferred/);
+  assert.match(weak.textContent,/No source quote/);
+});
+
+test('a context starting with When stays verbatim without inventing a Given step', () => {
+  const app = makeContext();
+  const item = {id:'AC9',given:'When a client requests GET /invoices/27',when:'The invoice is returned',
+    then:'The total includes tax',evidence:{quote:'Return the total with tax.'}};
+  const [example] = openManualCheck(app.requirementsBrief({requirements:{items:[item]}}));
+  const draft = elements(example).find(el=>el.tagName==='pre').textContent;
+  assert.doesNotMatch(draft,/Given When/);
+  assert.match(draft,/\* When a client requests GET \/invoices\/27/);
+  assert.match(example.textContent,/What must be true before/);
+  assert.equal(elements(example).filter(el=>el.tagName==='dd')[0].textContent,item.given);
+  const quote = elements(example).find(el=>el.className==='manual-source');
+  assert.equal(quote.tagName,'details');
+  assert.match(quote.textContent,/Return the total with tax/);
+});
+
+test('manual checks never borrow a missing source or settle a conflicting rule', () => {
+  const app=makeContext();
+  const ac={id:'AC1',given:'Before',when:'Apply',then:'Older value'};
+  const show=(r={},basis={})=>app.itemsView({items:[{id:'I1',kind:'ac',text:'An expectation',acs:['AC1'],
+    expected:'Older value',verdicts:[],result:'pass',...r}],reviewSpec:{kind:'requirement',requirements:[ac],...basis},
+    validation:{context_id:'123abc'}});
+  assert.equal(openManualCheck(show()).length,1);
+  for(const row of [show({expected:'New value'}),show({kind:'gap'}),show({kind:'contradiction'}),
+    show({acs:['AC1','AC7']}),show({acs:[]}),show({}, {unavailable:'requirements'}),
+    show({}, {requirements:[ac,{...ac,then:'Second definition'}]})]){
+    assert.ok(!elements(row).some(el=>el.className==='manual-check'));
+  }
+});
+
 test('a SPEC answer opens its own source without interpreting a quote as markup', async () => {
   const app=makeContext();
   const note={role:'technical',unit_id:'U1',verdict:'cannot_determine',note:'Original invoice unavailable.',
