@@ -23,6 +23,32 @@ function withEnv(vars, fn) {
   try { return fn(); } finally { for (const [k, v] of Object.entries(before)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
 }
 
+// Codex 0.163/0.166 contacted ChatGPT and spawned git for plugin sync even
+// with a local provider. A blocked git process outlived turn.completed.
+test('fresh, resumed and text-only Codex workers disable background network clients', () => {
+  const { codexResumeArgs } = require('../src/lib/codex');
+  withEnv({ CODEX_USE_USER_CONFIG: '1', CODEX_PROFILE: 'corp' }, () => {
+    const job = { cwd: '.', outFile: 'out', model: 'DeepSeek-Flash', sandbox: 'read-only' };
+    const fresh = codexArgs(job);
+    const resumed = codexResumeArgs({ ...job, threadId: 'thread' });
+    const restricted = codexArgs({ ...job, promptOnly: true }, { base_url: 'https://gateway.example/v1' });
+    for (const args of [fresh, resumed, restricted, codexArgs({ ...job, promptOnly: true })]) {
+      for (const setting of ['features.plugins=false', 'features.apps=false', 'analytics.enabled=false',
+        'check_for_update_on_startup=false', 'web_search="disabled"', 'project_doc_max_bytes=0',
+        'skills.include_instructions=false']) {
+        assert.equal(args[args.indexOf(setting) - 1], '-c', setting);
+      }
+      assert.equal(args[args.indexOf('-m') + 1], job.model);
+    }
+    for (const args of [fresh, resumed]) assert.equal(args[args.indexOf('-p') + 1], 'corp');
+    assert.ok(resumed.indexOf('-p') < resumed.indexOf('resume'));
+    assert.ok(resumed.includes('sandbox_mode="read-only"'));
+    assert.ok(!restricted.includes('-p') && restricted.includes('--ignore-user-config'));
+    assert.ok(restricted.includes('model_provider="arw_payment"'));
+    assert.ok(restricted.includes('features.shell_tool=false'));
+  });
+});
+
 test('managed effort: no stage and no call ever sends model_reasoning_effort', () => {
   withEnv({ CODEX_EFFORT: 'managed' }, () => {
     for (const effort of ['low', 'high', 'max', 'managed']) {

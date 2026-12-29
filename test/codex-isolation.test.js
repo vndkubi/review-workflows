@@ -151,11 +151,36 @@ test('payment data reaches only a fresh filtered worker without repository tools
   }
 });
 
+// An absent <name>.config.toml let Codex send the BYOK model to its default endpoint.
+test('a missing or stale named profile blocks dispatch before fresh and resumed jobs', async () => {
+  const dir = tmpDir('arw-profile-'), source = userHome(), home = path.join(dir, 'worker');
+  fs.mkdirSync(home);
+  const fake = path.join(dir, 'fake.js'), marker = path.join(dir, 'started');
+  fs.writeFileSync(fake, "require('fs').writeFileSync(" + JSON.stringify(marker) + ",'yes')");
+  const vars = { CODEX_BIN: fake, CODEX_HOME: source, CODEX_ARW_HOME: home,
+    CODEX_USE_USER_CONFIG: '1', CODEX_PROFILE: 'corp', ARW_PAYMENT_DATA: 'auto' };
+  await withEnv(vars, async () => {
+    for (const resumeThreadId of [null, 'thread']) {
+      const file = 'corp.config.toml';
+      fs.writeFileSync(path.join(home, file), '# stale');
+      if (resumeThreadId) {
+        fs.writeFileSync(path.join(source, file), '# current');
+        fs.utimesSync(path.join(home, file), new Date(), new Date(Date.now() + 60000));
+      }
+      const res = await runCodex({ cwd: dir, attemptDir: dir, prompt: 'OK', model: 'custom', resumeThreadId });
+      assert.equal(res.error_class, 'config');
+      assert.match(res.error_message, /CODEX_PROFILE/);
+      assert.equal(fs.existsSync(marker), false);
+    }
+  });
+});
+
 test('payment isolation takes precedence over user config without affecting ordinary Codex jobs', async () => {
   const dir = tmpDir('arw-payment-config-');
   const fake = path.join(dir, 'fake.js');
   const home = path.join(dir, 'worker');
   const source = userHome();
+  fs.writeFileSync(path.join(source, 'normal.config.toml'), '# ordinary profile');
   fs.mkdirSync(home);
   fs.writeFileSync(path.join(home, 'config.toml'), '# ordinary profile');
   fs.writeFileSync(fake, [

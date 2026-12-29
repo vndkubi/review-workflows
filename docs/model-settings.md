@@ -4,6 +4,23 @@ Use this reference when a review stops early, retries a job or reports missing e
 Start with the failed attempt in **Calls** and its `receipts.json` entry. For a first
 review, follow [Setup](setup.md) and keep the defaults.
 
+## Codex workers on an internal gateway
+
+For a third-party provider, set `CODEX_USE_USER_CONFIG=1` and select the
+gateway with `model_provider` in the user's `config.toml`. Set `CODEX_MODEL`
+to the gateway model. If the provider is selected by a named profile, set
+`CODEX_PROFILE=corp` and put the selection in `corp.config.toml` in the same
+directory. Leave `CODEX_PROFILE` unset for a base configuration. Fresh and
+resumed jobs check that the selected profile exists and matches the worker
+copy before starting Codex. Restricted payment jobs use the separate
+[payment BYOK configuration](../AI-SETUP.md#payment-byok) and ignore profiles.
+
+ARW disables Codex plugins, apps, analytics, startup update checks and web
+search for all Codex model jobs. This avoids plugin synchronization with
+GitHub and ChatGPT even when the model provider is local. It is not a network
+firewall. Review any custom MCP servers, hooks and provider settings separately.
+Fetching a remote PR still requires access to its host.
+
 ## Codex BYOK and missing packet fields
 
 ARW requests JSON in the prompt and validates it locally by default for all

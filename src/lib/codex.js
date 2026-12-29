@@ -38,6 +38,15 @@ function mcpArgs(mcpServer) {
   ];
 }
 
+// Even with a custom provider, Codex can sync plugins via GitHub and contact
+// ChatGPT for discovery and analytics. A blocked git child can hold stdio
+// open after turn.completed. Apply these overrides on every worker launch.
+const workerDefaults = [
+  '-c', 'features.plugins=false', '-c', 'features.apps=false',
+  '-c', 'analytics.enabled=false', '-c', 'check_for_update_on_startup=false',
+  '-c', 'web_search="disabled"',
+];
+
 function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = [], ephemeral, mcpServer = null, promptOnly = false }, provider = null) {
   // project_doc_max_bytes=0: never auto-load AGENTS.md from the working
   // directory — in a PR checkout that file is author-controlled and would be
@@ -49,6 +58,7 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
   // there, and a PR author controls those.
   const isEphemeral = promptOnly || (ephemeral !== undefined ? Boolean(ephemeral) : process.env.ARW_SESSION_RESUME === 'off');
   const args = ['exec', ...images.flatMap((img) => ['--image', img]), '--json', '--skip-git-repo-check', ...(isEphemeral ? ['--ephemeral'] : []), '-s', sandbox, '-C', cwd, '-o', outFile, '-c', 'project_doc_max_bytes=0', '-c', 'skills.include_instructions=false'];
+  args.push(...workerDefaults);
   if (promptOnly || process.env.CODEX_USE_USER_CONFIG !== '1') {
     args.push('--ignore-user-config');
     // Since codex 0.162 Windows has no default sandbox: without one, every
@@ -72,12 +82,12 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
     }
     // Disable shell_tool itself. unified_exec selects a shell implementation
     // and some CLI builds keep that feature enabled regardless of the flag.
-    for (const feature of ['shell_tool','shell_snapshot','apps','plugins','multi_agent','view_image',
+    for (const feature of ['shell_tool','shell_snapshot','multi_agent','view_image',
       'browser_use','computer_use','image_generation','hooks','skill_search','skill_mcp_dependency_install',
       'goals','sleep_tool','workspace_dependencies']) {
       args.push('-c', 'features.' + feature + '=false');
     }
-    args.push('-c','approval_policy="never"','-c','agents.max_depth=0','-c','web_search="disabled"','-c','mcp_servers={}');
+    args.push('-c','approval_policy="never"','-c','agents.max_depth=0','-c','mcp_servers={}');
   } else args.push(...mcpArgs(mcpServer));
   args.push('-');
   return args;
@@ -89,9 +99,13 @@ function codexArgs({ cwd, outFile, model, effort, sandbox, schemaFile, images = 
 // `project_doc_max_bytes=0`, `skills.include_instructions=false`, and
 // `windows.sandbox` on Windows.
 function codexResumeArgs({ threadId, outFile, model, effort, sandbox = 'read-only', schemaFile, mcpServer = null }) {
+  // Profile is an exec option, not an option of its resume subcommand.
+  const profile = process.env.CODEX_USE_USER_CONFIG === '1' && process.env.CODEX_PROFILE;
   const args = [
     'exec',
+    ...(profile ? ['-p', profile] : []),
     'resume',
+    ...workerDefaults,
     '--json',
     '--skip-git-repo-check',
     '-o',
@@ -188,6 +202,21 @@ function prepareCodexHome({ source = userCodexHome(), home = codexHome(), userCo
     }
   }
   return home;
+}
+
+// A missing -p file can silently select the default provider. The private
+// home may still contain an older copy after a rename or failed refresh.
+function currentProfile(home, profile) {
+  if (!/^[A-Za-z0-9_.-]+$/.test(profile)) return false;
+  const name = profile + '.config.toml';
+  try {
+    const source = path.join(userCodexHome(), name);
+    const copy = path.join(home, name);
+    return fs.lstatSync(source).isFile() && fs.lstatSync(copy).isFile() &&
+      fs.readFileSync(source).equals(fs.readFileSync(copy));
+  } catch {
+    return false;
+  }
 }
 
 function classifyError(text) {
@@ -378,6 +407,13 @@ async function runWorker({ prompt: rawPrompt, cwd, attemptDir, model, effort, sa
         ? explicitNetStall
         : 600000;
   const started = Date.now();
+  const home = byokHome || (isolated ? prepareCodexHome({ home: workerHome, userConfig: false }) : prepareCodexHome());
+  const profile = !promptOnly && process.env.CODEX_USE_USER_CONFIG === '1' && process.env.CODEX_PROFILE;
+  if (profile && !currentProfile(home, profile)) {
+    return { ok: false, output: null, exit_code: null, elapsed_ms: Date.now() - started,
+      ...summarizeEvents(''), model: model || null, error_class: 'config',
+      error_message: 'CODEX_PROFILE requires a current <name>.config.toml in the user and private Codex homes. Check the profile name and file permissions.' };
+  }
   const relay = await acquireRelay();
   const proxyExtra = relay ? { HTTP_PROXY: relay.url, HTTPS_PROXY: relay.url } : {};
 
@@ -396,7 +432,6 @@ async function runWorker({ prompt: rawPrompt, cwd, attemptDir, model, effort, sa
       let liveThreadId = resumeThreadId || null;
       let liveCmds = 0;
       let liveTurns = 0;
-      const home = byokHome || (isolated ? prepareCodexHome({ home: workerHome, userConfig: false }) : prepareCodexHome());
       const env = workerEnv({ home, homeKey: 'CODEX_HOME', systemOnly:!!provider,
         extra: { RUST_LOG: provider ? 'warn' : process.env.RUST_LOG || 'warn', ...proxyExtra } });
       if (provider) env.ARW_BYOK_API_KEY = key;
