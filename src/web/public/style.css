@@ -188,6 +188,13 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .btn.danger { color: var(--bad); }
 .btn:disabled { opacity: .5; cursor: default; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.spec-decision { overflow-wrap: anywhere; }
+.spec-decision h2 { margin-top: 0; }
+.spec-decision ul { padding-left: 20px; }
+.spec-decision .spec-sources { padding: 0; list-style: none; }
+.spec-sources li { border-left: 3px solid var(--border); padding-left: 12px; }
+.spec-quote { white-space: pre-wrap; font-size: 1rem; line-height: 1.5; }
+.spec-decision li + li, .spec-decision details { margin-top: 10px; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 

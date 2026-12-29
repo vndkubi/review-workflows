@@ -1544,6 +1544,29 @@ test('standard review limits separate calls, estimated input and missing configu
   assert.doesNotMatch(text({ calls: -1, input: 'bad' }), /uncapped|-1|bad/);
 });
 
+test('SPEC shows the source, assumptions and open questions before approval', () => {
+  const app = makeContext();
+  const item = { id: 'AC1', then: 'Derived interpretation', evidence: { source: 'ticket', quote: '<img> Keep the original text' } };
+  const spec = { requirement_items: [item], features: [{ id: 'F1', name: 'Fees', decision_table: [
+    { rule: 'R1', label: 'INFERRED', conditions: { amount: ['Zero'] }, results: { fee: 'Waived' } },
+  ] }], questions: [{ feature: 'F1', id: 'Q1', kind: 'gap', text: 'What if missing?' }], warnings: ['Check source'] };
+  const render = () => app.specDecision('ABC-1', { spec, gates: {}, stages: {} });
+  const view = render();
+  const text = view.textContent;
+  const at = text.indexOf('Approve spec');
+  assert(at > 0);
+  for (const term of ['AC1', '<img> Keep the original text', 'Derived interpretation', 'Inferred', 'Zero', 'Waived', 'Q1', 'What if missing?', 'Check source'])
+    assert(text.includes(term) && text.indexOf(term) < at, term);
+  const hasImage = node => node.tagName === 'img' || node.children.some(hasImage);
+  assert.equal(hasImage(view), false);
+  delete item.evidence;
+  assert.match(render().textContent, /No source quote/);
+  spec.requirement_items = [];
+  assert.match(render().textContent, /No requirement items/);
+  spec.requirement_items = Array.from({ length: 120 }, (_, i) => ({ ...item, id: 'AC' + i }));
+  assert.match(render().textContent, /AC119/);
+});
+
 test('batch scope deduplicates PRs in selection order', () => {
   const app = makeContext();
   assert.equal(app.reviewScope('12, 12', false).batch, false);

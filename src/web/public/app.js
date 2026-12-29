@@ -841,7 +841,7 @@ async function prSpecView(intent, d) {
     h('h3', {}, whose),
     h('div', { class: 'row my10' }, statusBadge(t.state), h('span', { class: `badge ${t.spec.clean ? 'ok' : 'warn'}` }, t.spec.clean ? 'spec clean' : 'spec needs a decision'),
       h('a', { class: 'small', href: `#/ticket/${intent.key}` }, `${intent.key}: evidence, requirement items, model calls`)),
-    specGate(intent.key, t),
+    specDecision(intent.key, t),
     specView(t.spec));
 }
 
@@ -2562,7 +2562,7 @@ async function renderTicket(key) {
       ? h('div', { class: 'notice' }, `No ticket: this intent was read from ${t.stages.intake.source.replace(/^github-pr:/, '')} — the description, linked issues, commit messages and the comments and test names its author added, never the code. It is the author's claim. Approving the spec confirms that this is what the change should do; no policy approves it for you.`)
       : null,
     job ? livePanel(job) : null,
-    s ? specGate(key, t) : null,
+    s ? specDecision(key, t) : null,
     h('div', { class: 'panel' },
       h('div', { class: 'row' }, h('span', { class: 'label' }, 'Pipeline'), repo,
         h('button', { class: 'btn primary', onclick: advance() }, 'Continue'),
@@ -2577,6 +2577,45 @@ async function renderTicket(key) {
     section('Ticket evidence', t.evidence ? h('details', {}, h('summary', {}, 'Show ticket text (untrusted)'), h('pre', { class: 'log' }, t.evidence)) : h('p', { class: 'muted' }, 'None.')),
     h('details', { class: 'panel fold' }, h('summary', {}, 'Stage history (' + Object.keys(t.stages).length + ')'), h('table', {}, h('tbody', {}, Object.entries(t.stages).map(([name, st]) => h('tr', {}, h('td', {}, name), h('td', {}, statusBadge(st.status)), h('td', { class: 'small muted' }, fmtTime(st.at))))))),
   );
+}
+
+// Use the requirements captured in this SPEC. Separately extracted items
+// below the pipeline may belong to a newer intake.
+function specDecision(key, t) {
+  const s = t.spec;
+  const items = s.requirement_items || [];
+  const source = item => {
+    const quote = item.evidence?.quote;
+    return h('li', {},
+      h('div', { class: 'small muted' }, item.id, quote ? ' · ' + (item.evidence.source || 'Source') : ' · No source quote'),
+      quote ? h('div', { class: 'spec-quote' }, quote) : null,
+      item.then && item.then !== quote ? h('div', {}, h('strong', {}, 'Expected result · '), item.then) : null);
+  };
+  const readable = label => String(label).replace(/_/g, ' ');
+  const assumptions = s.features.flatMap(f => f.decision_table.filter(r => r.label === 'INFERRED').map(r =>
+    h('li', {}, h('strong', {}, readable(f.name) + ' · ' + r.rule),
+      h('div', {}, h('strong', {}, 'When '), Object.entries(r.conditions).map(([k, v]) => readable(k) + ' = ' + v.join(' or ')).join(' and ')),
+      h('div', {}, h('strong', {}, 'Then '), Object.entries(r.results).map(([k, v]) => readable(k) + ' = ' + v).join(', ')))));
+  const questions = new Map();
+  const names = new Map(s.features.map(f => [f.id, f.name]));
+  for (const q of s.questions) {
+    if (!questions.has(q.feature)) questions.set(q.feature, []);
+    questions.get(q.feature).push(q);
+  }
+  return h('div', { class: 'spec-decision' },
+    h('section', { class: 'panel' },
+      h('h2', {}, 'What the requirements say'),
+      items.length ? h('ul', { class: 'spec-sources' }, items.map(source))
+        : h('p', { class: 'notice' }, 'No requirement items in this SPEC. Check the original evidence before deciding.'),
+      assumptions.length ? h('div', {}, h('h3', {}, 'Inferred rules · ' + assumptions.length),
+        h('p', { class: 'small muted' }, 'Check these assumptions against the intended behavior.'),
+        h('ul', {}, assumptions)) : null,
+      s.questions.length ? h('div', {}, h('h3', {}, 'Open questions · ' + s.questions.length),
+        [...questions].map(([id, rows]) => h('details', { class: 'fold', open: s.questions.length <= 3 },
+          h('summary', {}, (id ? id + ' · ' : '') + readable(names.get(id) || 'Other questions') + ' (' + rows.length + ')'),
+          h('ul', {}, rows.map(q => h('li', {}, h('strong', {}, q.id), ' (' + q.kind + ') ' + q.text)))))) : null,
+      s.warnings.length ? h('div', { class: 'notice' }, s.warnings.join(' · ')) : null),
+    specGate(key, t));
 }
 
 function specGate(key, t) {
@@ -2625,8 +2664,6 @@ function specView(s) {
     h('div', { class: 'stats' }, stat(st.rules, 'rules'), stat(st.combinations, 'combinations checked'), stat(st.scenarios, 'scenarios'), stat(st.items, 'review items'),
       stat(st.gaps, 'gaps'), stat(st.contradictions, 'contradictions'), stat(st.inferred_rules, 'inferred rules')),
   ];
-  if (s.questions.length) out.push(h('h3', {}, 'Open questions'), h('ul', {}, s.questions.map((q) => h('li', {}, h('strong', {}, q.id), ` (${q.kind}) ${q.text}`))));
-  if (s.warnings.length) out.push(h('div', { class: 'notice' }, s.warnings.join(' · ')));
   for (const f of s.features) {
     const vars = f.variables.map((v) => v.id);
     const outs = f.outcomes.map((o) => o.id);
@@ -2653,7 +2690,7 @@ function requirementsTable(req) {
   return [
     h('p', { class: 'small muted' }, `extraction ${req.extraction} · sources ${req.sources.join(', ')}`),
     req.note ? h('div', { class: 'notice' }, req.note) : null,
-    table(['ID', 'Kind', 'Risk', 'Given', 'When', 'Then', 'Quote'], req.items.map((i) => [i.id, i.kind, i.risk, i.given, i.when, i.then, h('span', { class: 'small muted' }, i.evidence.quote)])),
+    table(['ID', 'Kind', 'Risk', 'Given', 'When', 'Then', 'Quote'], req.items.map((i) => [i.id, i.kind, i.risk, i.given, i.when, i.then, h('span', { class: 'small muted' }, i.evidence?.quote || 'No source quote')])),
   ];
 }
 
