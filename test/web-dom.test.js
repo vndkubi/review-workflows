@@ -2276,3 +2276,37 @@ test('the reader never locates a quote on the other revision or a missing range'
     assert.equal(elements(item).filter(e=>e.tagName==='mark').length,0);
   }
 });
+
+test('cost per completion includes unfinished work and separates missing usage and local diffs', () => {
+  const app = makeContext();
+  const present = vm.runInContext('reviewCostView',app);
+  const row = {kind:'pr',id:'sample__ui__1',tokens:100,complete:true,calls:3,missing:0,unattributed:0};
+  const view = present([row,
+    {...row,id:'sample__ui__2',complete:false,tokens:200},
+    {...row,id:'sample__ui__3',missing:1,tokens:77},
+    {...row,id:'sample__ui__4',kind:'local',tokens:400},
+    {id:'sample__ui__5',reason:'Receipts unavailable'},
+  ]);
+  const [pr,local] = elements(view).filter(n=>n.tagName==='section');
+  assert.match(pr.textContent,/377 reported tokens/i);
+  assert.match(pr.textContent,/300 tokens per completed review/i);
+  assert.match(pr.textContent,/200 tokens in 1 unfinished review/i);
+  assert.match(pr.textContent,/1 call.*missing/i);
+  assert.doesNotMatch(pr.textContent,/400|NaN|Infinity|saved money/i);
+  assert.match(local.textContent,/400 tokens per completed review/i);
+  assert.match(view.textContent,/Receipts unavailable/);
+  assert.deepEqual(elements(pr).filter(n=>n.tagName==='a').map(n=>n.getAttribute('href')),
+    ['#/pr/sample__ui__2','#/pr/sample__ui__1','#/pr/sample__ui__3']);
+});
+
+test('cost per completion never divides by zero or presents a partial or unsafe sum as a total', () => {
+  const present = vm.runInContext('reviewCostView',makeContext());
+  const row = {id:'sample__ui__6',kind:'pr',calls:1,tokens:17,missing:0,complete:false,unattributed:1};
+  assert.match(present([]).textContent,/No saved reviews/);
+  for (const rows of [[row],[{...row,missing:1,complete:true}],
+    [row,{...row,id:'sample__ui__7',tokens:Number.MAX_SAFE_INTEGER,complete:true}]]) {
+    const text = present(rows).textContent;
+    assert.doesNotMatch(text,/NaN|Infinity|\d tokens per completed review/);
+    assert.match(text,/unknown|no completed/i);
+  }
+});

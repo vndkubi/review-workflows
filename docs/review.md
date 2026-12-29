@@ -542,4 +542,31 @@ with no checklist item behind it), **avoid** (look-alike findings rejected in tw
 under "## Learned from reviews" with the next free `CK-<CAT>-<n>` id; the new policy hash refreshes later
 reviews. The dashboard's **Insights** page shows both, with one-click accept.
 
+### Tokens per completed review
+
+On **Insights**, choose a period and expand **Tokens per completed review**.
+Open a review in the list to inspect its current **Diagnostics → Cost**.
+The panel reads saved results on demand. **Refresh costs** checks them
+again without starting a job.
+
+Each row uses one current validation and the planning and review receipts
+that agree with its counts. The period follows the latest recorded phase
+or the creation date, so a review can include calls outside that period.
+The retrospective above can include older revisions. Local diffs have a
+separate calculation. Ticket work, separate reviewer sessions and
+repository reviews are outside this panel.
+
+If a completed review used 100 tokens and an unfinished one used 200,
+the pair cost 300 tokens per completion. Cache hits and retries are
+already included. A third review missing usage stays in the reported
+counts, outside both sides of the ratio. With no completed reviews in
+the fully measured group the ratio is unknown. Open **outside the totals**
+to see why a saved row could not be included.
+
+Completion requires a passing execution, complete work and no gaps. It
+does not establish that the code is correct. These counts describe
+saved snapshots across potentially different tools, models and changes.
+They cannot establish a bill, savings, return on investment or a controlled
+comparison between versions.
+
 [Documentation index](README.md)

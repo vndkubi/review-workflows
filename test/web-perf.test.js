@@ -592,3 +592,159 @@ test('manual PR size check reads just the selected revision metadata and respect
     else process.env.ARW_LARGE_PR_LINES = limit;
   }
 });
+
+// A local diff also lives under runs/prs. Summing the sidebar, or every
+// revision in the retrospective, gives the wrong cost per completed PR.
+function costExample(n, { local = false, at = new Date().toISOString() } = {}) {
+  const {sha256Value} = require('../src/lib/util');
+  const repo = 'sample/meter', dir = prDir(repo, n);
+  const body = {
+    execution: {model:'review-model', judge_model:'judge-model'},
+    source: {base_sha:'a'.repeat(40), head_sha:n.toString(16).padStart(40, '0')},
+    inputs: [{id:'intent', kind:'ticket', sha256:'1'.repeat(64)}],
+  };
+  const digest = sha256Value(body), context = digest.slice(0,16);
+  const revision = path.join(dir, 'review', 'revisions', context);
+  const handle = {context_id:context, context_digest:digest};
+  const plan = {input_tokens:18, output_tokens:2, cached_input_tokens:6};
+  const review = {input_tokens:70, output_tokens:10, cached_input_tokens:60};
+  const validation = {
+    ...handle, complete:true, status:'EXECUTED_PASS', gaps:[], drift:[],
+    usage:{...review, calls:1, repair_calls:1, plan:{...plan,calls:1,repair_calls:0}},
+  };
+  const run = {kind:'pr-review',created_at:at,identity:{...body.source,repo,pr:n,local:local?{mode:'branch'}:null}};
+  const receipts = {job:[{mode:'repair', model:'review-model', usage:review}]};
+  const save = () => {
+    writeJson(path.join(dir,'run.json'), run);
+    writeJson(path.join(dir,'review','context.json'), handle);
+    writeJson(path.join(revision,'context.json'), {...handle,...body});
+    writeJson(path.join(revision,'validation.json'), validation);
+    writeJson(path.join(revision,'receipts.json'), receipts);
+    writeJson(path.join(dir,'plan-work','receipts.json'), {plan:[{mode:'full',usage:plan}]});
+    touch(path.join(dir,'run.json'));
+  };
+  save();
+  return {dir, revision, context, handle, run, validation, receipts, save};
+}
+
+test('review costs count one current plan and review, keep local diffs separate and flag incomplete usage', async t => {
+  const {call} = await serve(t);
+  const a = costExample(201), b = costExample(202,{local:true});
+  const c = costExample(203,{at:'2000-01-01T00:00:00.000Z'});
+  const read = async query => {
+    const r = await call('GET','/api/review-costs'+query);
+    assert.equal(r.status,200);
+    return r.json.filter(x=>x.id.startsWith('sample__meter__20'));
+  };
+  writeJson(path.join(a.dir,'review/revisions/obsolete/receipts.json'),a.receipts);
+  writeJson(path.join(b.dir,'reviewer/current.json'),{id:'f'.repeat(32)});
+  const result = await read('?since=7');
+  assert.deepEqual(result.map(r=>r.id).sort(),['sample__meter__201','sample__meter__202']);
+  const row = result.find(r=>r.kind==='pr');
+  assert.deepEqual(row,{id:'sample__meter__201',kind:'pr',context:a.context,complete:true,
+    tokens:100,calls:2,missing:0,unattributed:1});
+  assert.equal(result.find(r=>r.kind==='local').context,b.context);
+  assert.equal((await read('')).length,3);
+  c.run.phases = {batch:{at:new Date().toISOString()}};
+  c.receipts.job[0].usage.output_tokens = 0;
+  c.validation.usage.output_tokens = 0;
+  c.receipts.job[0].missing_usage = ['output_tokens'];
+  c.validation.status = 'EXECUTED_FAIL';
+  c.save();
+  const changed = (await read('?since=7')).find(r=>r.context===c.context);
+  assert.deepEqual([changed.complete,changed.tokens,changed.missing],[false,90,1]);
+  c.receipts.job[0].model = 'judge-model';
+  c.receipts.job[0].missing_usage = [];
+  c.receipts.job[0].turns = 0;
+  c.validation.status = 'EXECUTED_PASS';
+  c.validation.gaps = [{id:'T1'}];
+  c.save();
+  const gap = (await read('')).find(r=>r.context===c.context);
+  assert.deepEqual([gap.complete,gap.missing],[false,1]);
+});
+
+test('costs explain unbound rows and keep the other reviews readable', async t => {
+  const {call} = await serve(t);
+  const bad = costExample(211), valid = costExample(212);
+  async function issue(pattern) {
+    const r = await call('GET','/api/review-costs');
+    assert.equal(r.status,200);
+    const row = r.json.find(x=>x.id==='sample__meter__211');
+    assert.match(row.reason,pattern);
+    assert.equal(row.tokens,undefined);
+    assert.equal(r.json.find(x=>x.context===valid.context).tokens,100);
+  }
+  bad.receipts.job[0].model = 'other';
+  bad.save();
+  await issue(/model/i);
+  bad.receipts.job[0].model = 'review-model';
+  bad.validation.usage.plan.input_tokens++;
+  bad.save();
+  await issue(/receipts/i);
+  bad.validation.usage.plan.input_tokens--;
+  bad.validation.drift = ['changed'];
+  bad.save();
+  await issue(/drift/i);
+  bad.validation.drift = [];
+  const head = bad.run.identity.head_sha;
+  bad.run.identity.head_sha = 'b'.repeat(40);
+  bad.save();
+  await issue(/revision/i);
+  bad.run.identity.head_sha = head;
+  bad.save();
+  const ctx = path.join(bad.revision,'context.json');
+  writeJson(ctx,{...JSON.parse(fs.readFileSync(ctx)),other:true});
+  await issue(/context/i);
+  bad.save();
+  fs.writeFileSync(path.join(bad.revision,'receipts.json'),'{');
+  await issue(/receipts/i);
+  bad.save();
+  fs.writeFileSync(path.join(bad.revision,'validation.json'),'{');
+  await issue(/unreadable/i);
+  bad.save();
+  writeJson(path.join(bad.dir,'review/context.json'),{context_id:'other'});
+  await issue(/context/i);
+  bad.save();
+});
+
+test('costs refresh the affected snapshot and set aside a review changed while it was being read', async () => {
+  const a = costExample(221);
+  const file = path.join(a.revision,'receipts.json');
+  const read = async () => (await data.reviewCosts()).find(r => r.id === 'sample__meter__221');
+  const original = fs.readFileSync;
+  let reads = 0;
+  try {
+    fs.readFileSync = function (name,...rest) {
+      const value = original.call(this,name,...rest);
+      if (name === file && ++reads === 1) touch(file);
+      return value;
+    };
+    assert.match((await read()).reason,/Changed while reading/);
+    assert.equal((await read()).tokens,100);
+    assert.equal((await read()).tokens,100);
+    assert.equal(reads,2);
+    a.receipts.job[0].usage.input_tokens++;
+    a.validation.usage.input_tokens++;
+    a.save();
+    touch(file);
+    assert.equal((await read()).tokens,101);
+    assert.equal(reads,3);
+  } finally {
+    fs.readFileSync = original;
+  }
+});
+
+test('a cost snapshot with malformed scope or offsetting invalid counts cannot enter the denominator', async () => {
+  const a = costExample(222);
+  const read = async () => (await data.reviewCosts()).find(r => r.id === 'sample__meter__222');
+  a.run.identity.local = 'false';
+  a.save();
+  assert.match((await read()).reason,/identity/i);
+  a.run.identity.local = null;
+  a.receipts.job.push({mode:'full',model:'review-model',usage:{input_tokens:-1,output_tokens:2,cached_input_tokens:0}});
+  a.validation.usage.calls++;
+  a.validation.usage.input_tokens--;
+  a.validation.usage.output_tokens += 2;
+  a.save();
+  assert.match((await read()).reason,/receipts/i);
+});

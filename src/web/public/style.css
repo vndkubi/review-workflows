@@ -801,3 +801,18 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+#review-costs { overflow-wrap:anywhere; }
+#review-costs summary { cursor:pointer; }
+#review-costs .review-cost-group { border-top:1px solid var(--border); margin:14px 0; font-variant-numeric:tabular-nums; }
+#review-costs .review-cost-metric { border-left:3px solid var(--accent); padding:10px 12px; background:var(--panel-2); }
+#review-costs .review-cost-metric strong { display:block; font-size:16px; margin-bottom:4px; }
+#review-costs .review-cost-list { list-style:none; padding:0; margin:6px 0; }
+#review-costs .review-cost-line { display:grid; grid-template-columns:minmax(0,1fr) 8em minmax(0,1fr); align-items:baseline; gap:2px 12px; padding:9px 0; border-bottom:1px solid var(--border); }
+#review-costs .review-cost-line .small { grid-column:1/-1; color:var(--muted); }
+#review-costs .review-cost-line span + span { text-align:right; }
+#review-costs .btn { margin-top:12px; }
+@media (max-width:780px) {
+  #review-costs .review-cost-line { grid-template-columns:auto minmax(0,1fr); }
+  #review-costs .review-cost-line a { grid-column:1/-1; }
+}

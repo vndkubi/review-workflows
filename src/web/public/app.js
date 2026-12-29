@@ -5064,6 +5064,84 @@ function diskPanel() {
 }
 
 // ---------- insights: retrospective, checklist proposals, acceptance ----------
+function reviewCostGroup(title, rows) {
+  const known = rows.filter(r => r.missing === 0);
+  const unfinished = known.filter(r => !r.complete);
+  const completed = known.length - unfinished.length;
+  const sum = (list, key) => {
+    const value = list.reduce((n,r) => n + r[key], 0);
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  };
+  const reported = sum(rows,'tokens'), total = sum(known,'tokens'), partial = sum(unfinished,'tokens');
+  const missing = sum(rows,'missing'), unnamed = sum(rows,'unattributed');
+  const count = (n,label) => fmtNum(n) + ' ' + label + (n === 1 ? '' : 's');
+  const ordered = [...rows].sort((a,b) => b.tokens - a.tokens || a.id.localeCompare(b.id));
+  const entry = row => h('li', {class:'review-cost-line'},
+    h('a', {href:'#/pr/'+row.id, onclick:() => TabState.set('pr-tab:'+row.id,'Cost')},
+      row.id.replace('__','/').replace(/__(\d+)$/, '#$1')),
+    h('span', {}, row.complete ? 'Complete' : 'Unfinished'),
+    h('span', {}, fmtNum(row.tokens) + (row.missing ? ' reported tokens' : ' tokens')),
+    row.missing ? h('span', {class:'small'}, count(row.missing,'call') + ' missing usage') : null);
+  return h('section', {class:'review-cost-group'},
+    h('h3', {}, title),
+    h('p', {}, count(rows.length,'review'), ' · ', fmtNum(rows.filter(r=>r.complete).length), ' complete · ',
+      count(sum(rows,'calls'),'call'), ' · ', reported == null ? 'Token sum unknown' : fmtNum(reported) + ' reported tokens'),
+    missing ? h('p', {class:'notice'}, 'Total unknown. ', count(missing,'call'), ' missing usage across ',
+      count(rows.length-known.length,'review'), '. Those reviews are outside the ratio below.') : null,
+    reported == null || !known.length ? h('p', {}, 'Cost per completion unknown.') :
+      h('div', {class:'review-cost-metric'},
+        h('strong', {}, completed ? fmtNum(Math.round(total/completed)) + ' tokens per completed review'
+          : 'No completed reviews with full token counts.'),
+        h('div', {}, 'With full token counts · ', count(known.length,'review'), ' · ',
+          fmtNum(total), ' tokens · ', fmtNum(completed), ' complete'),
+        unfinished.length ? h('div', {}, fmtNum(partial), ' tokens in ', count(unfinished.length,'unfinished review'),
+          total ? ' (' + (100*partial/total).toFixed(1) + '%)' : '') : null),
+    unnamed ? h('p', {class:'small muted'}, 'Model name missing on ', count(unnamed,'call'), '.') : null,
+    h('p', {class:'small muted'}, 'Open Cost for the current review. Sorted by reported tokens.'),
+    h('ul', {class:'review-cost-list'}, ordered.slice(0,5).map(entry)),
+    ordered.length > 5 ? h('details', {class:'fold'},
+      h('summary', {}, 'Show ', fmtNum(ordered.length-5), ' more'),
+      h('ul', {class:'review-cost-list'}, ordered.slice(5).map(entry))) : null);
+}
+
+function reviewCostView(rows) {
+  if (!rows.length) return h('p', {}, 'No saved reviews in this period.');
+  const prs = rows.filter(r=>r.kind==='pr'), local = rows.filter(r=>r.kind==='local');
+  const excluded = rows.filter(r=>r.reason);
+  return h('div', {},
+    h('p', {class:'small muted'}, 'One current snapshot per review active in this period. Planning and review only. ',
+      'Older revisions, tickets and separate reviewer sessions are excluded.'),
+    excluded.length ? h('details', {class:'fold'},
+      h('summary', {}, fmtNum(excluded.length), ' outside the totals'),
+      h('ul', {}, excluded.map(r=>h('li',{},r.id,' · ',r.reason)))) : null,
+    prs.length ? reviewCostGroup('Pull requests',prs) : null,
+    local.length ? reviewCostGroup('Local diffs',local) : null,
+    h('details', {class:'fold small'}, h('summary', {}, 'How to read these numbers'),
+      h('p', {}, 'Complete means execution passed with all required work finished and no gaps. It does not mean the change is correct.'),
+      h('p', {}, 'Divide input and output from all reviews with full counts, including unfinished work, by completions in that same group. ',
+        'Cache hits and repairs are included once. Review size, tools and settings can vary. These figures do not establish savings or ROI.')));
+}
+
+function reviewCostPanel(since, signal) {
+  const content = h('div', {});
+  let loaded = false;
+  async function refresh() {
+    loaded = true;
+    put(content,h('p',{role:'status'},'Reading saved costs…'));
+    try {
+      const rows = await api('GET', '/api/review-costs'+(since==='all'?'':'?since='+since), undefined, signal);
+      put(content,reviewCostView(rows),h('button',{class:'btn',onclick:refresh},'Refresh costs'));
+    } catch (e) {
+      if (!signal?.aborted) put(content,h('p',{class:'notice bad',role:'alert'},'Costs unavailable. ',e.message),
+        h('button',{class:'btn',onclick:refresh},'Retry costs'));
+    }
+  }
+  const panel = h('details', {class:'panel fold',id:'review-costs',open:document.getElementById('review-costs')?.open,
+    ontoggle:()=>{if (panel.open && !loaded) return refresh();}},
+    h('summary', {}, 'Tokens per completed review'), content);
+  return panel;
+}
+
 async function renderInsights() {
   const since = TabState.get('retro-since') || '30';
   const pick = h('select', { 'aria-label': 'period' }, [['7', 'last 7 days'], ['30', 'last 30 days'], ['90', 'last 90 days'], ['all', 'all runs']].map(([v, l]) => h('option', { value: v, selected: v === since }, l)));
@@ -5082,6 +5160,7 @@ async function renderInsights() {
     h('p', { class: 'muted' }, 'Based on local runs and recorded decisions. Missing labels are unknown. Small samples may not represent future reviews.'),
     h('div', { class: 'row' }, pick),
     retroTop,
+    isDemoMode() ? null : reviewCostPanel(since, state.navigationRead?.signal),
     h('details', { class: 'panel fold', open: true }, h('summary', {}, 'Feedback & acceptance'), acceptanceBox),
     h('details', { class: 'panel fold' }, h('summary', {}, 'Jobs, validation and reviewers'), retroBottom),
     h('details', { class: 'panel fold' }, h('summary', {}, 'Checklist proposals'), proposalsBox),

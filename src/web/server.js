@@ -230,6 +230,11 @@ function insightsSignature() {
   return cache.digest(parts.join('\n'));
 }
 
+function insightDays(q) {
+  const days = Number(q.get('since'));
+  return Number.isFinite(days) && days > 0 ? Math.min(days, 3650) : undefined;
+}
+
 const insightsCached = (key, compute, opts) => cache.cached(`insights:${key}`, insightsSignature, compute, opts);
 
 // The repository a case file names, read again only when the file changes.
@@ -741,9 +746,9 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
         throw data.httpError(400, err.message);
       }
     }],
+    ['GET', /^\/api\/review-costs$/, (m, q) => data.reviewCosts(insightDays(q))],
     ['GET', /^\/api\/retro$/, (m, q) => {
-      const days = Number(q.get('since'));
-      const sinceDays = Number.isFinite(days) && days > 0 ? Math.min(days, 3650) : undefined;
+      const sinceDays = insightDays(q);
       // A "last N days" window moves with the clock, not only with the files.
       return insightsCached(`retro:${sinceDays || 'all'}`, () => require('../lib/retro').retrospective({ sinceDays }), { maxAgeMs: 10 * 60 * 1000 });
     }],

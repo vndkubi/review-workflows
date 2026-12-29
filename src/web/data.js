@@ -193,6 +193,58 @@ function listRuns() {
   return { tickets: tickets.sort(byDate), prs: prs.sort(byDate) };
 }
 
+// Read one current validation per ordinary review, on demand. A context
+// can change while this request is in flight. Never combine generations.
+function savedCost(dir, id, since) {
+  const files = [path.join(dir,'run.json'),path.join(dir,'review','context.json')];
+  const initial = cache.filesSig(files);
+  const run = readJsonIfExists(files[0]);
+  if (!run) return null;
+  const at = latest(Object.values(run.phases || {}).map(p => p?.at)) || run.created_at;
+  if (since && (!at || !Number.isFinite(Date.parse(at)))) return {id,reason:'Review date unavailable'};
+  if (since && at < since) return null;
+  const identity = run.identity;
+  if (typeof identity?.repo !== 'string' || !identity.repo.includes('/') || !Number.isSafeInteger(identity.pr) ||
+      (identity.local != null && typeof identity.local.mode !== 'string') ||
+      identity.repo.replace('/', '__') + '__' + identity.pr !== id)
+    return {id,reason:'Review identity unavailable'};
+  const pointer = readJsonIfExists(files[1]);
+  const context = pointer?.context_id;
+  if (typeof context !== 'string' || !/^[a-f0-9]{16}$/.test(context)) return {id,reason:'No current context'};
+  const revision = revisionDir(dir,context);
+  const inputs = ['context.json','validation.json','receipts.json'].map(name => path.join(revision,name));
+  inputs.push(path.join(dir,'plan-work','receipts.json'));
+  const signature = cache.filesSig(inputs);
+  const row = cache.cached('review-cost:'+dir, () => initial+'|'+context+'|'+signature, () => {
+    const frozen = readJsonIfExists(inputs[0]);
+    if (frozen?.context_id !== context || frozen.context_digest !== pointer.context_digest ||
+        frozen.context_digest?.slice(0,16) !== context) return {reason:'Context no longer matches'};
+    return require('./pr-cost').reviewCostRow(dir, revision, readJsonIfExists(inputs[1]), frozen, identity);
+  });
+  if (initial !== cache.filesSig(files) || signature !== cache.filesSig(inputs))
+    return {id,reason:'Changed while reading. Refresh to try again.'};
+  return {id,...row};
+}
+
+async function reviewCosts(sinceDays) {
+  const base = path.join(RUNS,'prs');
+  if (!fs.existsSync(base)) return [];
+  const since = sinceDays ? new Date(Date.now()-sinceDays*86400000).toISOString() : null;
+  const rows = [];
+  for (const entry of await fs.promises.readdir(base,{withFileTypes:true})) {
+    const id = entry.name;
+    if (!entry.isDirectory() || !PR_ID.test(id)) continue;
+    await new Promise(resolve => setImmediate(resolve));
+    try {
+      const row = savedCost(path.join(base,id),id,since);
+      if (row) rows.push(row);
+    } catch {
+      rows.push({id,reason:'Unreadable review'});
+    }
+  }
+  return rows;
+}
+
 function latest(dates) {
   return dates.filter(Boolean).sort().pop() || null;
 }
@@ -792,4 +844,4 @@ function sourceSnippet(id, file, { repo, sourceRefId, contextId, revision = 'rev
   return { path: file, revision, sha: rev, from, to, highlight: [Number(start), Number(end)], lines: lines.slice(from - 1, to) };
 }
 
-module.exports = { listRuns, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };
+module.exports = { listRuns, reviewCosts, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };
