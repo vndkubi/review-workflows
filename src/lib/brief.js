@@ -7,8 +7,9 @@
 // finding id), so the brief adds no model text of its own.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readJsonIfExists } = require('./util');
-const { revisionDir } = require('./freeze');
+const { readJsonIfExists, sha256 } = require('./util');
+const { loadContext, revisionDir } = require('./freeze');
+const { reviewItemsEntry } = require('./spec-evidence');
 const { packetRel } = require('./driver');
 const { effectiveAliases } = require('./outcome');
 const { TEST } = require('./viewpoint-checks');
@@ -77,6 +78,8 @@ function situationOf(item, scenarios) {
   // "AC1: given X, when Y, then Z": the situation is the given and when; the
   // then is what the spec expects, shown in its own column.
   const gwt = /^[A-Z]+\d+: given (.*?), when (.*?), then /s.exec(item.text || '');
+  if (gwt && item.expected && gwt[1] === 'the change described by the ticket is in place' &&
+    gwt[2] === 'this criterion applies' && item.text.slice(gwt[0].length) === item.expected) return '';
   if (gwt) return `Given ${gwt[1].replace(/\.$/, '')}, when ${gwt[2].replace(/\.$/, '')}`;
   return item.text || item.id;
 }
@@ -115,26 +118,25 @@ const GROUPS = ['entry', 'logic', 'config', 'docs', 'tests'];
 
 // inputs: { identity, validation, plan, items, specMd, findings (Map id ->
 // finding), synthesis, related: [repository names] }
-function buildBrief({ identity, validation, plan, items = [], specMd = '', findings = new Map(), synthesis = null, related = [], impactIndex = null }) {
+function buildBrief({ identity, validation, plan, items = [], specMd = '', requirementKind = null, findings = new Map(), synthesis = null, related = [], impactIndex = null }) {
   const scenarios = parseScenarios(specMd);
   const itemById = new Map(items.map((i) => [i.id, i]));
   const units = (plan && plan.units) || [];
   const unitById = new Map(units.map((u) => [u.id, u]));
   const jobs = validation.jobs || [];
 
-  const confirmed = identity.intent === 'confirmed';
-  // Runs from before identity.intent existed: a PR<NAME>-<n> key is still an
-  // intent derived from the PR, whether it was confirmed is not recorded.
+  // A supplied ticket can also have an intent status. Its origin and
+  // approval are separate facts, both from the review that produced it.
   const { legacyPrTicketKey, prTicketKey } = require('./pr-intent');
-  const derivedKey = identity.ticket && identity.repo && identity.pr && [legacyPrTicketKey, prTicketKey]
-    .some(key => identity.ticket === key(identity.repo, identity.pr));
-  const intent = identity.intent
-    ? { text: `derived from the PR as ${identity.ticket} — ${confirmed ? 'confirmed at the SPEC gate' : 'not confirmed: the situations below may grade against a misreading'}`, confirmed }
-    : derivedKey
-      ? { text: `derived from the PR as ${identity.ticket} (whether it was confirmed is not recorded for this run)`, confirmed: null }
-      : identity.ticket
-      ? { text: `ticket ${identity.ticket}`, confirmed: true }
-      : { text: 'no ticket and no intent derived from the PR', confirmed: false };
+  const fromPr = identity.ticket_source === 'pr' || (!identity.ticket_source && identity.ticket && identity.repo && identity.pr &&
+    [legacyPrTicketKey, prTicketKey].some(key => identity.ticket === key(identity.repo, identity.pr)));
+  const confirmed = requirementKind === 'requirement' ? true : requirementKind === 'requirement-unapproved' ? false
+    : requirementKind ? null : identity.intent ? identity.intent === 'confirmed' : null;
+  const origin = fromPr ? `derived from the PR${identity.ticket ? ' as ' + identity.ticket : ''}` : identity.ticket ? `ticket ${identity.ticket}`
+    : (validation.items || []).length ? 'review requirements' : 'no ticket and no intent derived from the PR';
+  const suffix = confirmed !== null ? (confirmed ? ' — confirmed at review time' : ' — not confirmed at review time')
+    : fromPr ? ' (whether it was confirmed is not recorded for this run)' : '';
+  const intent = { text: origin + suffix, confirmed };
 
   const purpose = [
     ...((plan && plan.hypotheses) || []).map((h) => ({ source: h.id, text: `${h.statement} (${h.confidence})` })),
@@ -148,13 +150,23 @@ function buildBrief({ identity, validation, plan, items = [], specMd = '', findi
 
   const rank = (r) => (RESULT_ORDER.includes(r) ? RESULT_ORDER.indexOf(r) : RESULT_ORDER.length - 1);
   const allRows = (validation.items || []).map((r) => {
-    const item = itemById.get(r.id) || { id: r.id, text: r.id };
-    return { source: r.id, situation: situationOf(item, scenarios), expected: item.expected || '', head: headOf(r.verdicts), before: beforeOf(r.verdicts), result: r.result, label: item.label || null };
+    const item = itemById.get(r.id);
+    const cautions = [];
+    if (new Set((r.verdicts || []).map(v => v.verdict)).size > 1) cautions.push('Mixed answers');
+    if (!item?.text) cautions.push('Requirement unavailable');
+    if (item?.label === 'INFERRED') cautions.push('Inferred');
+    if (item?.label === 'UNKNOWN') cautions.push('Unspecified');
+    if (r.kind === 'gap') cautions.push('Missing rule');
+    if (r.kind === 'contradiction') cautions.push('Conflicting rules');
+    return { source: r.id, situation: item ? situationOf(item, scenarios) : '', expected: item?.expected || '',
+      head: headOf(r.verdicts), before: beforeOf(r.verdicts), result: r.result, label: item?.label || null, cautions };
   }).sort((a, b) => rank(a.result) - rank(b.result) || a.source.localeCompare(b.source, undefined, { numeric: true }));
-  const collapse = allRows.length > MAX_ROWS;
+  // The runtime result is unchanged. A single pass can coexist with
+  // another answer, or match an assumption that still needs checking.
+  const collapse = r => allRows.length > MAX_ROWS && r.result === 'pass' && !r.cautions.length;
   const behaviour = {
-    rows: collapse ? allRows.filter((r) => r.result !== 'pass') : allRows,
-    passed: collapse ? allRows.filter((r) => r.result === 'pass').map((r) => r.source) : [],
+    rows: allRows.filter(r => !collapse(r)),
+    passed: allRows.filter(collapse).map(r => r.source),
     tally: allRows.reduce((t, r) => ({ ...t, [r.result]: (t[r.result] || 0) + 1 }), {}),
     base_recorded: allRows.some((r) => r.before),
   };
@@ -174,7 +186,8 @@ function buildBrief({ identity, validation, plan, items = [], specMd = '', findi
   };
 
   const decisions = [];
-  if (identity.intent && !confirmed) decisions.push({ source: 'intent', text: `Confirm the intent derived from the PR at the SPEC gate of ${identity.ticket}.` });
+  if (confirmed === false) decisions.push({ source: 'intent', text: fromPr
+    ? 'Check the expected behavior with the PR author.' : 'Compare the expected behavior with the supplied requirements.' });
   for (const q of parseQuestions(specMd)) decisions.push({ source: q.id, text: q.text });
   if ((validation.warnings || []).length) decisions.push({ source: 'warnings', text: `${validation.warnings.length} piece(s) of PR text try to steer an automated reviewer: check whether they are intentional.` });
   const gate = validation.human_gate || {};
@@ -264,8 +277,9 @@ function renderBrief(b) {
       const base = b.behaviour.base_recorded;
       out.push(`| Situation |${base ? ' Before (base) |' : ''} Spec expects | Code at head (reviewers) | Result |`, `|---|${base ? '---|' : ''}---|---|---|`);
       for (const r of b.behaviour.rows) {
+        const status = r.cautions?.length ? '**' + r.cautions.join(' · ') + '** · ' + r.result : MARK[r.result] || r.result;
         const before = base ? ` ${r.before ? cell(`${r.before.status}: ${r.before.text}`) : '_not recorded_'} |` : '';
-        out.push(`| \`${r.source}\` ${cell(r.situation, 160)} |${before} ${cell(r.expected)} | ${r.head == null ? '_no verdict_' : cell(r.head)} | ${MARK[r.result] || r.result} |`);
+        out.push(`| \`${r.source}\` ${cell(r.situation, 160)} |${before} ${cell(r.expected)} | ${r.head == null ? '_no verdict_' : cell(r.head)} | ${status} |`);
       }
     }
     if (b.behaviour.passed.length) out.push('', `- \`${b.behaviour.passed.join(', ')}\` ${b.behaviour.passed.length} situations behave as the spec expects.`);
@@ -297,19 +311,40 @@ function renderBrief(b) {
   return out.join('\n');
 }
 
+// Read the exact input the recorded outcomes belong to. The compact
+// brief and the complete item list in a report must agree on its wording.
+function readRequirements(runDir, validation, loaded = {}) {
+  const dir = revisionDir(runDir, validation.context_id);
+  const result = { items: [], specMd: '', requirementKind: validation.items?.length ? 'unavailable' : null };
+  try {
+    const context = loaded.context || loadContext(runDir);
+    if (context.context_id !== validation.context_id || context.context_digest !== validation.context_digest) return result;
+    if (validation.items?.length) {
+      const bytes = loaded.itemBytes || fs.readFileSync(path.join(dir, 'inputs', 'review-items.txt'));
+      const items = loaded.items || JSON.parse(bytes);
+      const entry = reviewItemsEntry(context, validation, bytes, items);
+      if (!entry) return result;
+      result.items = items;
+      result.requirementKind = entry.kind || 'unavailable';
+    }
+    // A spec can contain open questions even without gradeable items.
+    const spec = context.inputs?.find(i => i?.id === 'spec' && i.snapshot === 'inputs/spec.txt');
+    if (spec && (!result.requirementKind || spec.kind === result.requirementKind)) {
+      const text = fs.readFileSync(path.join(dir, spec.snapshot));
+      if (sha256(text) === spec.sha256) {
+        result.specMd = text.toString('utf8');
+        result.requirementKind = spec.kind || 'unavailable';
+      }
+    }
+  } catch { /* Keep the recorded outcomes even when the input is missing. */ }
+  return result;
+}
+
 // Reads what the brief needs from a validated run: the frozen inputs of the
 // context (review items, spec), the plan, the valid packets and synthesis.
 function loadBrief(runDir, validation, identity, loaded = null) {
   const dir = revisionDir(runDir, validation.context_id);
-  const input = (id) => {
-    const file = path.join(dir, 'inputs', `${id}.txt`);
-    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  };
-  let items = loaded?.items || [];
-  if (!loaded) {
-    try { items = JSON.parse(input('review-items') || '[]'); }
-    catch { items = []; }
-  }
+  const inputs = loaded?.requirements || readRequirements(runDir, validation, loaded || {});
   const planFile = readJsonIfExists(path.join(runDir, 'plan.json'));
   const findings = loaded?.findings || new Map();
   if (!loaded) for (const job of validation.jobs || []) {
@@ -321,7 +356,7 @@ function loadBrief(runDir, validation, identity, loaded = null) {
     ? (loaded ? loaded.synthesis : readJsonIfExists(path.join(dir, 'synthesis.json'))) : null;
   const impact = ((readJsonIfExists(path.join(runDir, 'static.json'), {}) || {}).impact) || {};
   const related = (impact.related || []).map((r) => (typeof r === 'string' ? r : r.name && `${r.name}${r.sha ? ` @ ${r.sha.slice(0, 12)}` : ''}`)).filter(Boolean);
-  return buildBrief({ identity, validation, plan: planFile ? planFile.plan : null, items, specMd: input('spec'), findings, synthesis, related, impactIndex: impact.index || null });
+  return buildBrief({ identity, validation, plan: planFile ? planFile.plan : null, ...inputs, findings, synthesis, related, impactIndex: impact.index || null });
 }
 
-module.exports = { buildBrief, renderBrief, loadBrief, parseScenarios, parseQuestions };
+module.exports = { buildBrief, renderBrief, loadBrief, readRequirements, parseScenarios, parseQuestions };

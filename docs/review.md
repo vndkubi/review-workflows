@@ -84,7 +84,20 @@ and [check its specification](#how-arw-turns-a-ticket-into-checks).
 
 ## Read the requirements behind a PR review
 
-Open **Coverage → Spec**. Start with **What this review checked**. The
+In **Summary**, look for **Expected behavior**. Read the expectation,
+the conditions and any reason it might fail. **Mixed answers** means the
+recorded result combines different answers. For example, one reviewer
+may find the setting stays on when saved, while another cannot tell
+whether it survives an upgrade. **Inferred** means the expectation itself
+needs checking. A match alone cannot settle either question.
+
+Choose **Source and answers** to open that exact item in **Coverage → Items**.
+If the review changed, check the latest Summary before relying on a
+reused item ID. In a new `report.md`, the **Review brief** flags these
+cases even on long reviews. Look up the ID in **Review items** for each
+role's original note.
+
+For the full view, open **Coverage → Spec**. Start with **What this review checked**. The
 first group puts mismatches, unclear answers, ungraded items, assumptions
 and mixed answers in reach. The totals count each item once. Open
 **Source and review notes** for the original quote and each role's
@@ -93,6 +106,10 @@ assessment. **Original item and review ID** shows the exact saved wording.
 
 To check a particular answer, expand its **code references**. Choose a
 file and line to read the surrounding code at the reviewed revision.
+The shaded range shows the cited lines. When the saved quote covers
+only part of that range, an underline locates the exact excerpt. Read
+the rest of the cited lines too. If the same text appears more than
+once, check each occurrence. A text match alone cannot confirm a claim.
 References marked **(base)** show the earlier revision. When a reviewer
 described the earlier behavior, look for **Before this change**.
 

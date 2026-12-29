@@ -188,7 +188,14 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .btn.danger { color: var(--bad); }
 .btn:disabled { opacity: .5; cursor: default; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.review-spec, .current-spec { overflow-wrap: anywhere; }
+.review-spec, .current-spec, .brief-requirements { overflow-wrap: anywhere; }
+.review-spec article[data-item] { scroll-margin-top: var(--header); }
+.brief-requirements { max-width: 1040px; }
+.brief-requirements > h2 { margin-bottom: 4px; }
+.brief-requirements > p { margin: 0 0 12px; }
+.brief-requirements .linkbtn { padding-block: 6px; }
+.brief-requirements .check-note > strong { text-transform: capitalize; font-size: 14px; }
+.brief-requirements > details > summary { cursor: pointer; color: var(--accent); padding: 10px 0; }
 .main .tabs:has(+ #review-panel .review-spec) { scroll-margin-top: 52px; }
 .check-context { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; margin: 6px 0; }
 .check-context dt { color: var(--muted); }
@@ -308,6 +315,7 @@ pre.log { max-height: 60vh; overflow-y: auto; white-space: pre-wrap; word-break:
 .src-line { display: block; }
 .src-line .ln { display: inline-block; width: 4em; color: var(--muted); user-select: none; }
 .src-line.hl { background: var(--hl); }
+.src-line mark { color: inherit; background: transparent; text-decoration: underline 2px var(--accent); text-underline-offset: 3px; }
 .evidence-link { cursor: pointer; }
 
 .filters { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; align-items: center; }

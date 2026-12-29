@@ -343,7 +343,7 @@ async function startJob(promise, label) {
 }
 
 // ---------- router ----------
-async function render() {
+async function render(options) {
   state.navigationRead?.abort();
   state.navigationRead = new AbortController();
   const { signal } = state.navigationRead;
@@ -383,7 +383,8 @@ async function render() {
     else if (view === 'pr') {
       const id = decodeURIComponent(arg);
       if (changedRoute) put($main, h('p', { role: 'status', class: 'muted' }, 'Loading review… ', h('bdi', { class: 'mono' }, id)));
-      await renderPr(id, signal);
+      else if (options?.reviewItem) put($main, h('p', {role:'status'}, 'Loading review notes…'));
+      await renderPr(id, signal, options?.reviewItem);
     }
     else if (view === 'compare') await renderReviewComparison(arg,signal);
     else if (view === 'analysis') await renderReviewAnalysis(arg,signal);
@@ -407,7 +408,7 @@ async function render() {
   } catch (err) {
     if (signal.aborted || (location.hash || '#/') !== hash) return;
     put($main, h('div', { class: 'notice bad',role:'alert' }, err.message,
-      h('button',{class:'btn',onclick:()=>render()},'Try again')));
+      h('button',{class:'btn',onclick:()=>render({reviewItem:options?.reviewItem})},'Try again')));
   }
   if (signal.aborted || (location.hash || '#/') !== hash) return;
   const focus = state.tabFocus;
@@ -627,7 +628,38 @@ function tabList(prefix, label, names, selected, choose) {
     buttons.map((button,i) => groups[names[i]] ? [h('span',{class:'small muted','aria-hidden':'true'},groups[names[i]]),button] : button));
 }
 
-async function renderPr(id, signal) {
+// A later review may reuse I1 for a different expectation. Compare only
+// fields shared by Summary and Items, before reading any new citations.
+function reviewItemKey(d, key) {
+  const item = d.items?.find(r => r.id === key);
+  if (!item || !d.validation?.context_digest) return null;
+  return JSON.stringify([d.id, d.validation.context_id, d.validation.context_digest, d.gate?.version,
+    item.id, item.kind, item.label, item.text, item.expected, item.result,
+    item.verdicts?.map(v => [v.unit_id, v.role, v.verdict, v.note, v.before])]);
+}
+
+function openReviewItem(body, d, jump) {
+  if (jump.key === null) {
+    const heading = body.querySelector('.review-spec h2');
+    if (heading) { heading.tabIndex = -1; heading.focus(); return; }
+  }
+  const matched = jump.snapshot && jump.snapshot === reviewItemKey(d, jump.key);
+  const entry = matched && [...body.querySelectorAll('.review-spec article[data-item]')]
+    .find(el => el.dataset.item === jump.key);
+  const summary = entry && entry.querySelector('.check-copy > details > summary');
+  if (!summary) {
+    const notice = h('p', {class:'notice', role:'alert', tabindex:-1},
+      'The original item could not be matched. Check the current review before continuing.');
+    body.prepend(notice);
+    notice.focus();
+    return;
+  }
+  summary.parentElement.open = true;
+  summary.focus({preventScroll:true});
+  entry.scrollIntoView({block:'start'});
+}
+
+async function renderPr(id, signal, reviewItem) {
   const active = id.includes('~') && activeJobFor('pr', id);
   if (active) return put($main, h('h1', {}, active.title), livePanel(active, () => prProgressView(id)));
   // The queue creates no reviewer directory until it starts the CLI.
@@ -675,7 +707,7 @@ async function renderPr(id, signal) {
   const viewSpec = PR_VIEWS.find((x) => x.id === primary) || PR_VIEWS[0];
   const savedSub = TabState.get(`pr-sub:${id}:${primary}`) || TabState.get(`pr-sub:${primary}`);
   const sub = viewSpec.subs ? (viewSpec.subs.includes(resolved[1]) ? resolved[1] : viewSpec.subs.includes(savedSub) ? savedSub : viewSpec.subs[0]) : null;
-  const selectView = (nextPrimary, nextSub = null) => {
+  const selectView = (nextPrimary, nextSub = null, itemJump = null) => {
     if(['Flows','Impact'].includes(nextSub))nextPrimary='Code & Impact';
     const target = PR_VIEWS.find((x) => x.id === nextPrimary) || PR_VIEWS[0];
     const effSub = target.subs ? (target.subs.includes(nextSub) ? nextSub : TabState.get(`pr-sub:${id}:${nextPrimary}`) || target.subs[0]) : null;
@@ -685,7 +717,7 @@ async function renderPr(id, signal) {
       TabState.set(`pr-sub:${nextPrimary}`, effSub);
       TabState.set(`pr-sub:${id}:${nextPrimary}`, effSub);
     }
-    render();
+    render({reviewItem:itemJump});
   };
   const firstOpen = v && workspaceStart(d.findings);
   const firstDetail = firstOpen || d.findings?.find(x => x.detail);
@@ -756,7 +788,8 @@ async function renderPr(id, signal) {
   }
   if (current === 'Spec' || current === 'Items') {
     const content = current === 'Spec' ? prSpecView(intent, d, body) : add(body, itemsView(d));
-    if (d.items?.length && state.tabFocus?.hash === location.hash) tabBar.scrollIntoView({block:'start'});
+    if (current === 'Items' && reviewItem) openReviewItem(body, d, reviewItem);
+    else if (d.items?.length && state.tabFocus?.hash === location.hash) tabBar.scrollIntoView({block:'start'});
     return content;
   }
   if (current === 'Logs') return add(body, await prLogsView(id));
@@ -807,7 +840,8 @@ async function renderPr(id, signal) {
     add(body, briefView(d.brief, d, (findingId) => {
       state.focusFindingId = findingId;
       selectView('Findings');
-    }, () => selectView('Spec & Coverage', 'Flows')));
+    }, () => selectView('Spec & Coverage', 'Flows'),
+    key => selectView('Spec & Coverage', 'Items', {key, snapshot:reviewItemKey(d, key)})));
   } else if (current === 'Findings') {
     if (state.focusFindingId) {
       const target = d.findings.find(x => x.id === state.focusFindingId);
@@ -2069,13 +2103,58 @@ function inlineSourceToggle(prId, { path: filePath, start_line: startLine, end_l
 // & Blocking Findings (with corroboration badges and inline source preview),
 // then Decisions & Gaps, then What this PR does & Before/After spec situations,
 // then Affected callers & Reading order. Every line shows its source id.
-function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null) {
+function briefRequirements(b, items, onReadItem) {
+  const { rows, passed, base_recorded } = b.behaviour;
+  const total = rows.length + passed.length;
+  if (!total) return h('p', {class:'muted'},
+    'No review items were recorded. See Coverage for the checks that ran.');
+  const needsAttention = r => r.cautions?.length || !['pass', 'not_applicable'].includes(r.result);
+  const open = rows.filter(needsAttention);
+  const ordered = [...open, ...rows.filter(r => !needsAttention(r))];
+  const saved = new Map((items || []).map(item => [item.id, item]));
+  const card = r => {
+    const warnings = r.cautions || [];
+    const situation = r.situation && r.situation !== r.expected ? r.situation : '';
+    const answers = saved.get(r.source)?.verdicts || [];
+    const mixed = warnings.includes('Mixed answers');
+    const concern = answers.find(v => v.verdict === 'fail') || answers.find(v => v.verdict === 'cannot_determine');
+    return h('article', {class:'review-check', dataset:{briefItem:r.source}},
+      h('div', {class:'check-status'},
+        warnings.map(w => h('strong', {class:'warn'}, w)),
+        h('span', {class:r.result === 'fail' ? 'bad' : ''}, mixed ? 'Overall · ' : '', ITEM_RESULT[r.result] || 'Unknown'),
+        h('span', {class:'muted'}, r.source)),
+      h('div', {class:'check-copy'},
+        h('strong', {}, r.expected || situation || 'No saved wording'),
+        r.expected && situation ? h('div', {class:'muted'}, situation) : null,
+        r.before ? h('p', {class:'small'}, 'Before · ', r.before.status, ' · ', r.before.text) : null,
+        mixed || r.result === 'fail' || r.result === 'cannot_determine'
+          ? concern && h('div', {class:'check-note'},
+            h('strong', {}, concern.role, ' · ', ITEM_RESULT[concern.verdict]), ' ', concern.note) : null,
+        onReadItem ? h('button', {type:'button', class:'linkbtn', 'aria-label':'Source and answers for ' + r.source,
+          onclick:() => onReadItem(r.source)}, 'Source and answers') : h('p', {}, r.head || 'No recorded answer')));
+  };
+  const rest = ordered.slice(5);
+  const attention = n => n === 1 ? '1 needs a closer look' : n + ' need a closer look';
+  return h('section', {class:'brief-requirements'},
+    h('h2', {}, 'Expected behavior'),
+    h('p', {class:'muted'}, total, total === 1 ? ' expectation' : ' expectations',
+      open.length ? ' · ' + attention(open.length) : null,
+      b.intent.confirmed === false ? ' · Unconfirmed at review time' : null,
+      base_recorded ? null : ' · No before-change behavior recorded'),
+    ordered.slice(0, 5).map(card),
+    rest.length ? h('details', {}, h('summary', {}, 'Show ', rest.length, ' more',
+      open.length > 5 ? ' · ' + attention(open.length - 5) : ''), rest.map(card)) : null,
+    passed.length ? h('details', {}, h('summary', {}, passed.length,
+      passed.length === 1 ? ' other matched expectation' : ' other matched expectations'),
+      h('p', {class:'muted'}, passed.join(', ')),
+      onReadItem ? h('button', {type:'button', class:'linkbtn', onclick:() => onReadItem(null)}, 'Read all expectations') : null) : null);
+}
+
+function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null, onReadItem = null) {
   if (!b) return [h('p', { class: 'muted' }, 'No brief: the run has no validation yet.')];
   if (b.error) return [h('div', { class: 'notice' }, `The brief could not be built: ${b.error}`)];
   const src = (s) => h('span', { class: 'mono small muted' }, `${s} `);
   const list = (rows) => h('ul', {}, rows.map((r) => h('li', {}, ...r)));
-  const MARK = { pass: ['ok', 'pass'], fail: ['bad', 'fail'], cannot_determine: ['warn', 'undecided'], not_graded: ['warn', 'not checked'], not_applicable: ['', 'n/a'] };
-  const mark = (r) => { const [cls, text] = MARK[r] || ['', r]; return h('span', { class: `badge ${cls}` }, text); };
   const v = b.verdict;
   const blockingNodes = v.blocking.length
     ? h('div', { class: 'brief-blocking' }, v.blocking.map((f) => {
@@ -2112,7 +2191,7 @@ function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null) {
   if (decisions.length || v.undecided.length || v.unchecked.length) {
     out.push(h('h2', {}, 'Needs your decision & gaps'), list([
       ...decisions.map((dec) => [src(dec.source), dec.text]),
-      ...(v.undecided.length ? [[src(v.undecided.join(', ')), `${v.undecided.length} situation(s) the code does not meet or nobody decided: see the table below.`]] : []),
+      ...(v.undecided.length ? [[src(v.undecided.join(', ')), 'Check these unresolved expectations below.']] : []),
       ...v.unchecked.map((u) => [src(u.source), 'not checked: ', u.text]),
     ]));
   }
@@ -2120,19 +2199,8 @@ function briefView(b, d = null, onJumpFinding = null, onJumpFlows = null) {
     h('h2', {}, 'What this PR does'),
     list([[src('intent'), b.intent.text], ...b.purpose.map((p) => [src(p.source), p.text, p.findings && p.findings.length ? ` (${p.findings.join(', ')})` : ''])]),
   );
+  out.push(briefRequirements(b, d?.items, onReadItem));
   if (b.parts.length) out.push(h('h2', {}, 'Parts of the change'), list(b.parts.map((p) => [src(p.source), p.text, ` — ${p.files} file(s) `, p.checked ? null : h('span', { class: 'badge warn' }, 'not checked')])));
-  out.push(h('h2', {}, 'Situations the spec names, as reviewed'));
-  if (!b.behaviour.rows.length && !b.behaviour.passed.length) {
-    out.push(h('p', { class: 'muted' }, 'No review items: the code was reviewed against the checklist and the reviewers\' judgement only.'));
-  } else {
-    const base = b.behaviour.base_recorded;
-    const beforeCell = (r) => (r.before ? h('span', {}, h('span', { class: 'badge' }, r.before.status), ` ${r.before.text}`) : h('span', { class: 'muted' }, 'not recorded'));
-    if (b.behaviour.rows.length) out.push(table(['Situation', ...(base ? ['Before (base)'] : []), 'Spec expects', 'Code at head (reviewers)', 'Result'], b.behaviour.rows.map((r) => [
-      h('span', {}, src(r.source), r.situation), ...(base ? [beforeCell(r)] : []), r.expected, r.head == null ? h('span', { class: 'muted' }, 'no verdict') : r.head, mark(r.result),
-    ])));
-    if (b.behaviour.passed.length) out.push(h('p', {}, src(b.behaviour.passed.join(', ')), `${b.behaviour.passed.length} situations behave as the spec expects.`));
-    if (!base) out.push(h('p', { class: 'small muted' }, 'Behaviour at base is not recorded: this compares the code at head with the spec, not before with after.'));
-  }
   const fg = d && d.flow_graph;
   const fgCount = fg?.flow_count ?? ((fg?.flows?.length || 0) + (fg?.witness_flows?.length || 0));
   if(fg?.coverage?.status==='PARTIAL') out.push(h('div',{class:'notice'},'Partial flow coverage · ',[...new Set(fg.coverage.gaps.map(g=>g.reason))].join(' · ')));
@@ -5731,11 +5799,12 @@ async function renderWorkspace(arg, signal){
     async function column(revision) {
       try {
         const s = await api('GET', FindingReader.sourceUrl(d, ev, revision), undefined, signal);
+        const match = revision === cited ? FindingReader.compareQuote(ev, s) : null;
         return h('div', {}, h('strong', {}, revision + ' · ' + s.sha.slice(0, 10)),
-          revision === cited ? FindingReader.compareQuote(ev, s) : null,
+          match?.message,
           s.lines.length ? h('pre', { class: 'code' }, s.lines.map((line, j) => {
             const n = s.from + j, mark = revision === cited && n >= ev.start_line && n <= ev.end_line;
-            return h('span', { class: 'src-line' + (mark ? ' ws-highlight' : '') }, n + '  ' + line + '\n');
+            return h('span', { class: 'src-line' + (mark ? ' ws-highlight' : '') }, n + '  ', match ? match.line(n, line) : line, '\n');
           })) : h('p', { class: 'notice' }, 'No lines at this position.'));
       } catch (err) {
         return h('div', { class: 'notice' }, revision, ' · ', err.message,

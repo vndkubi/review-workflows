@@ -32,30 +32,67 @@ const FindingReader = (() => {
       h('div', { class: 'mono' }, locationOf(ev)), h('pre', { class: 'code' }, ev.quote));
   }
 
+  // Keep the entire citation visible. Only a unique literal occurrence can
+  // identify which characters the reviewer quoted within those lines.
+  function quoteExcerpt(ev, source, at) {
+    const marks = new Map();
+    let offset = 0;
+    for (let n = ev.start_line; n <= ev.end_line; n++) {
+      const line = source.lines[n - source.from];
+      const lo = Math.max(0, at - offset);
+      const hi = Math.min(line.length, at + ev.quote.length - offset);
+      if (lo < hi) marks.set(n, [lo, hi]);
+      offset += line.length + 1;
+    }
+    const numbers = [...marks.keys()];
+    const start = numbers[0], end = numbers.at(-1);
+    const range = (a, b) => a === b ? 'line ' + a : 'lines ' + a + '–' + b;
+    const outside = [];
+    if (start > ev.start_line) outside.push(range(ev.start_line, start - 1));
+    if (end < ev.end_line) outside.push(range(end + 1, ev.end_line));
+    const text = outside.length
+      ? 'Quote found verbatim on ' + range(start, end) + '. Read ' + outside.join(' and ') + ' as well.'
+      : 'Quote found verbatim in part of ' + range(start, end) + '.';
+    return {
+      message: h('p', {class:'small', role:'status'}, text),
+      line(n, value) {
+        if (!marks.has(n)) return value;
+        const [lo, hi] = marks.get(n);
+        return [value.slice(0, lo), h('mark', {}, value.slice(lo, hi)), value.slice(hi)];
+      },
+    };
+  }
+
   // Compare text only in the cited span. A match says nothing about the finding.
   function compareQuote(ev, source) {
     const first = ev.start_line - source.from;
     const last = ev.end_line - source.from;
     const quote = ev.quote;
+    const plain = message => ({message, line: (_, value) => value});
+    const status = text => plain(h('p', {class:'small muted', role:'status'}, text));
     if (source.path !== ev.path || source.revision !== (ev.revision || 'reviewed') ||
+        !Number.isSafeInteger(ev.start_line) || !Number.isSafeInteger(ev.end_line) ||
         !Number.isSafeInteger(first) || !Number.isSafeInteger(last) ||
         first < 0 || last < first || last >= source.lines.length || !quote?.trim()) {
-      return h('p', { class: 'small muted', role: 'status' }, 'Comparison unavailable for this range.');
+      return status('Comparison unavailable for this range.');
     }
     const span = source.lines.slice(first, last + 1).join('\n');
-    if (span.includes(quote)) {
-      return h('p', { class: 'small muted', role: 'status' }, 'Quote found verbatim in the cited lines.');
+    const at = span.indexOf(quote);
+    if (at !== -1) {
+      if (span.trim() === quote.trim()) return status('Quote found verbatim in the cited lines.');
+      if (span.indexOf(quote, at + 1) !== -1) return status('The quote appears more than once in these lines. Check each occurrence.');
+      return quoteExcerpt(ev, source, at);
     }
     const fold = text => text.replace(/\s+/g, ' ').trim();
     const message = fold(span).includes(fold(quote))
       ? 'Whitespace differs. Check spacing inside strings and indentation.'
       : 'Quote differs from the cited lines. Check the original source.';
     const reveal = text => text.replace(/ /g, '·').replace(/\t/g, '→').replace(/\r/g, '␍').replace(/\n/g, '↵\n');
-    return h('div', { class: 'notice' }, h('p', { role: 'status' }, message),
+    return plain(h('div', { class: 'notice' }, h('p', { role: 'status' }, message),
       h('details', { class: 'fold small' }, h('summary', {}, 'Show whitespace'),
         h('p', {}, '· space, → tab, ␍ carriage return, ↵ line break. Original text is unchanged.'),
         h('strong', {}, 'Saved quote'), h('pre', { class: 'code' }, reveal(quote)),
-        h('strong', {}, 'Cited lines'), h('pre', { class: 'code' }, reveal(span))));
+        h('strong', {}, 'Cited lines'), h('pre', { class: 'code' }, reveal(span)))));
   }
 
   function citation(d, ev, { compact = false, role, onRead } = {}) {
@@ -76,12 +113,13 @@ const FindingReader = (() => {
       try {
         const s = await api('GET', sourceUrl(d, ev));
         if (request !== version) return;
+        const match = compareQuote(ev, s);
         put(holder, h('div', { class: 'mono' }, where, ' · ', s.sha?.slice(0, 10), s.archived ? ' · Archived excerpt' : ''),
-          compareQuote(ev, s),
+          match.message,
           h('pre', { class: 'code' }, s.lines.map((line, i) => {
             const n = s.from + i;
             return h('span', { class: 'src-line' + (n >= s.highlight[0] && n <= s.highlight[1] ? ' hl' : '') },
-              h('span', { class: 'ln' }, n), line);
+              h('span', { class: 'ln' }, n), match.line(n, line));
           })));
       } catch (err) {
         if (request === version) put(holder, h('div', { class: 'notice' }, err.message, ' · Saved quote'),

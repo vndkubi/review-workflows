@@ -2011,3 +2011,97 @@ test('assigned folder separates shared jobs and keeps each original receipt once
   folder.selectedIndex=0;folder.listeners.change();
   assert.deepEqual(visible(),[4]);
 });
+
+test('the decision brief distinguishes a disputed match and links its exact review item', () => {
+  const app = makeContext();
+  const b = require('../src/lib/brief').buildBrief({
+    identity: { title: 'Preserve edits', ticket: 'SHOP-2', intent: 'unconfirmed' },
+    validation: {
+      items: [{ id:'I7', kind:'ac', result:'pass', verdicts:[
+        { role:'business', unit_id:'B1', verdict:'pass', note:'Saved after submit.' },
+        { role:'technical', unit_id:'B1', verdict:'cannot_determine', note:'No read-back.' },
+      ] }],
+      findings: [], jobs: [], gaps: [], human_gate: { recorded:'NOT_RECORDED' },
+    },
+    items: [{ id:'I7', kind:'ac', text:'Saving the form', expected:'Keep the edits ' + evil, label:'INFERRED' }],
+  });
+  const clicked = [];
+  const root = new Element('div');
+  root.append(...app.__briefView(b, { id:'acme__shop__9' }, null, null, key => clicked.push(key)));
+  const row = elements(root).find(el => el.dataset?.briefItem === 'I7');
+  assert.ok(row);
+  assert.match(row.textContent, /Mixed answers/);
+  assert.match(row.textContent, /Inferred/);
+  assert.match(row.textContent, /Matched/);
+  assert.ok(row.textContent.includes(evil));
+  assert.ok(!elements(row).some(el => ['table','img','script','iframe'].includes(el.tagName)));
+  const read = elements(row).find(el => el.tagName === 'button');
+  read.listeners.click();
+  assert.deepEqual(clicked, ['I7']);
+});
+
+test('a link to review notes belongs to the same context, version, wording and answers', () => {
+  const app = makeContext();
+  const row = { id:'I7', kind:'ac', text:'Save', expected:'Once', result:'pass', label:'INFERRED',
+    verdicts:[{role:'business', unit_id:'B1', verdict:'pass', note:'Saved once'}] };
+  const d = {id:'acme__shop__1', validation:{context_id:'123', context_digest:'review'}, gate:{version:'v1'}, items:[row]};
+  const key = (doc = d) => app.reviewItemKey(doc,'I7');
+  assert.ok(key());
+  assert.equal(key(), key({...d, items:[{...row, acs:['AC1'], verdicts:[{...row.verdicts[0], evidence:[]}]}]}));
+  for (const delta of [
+    {gate:{version:'v2'}}, {validation:{context_id:'123',context_digest:'other'}}, {id:'acme__shop__2'},
+    {items:[{...row, expected:'Twice'}]}, {items:[{...row, label:'UNKNOWN'}]},
+    {items:[{...row, verdicts:[{...row.verdicts[0],note:'New answer'}]}]},
+  ]) assert.notEqual(key({...d, ...delta}), key());
+  assert.equal(key({...d, items:[]}), null);
+  assert.equal(key({...d, validation:{}}), null);
+});
+
+test('a source reader marks only the unique excerpt and preserves every cited character', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  const reader = vm.runInContext('FindingReader', app);
+  const lines = ['// 10 or more','function qualifies(n) {','  const min = 10;', '  return n > min;', '}'];
+  const samples = [
+    [lines.slice(0, 3).join('\n'), lines, /lines 10–12.*lines 13–14/i, lines.slice(0,3)],
+    [lines.slice(1, 4).join('\n'), lines, /lines 11–13.*line 10.*line 14/i, lines.slice(1,4)],
+    [lines.slice(1).join('\n'), lines, /lines 11–14.*line 10/i, lines.slice(1)],
+    ['n > min', [lines[3]], /part of line 10/i, ['n > min']],
+    ['✅1\n\tgiữ <img>', ['ghi ✅1','\tgiữ <img> luôn'], /part of lines 10–11/i, ['✅1','\tgiữ <img>']],
+    ['x', ['xx','x'], /more than once/i, []],
+    ['aa', ['aaa'], /more than once/i, []],
+    ['x', ['  x  '], /Quote found verbatim/, []],
+    ['x', ['x'], /Quote found verbatim/, []],
+    ['order ok', ['order   ok'], /Whitespace differs/, []],
+    ['unseen', lines, /Quote differs/, []],
+  ];
+  for (const [quote, code, msg, marked] of samples) {
+    const ev = { kind:'code', path:'cart.js', start_line:10, end_line:9+code.length, quote };
+    const all = [quote, ...code, quote];
+    const before = JSON.stringify(all);
+    const doc = {from:9,path:ev.path,revision:'reviewed',highlight:[ev.start_line,ev.end_line],lines:all};
+    app.fetch = async () => ({ok:true,json:async () => doc});
+    const item = reader.citation({id:'demo'},ev,{compact:true});
+    await elements(item).find(el => el.tagName==='button').listeners.click();
+    assert.match(item.textContent,msg);
+    const rendered = elements(item).filter(e => e.className.split(' ').includes('src-line'));
+    assert.deepEqual(rendered.map(e => e.textContent),all.map((l,i) => (i+9)+l));
+    assert.deepEqual(elements(item).filter(e => e.tagName==='mark').map(e => e.textContent),marked);
+    assert.ok(!elements(item).some(e => e.tagName==='img'));
+    assert.equal(JSON.stringify(all),before);
+  }
+});
+
+test('the reader never locates a quote on the other revision or a missing range', async () => {
+  const app = makeContext();
+  await new Promise(resolve => setImmediate(resolve));
+  const reader = vm.runInContext('FindingReader',app);
+  const d={id:'demo'}, ev={kind:'code',path:'cart.js',revision:'base',start_line:4,end_line:5,quote:'total'};
+  for(const delta of [{revision:'reviewed'}, {path:'other.js'}, {from:5}]){
+    app.fetch=async()=>({ok:true,json:async()=>({from:4,path:ev.path,revision:'base',lines:['total','return false'],highlight:[4,5],...delta})});
+    const item=reader.citation(d,ev);
+    await elements(item).find(e=>e.tagName==='button').listeners.click();
+    assert.match(item.textContent,/Comparison unavailable/);
+    assert.equal(elements(item).filter(e=>e.tagName==='mark').length,0);
+  }
+});

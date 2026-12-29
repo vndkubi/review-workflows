@@ -231,3 +231,59 @@ test('a PR without items or plan still gets a brief, honest about it', () => {
   assert.equal(b.behaviour.rows.length, 0);
   assert.match(brief.renderBrief(b), /No review items: the code was reviewed against the checklist and the reviewers' judgement only/);
 });
+
+test('the brief keeps disagreements and assumptions visible above the ten-item cutoff', () => {
+  const items = Array.from({ length: 11 }, (_, i) => ({
+    id: 'I' + (i + 1), kind: 'ac', label: 'CONFIRMED', text: 'When saving', expected: 'Saved ' + i,
+  }));
+  const results = items.map(i => ({ id: i.id, kind: i.kind, result: 'pass',
+    verdicts: [{ role: 'business', unit_id: 'B1', verdict: 'pass', note: 'Saved' }] }));
+  results[0].verdicts.push({ role: 'business', unit_id: 'B2', verdict: 'cannot_determine', note: 'No call' });
+  items[1].label = 'INFERRED';
+  items[2].label = 'UNKNOWN';
+  items[3].kind = results[3].kind = 'gap';
+  items[4].kind = results[4].kind = 'contradiction';
+  const make = n => brief.buildBrief(inputs({ items: items.slice(0, n), validation: { items: results.slice(0, n) } }));
+  assert.equal(make(10).behaviour.rows.length, 10);
+  const b = make(11);
+  assert.deepEqual(b.behaviour.passed, ['I6','I7','I8','I9','I10','I11']);
+  assert.deepEqual(b.behaviour.rows.map(r => r.source), ['I1','I2','I3','I4','I5']);
+  assert.deepEqual(b.behaviour.rows.map(r => r.cautions), [
+    ['Mixed answers'], ['Inferred'], ['Unspecified'], ['Missing rule'], ['Conflicting rules'],
+  ]);
+  assert.deepEqual(b.behaviour.tally, { pass: 11 });
+  assert.equal(b.verdict.undecided.length, 0);
+  const md = brief.renderBrief(b);
+  assert.match(md, /I1.*business: cannot_determine.*Mixed answers.*pass/);
+  assert.match(md, /I2.*Inferred.*pass/);
+  assert.doesNotMatch(md, /I1\x60[^\n]+✅/);
+});
+
+test('a supplied SPEC is not PR-derived and lightweight criteria do not offer an approval', () => {
+  const supplied = { repo: 'o/trading', pr: 1, ticket: 'SHOP-12', intent: 'unconfirmed' };
+  const light = (identity, requirementKind) => brief.buildBrief(inputs({
+    identity, requirementKind, specMd: '# Lightweight Spec — ' + identity.ticket,
+  }));
+  for (const key of ['SHOP-12', 'PASTE' + 'A'.repeat(24) + '-1']) {
+    const b = light({ ...supplied, ticket: key });
+    assert.doesNotMatch(brief.renderBrief(b), /derived from the PR|at the SPEC gate/);
+    assert.match(b.intent.text, /not confirmed/);
+    assert.ok(b.intent.text.includes(key));
+    assert.match(b.decisions.find(d => d.source === 'intent').text, /supplied/i);
+  }
+  const auto = light({ ...supplied, ticket: 'PRTRADING-1', ticket_source: 'pr' });
+  assert.match(auto.intent.text, /derived from the PR/);
+  assert.doesNotMatch(brief.renderBrief(auto), /at the SPEC gate/);
+  assert.equal(light({ ...supplied, intent: 'confirmed' }, 'requirement-unapproved').intent.confirmed, false);
+  assert.equal(light({ ...supplied, intent: 'confirmed' }, 'requirement').intent.confirmed, true);
+  assert.equal(light({ ...supplied, intent: null }).intent.confirmed, null);
+});
+
+test('single-sentence criteria keep their actual wording without placeholder conditions', () => {
+  const text = 'AC1: given the change described by the ticket is in place, when this criterion applies, then Keep the receipt.';
+  const row = brief.buildBrief(inputs({ items: [{ id:'I1', kind:'ac', text, expected:'Keep the receipt.' }],
+    validation: { items:[{ id:'I1', kind:'ac', result:'not_graded', verdicts:[] }] },
+  })).behaviour.rows[0];
+  assert.equal(row.expected, 'Keep the receipt.');
+  assert.equal(row.situation, '');
+});

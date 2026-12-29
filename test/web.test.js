@@ -156,6 +156,20 @@ test('Coverage joins only the exact requirement inputs of this validation', () =
     assert.equal(d.reviewSpec?.kind, 'requirement-unapproved');
     assert.equal(d.reviewSpec.requirements[0].evidence.quote, 'Only one save');
     assert.deepEqual(d.items[0].acs, ['AC1']);
+    const report = () => require('../src/lib/report').renderReport(dir,
+      { ...validation, human_gate:{recorded:'NOT_RECORDED'}, checks:[], impacts:[], leads:[] },
+      { repo:'acme/shop', pr:765, ticket:'PASTE' + 'A'.repeat(24) + '-1', intent:'unconfirmed' });
+    assert.match(report(), /\| I1 .*Already saved/);
+    assert.doesNotMatch(report(), /derived from the PR|at the SPEC gate/);
+    write('inputs/review-items.txt', items.replace('Already saved', 'Obsolete expectation'));
+    assert.doesNotMatch(report(), /Obsolete expectation/);
+    assert.match(report(), /Requirement unavailable/);
+    write('inputs/review-items.txt', items);
+    const summary = () => prDetail(id, 'summary').brief;
+    assert.equal(summary().behaviour.rows[0].expected, 'Already saved');
+    assert.equal(summary().intent.confirmed, false);
+    write('inputs/spec.txt', '## Open questions\n- **Q9** (gap) Unrelated question');
+    assert.ok(!summary().decisions.some(q => q.source === 'Q9'));
     for (const view of ['summary','findings','common']) assert.equal(prDetail(id,view).reviewSpec,undefined);
     write('inputs/requirements.txt',requirements.replace('Only one save','Changed quote'));
     assert.deepEqual(read().reviewSpec.requirements,[]);
@@ -173,6 +187,10 @@ test('Coverage joins only the exact requirement inputs of this validation', () =
       assert.deepEqual(unavailable.reviewSpec.requirements,[]);
       assert.equal(unavailable.items[0].text,'');
       assert.equal(unavailable.items[0].result,'cannot_determine');
+      const shown = summary().behaviour.rows[0];
+      assert.equal(shown.result, 'cannot_determine');
+      assert.equal(shown.expected, '');
+      assert.ok(shown.cautions.includes('Requirement unavailable'));
     }
   } finally {
     fs.rmSync(dir,{recursive:true,force:true});

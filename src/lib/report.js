@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { readJson, readJsonIfExists } = require('./util');
-const { revisionDir, readInput, loadContext } = require('./freeze');
+const { revisionDir, loadContext } = require('./freeze');
 const { packetRel } = require('./driver');
 const { SEVERITY_RANK } = require('./cluster');
 const memory = require('./memory');
@@ -122,7 +122,12 @@ function renderFinding(f, meta, rebuttal) {
   if (rebuttal) {
     out.push('', `**Rebuttal** \`${rebuttal.verdict}\`${meta.rebuttal_from && meta.rebuttal_from !== f.id ? ` (inherited from ${meta.rebuttal_from})` : ''} — tried: ${rebuttal.defense_attempted}. ${rebuttal.reason}`);
   }
-  if (code) out.push('', '<details><summary>Quoted code</summary>', '', fence(langOf(code.path), code.quote), '', '</details>');
+  if (code) {
+    const saved = code.quote.split('\n').length;
+    const cited = code.end_line - code.start_line + 1;
+    const size = saved < cited ? ' · ' + saved + (saved === 1 ? ' line' : ' lines') + ' of saved text for ' + cited + ' cited lines' : '';
+    out.push('', '<details><summary>Quoted code' + size + '</summary>', '', fence(langOf(code.path), code.quote), '', '</details>');
+  }
   return out.join('\n');
 }
 
@@ -269,7 +274,6 @@ function renderReport(runDir, validation, identity) {
       out.push('  - File '+row.file+', hunk '+row.hunk+' · '+sides.join(' · '));
     }
   }
-  if (identity.intent) out.push(`- intent: derived from the PR as ${identity.ticket} — **${identity.intent === 'confirmed' ? 'confirmed at the SPEC gate' : 'NOT confirmed: review items may grade against a misreading; check the spec'}**`);
   out.push(`- human gate REVIEW: **${validation.human_gate.recorded}**${validation.human_gate.bound_to_current_context ? '' : ' (not bound to this context)'}`);
   const counts = ['P1', 'P2', 'P3', 'P4'].map((s) => `${s}: ${metas.filter((m) => m.severity === s && m.state !== 'withdrawn' && !aliased.has(m.id) && !m.suggestion && m.bucket !== 'needs_verification').length}`);
   const nvCount = metas.filter((m) => m.bucket === 'needs_verification' && m.state !== 'withdrawn' && !aliased.has(m.id) && !m.suggestion).length;
@@ -292,7 +296,8 @@ function renderReport(runDir, validation, identity) {
     out.push(`- full re-review: ${co.skipped}`);
   }
   out.push(`- review calls ${u.calls} (${u.repair_calls} repairs) · tokens in ${u.input_tokens} (cached ${u.cached_input_tokens}) / out ${u.output_tokens} · planning calls ${p.calls}, tokens in ${p.input_tokens} / out ${p.output_tokens}`);
-  const details = brief.loadBrief(runDir, validation, identity);
+  const requirements = brief.readRequirements(runDir, validation, {context:frozen});
+  const details = brief.loadBrief(runDir, validation, identity, {requirements, findings, synthesis});
   const observed = readBehavior(runDir, validation.context_id);
   const security = securityForReport(runDir, frozen, validation, identity);
   const summary = buildSummary({ validation, identity, context: frozen, metas, findings, aliased, security,
@@ -345,7 +350,7 @@ function renderReport(runDir, validation, identity) {
     }
   }
   if (validation.items && validation.items.length) {
-    const texts = new Map(JSON.parse(readInput(runDir, loadContext(runDir), 'review-items') || '[]').map((i) => [i.id, i]));
+    const texts = new Map(requirements.items.map(i => [i.id, i]));
     const tally = {};
     for (const r of validation.items) tally[r.result] = (tally[r.result] || 0) + 1;
     out.push('', `## Review items (${Object.entries(tally).map(([k, n]) => `${k} ${n}`).join(' · ')})`, '');
@@ -354,7 +359,7 @@ function renderReport(runDir, validation, identity) {
     for (const r of validation.items) {
       const item = texts.get(r.id) || {};
       const notes = r.verdicts.map((v) => `${v.unit_id}/${v.role}: ${v.verdict} — ${v.note}`).join('; ');
-      out.push(`| ${r.id} | ${r.kind} | ${r.risk} | **${r.result}** | ${cell(item.expected)} | ${cell(notes).slice(0, 400)} |`);
+      out.push(`| ${r.id} | ${r.kind} | ${r.risk} | **${r.result}** | ${cell(item.expected)} | ${cell(notes)} |`);
     }
   }
   if(validation.product_rules?.length){

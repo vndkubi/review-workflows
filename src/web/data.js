@@ -740,7 +740,7 @@ function prDetail(id, view = null) {
   // The brief the report opens with, as data for the Brief tab.
   try {
     out.brief = require('../lib/brief').loadBrief(dir, validation, run.identity,
-      { items: frozenItems, findings: full, synthesis });
+      { items: frozenItems, itemBytes: bytes, findings: full, synthesis });
   } catch (err) {
     out.brief = { error: err.message };
   }

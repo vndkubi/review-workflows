@@ -231,3 +231,21 @@ test('invalid digest, stale head and drift do not supply a behavior comparison',
   y.identity.head_sha = 'wrong';
   assert.doesNotMatch(y.summary(), /MAY_CHANGE|C41/);
 });
+
+test('the report tells the reader when a saved excerpt has fewer lines than the citation', t => {
+  const x = run(t);
+  const packet = path.join(x.dir, 'packets/technical/T1.json');
+  const doc = JSON.parse(fs.readFileSync(packet, 'utf8'));
+  const ev = doc.findings[0].evidence[0];
+  const save = (text) => {
+    Object.assign(ev, {start_line:10,end_line:14,quote:text});
+    writeJsonAtomic(packet,doc);
+    return x.render();
+  };
+  const text = 'rule\nthreshold\nread\ncompare';
+  const md = save(text);
+  assert.match(md,/4 lines of saved text.*5 cited lines/);
+  assert.ok(md.includes('\n'+text+'\n'));
+  assert.match(save('read'), /1 line of saved text.*5 cited lines/);
+  assert.doesNotMatch(save(text+'\nend'), /of saved text/);
+});
