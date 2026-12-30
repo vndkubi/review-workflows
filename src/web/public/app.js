@@ -5047,6 +5047,14 @@ function cacheGroups(calls, inspect) {
       fmtNum(rest), ' uncached · ', tokenShare(total, rest), ' of uncached input') : null);
 }
 
+function receiptActivity(row) {
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const mcp = count(row.mcp_calls), shell = count(row.commands);
+  const group = mcp == null || shell == null ? 'Unknown counts'
+    : mcp ? (shell ? 'MCP and shell' : 'MCP only') : (shell ? 'Shell only' : 'Neither');
+  return {group, text: fmtNum(mcp) + ' MCP · ' + fmtNum(shell) + ' shell'};
+}
+
 function receiptFilters(calls, receipts, heading, assignments = []) {
   // Keep each file toggle (including any expanded evidence) with its original receipt.
   const rows = receipts.children[1].children;
@@ -5097,6 +5105,11 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
     }
   }
   const folders = [...paths].sort();
+  const activities = ['All activity', 'MCP only', 'Shell only', 'MCP and shell', 'Neither', 'Unknown counts'];
+  const activity = h('select', {'aria-label':'Tool activity', onchange:narrow},
+    activities.map(name=>h('option', {}, name)));
+  const matching = () => activity.selectedIndex > 0
+    ? calls.filter(c=>c.activity === activities[activity.selectedIndex]) : calls;
   let scoped = calls;
   const folder = h('select', { 'aria-label': 'Assigned folder', onchange: narrow },
     h('option', {}, 'All folders'), folders.map(f => h('option', {}, f)));
@@ -5105,7 +5118,7 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
   function allFolders() {
     bucket.disabled = true;
     put(bucket, h('option', {}, 'All assignments'));
-    scoped = calls;
+    scoped = matching();
   }
   function narrow() {
     const prefix = folders[folder.selectedIndex - 1];
@@ -5116,7 +5129,7 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
         return inside === 0 ? 2 : inside === dirs.length ? 0 : 1;
       });
       const parts = buckets.map(() => []);
-      for (const c of calls) parts[classes[c.assignment] ?? 3].push(c);
+      for (const c of matching()) parts[classes[c.assignment] ?? 3].push(c);
       const index = Math.max(0, bucket.selectedIndex || 0);
       put(bucket, buckets.map((name, i) => h('option', {}, name + ' (' + parts[i].length + ')')));
       bucket.selectedIndex = index;
@@ -5176,6 +5189,7 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
   // Start from the whole ledger even if a previous selection narrowed the folder.
   function inspect(group) {
     folder.selectedIndex = 0;
+    activity.selectedIndex = 0;
     allFolders();
     rank.selectedIndex = metrics.findIndex(([key])=>key==='uncached');
     order(rank.selectedIndex);
@@ -5194,6 +5208,8 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
       h('label', {}, ' Assignment scope ', bucket),
       h('p', { class: 'small muted' }, 'Based on files assigned in the frozen plan. Shared calls count once under Inside and outside. ' +
         'Unassigned includes calls without a verified unit. These are whole calls, not file reads or per-file costs. Changing scope clears the job label.')) : null,
+    h('label', {}, 'Tool activity ', activity),
+    h('p', {class:'small muted'}, 'Receipt counts show MCP calls and shell commands. Tokens cover the entire model call. A missing count puts the call in Unknown counts. Changing activity clears the job label.'),
     h('label', {}, 'Rank labels by ', rank),
     h('label', {}, 'Job label ', menu),
     h('p', { class: 'small muted' }, 'Ranking includes all attempts for each label in scope. Missing values can change the order. Uncached input excludes cache hits. Model time adds durations even when calls overlap.'),
@@ -5235,7 +5251,7 @@ function callsTable(rows, fileUrl, stats = null) {
       h('div', { class: 'mono' }, r.label, r.context_budget ? contextSummary(r.context_budget) : null),
       [`${r.attempt} ${r.mode}`, stats?.calls[i]?.repair_after ?
         h('div', { class: 'small muted' }, 'Prior error group · ' + stats.calls[i].repair_after) : null],
-      r.model || 'default',
+      [r.model || 'default', stats ? h('div', { class:'small muted' }, receiptActivity(r).text) : null],
       fmtMs(r.elapsed_ms),
       stats ? receiptTokens(stats.calls[i]) : `${fmtNum(r.tokens_in)} / ${fmtNum(r.tokens_cached)} / ${fmtNum(r.tokens_out)}`,
       r.error_class ? h('span', { class: 'badge bad', title: r.error_message || '' }, r.error_class) : r.validation_errors ? h('span', { class: 'badge warn' }, costCount(r.validation_errors, 'validation error')) : stats?.calls[i]?.error ? h('span', {class:'badge warn'}, stats.calls[i].error) : h('span', { class: 'badge ok' }, 'ok'),
@@ -5243,7 +5259,9 @@ function callsTable(rows, fileUrl, stats = null) {
         h('div', {}, r.files.filter((f) => !/output-schema\.json$/.test(f)).map((f) => fileToggle(`${fileUrl}?path=${encodeURIComponent(f)}`, f.split('/').pop()))),
     ]), 'call-receipts');
   const heading = stats ? h('h3', {tabindex:-1}, 'Filter call receipts') : null;
-  const filters = stats && receiptFilters(stats.calls, receipts, heading, stats.assignmentFolders);
+  const filters = stats && receiptFilters(stats.calls.map((c,i)=>({
+    ...c, activity:receiptActivity(rows[i]).group
+  })), receipts, heading, stats.assignmentFolders);
   return [
     shared ? h('p',{class:'notice'},shared+' calls share attempt folders. Token counts come from receipts. '+
       'Files cannot be attributed to individual calls.'+(stats?' Shared logs are excluded from observed tool results.':'')) : null,

@@ -324,6 +324,7 @@ function callRow(r, prefix) {
     tokens_out: (r.usage && r.usage.output_tokens) || 0,
     turns: r.turns,
     commands: r.commands,
+    mcp_calls: Number.isSafeInteger(r.mcp_calls) && r.mcp_calls >= 0 ? r.mcp_calls : null,
     error_class: r.error_class || null,
     error_message: r.error_message || null,
     validation_errors: r.validation_errors == null ? null : r.validation_errors,

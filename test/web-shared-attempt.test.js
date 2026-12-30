@@ -135,3 +135,15 @@ test('Calls hides an unsupported cache count without dropping its receipt', () =
     assert.deepEqual(testRow(bad),[null,null]);
   }
 });
+
+test('PR calls expose only valid MCP counts from each receipt, even when logs are shared',()=>{
+  const dir=prDir('owner/repo',164);
+  save(path.join(dir,'review/context.json'),{context_id:'abc'});
+  const counts=[103,94,0,null,-1,'12',1.5,Number.MAX_SAFE_INTEGER+1];
+  save(path.join(dir,'review/revisions/abc/receipts.json'),{packet:counts.map((n,i)=>({
+    ...call(String(i),'T1',10),attempt_dir:'attempts/T1-1',commands:0,mcp_calls:n
+  }))});
+  const {rows}=prCalls('owner__repo__164',[]);
+  assert.deepEqual(rows.map(r=>r.mcp_calls),[103,94,0,null,null,null,null,null]);
+  assert.ok(rows.every(r=>r.ambiguous&&!r.files.length));
+});

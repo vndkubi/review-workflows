@@ -3083,3 +3083,24 @@ test('Review table labels follow their headers, even for empty or nested cells',
   }
   assert.match(body.textContent,/<code>/);
 });
+
+test('tool activity scopes whole receipts independently of shared logs and retry filters',()=>{
+  const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
+  const rows=[[103,0],[0,1],[2,3],[0,0],[null,0],[0,-1]].map(([mcp_calls,commands],i)=>({
+    mcp_calls,commands,files:[],ambiguous:!i,label:'V'+i,mode:i===2?'repair':'full',attempt:i===2?2:1,
+    usage:{input_tokens:10+i,cached_input_tokens:2,output_tokens:1}
+  }));
+  const stats={...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:1,cross_reads:0};
+  const all=elements(h('div',{},callsTable(rows,'/file',stats)));
+  const filter=all.find(e=>e.getAttribute('aria-label')==='Tool activity');
+  assert.ok(filter);
+  const body=all.filter(e=>e.tagName==='tbody').at(-1);
+  const status=all.find(e=>e.getAttribute('role')==='status');
+  assert.match(body.children[0].textContent,/103 MCP · 0 shell/);
+  assert.match(body.children[4].textContent,/– MCP · 0 shell/);
+  for(const [i,indices] of [[1,[0]],[2,[1]],[3,[2]],[4,[3]],[5,[4,5]],[0,[0,1,2,3,4,5]]]){
+    filter.selectedIndex=i;filter.listeners.change();
+    assert.deepEqual(Array.from(body.children).flatMap((r,j)=>r.hidden?[]:[j]),indices);
+    assert.match(status.textContent,new RegExp('Uncached '+indices.reduce((n,j)=>n+8+j,0)+'$'));
+  }
+});
