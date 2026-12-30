@@ -651,8 +651,20 @@ still show its own rate. A missing count is unknown. Zero input has no
 rate. **Calls** covers only the recorded calls. Its **Input share**
 column shows how much of that input went to a group.
 
-Choose **See individual calls** to reach the filters. Rank job labels
-by **Uncached input** to see where to look first. A label can cover
+In **Calls**, start with **Where uncached input went**. Up to three
+labels show the largest shares of uncached tokens across all recorded
+calls. The remaining labels share a subtotal. Each cache rate uses
+the label's own input as the denominator. A high rate can still leave
+a large amount of uncached input. Repairs are included once.
+
+Choose the button on a label to replace the filters and inspect its
+receipts. **Back to input summary** returns to the groups. If a call
+lacks an input or cache count, use **View calls with unknown cache**
+to check the affected receipts. The summary ranks labels only when
+these counts are available for every recorded call.
+
+Choose **See individual calls** to keep your filters. Rank job labels
+by **Uncached input** to explore the whole list. A label can cover
 multiple attempts. Each receipt shows its own input, cached input and
 output, then its cache rate and uncached input when available. Filter
 by **Retries** to inspect extra attempts. Avoid adding their tokens to

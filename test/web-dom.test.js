@@ -1126,6 +1126,91 @@ test('repair error groups filter original rows and scope their input to the sele
   assert.equal(button.getAttribute('aria-pressed'),'false');
 });
 
+function inputDrilldown(receipts) {
+  const context = makeContext();
+  const {callsTable,h} = vm.runInContext('({callsTable,h})',context);
+  const rows = receipts.map(([label,input_tokens,cached_input_tokens,mode='full'],i)=>({
+    label, mode, files:['evidence'+i], attempt:i+1, usage:{input_tokens,cached_input_tokens,output_tokens:2},
+  }));
+  const stats = {...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:0,cross_reads:0};
+  stats.assignmentFolders = [['src/a'],['src/b']];
+  stats.calls.forEach((c,i)=>{ c.assignment = i%2; });
+  const items = elements(h('div',{},callsTable(rows,'/file',stats)));
+  const overview = items.find(e=>e.className==='cache-groups');
+  assert.ok(overview, 'Calls need a summary of uncached input across labels');
+  const body = items.filter(e=>e.tagName==='tbody').at(-1);
+  const select = name=>items.find(e=>e.getAttribute('aria-label')===name);
+  return {context, overview, body, items, select,
+    buttons:elements(overview).filter(e=>e.tagName==='button'),
+    visible:()=>body.children.filter(e=>!e.hidden),
+  };
+}
+
+test('Uncached input groups weight all attempts, explain repairs and jump to the original rows',()=>{
+  const {overview,context,body,items,select,buttons,visible}=inputDrilldown([
+    ['large',1000,999],['A',100,20],['<group>',30,0],['A',20,10,'repair'],['D',30,0],['E',30,0],
+  ]);
+  const top=elements(overview).filter(e=>e.tagName==='li');
+  assert.equal(top.length,3);
+  assert.match(overview.textContent,/181 uncached/);
+  assert.match(overview.textContent,/2 other labels.*31 uncached.*17[.,]13%/);
+  assert.match(top[0].textContent,/A.*90 uncached.*49[.,]72%.*25[.,]00% cached.*10 .*repair/i);
+  assert.match(top[1].textContent,/<group>.*30 uncached/);
+  assert.match(top[2].textContent,/D.*30 uncached/);
+  assert.equal(buttons[0].getAttribute('aria-label'),'View 2 calls for A');
+  const folder=select('Assigned folder'), scope=select('Assignment scope');
+  folder.selectedIndex=folder.children.findIndex(o=>o.textContent==='src/a/');
+  scope.selectedIndex=0; folder.listeners.change();
+  items.find(e=>e.textContent==='Retries (0)'&&e.tagName==='button').listeners.click();
+  assert.equal(visible().length,0);
+  const original=body.children[3];
+  buttons[0].listeners.click();
+  assert.equal(folder.selectedIndex,0);
+  assert.equal(scope.disabled,true);
+  assert.equal(select('Rank labels by').selectedIndex,1);
+  assert.equal(select('Job label').selectedIndex,1);
+  assert.deepEqual(visible(),[body.children[1],original]);
+  assert.match(original.textContent,/evidence3/);
+  assert.match(context.document.activeElement.textContent,/2 of 2 calls.*Uncached 90/);
+  buttons[1].listeners.click();
+  assert.deepEqual(visible(),[body.children[2]]);
+  overview.firstElementChild=overview.children[0];
+  let returned=false;
+  overview.scrollIntoView=()=>{returned=true;};
+  items.find(e=>e.textContent==='Back to input summary').listeners.click();
+  assert.equal(context.document.activeElement,overview.firstElementChild);
+  assert(returned);
+  assert.deepEqual(visible(),[body.children[2]]);
+});
+
+test('Missing cache can be inspected without ranking partial data or treating it as zero',()=>{
+  const {overview,body,visible,buttons,items}=inputDrilldown([
+    ['A',400,0],['A',500,null],['C',3,4],['D',null,0],['E',0,0],
+  ]);
+  assert.doesNotMatch(overview.textContent,/%|400/);
+  assert.equal(buttons[0].textContent,'View 3 calls with unknown cache');
+  buttons[0].listeners.click();
+  assert.deepEqual(visible(),body.children.slice(1,4));
+  assert.equal(items.find(e=>e.textContent==='Cache unknown (3)').getAttribute('aria-pressed'),'true');
+  items.find(e=>e.tagName==='button'&&e.textContent==='All calls (5)').listeners.click();
+  assert.equal(visible().length,5);
+});
+
+test('Uncached input handles zero, unsafe totals, small shares and absent labels',()=>{
+  for(const rows of [[['zero',0,0]],[['hit',4,4]]]){
+    const {overview,buttons}=inputDrilldown(rows);
+    assert.match(overview.textContent,/No uncached input/);
+    assert.equal(buttons.length,0);
+  }
+  const huge= inputDrilldown([['A',Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER],['B',1,0]]);
+  assert.doesNotMatch(huge.overview.textContent,/%/);
+  assert.equal(huge.buttons.length,0);
+  const {overview,buttons,body,visible}=inputDrilldown([[null,1000000,0],['__proto__',1,0]]);
+  assert.match(overview.textContent,/No label.*>99[.,]99%.*__proto__.*<0[.,]01%/);
+  buttons[0].listeners.click();
+  assert.deepEqual(visible(),[body.children[0]]);
+});
+
 test('Calls rank by uncached input and summed model time without changing receipt selection',()=>{
   const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
   const rows=['A','B','A','C',null,'D','D'].map((label,i)=>({
@@ -1203,7 +1288,7 @@ test('Calls filters count each receipt once and preserve files, warnings and unk
   const stats={...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:0,cross_reads:0};
   const root=h('div',{},callsTable(rows,'/file',stats));
   const controls=elements(root).filter(e=>e.getAttribute('aria-pressed')!==null);
-  assert.equal(controls.length,6);
+  assert.equal(controls.length,7);
   const status=elements(root).find(e=>e.getAttribute('role')==='status');
   const body=elements(root).filter(e=>e.tagName==='tbody').at(-1);
   const original=body.children[3];

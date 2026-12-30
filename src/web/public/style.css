@@ -852,6 +852,21 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 .call-groups td:not(:first-child), .call-groups th:not(:first-child) { text-align:right; }
 .call-groups td:first-child { font-weight:600; }
 .receipt-cache { color:var(--muted); margin-top:3px; }
+.cache-groups { border:1px solid var(--border); border-radius:8px; padding:12px; font-variant-numeric:tabular-nums; }
+.cache-groups h4, .cache-groups ol { margin:0; padding:0; }
+.cache-groups p { margin:4px 0 9px; }
+.cache-groups li { border-top:1px solid var(--border); padding:9px 0; display:grid;
+  grid-template-columns:minmax(0, 2fr) minmax(0, 3fr) auto; gap:12px; align-items:center; }
+.cache-groups li:last-child { padding-bottom:0; }
+.cache-groups li > strong { overflow-wrap:anywhere; }
+.cache-groups .btn { white-space:normal; }
+.cache-groups, .receipt-result { scroll-margin-block-start:16px; }
+#review-panel:has(.cache-groups) { scroll-margin-block-start:var(--header); }
+@media (max-width:760px) {
+  .cache-groups li { grid-template-columns:minmax(0, 1fr) auto; gap:4px 8px; }
+  .cache-groups li > div { grid-column:1 / -1; }
+  .cache-groups li > button { grid-column:2; grid-row:1; }
+}
 .call-receipts .linkbtn { max-width:100%; text-align:left; overflow-wrap:anywhere; }
 .reading-table .badge { white-space:normal; }
 @media (min-width:1001px) {

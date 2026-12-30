@@ -737,6 +737,10 @@ async function renderPr(id, signal, reviewItem) {
       TabState.set(`pr-sub:${nextPrimary}`, effSub);
       TabState.set(`pr-sub:${id}:${nextPrimary}`, effSub);
     }
+    // A link from Cost should land at the start of Calls, like its tab.
+    if (sub === 'Cost' && effSub === 'Calls') {
+      state.tabFocus = {hash:location.hash, id:'sub-' + target.subs.indexOf(effSub)};
+    }
     render({reviewItem:itemJump});
   };
   const firstOpen = v && workspaceStart(d.findings);
@@ -822,6 +826,9 @@ async function renderPr(id, signal, reviewItem) {
     } catch (err) {
       put(body,h('p',{class:'notice bad',role:'alert'},current+' unavailable. '+err.message,
         h('button',{class:'btn',onclick:()=>render()},'Retry')));
+    }
+    if (current === 'Calls' && !signal.aborted && state.tabFocus?.hash === location.hash) {
+      panel.scrollIntoView({block:'start'});
     }
     return;
   }
@@ -3057,14 +3064,18 @@ function jobCostView(d, selectView) {
       'A pass applies to that job alone. Savings on a re-run are unknown.'));
 }
 
-function cacheRate(input, cached) {
-  if (!Number.isSafeInteger(input) || input <= 0 || !Number.isSafeInteger(cached) ||
-      cached < 0 || cached > input) return null;
+function tokenShare(total, part) {
+  if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(part) ||
+      part < 0 || part > total) return null;
   const percent = value => value.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2}) + '%';
-  const rate = cached / input * 100;
-  if (cached > 0 && rate < 0.01) return '<' + percent(0.01);
-  if (cached < input && rate > 99.99) return '>' + percent(99.99);
+  const rate = part / total * 100;
+  if (part > 0 && rate < 0.01) return '<' + percent(0.01);
+  if (part < total && rate > 99.99) return '>' + percent(99.99);
   return percent(rate);
+}
+
+function cacheRate(input, cached) {
+  return tokenShare(input, cached);
 }
 
 function cacheLabel(input, cached) {
@@ -4924,7 +4935,7 @@ function toolResults(s) {
       reads.includes(t) ? null : h('span', {}, fmtNum(t.repeated)+(t.repeated === 1 ? ' repeat' : ' repeats'))))));
 }
 
-function callBreakdown(s, receiptHeading) {
+function callBreakdown(s, receiptHeading, cacheGroupsView) {
   const time = n => n == null ? '–' : fmtMs(n);
   const groups = (title, data) => readingTable('Tokens by ' + title.toLowerCase(), [title, 'Calls', 'Input', 'Input share', 'Cached', 'Uncached', 'Output', 'Reasoning', 'Model time'],
     Object.entries(data).map(([key, b]) => [key, b.calls, fmtNum(b.input),
@@ -4935,6 +4946,7 @@ function callBreakdown(s, receiptHeading) {
     h('h3', {}, 'Token attribution'),
     h('p', {class:'call-cache'}, h('strong', {}, cacheLabel(s.total.input, s.total.cached)),
       ' · Recorded calls only. Open Cost to check for missing receipts.'),
+    cacheGroupsView,
     h('p', {}, `${s.total.calls} calls · ${fmtNum(s.total.input)} input · ${fmtNum(s.total.output)} output · ${fmtNum(s.retry_input)} retry input · ${s.rejected} rejected · ${s.recovered} recovered · ${s.warnings.length} evidence warnings`),
     h('p', {class:'muted small'}, `Summed model time ${time(s.total.elapsed_ms)} · Latest job wall time ${time(s.wall_ms)}. Each table groups the same calls. A dash means unknown.`),
     receiptHeading ? h('button', {type:'button', class:'btn receipt-jump',
@@ -4955,6 +4967,56 @@ function contextSummary(c) {
     'Window '+n(c.window_tokens)+' / input limit '+n(c.effective_limit)+' / peak '+n(c.peak_context_tokens)+(c.max_turn_input==null?'':' / max turn input '+n(c.max_turn_input))+' / recoveries '+n(c.recovery_attempt));
 }
 
+// A receipt label may cover several jobs. Use the same key as the label filter.
+function unknownCache(c) {
+  return !Number.isSafeInteger(c.input) || !Number.isSafeInteger(c.cached) ||
+    c.cached < 0 || c.cached > c.input || c.uncached !== c.input - c.cached;
+}
+
+function cacheGroups(calls, inspect) {
+  const section = h('section', {class:'cache-groups'}, h('h4', {tabindex:-1}, 'Where uncached input went'));
+  const missing = calls.filter(unknownCache).length;
+  if (missing) return add(section,
+    h('p', {}, 'Input or cache counts are incomplete. Open the affected calls to replace the filters below.'),
+    h('button', {type:'button', class:'btn', onclick:()=>inspect()},
+      'View ', costCount(missing, 'call'), ' with unknown cache'));
+
+  const groups = new Map();
+  let input = 0, total = 0;
+  for (const c of calls) {
+    const label = c.label || null;
+    if (!groups.has(label)) groups.set(label, {label, calls:0, input:0, uncached:0, repairs:0});
+    const g = groups.get(label);
+    g.calls++;
+    input += c.input;
+    total += c.uncached;
+    g.input += c.input;
+    g.uncached += c.uncached;
+    if (c.mode === 'repair') g.repairs += c.uncached;
+  }
+  if (!Number.isSafeInteger(input)) return add(section, h('p', {}, 'Input total too large to rank reliably.'));
+  if (!total) return add(section, h('p', {}, 'No uncached input in the recorded calls.'));
+
+  const top = [...groups.values()].filter(g=>g.uncached).sort((a,b)=>b.uncached-a.uncached).slice(0,3);
+  const rest = total - top.reduce((sum, g)=>sum+g.uncached, 0);
+  return add(section,
+    h('p', {class:'small muted'}, fmtNum(total), ' uncached tokens across all recorded calls. ',
+      'Select a label to replace the filters below.'),
+    h('ol', {}, top.map(g=>{
+      const name = g.label || (calls.every(c=>c.label || c.stage==='Planning') ? 'Planning (No label)' : '(No label)');
+      const action = 'View ' + costCount(g.calls, 'call');
+      return h('li', {},
+        h('strong', {}, name),
+        h('div', {},
+          h('strong', {}, fmtNum(g.uncached), ' uncached'), ' · ', tokenShare(total, g.uncached), ' of uncached input',
+          h('div', {class:'small muted'}, cacheRate(g.input, g.input - g.uncached), ' cached',
+            g.repairs ? [' · ', fmtNum(g.repairs), ' uncached in repairs'] : null)),
+        h('button', {type:'button', class:'btn', 'aria-label':action+' for '+name, onclick:()=>inspect(g)}, action));
+    })),
+    rest ? h('p', {class:'small muted'}, costCount(groups.size - top.length, 'other label'), ' · ',
+      fmtNum(rest), ' uncached · ', tokenShare(total, rest), ' of uncached input') : null);
+}
+
 function receiptFilters(calls, receipts, heading, assignments = []) {
   // Keep each file toggle (including any expanded evidence) with its original receipt.
   const rows = receipts.children[1].children;
@@ -4967,11 +5029,13 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
     ['Either', c => retry(c) || c.rejected],
     ['Missing usage', c => c.input == null || c.output == null],
   ];
+  const unknownIndex = filters.length;
+  if (calls.some(unknownCache)) filters.push(['Cache unknown', unknownCache]);
   const standardCount = filters.length;
   for (const reason of new Set(calls.map(c => c.repair_after).filter(Boolean))) {
     filters.push([reason, c => c.repair_after === reason]);
   }
-  const status = h('p', { role: 'status' });
+  const status = h('p', { role:'status', class:'receipt-result', tabindex:-1 });
   function subtotal(selected, key) {
     let sum = 0, missing = 0;
     for (const c of selected) {
@@ -5008,6 +5072,11 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
     h('option', {}, 'All folders'), folders.map(f => h('option', {}, f)));
   const bucket = h('select', { 'aria-label': 'Assignment scope', disabled: true, onchange: narrow });
   const buckets = ['Only inside', 'Inside and outside', 'Only outside', 'Unassigned'];
+  function allFolders() {
+    bucket.disabled = true;
+    put(bucket, h('option', {}, 'All assignments'));
+    scoped = calls;
+  }
   function narrow() {
     const prefix = folders[folder.selectedIndex - 1];
     bucket.disabled = !prefix;
@@ -5022,10 +5091,7 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
       put(bucket, buckets.map((name, i) => h('option', {}, name + ' (' + parts[i].length + ')')));
       bucket.selectedIndex = index;
       scoped = parts[index];
-    } else {
-      put(bucket, h('option', {}, 'All assignments'));
-      scoped = calls;
-    }
+    } else allFolders();
     menu.selectedIndex = 0;
     order(Math.max(0, rank.selectedIndex || 0));
     select(active);
@@ -5069,15 +5135,28 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
       button.setAttribute('aria-pressed', String(i === index));
       button.className = i === index ? 'btn primary' : 'btn';
     });
-    status.textContent = selected.length ? selected.length + ' of ' + scope.length +
-      ' calls · Input ' + subtotal(selected, 'input') + ' · Cached ' + subtotal(selected, 'cached') +
+    const count = scope.length === 1 ? '1 call' : selected.length + ' of ' + fmtNum(scope.length) + ' calls';
+    status.textContent = selected.length ? count + ' · Input ' + subtotal(selected, 'input') + ' · Cached ' + subtotal(selected, 'cached') +
       ' · Output ' + subtotal(selected, 'output') + ' · Uncached ' + subtotal(selected, 'uncached') : 'No calls match this filter.';
   }
   const buttons = filters.map((_, i) =>
     h('button', { type: 'button', onclick: () => select(i) }));
-  put(bucket, h('option', {}, 'All assignments'));
+  allFolders();
   select(0);
-  return h('section', {}, heading,
+  // Start from the whole ledger even if a previous selection narrowed the folder.
+  function inspect(group) {
+    folder.selectedIndex = 0;
+    allFolders();
+    rank.selectedIndex = metrics.findIndex(([key])=>key==='uncached');
+    order(rank.selectedIndex);
+    menu.selectedIndex = group ? ranked.findIndex(g=>g.label===group.label) + 1 : 0;
+    select(group ? 0 : unknownIndex);
+    status.focus({preventScroll:true});
+    status.scrollIntoView?.({block:'start'});
+  }
+
+  const overview = cacheGroups(calls, inspect);
+  const controls = h('section', {}, heading,
     h('p', { class: 'small muted' }, 'Retries include repairs, fresh and transport attempts. Rejected means validation, syntax or patch errors. ' +
       'Both shows the overlap. Either counts each call once. Missing usage means input or output is unknown.'),
     folders.length ? h('div', {},
@@ -5094,7 +5173,13 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
       h('p', { class: 'small muted' }, 'Select a group instead of a filter above. Counts and input cover the repair calls only. ' +
         'The previous attempt may list several errors or omit details. Unpaired means no reliable match.'),
       h('div', { class: 'row', role: 'group', 'aria-label': 'Repairs by preceding error' }, buttons.slice(standardCount))),
-    status, h('p', { class: 'small muted' }, 'Reported tokens only. Input includes cache hits. These totals do not estimate savings. The breakdown above covers all calls.'));
+    status,
+    h('button', {type:'button', class:'linkbtn receipt-back', onclick:()=>{
+      overview.firstElementChild.focus({preventScroll:true});
+      overview.scrollIntoView({block:'start'});
+    }}, 'Back to input summary'),
+    h('p', { class: 'small muted' }, 'Reported tokens only. Input includes cache hits. These totals do not estimate savings. The breakdown above covers all calls.'));
+  return {controls, overview};
 }
 
 function receiptTokens(call) {
@@ -5123,17 +5208,18 @@ function callsTable(rows, fileUrl, stats = null) {
       r.model || 'default',
       fmtMs(r.elapsed_ms),
       stats ? receiptTokens(stats.calls[i]) : `${fmtNum(r.tokens_in)} / ${fmtNum(r.tokens_cached)} / ${fmtNum(r.tokens_out)}`,
-      r.error_class ? h('span', { class: 'badge bad', title: r.error_message || '' }, r.error_class) : r.validation_errors ? h('span', { class: 'badge warn' }, `${r.validation_errors} validation errors`) : stats?.calls[i]?.error ? h('span', {class:'badge warn'}, stats.calls[i].error) : h('span', { class: 'badge ok' }, 'ok'),
+      r.error_class ? h('span', { class: 'badge bad', title: r.error_message || '' }, r.error_class) : r.validation_errors ? h('span', { class: 'badge warn' }, costCount(r.validation_errors, 'validation error')) : stats?.calls[i]?.error ? h('span', {class:'badge warn'}, stats.calls[i].error) : h('span', { class: 'badge ok' }, 'ok'),
       r.ambiguous ? h('span',{class:'badge warn'},'Shared folder') :
         h('div', {}, r.files.filter((f) => !/output-schema\.json$/.test(f)).map((f) => fileToggle(`${fileUrl}?path=${encodeURIComponent(f)}`, f.split('/').pop()))),
     ]), 'call-receipts');
   const heading = stats ? h('h3', {tabindex:-1}, 'Filter call receipts') : null;
+  const filters = stats && receiptFilters(stats.calls, receipts, heading, stats.assignmentFolders);
   return [
     shared ? h('p',{class:'notice'},shared+' calls share attempt folders. Token counts come from receipts. '+
       'Files cannot be attributed to individual calls.'+(stats?' Shared logs are excluded from observed tool results.':'')) : null,
     mismatch ? h('p', {class:'notice'}, 'Receipt breakdown unavailable. Reload to refresh.') :
-    stats ? callBreakdown(stats, heading) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (${cacheLabel(tin, cached)}) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
-    stats ? receiptFilters(stats.calls, receipts, heading, stats.assignmentFolders) : null,
+    stats ? callBreakdown(stats, heading, filters.overview) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (${cacheLabel(tin, cached)}) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
+    filters?.controls,
     receipts,
   ];
 }
