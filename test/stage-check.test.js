@@ -125,3 +125,58 @@ test('coverage requires a pinned plan and refuses empty, ambiguous or malformed 
     assert.equal(f.run(f.args).code, 2);
   }
 });
+
+const impact = { ...covers, path: 'suites[].tests[]', expected: 'links[]', fields: ['ac', 'decision', 'component', 'scenario'] };
+function designFixture() {
+  const f = fixture('it', [impact], {});
+  const file = path.join(path.dirname(f.artifact), 'design.json');
+  const links = [
+    { ac: 'AC1', decision: 'D1', component: 'api', scenario: 'SC1' },
+    { ac: 'AC1', decision: 'D1', component: 'worker', scenario: 'SC2' },
+  ];
+  const plan = rows => fs.writeFileSync(file, JSON.stringify({ links: rows }));
+  plan(links);
+  function check(tests, json = true) {
+    fs.writeFileSync(f.artifact, JSON.stringify({ expected_sha256: sha256(fs.readFileSync(file)), suites: [{ tests }] }));
+    return f.run(['--expected', file], json);
+  }
+  return { ...f, links, plan, check };
+}
+
+test('design coverage matches the whole link even when independent ID sets agree', () => {
+  const { links, check } = designFixture();
+  const [api, worker] = links;
+  const ok = check([worker, api, worker]);
+  assert.equal(ok.code, 0);
+  assert.equal(ok.data.coverage[0].matched, 2);
+  assert.match(check([worker, api], false).text, /2\/2 links reported/);
+  const crossed = check([{ ...api, component: 'worker' }, { ...worker, component: 'api' }]);
+  assert.equal(crossed.code, 1);
+  assert.equal(crossed.data.coverage[0].matched, 0);
+  assert.deepEqual(crossed.data.issues.map(i => i.path),
+    ['suites[0].tests[0]', 'suites[0].tests[1]', 'expected.links[0]', 'expected.links[1]']);
+  assert.match(crossed.data.issues[2].message, /ac=AC1.*decision=D1.*component=api.*scenario=SC1/);
+  const missing = check([api, { ...worker, component: null }]);
+  assert.equal(missing.data.issues[0].path, 'suites[0].tests[1].component');
+  const extra = check([...links, { ...api, component: 'private-value' }]);
+  assert.equal(extra.code, 1);
+  assert.doesNotMatch(extra.text, /private-value/);
+});
+
+test('design coverage rejects malformed selectors and ambiguous plans without delimiter collisions', () => {
+  const { links, plan, check, policy } = designFixture();
+  const row = links[0];
+  for (const rows of [[row, row], [{ ...row, component: undefined }], [null], [{ ...row, component: ['x'] }]]) {
+    plan(rows);
+    assert.equal(check(links).code, 2);
+  }
+  const a = { ...row, ac: 'a:b', decision: 'c' };
+  const b = { ...row, ac: 'a', decision: 'b:c' };
+  plan([a, b]);
+  assert.equal(check([a, b]).code, 0);
+  assert.equal(check([a, a]).code, 1);
+  for (const fields of [null, 'ac', [], ['ac'], ['ac','ac'], ['ac','x.y'], ['ac','id[]'], ['ac',1], Array(9).fill('x')]) {
+    fs.writeFileSync(policy, JSON.stringify({ version: 1, rules: [{ ...impact, fields }] }));
+    assert.equal(check(links).code, 2);
+  }
+});

@@ -104,3 +104,28 @@ The report shows `1/2 IDs reported`, identifies missing SC2 and returns 1. Repea
 Both paths must traverse an array. Expected IDs are unique across the whole selected plan, case-sensitive and 1–128 ASCII letters, digits, underscores, dots, colons or hyphens, starting with a letter, digit or underscore. Missing or unknown submitted IDs and a stale or absent digest are unmet checks. A digest mismatch suppresses coverage. Missing, empty or ambiguous plans are invalid. Passing `--expected` without a covers rule is also invalid.
 
 Pin an independently approved plan in CI. Never replace the digest on old results to match a new plan. Matching digests do not authenticate the producer or prove execution. Supply a filtered plan before testing if the stage owns only a subset of scenarios.
+
+### Check the relationship between design and test results
+
+A report can contain every expected scenario and component but assign the scenarios to the wrong components. To check each combination, point both paths at rows and add `fields`. For example, use this IT policy with a separately approved design plan.
+
+```json
+{
+  "version": 1,
+  "rules": [
+    { "id": "LINK", "path": "tests[]", "check": "covers", "expected": "links[]", "fields": ["ac","decision","component","scenario","test"], "message": "Report the planned test for this component." },
+    { "id": "RESULT", "path": "tests[].status", "check": "equals", "value": "passed", "message": "Resolve the test failure." }
+  ]
+}
+```
+
+```json
+{"links":[
+  {"ac":"AC1","decision":"D1","component":"api","scenario":"SC1","test":"IT1"},
+  {"ac":"AC1","decision":"D1","component":"worker","scenario":"SC2","test":"IT2"}
+]}
+```
+
+Each test row supplies the five IDs and its status. Bind the report to the exact plan bytes as above. Swapping just IT1 and IT2 reports `0/2 links reported`. Reordering complete rows reports `2/2 links reported`. The status rule still checks every row independently.
+
+Choose 2–8 distinct direct field names (1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or underscore). Each value follows the ID rules above. Only the entire combination must be unique in the plan. Repeated results count once. Unknown combinations fail even when every planned row is present. The JSON coverage entry includes the selected fields. Omit a field only if differences in it should be ignored. This checks declared relationships, leaving actual code impact and test execution to independent verification.

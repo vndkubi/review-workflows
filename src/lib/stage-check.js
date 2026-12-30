@@ -33,6 +33,11 @@ function read(file, label, limit) {
 
 const validPath = v => text(v) && v.length <= 200 && /^[A-Za-z_][\w-]*(?:\[\])?(?:\.[A-Za-z_][\w-]*(?:\[\])?)*$/.test(v);
 
+function validFields(fields) {
+  return Array.isArray(fields) && fields.length >= 2 && fields.length <= 8 &&
+    new Set(fields).size === fields.length && fields.every(f => text(f) && /^[A-Za-z_][\w-]{0,63}$/.test(f));
+}
+
 function validate(policy) {
   const rules = policy.rules;
   if (policy.version !== 1 || Object.keys(policy).length !== 2 ||
@@ -40,16 +45,28 @@ function validate(policy) {
   const ids = new Set();
   for (const [i, r] of rules.entries()) {
     const eq = r?.check === 'equals', trace = r?.check === 'covers';
-    if (!object(r) || !text(r.id) || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(r.id) || ids.has(r.id) ||
+    const linked = trace && Object.hasOwn(r, 'fields');
+    if ((linked && !validFields(r.fields)) || !object(r) || !text(r.id) || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(r.id) || ids.has(r.id) ||
         !text(r.message) || r.message.length > 300 || /[\x00-\x1f\x7f]/.test(r.message) ||
         !validPath(r.path) || (trace && (!r.path.includes('[]') || !validPath(r.expected) || !r.expected.includes('[]'))) ||
-        !text(r.check) || (!trace && !Object.hasOwn(checks, r.check)) || Object.keys(r).length !== (eq || trace ? 5 : 4) ||
+        !text(r.check) || (!trace && !Object.hasOwn(checks, r.check)) || Object.keys(r).length !== (linked ? 6 : eq || trace ? 5 : 4) ||
         (eq && !(text(r.value) || typeof r.value === 'boolean'))) {
-      throw Error('Invalid or duplicate rule at rules[' + i + ']. Check id, path, check, message and the required value or expected path.');
+      throw Error('Invalid or duplicate rule at rules[' + i + ']. Check id, path, check, message and the required value or expected path and optional fields.');
     }
     ids.add(r.id);
   }
   return rules;
+}
+
+const validId = v => text(v) && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/.test(v);
+
+function linkKey(row, fields, at, invalid) {
+  const ids = [];
+  for (const field of fields) {
+    if (!object(row) || !Object.hasOwn(row, field) || !validId(row[field])) return invalid(at + '.' + field);
+    ids.push(row[field]);
+  }
+  return JSON.stringify(ids);
 }
 
 function evaluate(rules, input, expected) {
@@ -85,12 +102,13 @@ function evaluate(rules, input, expected) {
     }
 
     // Derive the denominator exclusively from the independent plan.
-    const pending = new Map();
+    const pending = new Map(), fields = rule.fields;
     function invalid(at) {
-      throw Error('Expected a nonempty list of unique IDs for ' + rule.id + ' at expected.' + at);
+      throw Error('Expected a nonempty list of unique ' + (fields ? 'links' : 'IDs') + ' for ' + rule.id + ' at expected.' + at);
     }
-    walk(expected.value, rule.expected, (id, at) => {
-      if (!text(id) || !/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/.test(id) || pending.has(id)) invalid(at);
+    walk(expected.value, rule.expected, (row, at) => {
+      const id = fields ? linkKey(row, fields, at, invalid) : row;
+      if (pending.has(id) || (!fields && !validId(id))) invalid(at);
       pending.set(id, at);
     }, invalid);
     if (input.expected_sha256 !== expected.digest) {
@@ -99,13 +117,19 @@ function evaluate(rules, input, expected) {
     }
     const required = pending.size;
     const seen = new Set();
-    walk(input, rule.path, (id, at) => {
+    walk(input, rule.path, (row, at) => {
+      const id = fields ? linkKey(row, fields, at, fail) : row;
+      if (fields && id === undefined) return;
       if (seen.has(id)) return; // several tests may cover one scenario
-      if (!pending.delete(id)) return fail(at, 'Use a scenario ID from the expected plan.');
+      if (!pending.delete(id)) return fail(at, fields ? 'Use a link from the expected plan.' : 'Use a scenario ID from the expected plan.');
       seen.add(id);
     }, fail);
-    coverage.push({ id: rule.id, matched: seen.size, required });
-    for (const [id, at] of pending) fail('expected.' + at, 'Missing ' + id + '. ' + rule.message);
+    coverage.push({ id: rule.id, matched: seen.size, required, ...(fields ? { fields } : {}) });
+    for (const [id, at] of pending) {
+      if (issues.length >= 100) { failed++; continue; }
+      const label = fields ? JSON.parse(id).map((value, i) => fields[i] + '=' + value).join(', ') : id;
+      fail('expected.' + at, 'Missing ' + label + '. ' + rule.message);
+    }
   }
   return { status: failed ? 'UNMET' : 'MET', rules: rules.length, failed, issues,
     ...(expected ? { expected_sha256: expected.digest, coverage } : {}) };
@@ -132,7 +156,7 @@ function run(args) {
     if (values.json) console.log(JSON.stringify(result));
     else {
       console.log(stage + ' · ' + result.status + ' · ' + rules.length + ' rules · ' + result.failed + ' unmet checks');
-      for (const row of result.coverage || []) console.log(row.id + ' · ' + row.matched + '/' + row.required + ' IDs reported');
+      for (const row of result.coverage || []) console.log(row.id + ' · ' + row.matched + '/' + row.required + (row.fields ? ' links reported' : ' IDs reported'));
       for (const issue of result.issues) console.log(issue.id + ' · ' + issue.path + ' · ' + issue.message);
       if (result.failed > result.issues.length) console.log('Showing the first 100 issues.');
     }
