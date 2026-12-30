@@ -3541,7 +3541,26 @@ function scenarioDrafts(key, ticket) {
       '    When the rule is evaluated',
       '    Then the expected result is ' + literal(sc.expected),
     ].join('\n');
-    return { draft, quote: rule.quote };
+    function worksheet() {
+      return [
+        'UAT worksheet · ' + literal(f.name) + ' · ' + sc.id + (sc.boundary ? ' · Boundary' : ''),
+        'Ticket · ' + literal(key) + ' · SPEC ' + ticket.spec_version,
+        'Source · ' + f.id + ' · ' + rule.rule + ' · ' + rule.acs.join(', '),
+        'Rule · ' + literal(rule.quote),
+        '',
+        'Before testing',
+        'Tester and date · ___',
+        'Build and environment · ___',
+        ...names.map(n => literal(n) + ' = ' + literal(sc.values[n])),
+        '',
+        'Action · Describe the steps or request you used · ___',
+        'Expected · ' + literal(sc.expected),
+        'Observed · ___',
+        'Evidence · Link a redacted report or screenshot · ___',
+        'Decision · Pending (record pass, fail or blocked and why) · ___',
+      ].join('\n');
+    }
+    return { draft, quote: rule.quote, worksheet };
   }
   const examples = rows.map(describe);
   const available = examples.filter(row => row.draft).length;
@@ -3550,11 +3569,17 @@ function scenarioDrafts(key, ticket) {
     rows.map(({ f, sc }, i) => h('option', { value: String(i) },
       sc.id, examples[i].draft ? ' · Draft · ' : ' · Check · ', specLabel(f.name), sc.boundary ? ' · Boundary' : '')));
   function show() {
-    const { reason, draft, quote } = examples[Number(picker.value)];
+    const { reason, draft, quote, worksheet } = examples[Number(picker.value)];
     if (reason) return put(output, h('p', { class: 'notice' }, reason));
+    const sheet = worksheet();
     put(output, h('p', {}, h('strong', {}, 'Rule source · '), quote),
       h('pre', { class: 'code' }, draft),
-      h('button', { type: 'button', class: 'btn', onclick: () => copyText(draft, 'Scenario draft copied') }, 'Copy Gherkin draft'));
+      h('button', { type: 'button', class: 'btn', onclick: () => copyText(draft, 'Scenario draft copied') }, 'Copy Gherkin draft'),
+      h('details', { class: 'uat-sheet' },
+        h('summary', {}, 'UAT worksheet · Record a manual test'),
+        h('p', { class: 'muted small' }, 'Copy and complete outside ARW. No test has run. Keep private data out of the report.'),
+        h('pre', { class: 'code' }, sheet),
+        h('button', { type: 'button', class: 'btn', onclick: () => copyText(sheet, 'UAT worksheet copied') }, 'Copy UAT worksheet')));
   }
   picker.value = '0';
   show();

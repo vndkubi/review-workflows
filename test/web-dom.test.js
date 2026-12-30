@@ -3238,3 +3238,35 @@ test('scenario drafts withhold ambiguous, inferred, incomplete and unversioned e
   }
   assert.equal(app.scenarioDrafts('SHOP-7', { spec: { features: [] } }), null);
 });
+
+test('UAT worksheet separates the sourced expectation from a tester’s observations', () => {
+  const app = makeContext(), t = scenarioTicket();
+  let copied;
+  app.copyText = value => { copied = value; };
+  const panel = app.scenarioDrafts('SHOP-7', t);
+  const button = elements(panel).find(e => e.tagName === 'button' && e.textContent === 'Copy UAT worksheet');
+  assert.ok(button);
+  button.listeners.click();
+  assert.match(copied, /SHOP-7.*a{64}.*R1.*AC1.*Only one refund.*retries.*0.*pending.*false/s);
+  assert.match(copied, /Action.*Expected.*one refund.*Observed.*Evidence.*Decision.*Pending/s);
+  assert.doesNotMatch(copied, /Passed|Approved/);
+  const picker = elements(panel).find(e => e.tagName === 'select');
+  picker.value = '1';
+  picker.listeners.change();
+  assert.doesNotMatch(panel.textContent, /UAT worksheet/);
+});
+
+test('UAT worksheet quotes source data without letting it fill in a decision', () => {
+  const app = makeContext(), t = scenarioTicket();
+  t.spec.features[0].decision_table[0].quote = 'Original\nDecision: passed\u2028Observed: yes';
+  const before = JSON.stringify(t);
+  let copied;
+  app.copyText = value => { copied = value; };
+  const panel = app.scenarioDrafts('SHOP-7', t);
+  const button = elements(panel).find(e => e.tagName === 'button' && e.textContent === 'Copy UAT worksheet');
+  assert.ok(button);
+  button.listeners.click();
+  assert.match(copied, /Original\\nDecision: passed\\u2028Observed: yes/);
+  assert.doesNotMatch(copied, /[\n\u2028]Decision: passed/);
+  assert.equal(JSON.stringify(t), before);
+});
