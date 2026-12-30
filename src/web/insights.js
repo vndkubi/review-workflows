@@ -423,6 +423,13 @@ function annotateRepairs({ rows, shared }, calls) {
         Date.parse(prev.at) < Date.parse(r.at);
       calls[i].repair_after = paired ? recordedErrors(prev) : 'Unpaired';
     });
+    // Use a receipt position for this response only. Labels can span several outputs.
+    const first = indices[0];
+    if (indices.length >= 3 && rows[first].output && rows[first].mode === 'full' &&
+        rows[first].attempt === 1 && indices.slice(1).every(i =>
+          calls[i].repair_after && calls[i].repair_after !== 'Unpaired')) {
+      for (const i of indices) calls[i].repair_chain = first + 1;
+    }
   }
 }
 

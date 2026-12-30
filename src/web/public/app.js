@@ -5055,6 +5055,24 @@ function receiptActivity(row) {
   return {group, text: fmtNum(mcp) + ' MCP · ' + fmtNum(shell) + ' shell'};
 }
 
+function repeatedRepairs(calls) {
+  const groups = new Map();
+  for (const c of calls) {
+    if (!c.repair_chain) continue;
+    if (!groups.has(c.repair_chain)) groups.set(c.repair_chain, {
+      id:c.repair_chain, label:c.label, reasons:[], total:0
+    });
+    if (c.mode !== 'repair') continue;
+    const group = groups.get(c.repair_chain);
+    group.reasons.push(c.repair_after);
+    if (group.total != null) {
+      const sum = group.total + c.uncached;
+      group.total = c.uncached != null && Number.isSafeInteger(sum) ? sum : null;
+    }
+  }
+  return [...groups.values()].sort((a,b) => (b.total ?? -1) - (a.total ?? -1));
+}
+
 function receiptFilters(calls, receipts, heading, assignments = []) {
   // Keep each file toggle (including any expanded evidence) with its original receipt.
   const rows = receipts.children[1].children;
@@ -5108,8 +5126,23 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
   const activities = ['All activity', 'MCP only', 'Shell only', 'MCP and shell', 'Neither', 'Unknown counts'];
   const activity = h('select', {'aria-label':'Tool activity', onchange:narrow},
     activities.map(name=>h('option', {}, name)));
-  const matching = () => activity.selectedIndex > 0
-    ? calls.filter(c=>c.activity === activities[activity.selectedIndex]) : calls;
+  const chains = repeatedRepairs(calls);
+  const history = h('p', {class:'small muted', role:'note'});
+  const chain = h('select', {'aria-label':'Repeated repairs', onchange:()=>{
+    folder.selectedIndex = activity.selectedIndex = 0;
+    active = 0;
+    narrow();
+  }}, h('option', {}, 'All calls'),
+    chains.map(g=>h('option', {}, (g.label || '(No label)') + ' · #' + g.id + ' · ' +
+      (g.total == null ? 'unknown' : fmtNum(g.total)) + ' uncached')));
+  function matching() {
+    const group = chains[chain.selectedIndex - 1];
+    history.textContent = group
+      ? group.reasons.length + ' repairs · Preceding errors in order · ' + group.reasons.join(' → ')
+      : '';
+    return calls.filter(c=>(!group || c.repair_chain === group.id) &&
+      (!(activity.selectedIndex > 0) || c.activity === activities[activity.selectedIndex]));
+  }
   let scoped = calls;
   const folder = h('select', { 'aria-label': 'Assigned folder', onchange: narrow },
     h('option', {}, 'All folders'), folders.map(f => h('option', {}, f)));
@@ -5189,7 +5222,7 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
   // Start from the whole ledger even if a previous selection narrowed the folder.
   function inspect(group) {
     folder.selectedIndex = 0;
-    activity.selectedIndex = 0;
+    activity.selectedIndex = chain.selectedIndex = 0;
     allFolders();
     rank.selectedIndex = metrics.findIndex(([key])=>key==='uncached');
     order(rank.selectedIndex);
@@ -5203,6 +5236,11 @@ function receiptFilters(calls, receipts, heading, assignments = []) {
   const controls = h('section', {}, heading,
     h('p', { class: 'small muted' }, 'Retries include repairs, fresh and transport attempts. Rejected means validation, syntax or patch errors. ' +
       'Both shows the overlap. Either counts each call once. Missing usage means input or output is unknown.'),
+    chains.length ? h('div', {class:'mt8'},
+      h('label', {class:'row'}, h('strong', {}, 'Repeated repairs'), chain),
+      h('p', {class:'small muted'}, 'Jobs with at least two confirmed repairs, ranked by uncached repair input. ' +
+        'Selecting one clears filters and shows the first call (#) plus its repairs.'),
+      history) : null,
     folders.length ? h('div', {},
       h('label', {}, 'Assigned folder ', folder),
       h('label', {}, ' Assignment scope ', bucket),

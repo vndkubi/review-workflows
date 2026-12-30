@@ -147,3 +147,22 @@ test('PR calls expose only valid MCP counts from each receipt, even when logs ar
   assert.deepEqual(rows.map(r=>r.mcp_calls),[103,94,0,null,null,null,null,null]);
   assert.ok(rows.every(r=>r.ambiguous&&!r.files.length));
 });
+
+test('repeated repairs require an entire unambiguous sequence starting with a full call',()=>{
+  const dir=prDir('owner/repo',97),rev=path.join(dir,'review/revisions/abc');
+  save(path.join(dir,'review/context.json'),{context_id:'abc'});
+  const packet=[1,2,3].map(n=>({...call('2026-01-01T00:00:0'+n+'Z','T1',n),
+    attempt:n,mode:n===1?'full':'repair',attempt_dir:'attempts/T1-'+n}));
+  function groups(rows,other=[]){
+    save(path.join(rev,'receipts.json'),{packet:rows,other});
+    return prCalls('owner__repo__97',[]).stats.calls.map(c=>c.repair_chain);
+  }
+  assert.deepEqual(groups(packet),[1,1,1]);
+  assert.deepEqual(groups(packet.slice(0,2)),[undefined,undefined]);
+  assert.deepEqual(groups(packet.slice(1)),[undefined,undefined]);
+  for(const patch of [{attempt:1},{attempt:4},{at:packet[0].at},{label:'T2'},
+    {mode:'fresh'},{execution_generation:1},{transport_retry:true}]){
+    assert.ok(groups([packet[0],{...packet[1],...patch},packet[2]]).every(x=>x===undefined));
+  }
+  assert.ok(groups(packet,[packet[1]]).every(x=>x===undefined));
+});

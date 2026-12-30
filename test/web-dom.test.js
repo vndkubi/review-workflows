@@ -3104,3 +3104,27 @@ test('tool activity scopes whole receipts independently of shared logs and retry
     assert.match(status.textContent,new RegExp('Uncached '+indices.reduce((n,j)=>n+8+j,0)+'$'));
   }
 });
+
+test('repeat repair ranking separates jobs with the same label and keeps missing usage unknown',()=>{
+  const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
+  const rows=[999,2,3,1,15,15,5,8,null].map((input,i)=>({
+    label:'T1',attempt:i%3+1,mode:i%3?'repair':'full',files:[],
+    usage:{input_tokens:input,cached_input_tokens:1,output_tokens:1}
+  }));
+  const stats={...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:0,cross_reads:0};
+  stats.calls.forEach((c,i)=>{c.repair_chain=1+3*Math.floor(i/3);if(i%3)c.repair_after='Quote mismatch';});
+  const all=elements(h('div',{},callsTable(rows,'/file',stats)));
+  const select=all.find(e=>e.getAttribute('aria-label')==='Repeated repairs');
+  assert.ok(select);
+  assert.match(select.children[1].textContent,/28 uncached/);
+  assert.match(select.children[2].textContent,/3 uncached/);
+  assert.match(select.children[3].textContent,/unknown/i);
+  const body=all.filter(e=>e.tagName==='tbody').at(-1);
+  const visible=()=>Array.from(body.children).flatMap((r,i)=>r.hidden?[]:[i]);
+  select.selectedIndex=1;select.listeners.change();
+  assert.deepEqual(visible(),[3,4,5]);
+  all.find(e=>e.tagName==='button'&&e.textContent.startsWith('Retries (')).listeners.click();
+  assert.deepEqual(visible(),[4,5]);
+  select.selectedIndex=0;select.listeners.change();
+  assert.equal(visible().length,9);
+});
