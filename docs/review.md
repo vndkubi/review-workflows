@@ -435,6 +435,23 @@ HEAD). The ref is resolved to a sha and frozen with the context. A resolvable ca
 receiver, endpoint path; never a name-only match) becomes a caller check like a local one: the reviewer gets
 its lines in the prompt and quotes them with `"repo": "<name>"`, checked against the frozen sha.
 
+### Which buttons might reach a change?
+
+Under **Code & Impact**, open **Flows** or **Impact** and expand a
+button path. **Show button** opens the binding and **Show call** opens
+the line that calls the changed function. Both read the reviewed revision.
+Use these clues to decide which screen to try. A path does not prove that
+the button is enabled, visible or used at runtime.
+
+The dashboard looks for a named handler in the same file as a React
+`<button onClick={submit}>`, Compose `Button(onClick = { submit() })`
+or SwiftUI `Button("Buy") { submit() }`. It follows a direct caller
+recorded in the frozen impact index. It inspects up to 12 caller files
+of at most 150,000 characters each and displays up to 30 paths. Indirect
+callbacks, navigation, Vue templates and state updates may be missed.
+An empty list leaves UI impact unknown. This display does not change
+the review plan, findings, coverage or approval.
+
 ### Java compiler resolution
 
 The host JDK runs `src/lib/JavaIndex.java` with annotation processing disabled.

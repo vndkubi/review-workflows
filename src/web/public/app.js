@@ -838,6 +838,7 @@ async function renderPr(id, signal, reviewItem) {
     d.filePlan?.files.length ? h('details', {class:'fold'}, h('summary',{},'Original review plan'),
       h('pre',{class:'code'},d.plan || 'No plan yet.')) : h('pre',{class:'code'},d.plan || 'No plan yet.'));
   // The impact and flow graphs exist from planning on, before any verdict.
+  if (current === 'Impact' || current === 'Flows') add(body, screenPathsView(d));
   if (current === 'Impact') return add(body, impactView(d));
   if (current === 'Flows') {
     if(d.behavior?.diagnostics)add(body,behaviorDiagnostics(d.behavior));
@@ -2807,6 +2808,32 @@ function viewpointsView(d) {
 const IMP_MARK = { compatible: ['compatible', 'ok'], broken: ['BROKEN', 'bad'], not_affected: ['not affected', ''], cannot_determine: ['?', 'warn'], not_answered: ['—', 'warn'] };
 const IMP_LABEL = { compatible: 'compatible', broken: 'broken', not_affected: 'not affected', cannot_determine: 'could not determine', not_answered: 'no valid answer' };
 const ASKED_CONFIDENCE = new Set(['ast', 'ast-dispatch', 'typed', 'resolved', 'interface', 'config', 'reflection', 'http']);
+
+function screenPathsView(d) {
+  const result = d.screenPaths;
+  if (!result) return null;
+  if (result.unavailable) return h('p', { class: 'notice warn' },
+    'Button paths unknown. The pinned source or impact snapshot is unavailable.');
+  const { paths, skipped, context, head } = result;
+  const preview = (path, line, label) => {
+    const { btn, holder } = inlineSourceToggle(d.id, {
+      path, start_line: line, end_line: line, context, label: label + ' · line ' + line,
+    });
+    return h('div', {}, btn, holder);
+  };
+  return h('section', { class: 'card' },
+    h('h3', {}, paths.length ? 'Buttons that may reach changed code' : 'No button path identified'),
+    h('p', { class: 'muted small' }, paths.length
+      ? 'Static hints at ' + head.slice(0, 10) + '. Check the handler and try the action before deciding.'
+      : 'UI impact is still unknown. Check the screen and its event handlers manually.'),
+    paths.map(x => h('details', { class: 'fold' },
+      h('summary', {}, x.framework + ' button → ' + x.handler + ' → ' + x.target),
+      h('p', {}, x.path, ' calls ', x.target, ' in ', x.file),
+      preview(x.path, x.event, 'Show button'), preview(x.path, x.line, 'Show call'))),
+    skipped ? h('p', { class: 'notice warn' }, 'Partial scan. Some sources were unavailable or exceeded the display limits.') : null,
+    h('p', { class: 'muted small' },
+      'Checks named handlers in the same file for React, Compose and SwiftUI. Other bindings, navigation and runtime state may be missed.'));
+}
 
 function impactView(d) {
   const m = d.impact;

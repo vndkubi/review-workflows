@@ -640,6 +640,7 @@ function prDetail(id, view = null) {
       tests: staticData.tests || { sources: [] }, skb: staticData.skb, error: staticData.impact?.error,
     } : undefined,
     flow_graph: detailFlow(dir, view),
+    ...(['flows', 'impact'].includes(view) ? { screenPaths: require('./screen-paths').readScreenPaths(dir, staticData) } : {}),
     touched_flow_files: touchedFlowFiles,
     advisor: null,
     validation: null,
