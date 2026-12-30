@@ -45,7 +45,10 @@ test('screen paths connect three buttons to the actual changed functions without
   assert.deepEqual(inspect(path => files[path].replace(/^.*(?:onClick|Button\("Buy").*$/gm, '// $&')), []);
   assert.deepEqual(inspect(path => files[path] + files[path]), []);
   const weak = { ...impact, edges: impact.edges.map(e => ({ ...e, confidence: 'name' })) };
-  assert.deepEqual(screenPaths(weak, () => assert.fail('unresolved')).paths, []);
+  assert.deepEqual(screenPaths(weak, path => {
+    assert.ok(weak.changed.some(c => c.path === path), 'no unresolved caller reads');
+    return files[path];
+  }).paths, []);
   assert.deepEqual(inspect(path => files[path].replace('onClick=', 'data-onClick=').replace('import SwiftUI', '').replace('@Composable', '')), []);
   assert.deepEqual(screenPaths({ ...impact, changed: impact.changed.concat(impact.changed) }, () => assert.fail('ambiguous')).paths, []);
   const runDir = tmpDir('arw-screen-snapshot-');
@@ -62,4 +65,28 @@ test('screen paths connect three buttons to the actual changed functions without
   const file = freeze.evidenceFile(runDir, context, 'static');
   require('node:fs').appendFileSync(file, ' ');
   assert.deepEqual(readScreenPaths(runDir, snapshot), { unavailable: true });
+});
+
+test('the edited handler itself can be reached without a downstream edge', () => {
+  const inspect = (path, symbol, lines, source) => screenPaths({
+    changed: [{ path, symbol, lines }], edges: [],
+  }, () => source).paths;
+  for (const [path, symbol, lines, event] of [
+    ['Cart.tsx', 'submit', [3, 5], 6],
+    ['Cart.kt', 'checkout', [4, 6], 9],
+    ['Cart.swift', 'CartView.buy', [3, 5], 7],
+  ]) {
+    const [hit] = inspect(path, symbol, lines, files[path]);
+    const framework = { 'Cart.tsx': 'React', 'Cart.kt': 'Compose', 'Cart.swift': 'SwiftUI' }[path];
+    assert.deepEqual(hit, { framework, path, event, handler: symbol, line: lines[0], direct: true });
+    assert.deepEqual(inspect(path, symbol, [1, 2], files[path]), []);
+    assert.deepEqual(inspect(path, symbol, lines, files[path] + files[path]), []);
+  }
+  const nested = files['Cart.tsx'].replace(' return <button', ' function Inner(submit) {\n return <button') + '}';
+  assert.deepEqual(inspect('Cart.tsx', 'submit', [3, 5], nested), []);
+  const jsx = tag => inspect('Cart.tsx', 'submit', [3, 5], files['Cart.tsx'].replace('<button onClick={submit}>', tag));
+  assert.equal(jsx('<Button onClick={submit}>')[0].component, true);
+  for (const tag of ['<Button onClick={submit} {...props}>', '<Button onClick={submit} onClick={other}>',
+    '<Button onClick={() => submit()}>', '<Button other={submit}>', '<ButtonGroup onClick={submit}>',
+    '<Button onClick={submit}', '<Button onClick={props.submit}>']) assert.deepEqual(jsx(tag), []);
 });

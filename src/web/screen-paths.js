@@ -6,7 +6,7 @@ const git = require('../lib/git');
 const fs = require('node:fs');
 
 const formats = [
-  ['React', /\.[jt]sx$/i, /<button\s+[^<>]*?(?<=\s)onClick\s*=\s*\{\s*([A-Za-z_]\w*)\s*\}/g],
+  ['React', /\.[jt]sx$/i, /<[bB]utton\s+[^<>]*?(?<=\s)onClick\s*=\s*\{\s*([A-Za-z_]\w*)\s*\}/g],
   ['Compose', /\.kt$/i, /\bButton\s*\(\s*onClick\s*=\s*\{\s*([A-Za-z_]\w*)\s*\(\s*\)\s*\}/g],
   ['SwiftUI', /\.swift$/i, /\bButton\s*\(\s*" *"\s*\)\s*\{\s*([A-Za-z_]\w*)\s*\(\s*\)\s*\}/g],
 ];
@@ -37,7 +37,16 @@ function actions(path, source) {
       if (view?.name !== handler.owner || !view.supers.includes('View') ||
           !/\bvar\s+body\s*:\s*some\s+View\s*\{/.test(text.slice(view.open, match.index))) continue;
     }
-    found.push({ framework, event, handler });
+    const component = framework === 'React' && match[0].startsWith('<Button');
+    const entry = { framework, event, handler, component };
+    if (framework === 'React') {
+      const tag = text.slice(match.index).match(/^<[^<>]*>/)?.[0];
+      // An additional prop can replace the callback. Avoid claiming a direct binding.
+      const owner = line => methods.filter(m => within(m, line) && m !== handler)
+        .sort((a, b) => b.start - a.start || a.end - b.end)[0];
+      entry.uncertain = owner(event) !== owner(handler.start) || !tag || /\{\s*\.\.\./.test(tag) || tag.match(/\sonClick\s*=/g)?.length !== 1;
+    }
+    found.push(entry);
   }
   return found;
 }
@@ -50,23 +59,41 @@ function screenPaths(impact, read) {
     declarations.set(key, (declarations.get(key) || 0) + 1);
   }
   let skipped = 0;
+  function entriesFor(path) {
+    if (!files.has(path)) {
+      if (files.size >= 12) return null;
+      const source = read(path);
+      files.set(path, source && source.length <= 150000 ? actions(path, source) : null);
+    }
+    return files.get(path);
+  }
   for (const edge of impact.edges || []) {
     if (edge.repo || edge.level !== 1 || !format(edge.from?.path)) continue;
     const { path, symbol, line } = edge.from;
     if (edge.confidence !== 'resolved' || !Number.isSafeInteger(line) || line < 1 ||
         declarations.get(JSON.stringify([edge.to.path, edge.to.symbol])) !== 1) continue;
-    if (!files.has(path)) {
-      if (files.size >= 12) { skipped++; continue; }
-      const source = read(path);
-      files.set(path, source && source.length <= 150000 ? actions(path, source) : null);
-    }
-    const entries = files.get(path);
+    const entries = entriesFor(path);
     if (!entries) { skipped++; continue; }
-    for (const { framework, event, handler } of entries) {
+    for (const { framework, event, handler, component } of entries) {
+      if (component) continue;
       const qualified = handler.owner ? handler.owner + '.' + handler.name : handler.name;
       if (qualified !== symbol || !within(handler, line)) continue;
       if (paths.length >= 30) { skipped++; break; }
       paths.push({ framework, path, event, handler: symbol, line, target: edge.to.symbol, file: edge.to.path });
+    }
+  }
+  // A changed callback is itself a destination, even when it calls nothing.
+  for (const { path, symbol, lines, kind } of impact.changed || []) {
+    if (kind === 'deleted' || !format(path) || !symbol || !Array.isArray(lines) ||
+        declarations.get(JSON.stringify([path, symbol])) !== 1) continue;
+    const entries = entriesFor(path);
+    if (!entries) { skipped++; continue; }
+    for (const { framework, event, handler, component, uncertain } of entries) {
+      if (uncertain || handler.start !== lines[0] || handler.end !== lines[1]) continue;
+      if ((handler.owner ? handler.owner + '.' : '') + handler.name !== symbol) continue;
+      if (paths.length >= 30) { skipped++; break; }
+      paths.push({ framework, path, event, handler: symbol, line: handler.start, direct: true,
+        ...(component ? { component: true } : {}) });
     }
   }
   return { paths, skipped };

@@ -446,7 +446,10 @@ the button is enabled, visible or used at runtime.
 The dashboard looks for a named handler in the same file as a React
 `<button onClick={submit}>`, Compose `Button(onClick = { submit() })`
 or SwiftUI `Button("Buy") { submit() }`. It follows a direct caller
-recorded in the frozen impact index. It inspects up to 12 caller files
+recorded in the frozen impact index. If the handler itself changed,
+the dashboard can link straight to its declaration. For React
+`<Button onClick={submit}>` this only shows where the prop is passed.
+Check whether the component calls it. Caller and handler lookups share a limit of 12 files
 of at most 150,000 characters each and displays up to 30 paths. Indirect
 callbacks, navigation, Vue templates and state updates may be missed.
 An empty list leaves UI impact unknown. This display does not change

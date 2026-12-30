@@ -2827,9 +2827,12 @@ function screenPathsView(d) {
       ? 'Static hints at ' + head.slice(0, 10) + '. Check the handler and try the action before deciding.'
       : 'UI impact is still unknown. Check the screen and its event handlers manually.'),
     paths.map(x => h('details', { class: 'fold' },
-      h('summary', {}, x.framework + ' button → ' + x.handler + ' → ' + x.target),
-      h('p', {}, x.path, ' calls ', x.target, ' in ', x.file),
-      preview(x.path, x.event, 'Show button'), preview(x.path, x.line, 'Show call'))),
+      h('summary', {}, (x.component ? 'React Button prop' : x.framework + ' button') +
+        ' → ' + x.handler + (x.direct ? ' (changed handler)' : ' → ' + x.target)),
+      x.direct ? h('p', {}, x.path, x.component
+        ? ' passes this handler as onClick. Check whether Button forwards or calls it.'
+        : ' binds this button to the changed handler.') : h('p', {}, x.path, ' calls ', x.target, ' in ', x.file),
+      preview(x.path, x.event, 'Show button'), preview(x.path, x.line, x.direct ? 'Show handler' : 'Show call'))),
     skipped ? h('p', { class: 'notice warn' }, 'Partial scan. Some sources were unavailable or exceeded the display limits.') : null,
     h('p', { class: 'muted small' },
       'Checks named handlers in the same file for React, Compose and SwiftUI. Other bindings, navigation and runtime state may be missed.'));
