@@ -52,6 +52,22 @@ node src/cli/arw.js check-stage implementation --repo acme/shop --artifact imple
 
 Require exit 0 to continue. Exit 1 means an unmet check. Exit 2 means invalid arguments, policy, input or limits. Treat any other error as a failed job. JSON results for evaluated inputs include both files’ SHA-256 digests. Archive them alongside the build revision and exact policy revision. Always rerun when inputs change.
 
+### Reject reports for a different commit
+
+The BUILD rule above checks only that a revision is present. To require the commit selected by CI, replace that rule with this one.
+
+~~~json
+{ "id": "BUILD", "path": "build.revision", "check": "revision", "message": "Rebuild and test the requested commit." }
+~~~
+
+~~~sh
+node src/cli/arw.js check-stage implementation --repo acme/shop --artifact implementation.json --revision "$TESTED_COMMIT" --json
+~~~
+
+Set TESTED_COMMIT from the trusted CI checkout target independently of the report. Choose the actual merge commit when testing a merge result. The example placeholder example-42 will fail. Have the producer record the exact full lowercase Git ID (40 or 64 hex characters, excluding all zeros) it tested. For aggregated reports, also apply a revision rule with a distinct ID to integration[].revision to check every producer.
+
+A missing or different artifact revision returns 1. Missing, invalid or unused revision arguments return 2. JSON includes the expected_revision supplied by CI. Combine this check with the plan digest below when both the code and test plan matter. A matching string alone cannot establish that the producer ran the tests.
+
 ## Other independent stages
 
 These are example contracts for external producers. Each stage uses its own file and invocation.

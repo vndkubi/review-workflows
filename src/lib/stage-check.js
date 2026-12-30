@@ -7,13 +7,14 @@ const { sha256 } = require('./util');
 const { uniqueKeys } = require('./json-recovery');
 const { projectDir } = require('./project-policy');
 
-const usage = 'arw check-stage <stage> --repo owner/name --artifact file.json [--expected plan.json] [--json]';
+const usage = 'arw check-stage <stage> --repo owner/name --artifact file.json [--expected plan.json] [--revision sha] [--json]';
 const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = v => typeof v === 'string' && !!v.trim();
 const checks = {
   text,
   empty: v => Array.isArray(v) && v.length === 0,
   nonempty: v => Array.isArray(v) && v.length > 0,
+  revision: (v, rule, revision) => v === revision,
   equals: (v, rule) => v === rule.value,
 };
 
@@ -69,7 +70,7 @@ function linkKey(row, fields, at, invalid) {
   return JSON.stringify(ids);
 }
 
-function evaluate(rules, input, expected) {
+function evaluate(rules, input, expected, revision) {
   const issues = [], coverage = [];
   let failed = 0, visits = 0;
   function walk(root, selector, accept, fail) {
@@ -97,7 +98,7 @@ function evaluate(rules, input, expected) {
       if (issues.length < 100) issues.push({ id: rule.id, path: at, message });
     }
     if (rule.check !== 'covers') {
-      walk(input, rule.path, (value, at) => { if (!checks[rule.check](value, rule)) fail(at); }, fail);
+      walk(input, rule.path, (value, at) => { if (!checks[rule.check](value, rule, revision)) fail(at); }, fail);
       continue;
     }
 
@@ -138,7 +139,7 @@ function evaluate(rules, input, expected) {
 function run(args) {
   if (args.length === 1 && args[0] === '--help') { console.log(usage); return 0; }
   try {
-    const options = { repo: { type: 'string' }, artifact: { type: 'string' }, expected: { type: 'string' }, json: { type: 'boolean' } };
+    const options = { repo: { type: 'string' }, artifact: { type: 'string' }, expected: { type: 'string' }, revision: { type: 'string' }, json: { type: 'boolean' } };
     const { values, positionals, tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true });
     const [stage] = positionals;
     if (positionals.length !== 1 || !/^[a-z][a-z0-9-]{0,47}$/.test(stage) || !values.repo || !values.artifact ||
@@ -146,13 +147,19 @@ function run(args) {
     const file = path.join(projectDir(values.repo), 'stages', stage + '.json');
     const policy = read(file, 'policy for ' + values.repo + '/stages/' + stage + '.json', 128 * 1024);
     const rules = validate(policy.value);
+    const needsRevision = rules.some(r => r.check === 'revision');
+    if (needsRevision && (!values.revision || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(values.revision) || /^0+$/.test(values.revision))) {
+      throw Error('Supply --revision with the full lowercase Git commit ID expected by CI.');
+    }
+    if (!needsRevision && Object.hasOwn(values, 'revision')) throw Error('--revision requires a revision rule.');
     const trace = rules.some(r => r.check === 'covers');
     if (trace && !values.expected) throw Error('This policy requires --expected plan.json.');
     if (!trace && Object.hasOwn(values, 'expected')) throw Error('--expected requires a covers rule.');
     const expected = trace ? read(values.expected, 'expected plan', 16 * 1024 * 1024) : null;
     const input = read(values.artifact, 'artifact', 16 * 1024 * 1024);
     const result = { repo: values.repo, stage, policy_sha256: policy.digest, artifact_sha256: input.digest,
-      ...evaluate(rules, input.value, expected) };
+      ...(needsRevision ? { expected_revision: values.revision } : {}),
+      ...evaluate(rules, input.value, expected, values.revision) };
     if (values.json) console.log(JSON.stringify(result));
     else {
       console.log(stage + ' · ' + result.status + ' · ' + rules.length + ' rules · ' + result.failed + ' unmet checks');

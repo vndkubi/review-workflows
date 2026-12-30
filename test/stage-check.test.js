@@ -180,3 +180,41 @@ test('design coverage rejects malformed selectors and ambiguous plans without de
     assert.equal(check(links).code, 2);
   }
 });
+
+const revision = { id: 'REV', path: 'tests[].revision', check: 'revision', message: 'Rerun on this revision.' };
+
+test('a fixed policy checks every test against the independent CI revision and pinned plan', () => {
+  for (const size of [40, 64]) {
+    const head = 'a'.repeat(size), old = 'b'.repeat(size);
+    const f = fixture('it', [revision, { ...covers, path: 'tests[].scenario', expected: 'ids[]' }], {});
+    const file = path.join(path.dirname(f.artifact), 'plan.json');
+    fs.writeFileSync(file, '{"ids":["S1","S2"]}');
+    const expected_sha256 = sha256(fs.readFileSync(file));
+    const args = ['--revision', head, '--expected', file];
+    const write = value => fs.writeFileSync(f.artifact, JSON.stringify({ expected_sha256,
+      tests: [{ scenario: 'S1', revision: head }, { scenario: 'S2', revision: value }] }));
+    write(head);
+    const ok = f.run(args);
+    assert.equal(ok.code, 0);
+    assert.equal(ok.data.expected_revision, head);
+    assert.equal(ok.data.coverage[0].matched, 2);
+    for (const value of [old, undefined, head.toUpperCase(), [head], head.slice(0, 12)]) {
+      write(value);
+      const mismatch = f.run(args);
+      assert.equal(mismatch.code, 1);
+      assert.equal(mismatch.data.issues[0].path, 'tests[1].revision');
+      assert.equal(mismatch.text.includes(old), false);
+    }
+  }
+});
+
+test('revision checks require an explicit full commit ID and reject unused or ambiguous flags', () => {
+  const head = 'd'.repeat(40);
+  const f = fixture('it', [revision], { tests: [{ revision: head }] });
+  assert.equal(f.run(['--revision', head]).code, 0);
+  for (const args of [[], ['--revision', head, '--revision', head],
+    ...['main', '', '0'.repeat(40), head.toUpperCase(), head + 'a', 'x'.repeat(64)].map(v => ['--revision', v])]) {
+    assert.equal(f.run(args).code, 2);
+  }
+  assert.equal(fixture('spec', [ac], {}).run(['--revision', head]).code, 2);
+});
