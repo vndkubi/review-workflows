@@ -2849,3 +2849,66 @@ test('Calls labels the receipt denominator separately from input share and sessi
   assert.doesNotMatch(app.sessionUsage({...session,cacheKnown:false}).textContent,/50[.,]00%/);
   assert.doesNotMatch(app.h('div',{},app.costView({validation:{usage:{input_tokens:0,calls:0}}})).textContent,/%|NaN/);
 });
+
+test('Calls keep a readable cache rate and uncached count next to each original receipt', () => {
+  const {callsTable,h}=vm.runInContext('({callsTable,h})',makeContext());
+  const rows=[[4,1],[1,0],[1,1],[0,0],[7,null],[5,6],[10,4],[1000000,999999],[1000000,1]]
+    .map(([input_tokens,cached_input_tokens],i)=>({label:'<B1>',files:['f'+i],attempt:i+1,mode:i?'repair':'full',
+      usage:{input_tokens,cached_input_tokens,output_tokens:3},...(i===6?{missing_usage:['cached_input_tokens']}:{}),
+      tokens_in:input_tokens,tokens_cached:cached_input_tokens,tokens_out:3}));
+  const stats={...require('../src/lib/token-attribution').summarize(rows),tools:[],incomplete_logs:0,cross_reads:0};
+  const show=s=>elements(h('div',{},callsTable(rows,'/file',s)));
+  const items=show(stats);
+  const tables=items.filter(e=>e.tagName==='table');
+  assert.deepEqual(tables.map(t=>t.getAttribute('aria-label')),
+    ['Tokens by stage','Tokens by attempt','Call details','Individual calls']);
+  for(const t of tables) {
+    assert.match(t.className,/\breading-table\b/);
+    const cols=t.children[0].children[0].children.map(c=>c.textContent);
+    for(const r of t.children[1].children)
+      assert.deepEqual(r.children.map(c=>c.getAttribute('data-field')),cols);
+  }
+  const body=items.filter(e=>e.tagName==='tbody').at(-1), row=i=>body.children[i].children[5].textContent;
+  assert.match(row(0),/4 \/ 1 \/ 3.*25[.,]00% cached.*3 uncached/);
+  assert.match(row(1),/\b0[.,]00% cached.*1 uncached/);
+  assert.match(row(2),/100[.,]00% cached.*0 uncached/);
+  assert.match(row(3),/No input tokens/);
+  for(const i of [4,5,6]) {
+    assert.match(row(i),/cache unknown/i);
+    assert.doesNotMatch(row(i),/%|0 uncached/);
+  }
+  assert.match(row(7),/>99[.,]99% cached.*1 uncached/);
+  assert.match(row(8),/<0[.,]01% cached/);
+  const jump=items.find(e=>e.tagName==='button'&&e.textContent==='See individual calls');
+  const heading=items.find(e=>e.tagName==='h3'&&e.textContent==='Filter call receipts');
+  assert.equal(heading.getAttribute('tabindex'),'-1');
+  let reached=false;
+  heading.focus=()=>{reached=true;};
+  items.find(e=>e.tagName==='button'&&e.textContent==='Retries (8)').listeners.click();
+  jump.listeners.click();
+  assert.ok(reached);
+  assert.equal(body.children[0].hidden,true);
+  assert.match(body.children[1].textContent,/f1/);
+  for(const s of [null,{...stats,calls:stats.calls.slice(1)}]){
+    const fallback=show(s);
+    assert.equal(fallback.some(e=>e.textContent==='See individual calls'),false);
+    assert.doesNotMatch(fallback.filter(e=>e.tagName==='tbody').at(-1).textContent,/% cached/);
+  }
+});
+
+test('Review table labels follow their headers, even for empty or nested cells', () => {
+  const app=makeContext();
+  const body=app.h('div',{},app.timelineView({phases:{plan:{status:'done'}}}),
+    app.unitsView({units:[],validation:{jobs:[{unit_id:'<code>',role:'technical',status:'done'}]}}));
+  const tables=elements(body).filter(e=>e.tagName==='table');
+  assert.equal(tables.length,2);
+  for(const view of tables){
+    assert.ok(view.getAttribute('aria-label'));
+    const [head,rows]=view.children;
+    assert.equal(rows.children.length,1);
+    const columns=head.children[0].children;
+    for(const cell of columns)assert.equal(cell.getAttribute('scope'),'col');
+    assert.deepEqual(rows.children[0].children.map(c=>c.getAttribute('data-field')),columns.map(c=>c.textContent));
+  }
+  assert.match(body.textContent,/<code>/);
+});

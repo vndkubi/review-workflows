@@ -637,9 +637,17 @@ Check the two stages separately if one receipt file is missing or
 disagrees with the saved counts. A stage with matching receipts can
 still show its own rate. A missing count is unknown. Zero input has no
 rate. **Calls** covers only the recorded calls. Its **Input share**
-column shows how much of that input went to a group. In Reviewer mode,
-the session total includes preflight. The packet stages below it cover
-only part of that work.
+column shows how much of that input went to a group.
+
+Choose **See individual calls** to reach the filters. Rank job labels
+by **Uncached input** to see where to look first. A label can cover
+multiple attempts. Each receipt shows its own input, cached input and
+output, then its cache rate and uncached input when available. Filter
+by **Retries** to inspect extra attempts. Avoid adding their tokens to
+the total again. Narrow screens keep labels beside their values.
+
+In Reviewer mode, the session total includes preflight. The packet
+stages below it cover only part of that work.
 
 ### Which jobs used the tokens?
 

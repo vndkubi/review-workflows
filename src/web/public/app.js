@@ -2759,12 +2759,12 @@ function impactView(d) {
             : m.unlinkedChecks?.length ? 'no unique check linked here' : 'no unit owns the changed file';
     return h('span', { class: 'muted small' }, why);
   };
-  const callerRows = (callers) => h('div', { class: 'vp-wrap' }, table(['Caller', 'Verdict', 'Match', 'Call site'], callers.map((e) => [
+  const callerRows = (callers) => h('div', { class: 'vp-wrap' }, readingTable('Direct callers', ['Caller', 'Verdict', 'Match', 'Call site'], callers.map((e) => [
     h('span', {}, e.repo ? h('span', { class: 'chip' }, e.repo) : null, ' ', h('strong', {}, e.from.symbol), e.note ? h('div', { class: 'small muted' }, e.note) : null),
     verdictCell(e),
     h('span', { class: 'mono small' }, `${e.confidence}${e.via ? ` via ${e.via}` : ''}`),
     h('ul', { class: 'evidence plain' }, evidenceItem(d, site(e))),
-  ])));
+  ]), 'caller-list'));
   // Tests that call the changed code are many and not asked: folded.
   const isTest = (e) => !e.check && !e.repo && ASKED_CONFIDENCE.has(e.confidence) && !e.asked;
   const callerBlock = (callers) => {
@@ -2827,7 +2827,7 @@ function impactView(d) {
   if (testDecls.length) out.push(h('details', { class: 'small mt12' }, h('summary', {}, `${testDecls.length} changed test method(s) with no callers`), h('ul', {}, testDecls.map((x) => h('li', { class: 'mono' }, `${x.symbol} ${x.path}:${x.lines[0]}-${x.lines[1]}`)))));
   if (m.deeper.length) {
     out.push(h('h3', { class: 'mt12' }, 'How far it reaches'), h('p', { class: 'muted small' }, 'Callers of the callers: not checked one by one, but a defect in a direct caller travels this far.'));
-    out.push(h('div', { class: 'vp-wrap' }, table(['Level', 'Caller', 'Calls', 'Call site'], m.deeper.map((e) => [String(e.level), h('strong', {}, e.from.symbol), h('span', { class: 'mono small' }, e.to.symbol), h('ul', { class: 'evidence plain' }, evidenceItem(d, site(e)))]))));
+    out.push(h('div', { class: 'vp-wrap' }, readingTable('Indirect callers', ['Level', 'Caller', 'Calls', 'Call site'], m.deeper.map((e) => [String(e.level), h('strong', {}, e.from.symbol), h('span', { class: 'mono small' }, e.to.symbol), h('ul', { class: 'evidence plain' }, evidenceItem(d, site(e)))]), 'deeper-list')));
   }
   if (m.related.length) out.push(h('p', { class: 'muted small' }, `Other repositories searched: ${m.related.map((r) => `${r.name} (${r.files} files)`).join(', ')}.`));
   out.push(detail);
@@ -2835,15 +2835,13 @@ function impactView(d) {
 }
 
 function unitsView(d) {
-  const v = d.validation;
   const unitById = new Map(d.units.map((u) => [u.id, u]));
-  return [h('table', {},
-    h('thead', {}, h('tr', {}, h('th', {}, 'Unit'), h('th', {}, 'Role'), h('th', {}, 'Kind'), h('th', {}, 'Status'), h('th', {}, 'Description / first error'))),
-    h('tbody', {}, v.jobs.map((j) => {
+  return [readingTable('Review units', ['Unit', 'Role', 'Kind', 'Status', 'Description / first error'],
+    d.validation.jobs.map(j => {
       const u = unitById.get(j.unit_id) || {};
-      return h('tr', {}, h('td', { class: 'mono' }, j.unit_id), h('td', {}, j.role), h('td', {}, u.kind || ''), h('td', {}, statusBadge(j.status)),
-        h('td', {}, u.desc || '', j.errors && j.errors[0] ? h('div', { class: 'small err' }, j.errors[0]) : null));
-    })))];
+      return [h('span', {class:'mono'}, j.unit_id), j.role, u.kind || '', statusBadge(j.status),
+        [u.desc || '', j.errors?.[0] ? h('div', {class:'small err'}, j.errors[0]) : null]];
+    }), 'unit-list')];
 }
 
 function costComparison(current) {
@@ -3488,6 +3486,16 @@ function specView(s) {
   }
   out.push(h('h3', {}, 'Review items'), table(['ID', 'Kind', 'Risk', 'Label', 'Item'], s.review_items.map((i) => [h('strong', {}, i.id), i.kind, i.risk !== 'normal' ? h('span', { class: 'badge warn' }, i.risk) : 'normal', statusBadge(i.label), i.text])));
   return out;
+}
+
+// Keep one set of rows for filters and expanded evidence. Narrow views
+// repeat each column name visually while retaining the table for readers.
+function readingTable(name, cols, rows, layout = '') {
+  return h('table', {class:'reading-table ' + layout, role:'table', 'aria-label':name},
+    h('thead', {role:'rowgroup'}, h('tr', {role:'row'}, cols.map(c =>
+      h('th', {role:'columnheader', scope:'col'}, c)))),
+    h('tbody', {role:'rowgroup'}, rows.map(row => h('tr', {role:'row'}, row.map((value, i) =>
+      h('td', {role:'cell', 'data-field':cols[i]}, value))))));
 }
 
 function table(cols, rows) {
@@ -4789,7 +4797,7 @@ function timelineView(d) {
     const extra = Object.entries(rest).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ');
     return [h('strong', {}, n), statusBadge(status), h('span', { class: 'small muted' }, fmtTime(at)), h('span', { class: 'small' }, extra)];
   });
-  return [table(['Phase', 'Status', 'At', 'Details'], rows)];
+  return [readingTable('Review timeline', ['Phase', 'Status', 'At', 'Details'], rows, 'phase-list')];
 }
 
 // A button that loads a run file into an inline <pre> on demand.
@@ -4842,26 +4850,28 @@ function toolResults(s) {
       reads.includes(t) ? null : h('span', {}, fmtNum(t.repeated)+(t.repeated === 1 ? ' repeat' : ' repeats'))))));
 }
 
-function callBreakdown(s) {
+function callBreakdown(s, receiptHeading) {
   const time = n => n == null ? '–' : fmtMs(n);
-  const groups = (title, data) => table([title, 'Calls', 'Input', 'Input share', 'Cached', 'Uncached', 'Output', 'Reasoning', 'Model time'],
+  const groups = (title, data) => readingTable('Tokens by ' + title.toLowerCase(), [title, 'Calls', 'Input', 'Input share', 'Cached', 'Uncached', 'Output', 'Reasoning', 'Model time'],
     Object.entries(data).map(([key, b]) => [key, b.calls, fmtNum(b.input),
       s.total.input && b.input != null ? Math.round(1000*b.input/s.total.input)/10 + '%' : '–',
       h('div', {}, fmtNum(b.cached), h('div', {class:'small muted'}, cacheRate(b.input, b.cached))),
-      fmtNum(b.uncached), fmtNum(b.output), fmtNum(b.reasoning), time(b.elapsed_ms)]));
+      fmtNum(b.uncached), fmtNum(b.output), fmtNum(b.reasoning), time(b.elapsed_ms)]), 'call-groups');
   return h('section', {class:'vp-wrap', id:'call-breakdown'},
     h('h3', {}, 'Token attribution'),
     h('p', {class:'call-cache'}, h('strong', {}, cacheLabel(s.total.input, s.total.cached)),
       ' · Recorded calls only. Open Cost to check for missing receipts.'),
     h('p', {}, `${s.total.calls} calls · ${fmtNum(s.total.input)} input · ${fmtNum(s.total.output)} output · ${fmtNum(s.retry_input)} retry input · ${s.rejected} rejected · ${s.recovered} recovered · ${s.warnings.length} evidence warnings`),
     h('p', {class:'muted small'}, `Summed model time ${time(s.total.elapsed_ms)} · Latest job wall time ${time(s.wall_ms)}. Each table groups the same calls. A dash means unknown.`),
+    receiptHeading ? h('button', {type:'button', class:'btn receipt-jump',
+      onclick:() => receiptHeading.focus()}, 'See individual calls') : null,
     groups('Stage', s.stages), groups('Attempt', s.attempts),
-    table(['Job','Attempt','Prompt B','Output B','Tools','JSON recovery','Evidence warnings'], s.calls.map(c => [
+    readingTable('Call details', ['Job','Attempt','Prompt B','Output B','Tools','JSON recovery','Evidence warnings'], s.calls.map(c => [
       c.label || c.stage, (c.number ? '#'+c.number+' ' : '')+c.attempt, fmtNum(c.prompt_bytes), fmtNum(c.output_bytes),
       c.toolsFromReceipt ? fmtNum(c.tools)+' (receipt)' : fmtNum(c.tools),
       c.recovery ? c.recovery.mode + (c.recovery.validation_passed ? ' validated' : ' rejected') : '–',
       c.evidence.filter(e => e.warning).map(e => e.id+' '+(e.diagnostics
-        ? e.diagnostics.filter(d => d.level !== 'info').map(d => d.code).join(' + ') : e.warning)).join(', ')])),
+        ? e.diagnostics.filter(d => d.level !== 'info').map(d => d.code).join(' + ') : e.warning)).join(', ')]), 'call-details'),
     toolResults(s));
 }
 
@@ -4871,7 +4881,7 @@ function contextSummary(c) {
     'Window '+n(c.window_tokens)+' / input limit '+n(c.effective_limit)+' / peak '+n(c.peak_context_tokens)+(c.max_turn_input==null?'':' / max turn input '+n(c.max_turn_input))+' / recoveries '+n(c.recovery_attempt));
 }
 
-function receiptFilters(calls, receipts, assignments = []) {
+function receiptFilters(calls, receipts, heading, assignments = []) {
   // Keep each file toggle (including any expanded evidence) with its original receipt.
   const rows = receipts.children[1].children;
   const retry = c => c.attempt !== 'Initial';
@@ -4993,7 +5003,7 @@ function receiptFilters(calls, receipts, assignments = []) {
     h('button', { type: 'button', onclick: () => select(i) }));
   put(bucket, h('option', {}, 'All assignments'));
   select(0);
-  return h('section', {}, h('h3', {}, 'Filter call receipts'),
+  return h('section', {}, heading,
     h('p', { class: 'small muted' }, 'Retries include repairs, fresh and transport attempts. Rejected means validation, syntax or patch errors. ' +
       'Both shows the overlap. Either counts each call once. Missing usage means input or output is unknown.'),
     folders.length ? h('div', {},
@@ -5013,6 +5023,15 @@ function receiptFilters(calls, receipts, assignments = []) {
     status, h('p', { class: 'small muted' }, 'Reported tokens only. Input includes cache hits. These totals do not estimate savings. The breakdown above covers all calls.'));
 }
 
+function receiptTokens(call) {
+  const {input, cached, output} = call;
+  const rate = cacheRate(input, cached);
+  return [[input, cached, output].map(fmtNum).join(' / '),
+    h('div', {class:'small receipt-cache'}, ' ', rate
+      ? rate + ' cached · ' + fmtNum(input - cached) + ' uncached'
+      : cacheLabel(input, cached))];
+}
+
 function callsTable(rows, fileUrl, stats = null) {
   if (!rows.length) return h('p', { class: 'muted' }, 'No model calls recorded.');
   const shared = rows.filter(r=>r.ambiguous).length;
@@ -5022,24 +5041,25 @@ function callsTable(rows, fileUrl, stats = null) {
     ? rows.reduce((n, r) => n + r.tokens_cached, 0) : null;
   const mismatch = stats && stats.calls?.length !== rows.length;
   if (mismatch) stats = null;
-  const receipts = table(['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r, i) => [
+  const receipts = readingTable('Individual calls', ['When', 'Job', 'Attempt', 'Model', 'Time', 'Tokens in / cached / out', 'Result', 'Files'], rows.map((r, i) => [
       h('span', { class: 'small muted' }, fmtTime(r.at)),
       h('div', { class: 'mono' }, r.label, r.context_budget ? contextSummary(r.context_budget) : null),
       [`${r.attempt} ${r.mode}`, stats?.calls[i]?.repair_after ?
         h('div', { class: 'small muted' }, 'Prior error group · ' + stats.calls[i].repair_after) : null],
       r.model || 'default',
       fmtMs(r.elapsed_ms),
-      stats ? [stats.calls[i]?.input, stats.calls[i]?.cached, stats.calls[i]?.output].map(fmtNum).join(' / ') : `${fmtNum(r.tokens_in)} / ${fmtNum(r.tokens_cached)} / ${fmtNum(r.tokens_out)}`,
+      stats ? receiptTokens(stats.calls[i]) : `${fmtNum(r.tokens_in)} / ${fmtNum(r.tokens_cached)} / ${fmtNum(r.tokens_out)}`,
       r.error_class ? h('span', { class: 'badge bad', title: r.error_message || '' }, r.error_class) : r.validation_errors ? h('span', { class: 'badge warn' }, `${r.validation_errors} validation errors`) : stats?.calls[i]?.error ? h('span', {class:'badge warn'}, stats.calls[i].error) : h('span', { class: 'badge ok' }, 'ok'),
       r.ambiguous ? h('span',{class:'badge warn'},'Shared folder') :
         h('div', {}, r.files.filter((f) => !/output-schema\.json$/.test(f)).map((f) => fileToggle(`${fileUrl}?path=${encodeURIComponent(f)}`, f.split('/').pop()))),
-    ]));
+    ]), 'call-receipts');
+  const heading = stats ? h('h3', {tabindex:-1}, 'Filter call receipts') : null;
   return [
     shared ? h('p',{class:'notice'},shared+' calls share attempt folders. Token counts come from receipts. '+
       'Files cannot be attributed to individual calls.'+(stats?' Shared logs are excluded from observed tool results.':'')) : null,
     mismatch ? h('p', {class:'notice'}, 'Receipt breakdown unavailable. Reload to refresh.') :
-    stats ? callBreakdown(stats) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (${cacheLabel(tin, cached)}) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
-    stats ? receiptFilters(stats.calls, receipts, stats.assignmentFolders) : null,
+    stats ? callBreakdown(stats, heading) : h('p', { class: 'small muted' }, `${rows.length} calls · ${rows.filter((r) => r.mode === 'repair').length} repairs · tokens in ${fmtNum(tin)} (${cacheLabel(tin, cached)}) / out ${fmtNum(tout)} · model time ${fmtMs(rows.reduce((n, r) => n + (r.elapsed_ms || 0), 0))}`),
+    stats ? receiptFilters(stats.calls, receipts, heading, stats.assignmentFolders) : null,
     receipts,
   ];
 }

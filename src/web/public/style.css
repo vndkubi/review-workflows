@@ -845,6 +845,51 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
   #review-costs .review-cost-line a { grid-column:1/-1; }
 }
 
+/* Keep the original table and its controls when the columns no longer fit. */
+.reading-table { margin-block:12px; font-variant-numeric:tabular-nums; }
+.reading-table th, .call-groups td, .call-details td:nth-child(3),
+.call-details td:nth-child(4), .call-receipts td:nth-child(6) { overflow-wrap:normal; }
+.call-groups td:not(:first-child), .call-groups th:not(:first-child) { text-align:right; }
+.call-groups td:first-child { font-weight:600; }
+.receipt-cache { color:var(--muted); margin-top:3px; }
+.call-receipts .linkbtn { max-width:100%; text-align:left; overflow-wrap:anywhere; }
+.reading-table .badge { white-space:normal; }
+@media (min-width:1001px) {
+  .call-receipts td:nth-child(2) { min-width:8em; }
+  .call-receipts td:nth-child(6) { min-width:11em; }
+  .call-receipts td:nth-child(7) { min-width:7em; }
+  .call-receipts td:last-child { min-width:10em; }
+}
+@media (max-width:1000px) {
+  .reading-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .reading-table tbody { display:block; }
+  .reading-table tr {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 12px;
+    border-bottom:1px solid var(--border); padding:10px 0;
+  }
+  .reading-table tr:first-child { border-top:1px solid var(--border); }
+  .reading-table td { min-width:0; padding:0; border:0; }
+  .reading-table td::before {
+    content:attr(data-field);
+    content:attr(data-field) / "";
+    display:block; color:var(--muted); font-size:12px; font-weight:400; margin-bottom:1px;
+  }
+  .reading-table td:empty::after { content:"–"; }
+  .reading-table td:last-child, .call-receipts td:nth-child(6) { grid-column:1/-1; }
+  .call-details tr, .call-groups tr { display:flex; flex-wrap:wrap; }
+  .call-groups td, .call-details td { flex:1 1 26%; min-width:min-content; }
+  .call-details td:first-child, .call-details td:last-child { flex-basis:54%; }
+  .call-groups td:not(:first-child) { text-align:left; }
+  .call-groups td:first-child, .call-groups td:nth-child(6) { font-weight:600; }
+  .call-groups td:first-child { overflow-wrap:anywhere; }
+  .call-receipts td:last-child > div { display:flex; flex-wrap:wrap; gap:2px 12px; }
+  .call-receipts td:last-child > div > div:empty { display:none; }
+  .call-receipts td:last-child > div > div { flex-basis:100%; min-width:0; }
+  .call-receipts .linkbtn { min-height:32px; }
+  .caller-list td:first-child, .deeper-list td:nth-child(2), .deeper-list td:nth-child(3) { grid-column:1/-1; }
+  .reading-table .linkbtn { text-align:left; }
+}
+
 .cost-title h2 { margin:0; }
 .cost-overview, .cost-stages, .call-cache { font-variant-numeric:tabular-nums; }
 .cost-overview { margin:12px 0; container-type:inline-size; }
