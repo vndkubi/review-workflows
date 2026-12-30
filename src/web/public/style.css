@@ -295,6 +295,8 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .spec-side { background: var(--panel-2); padding: 10px 14px; border-radius: 6px; line-height: 1.55; }
 .spec-side > strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
 .spec-side .small { margin-top: 4px; }
+.scenario-drafts select { width: 100%; max-width: 100%; }
+.scenario-preview .code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .refinement-question { border-top: 1px solid var(--border); padding-top: 10px; }
 .refinement-question summary { cursor: pointer; line-height: 1.5; }
 .refinement-question summary strong { display: block; margin: 4px 0 0 18px; }

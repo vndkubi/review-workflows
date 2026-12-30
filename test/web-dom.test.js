@@ -3181,3 +3181,60 @@ test('refinement never guesses scenario links from feature membership, duplicate
   t.spec.questions = [];
   assert.equal(app.refinementPanel('SHOP-7', t), null);
 });
+
+function scenarioTicket() {
+  const t = openDecisionSpec(), spec = t.spec, f = spec.features[0];
+  t.spec_version = 'a'.repeat(64);
+  Object.assign(spec.requirement_items[0], { kind: 'acceptance', evidence: { quote: 'Only one refund' } });
+  f.variables = [{ id: 'retries' }, { id: 'pending' }];
+  f.decision_table = [{ rule: 'R1', label: 'CONFIRMED', quote: 'Only one refund', acs: ['AC1'] }];
+  Object.assign(f.scenarios[0], { kind: 'rule', rules: ['R1'], expected: 'one refund' });
+  return t;
+}
+
+test('scenario draft copies a pinned example and never turns input data into Gherkin steps', async () => {
+  const app = makeContext(), t = scenarioTicket(), f = t.spec.features[0];
+  f.name = 'Refund\nScenario: injected';
+  f.scenarios[0].expected += '\u2028Then injected <img>';
+  const before = JSON.stringify(t);
+  let copied;
+  app.copyText = value => { copied = value; };
+  const view = app.scenarioDrafts('SHOP-7', t);
+  const find = tag => elements(view).find(e => e.tagName === tag);
+  assert.equal(find('img'), undefined);
+  await find('button').listeners.click();
+  assert.equal(copied, find('pre').textContent);
+  assert.match(copied, /SHOP-7.*a{64}.*R1.*AC1.*Given.*retries.*0.*pending.*false.*When.*Then.*one refund/s);
+  assert.doesNotMatch(copied, /\n\s*Scenario: injected|[\n\u2028]Then injected/);
+  const select = find('select');
+  select.value = '1';
+  select.listeners.change();
+  assert.match(view.textContent, /conflict/i);
+  assert.equal(find('button'), undefined);
+  assert.equal(find('pre'), undefined);
+  assert.equal(JSON.stringify(t), before);
+});
+
+test('scenario drafts withhold ambiguous, inferred, incomplete and unversioned expectations', () => {
+  const app = makeContext();
+  for (const change of [
+    (t, f, sc) => { sc.kind = 'gap'; },
+    (t, f, sc) => { sc.feature = 'F9'; },
+    (t, f, sc) => { sc.expected = 'UNSPECIFIED'; },
+    (t, f, sc) => { delete sc.values.pending; },
+    (t, f, sc) => { f.scenarios.push(sc); },
+    (t, f) => { f.decision_table[0].label = 'INFERRED'; },
+    (t, f) => { f.decision_table.push(f.decision_table[0]); },
+    (t, f) => { f.decision_table[0].acs = ['AC2']; },
+    t => { t.spec.requirement_items[0].kind = 'inferred'; },
+    t => { t.spec.requirement_items[0].evidence.quote = ''; },
+    t => { t.spec.requirement_items.push(t.spec.requirement_items[0]); },
+    t => { t.spec_version = ''; },
+  ]) {
+    const t = scenarioTicket(), f = t.spec.features[0];
+    change(t, f, f.scenarios[0]);
+    const panel = app.scenarioDrafts('SHOP-7', t);
+    assert.equal(elements(panel).some(e => ['pre','button'].includes(e.tagName)), false);
+  }
+  assert.equal(app.scenarioDrafts('SHOP-7', { spec: { features: [] } }), null);
+});

@@ -3491,6 +3491,80 @@ function boundaryExamples(features) {
     pairs.length > 2 ? h('details', {class:'fold'}, h('summary', {}, 'More comparisons (' + (pairs.length - 2) + ')'), pairs.slice(2)) : null);
 }
 
+// A decision-table example is a draft. A rule label alone cannot establish
+// that the related criteria have a source, or that the SPEC was approved.
+function scenarioDrafts(key, ticket) {
+  const spec = ticket.spec;
+  const rows = spec.features.flatMap(f => (f.scenarios || []).map(sc => ({ f, sc })));
+  if (!rows.length) return null;
+  const text = v => typeof v === 'string' && v.trim();
+  const literal = value => JSON.stringify(value).replace(/[\u0085\u2028\u2029]/g, c =>
+    '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  const unique = (list, field, id) => {
+    const matches = list.filter(x => x[field] === id);
+    return matches.length === 1 && matches[0];
+  };
+  const counts = new Map();
+  for (const { sc } of rows) counts.set(sc.id, (counts.get(sc.id) || 0) + 1);
+  function describe({ f, sc }) {
+    const stop = reason => ({ reason });
+    if (sc.kind === 'gap') return stop('No expected result. Ask the owner to define the missing rule.');
+    if (sc.kind === 'conflict') return stop('Rules conflict. Resolve the expected result before writing a test.');
+    if (!/^[a-f0-9]{64}$/.test(ticket.spec_version || '')) return stop('Reload a versioned SPEC to draft this test.');
+    if (sc.kind !== 'rule' || !/^S\d+$/.test(sc.id) || counts.get(sc.id) !== 1 ||
+        !/^F\d+$/.test(f.id) || f.id !== sc.feature || !unique(spec.features, 'id', f.id) ||
+        !Array.isArray(sc.rules) || sc.rules.length !== 1 || !/^R\d+$/.test(sc.rules[0])) {
+      return stop('Check the scenario and rule links in the decision table.');
+    }
+    const rule = unique(f.decision_table, 'rule', sc.rules[0]);
+    if (!rule || rule.label !== 'CONFIRMED' || !text(rule.quote)) {
+      return stop('Check the source of this rule. An inferred or unverified rule needs confirmation.');
+    }
+    if (!Array.isArray(rule.acs) || !rule.acs.length || rule.acs.some(id => {
+      const ac = unique(spec.requirement_items || [], 'id', id);
+      return !/^AC\d+$/.test(id) || !ac || !['acceptance','constraint','edge-case'].includes(ac.kind) || !text(ac.evidence?.quote);
+    })) return stop('Confirm the linked acceptance criteria and their sources first.');
+    const names = (f.variables || []).map(v => v.id);
+    if (!names.length || names.length !== new Set(names).size || names.length !== Object.keys(sc.values || {}).length ||
+        !names.every(n => text(n) && Object.hasOwn(sc.values, n) &&
+          (text(sc.values[n]) || typeof sc.values[n] === 'boolean' || Number.isFinite(sc.values[n]))) ||
+        !text(f.name) || !text(sc.expected) || /^(UNSPECIFIED|CONFLICT)$/i.test(sc.expected.trim())) {
+      return stop('Check the inputs and expected result in the saved SPEC.');
+    }
+    const draft = [
+      '# Draft only · No test has run',
+      '# ' + literal(key) + ' · SPEC ' + ticket.spec_version,
+      '# ' + f.id + ' · ' + rule.rule + ' · ' + rule.acs.join(', '),
+      'Feature: ' + literal(f.name),
+      '  Scenario: ' + sc.id + (sc.boundary ? ' · Boundary' : ''),
+      ...names.map((n, i) => '    ' + (i ? 'And' : 'Given') + ' ' + literal(n) + ' is ' + literal(sc.values[n])),
+      '    When the rule is evaluated',
+      '    Then the expected result is ' + literal(sc.expected),
+    ].join('\n');
+    return { draft, quote: rule.quote };
+  }
+  const examples = rows.map(describe);
+  const available = examples.filter(row => row.draft).length;
+  const output = h('div', { class: 'scenario-preview', 'aria-live': 'polite' });
+  const picker = h('select', { 'aria-label': 'Scenario example', onchange: show },
+    rows.map(({ f, sc }, i) => h('option', { value: String(i) },
+      sc.id, examples[i].draft ? ' · Draft · ' : ' · Check · ', specLabel(f.name), sc.boundary ? ' · Boundary' : '')));
+  function show() {
+    const { reason, draft, quote } = examples[Number(picker.value)];
+    if (reason) return put(output, h('p', { class: 'notice' }, reason));
+    put(output, h('p', {}, h('strong', {}, 'Rule source · '), quote),
+      h('pre', { class: 'code' }, draft),
+      h('button', { type: 'button', class: 'btn', onclick: () => copyText(draft, 'Scenario draft copied') }, 'Copy Gherkin draft'));
+  }
+  picker.value = '0';
+  show();
+  return h('details', { class: 'panel fold scenario-drafts' },
+    h('summary', {}, 'Scenario examples · ' + available + ' drafts · ' + (rows.length - available) + ' to check'),
+    h('p', { class: 'muted' }, 'Choose a case to check its inputs and expected result. Confirm the action and units before testing.'),
+    picker, output);
+}
+
+
 function refinementPanel(key, ticket) {
   const spec = ticket.spec;
   if (!spec.questions?.length) return null;
@@ -3571,6 +3645,7 @@ function specDecision(key, t) {
       h('div', {}, h('strong', {}, 'Then '), Object.entries(r.results).map(([k, v]) => specLabel(k) + ' = ' + v).join(', ')))));
   return h('div', { class: 'spec-decision' },
     refinementPanel(key, t),
+    scenarioDrafts(key, t),
     h('section', { class: 'panel' },
       h('h2', {}, 'What the requirements say'),
       testPlan(criterionLinks(items, s.review_items),
