@@ -24,6 +24,7 @@ const FindingReader = (() => {
       context: d.validation?.context_id || '', path: ev.path, revision, start: ev.start_line, end: ev.end_line,
       repo: ev.repo || '', source_ref_id: ev.source_ref_id || '',
     });
+    if (!ev.repo && revision === (ev.revision || 'reviewed')) query.set('finding_diff', '1');
     return '/api/prs/' + encodeURIComponent(d.id) + '/source?' + query;
   }
 
@@ -114,7 +115,7 @@ const FindingReader = (() => {
         const s = await api('GET', sourceUrl(d, ev));
         if (request !== version) return;
         const match = compareQuote(ev, s);
-        put(holder, h('div', { class: 'mono' }, where, ' · ', s.sha?.slice(0, 10), s.archived ? ' · Archived excerpt' : ''),
+        put(holder, h('div', { class: 'mono' }, where, ' · ', s.sha?.slice(0, 10), s.diff ? ' · Saved diff · cited lines only' : s.archived ? ' · Archived excerpt' : ''),
           match.message,
           h('pre', { class: 'code' }, s.lines.map((line, i) => {
             const n = s.from + i;

@@ -2131,7 +2131,7 @@ test('workspace requests the exact cited file, revision, context and line range 
     return { ok: true, json: async () => path.includes('/source?') ? { sha: 'base', lines: [], from: 1 } : d };
   };
   await app.renderWorkspace(url.split('/workspace/')[1], new AbortController().signal);
-  assert.deepEqual(seen, [{ path: 'sub/a & b.js', start: '4', end: '5', context: 'ctx', revision: 'base', repo: '', source_ref_id: '' }]);
+  assert.deepEqual(seen, [{ finding_diff: '1', path: 'sub/a & b.js', start: '4', end: '5', context: 'ctx', revision: 'base', repo: '', source_ref_id: '' }]);
 });
 
 test('a regression draft keeps conflicting claims separate and copies the preview on request', async () => {

@@ -668,7 +668,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       catch { throw data.httpError(409,'Cannot verify the frozen patch for this plan. Reload the review.'); }
     }],
     ['GET', /^\/api\/prs\/([^/]+)\/source$/, (m, q) =>
-      data.sourceSnippet(m[1], q.get('path') || '', { repo:q.get('repo'),sourceRefId:q.get('source_ref_id'),contextId:q.get('context'),revision: q.get('revision') === 'base' ? 'base' : 'reviewed', start: Number(q.get('start')) || 1, end: Number(q.get('end')) || Number(q.get('start')) || 1 })],
+      data.sourceSnippet(m[1], q.get('path') || '', { allowDiff:q.get('finding_diff') === '1',repo:q.get('repo'),sourceRefId:q.get('source_ref_id'),contextId:q.get('context'),revision: q.get('revision') === 'base' ? 'base' : 'reviewed', start: Number(q.get('start')) || 1, end: Number(q.get('end')) || Number(q.get('start')) || 1 })],
     ['POST', /^\/api\/prs\/([^/]+)\/gate$/, async (m, q, body) => {
       const { dir } = data.prDirFromId(m[1]);
       const decision = decisionOf(body);

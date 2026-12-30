@@ -6634,7 +6634,7 @@ async function renderWorkspace(arg, signal){
       try {
         const s = await api('GET', FindingReader.sourceUrl(d, ev, revision), undefined, signal);
         const match = revision === cited ? FindingReader.compareQuote(ev, s) : null;
-        return h('div', {}, h('strong', {}, revision + ' · ' + s.sha.slice(0, 10)),
+        return h('div', {}, h('strong', {}, revision + ' · ' + s.sha.slice(0, 10), s.diff ? ' · Saved diff · cited lines only' : ''),
           match?.message,
           s.lines.length ? h('pre', { class: 'code' }, s.lines.map((line, j) => {
             const n = s.from + j, mark = revision === cited && n >= ev.start_line && n <= ev.end_line;

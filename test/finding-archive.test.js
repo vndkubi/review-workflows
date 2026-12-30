@@ -199,3 +199,30 @@ test('archive refuses active, dirty, ignored, incomplete and unbound worktrees',
   assert.throws(apply, /changed after validation/);
   assert.ok(fs.existsSync(f.wt));
 });
+
+test('Finding reader can recover a complete cited span from a frozen PR diff only', () => {
+  const f = fixture(83);
+  const opts = { allowDiff: true };
+  const live = f.evidence.map(e => f.read(e, opts));
+  assert.ok(live.every(x => !x.diff));
+  git(f.source, ['worktree', 'remove', f.wt]);
+  for (const [i, e] of f.evidence.entries()) {
+    assert.throws(() => f.read(e), /unavailable/);
+    const saved = f.read(e, opts);
+    assert.equal(saved.diff, true);
+    assert.equal(saved.sha, live[i].sha);
+    assert.equal(saved.revision, e.revision);
+    assert.deepEqual(saved.lines, live[i].lines.slice(saved.from - live[i].from, saved.to - live[i].from + 1));
+    assert.equal(saved.lines[e.start_line - saved.from], e.quote);
+    for (const bad of [{ end: 9999 }, { contextId: '' }, { start: 0 }, { contextId: 'old' }]) {
+      assert.throws(() => f.read(e, { ...opts, ...bad }), /unavailable|Stale/);
+    }
+  }
+  const blocked = () => assert.throws(() => f.read(f.evidence[0], opts), /unavailable/);
+  writeJsonAtomic(path.join(f.dir, 'run.json'), { ...f.run, payment_data: 'restricted' });
+  blocked();
+  writeJsonAtomic(path.join(f.dir, 'run.json'), f.run);
+  const patch = path.join(f.rev, 'review.patch');
+  fs.appendFileSync(patch, 'changed');
+  blocked();
+});

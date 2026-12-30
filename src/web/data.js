@@ -824,9 +824,46 @@ function prDetail(id, view = null) {
   return out;
 }
 
+// Read-only recovery for a finding whose checkout disappeared before archive.
+// A diff is partial. Never join hunks or use the other side to fill gaps.
+function findingDiff(dir, contextId, file, revision, start, end) {
+  if (!contextId || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start ||
+      !['base', 'reviewed'].includes(revision)) return;
+  const ctx = require('../lib/freeze').loadContext(dir);
+  const rev = revisionDir(dir, contextId);
+  const run = readJsonIfExists(path.join(dir, 'run.json'));
+  if (ctx.context_id !== contextId || contextId !== ctx.context_digest.slice(0, 16) ||
+      run.kind !== 'pr-review' || run.identity.local || run.identity.reviewer || run.payment_data === 'restricted' ||
+      run.identity.head_sha !== ctx.source.head_sha || run.identity.base_sha !== ctx.source.base_sha ||
+      run.phases?.batch?.status !== 'EXECUTED_PASS' || fs.existsSync(path.join(dir, 'reviewer')) ||
+      fs.existsSync(path.join(rev, 'finding-source.json.gz'))) return;
+  const validation = readJsonIfExists(path.join(rev, 'validation.json'));
+  if (validation?.context_digest !== ctx.context_digest || validation.context_id !== contextId ||
+      validation.status !== 'EXECUTED_PASS' || !validation.complete || validation.gaps.length || validation.drift.length) return;
+  const patch = path.join(rev, 'review.patch');
+  const stat = fs.lstatSync(patch);
+  if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return;
+  const packets = new Map();
+  require('../lib/artifacts').verifyArtifacts(dir, validation, run, packets);
+  const cited = [...packets.values()].some(bytes => JSON.parse(bytes).findings?.some(f =>
+    f.evidence?.some(e => e.kind === 'code' && !e.repo && !e.source_ref_id && e.path === file &&
+      (e.revision || 'reviewed') === revision && e.start_line === start && e.end_line === end)));
+  if (!cited) return;
+  const bytes = fs.readFileSync(patch);
+  if (sha256(bytes) !== ctx.source.patch_sha256) return;
+  const base = revision === 'base';
+  const key = base ? 'old_line' : 'new_line';
+  const files = require('../lib/patch').parsePatch(bytes.toString('utf8'))
+    .filter(f => f[base ? 'old_path' : 'path'] === file);
+  if (files.length !== 1 || files[0].binary) return;
+  const ranges = files[0].hunks.map(h => h.lines.filter(l => l[key] >= start && l[key] <= end)).filter(r => r.length);
+  if (ranges.length !== 1 || ranges[0].length !== end - start + 1 || ranges[0].some((l, i) => l[key] !== start + i)) return;
+  return { diff: true, from: start, to: end, lines: ranges[0].map(l => l.text) };
+}
+
 // Source lines around a citation, read from the frozen commit (not the
 // working tree), so what the UI shows is what was reviewed.
-function sourceSnippet(id, file, { repo, sourceRefId, contextId, revision = 'reviewed', start = 1, end = start, context = 8 } = {}) {
+function sourceSnippet(id, file, { repo, sourceRefId, contextId, allowDiff = false, revision = 'reviewed', start = 1, end = start, context = 8 } = {}) {
   const { dir } = prDirFromId(id);
   const pointer = readJsonIfExists(path.join(dir, 'review', 'context.json'));
   if (!pointer) throw httpError(404, 'no frozen context');
@@ -846,6 +883,12 @@ function sourceSnippet(id, file, { repo, sourceRefId, contextId, revision = 'rev
       const saved = require('../lib/finding-archive').archivedSource(dir, rev, file, Number(start), Number(end), context);
       if (saved) return { path: file, revision, sha: rev, highlight: [Number(start), Number(end)], ...saved };
     } catch { /* missing, stale or unreadable snapshot */ }
+    if (allowDiff && !sourceRefId && contextId === ctx.context_id && pointer.context_digest === ctx.context_digest) {
+      try {
+        const excerpt = findingDiff(dir, contextId, file, revision, start, end);
+        if (excerpt) return { path: file, revision, sha: rev, highlight: [start, end], ...excerpt };
+      } catch { /* unreadable or unverified diff */ }
+    }
     throw httpError(404, 'Pinned source unavailable. Only saved citation ranges can be opened after archive.');
   }
   const text = git.showFile(related?.dir||ctx.source.checkout, rev, file);
