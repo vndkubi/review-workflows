@@ -3128,3 +3128,56 @@ test('repeat repair ranking separates jobs with the same label and keeps missing
   select.selectedIndex=0;select.listeners.change();
   assert.equal(visible().length,9);
 });
+
+function openDecisionSpec() {
+  return {
+    spec_version: 'abc123',
+    spec: {
+      questions: [{ id: 'Q1', feature: 'F1', kind: 'gap', item: 'I1', text: 'Refund twice?' }],
+      review_items: [{ id: 'I1', feature: 'F1', kind: 'gap', acs: ['AC1'], scenarios: ['S1'] }],
+      requirement_items: [{ id: 'AC1', then: 'One refund <img>', kind: 'inferred' }],
+      features: [{ id: 'F1', name: 'Refund', scenarios: [
+        { id: 'S1', kind: 'gap', feature: 'F1', values: { retries: 0, pending: false } },
+        { id: 'S2', kind: 'conflict', feature: 'F1', values: { secret: 'other row' } },
+      ] }],
+    },
+  };
+}
+
+test('refinement copies the displayed SPEC question and related inputs without making a decision', async () => {
+  const app = makeContext(), ticket = openDecisionSpec(), before = JSON.stringify(ticket);
+  let copied;
+  app.copyText = value => { copied = value; };
+  const panel = app.refinementPanel('SHOP-7', ticket);
+  assert.match(panel.textContent, /Q1.*Refund twice.*AC1.*Inferred.*One refund <img>.*S1.*retries = 0.*pending = false/s);
+  assert.equal(elements(panel).some(el => el.tagName === 'img'), false);
+  assert.equal(copied, undefined);
+  await elements(panel).find(el => el.tagName === 'button').listeners.click();
+  assert.match(copied, /SHOP-7.*abc123.*Q1.*Refund twice.*AC1.*One refund.*S1.*retries = 0/s);
+  assert.doesNotMatch(copied, /other row/);
+  assert.equal(JSON.stringify(ticket), before);
+});
+
+test('refinement never guesses scenario links from feature membership, duplicate IDs or stale references', () => {
+  const app = makeContext();
+  for (const mutate of [
+    s => { s.review_items[0].scenarios = []; },
+    s => { s.features[0].scenarios[0].feature = 'F2'; },
+    s => { s.features[0].scenarios[0].kind = 'rule'; },
+    s => { s.review_items[0].kind = 'contradiction'; },
+    s => { s.review_items.push(s.review_items[0]); },
+    s => { s.features[0].scenarios.push(s.features[0].scenarios[0]); },
+    s => { s.questions[0].kind = s.review_items[0].kind = 'contradiction'; s.review_items[0].scenarios = []; },
+  ]) {
+    const t = openDecisionSpec();
+    mutate(t.spec);
+    const text = app.refinementPanel('SHOP-7', t).textContent;
+    assert.match(text, /No verified scenario link/);
+    assert.doesNotMatch(text, /retries =|other row/);
+  }
+  const t = openDecisionSpec();
+  t.spec.requirement_items.push(t.spec.requirement_items[0]);
+  assert.doesNotMatch(app.refinementPanel('SHOP-7', t).textContent, /One refund/);
+  t.spec.questions = [];
+  assert.equal(app.refinementPanel('SHOP-7', t), null);
+});

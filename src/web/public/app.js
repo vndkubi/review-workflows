@@ -3491,6 +3491,67 @@ function boundaryExamples(features) {
     pairs.length > 2 ? h('details', {class:'fold'}, h('summary', {}, 'More comparisons (' + (pairs.length - 2) + ')'), pairs.slice(2)) : null);
 }
 
+function refinementPanel(key, ticket) {
+  const spec = ticket.spec;
+  if (!spec.questions?.length) return null;
+  function index(rows) {
+    const byId = new Map();
+    for (const row of rows || []) {
+      if (typeof row?.id === 'string' && row.id.trim()) byId.set(row.id, byId.has(row.id) ? null : row);
+    }
+    return byId;
+  }
+  const questions = index(spec.questions), items = index(spec.review_items);
+  const criteria = index(spec.requirement_items), features = index(spec.features);
+  const scenarios = new Map();
+  for (const feature of spec.features) scenarios.set(feature.id, index(feature.scenarios));
+  function resolve(ids, lookup) {
+    if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length) return [];
+    const rows = ids.map(lookup);
+    return rows.every(Boolean) ? rows : [];
+  }
+  function decision(q) {
+    const feature = features.get(q.feature), item = items.get(q.item);
+    const kind = q.kind === 'gap' ? 'gap' : q.kind === 'contradiction' ? 'conflict' : null;
+    const linked = kind && feature && questions.get(q.id) === q && item &&
+      item.feature === q.feature && item.kind === q.kind;
+    const acs = resolve(linked && item.acs, id => criteria.get(id)).map(ac =>
+      ac.id + (ac.kind === 'inferred' ? ' · Inferred' : '') + ' · ' + (ac.then || 'Expected result unavailable'));
+    const examples = resolve(linked && item.scenarios, id => {
+      const row = scenarios.get(q.feature).get(id);
+      return row?.feature === q.feature && row.kind === kind && row;
+    }).map(row => {
+      const inputs = Object.entries(row.values || {}).map(([name, value]) =>
+        specLabel(name) + ' = ' + JSON.stringify(value));
+      return row.id + ' · ' + (inputs.join(', ') || 'Inputs unavailable');
+    });
+    const title = [q.id, feature ? specLabel(feature.name) : q.feature, q.kind].join(' · ');
+    const next = kind === 'gap' ? 'Specify the expected result.' : kind === 'conflict'
+      ? 'Decide which rule applies and why.' : 'Clarify the intended behavior.';
+    const group = (heading, rows, empty) => rows.length
+      ? h('div', {}, h('strong', {}, heading), h('ul', {}, rows.map(row => h('li', {}, row))))
+      : h('p', { class: 'small muted' }, empty);
+    const noAC = 'No verified criterion link in this SPEC.';
+    const noScenario = 'No verified scenario link in this SPEC.';
+    const copy = () => copyText([key + ' · SPEC ' + (ticket.spec_version || 'version unavailable'),
+      title, q.text, next, '', 'Related criteria', ...(acs.length ? acs : [noAC]),
+      '', 'Scenario inputs', ...(examples.length ? examples : [noScenario]),
+      '', 'Decision and reason:', 'Source or owner:'].join('\n'), 'Question copied');
+    return h('details', { class: 'refinement-question' },
+      h('summary', {}, h('span', { class: 'small muted' }, title), h('strong', {}, q.text)),
+      h('div', { class: 'refinement-context' },
+        h('p', {}, next),
+        group('Related criteria', acs, noAC),
+        group('Scenario inputs', examples, noScenario),
+        h('button', { type: 'button', class: 'btn', onclick: copy, 'aria-label': 'Copy question ' + q.id }, 'Copy question')));
+  }
+  return h('section', { class: 'panel refinement' },
+    h('h2', {}, 'Open questions · ' + spec.questions.length),
+    h('p', { class: 'muted' }, 'Check the linked examples with the owner before approving this SPEC.'),
+    spec.questions.map(decision));
+}
+
+
 // Use the requirements captured in this SPEC. Separately extracted items
 // below the pipeline may belong to a newer intake.
 function specDecision(key, t) {
@@ -3508,13 +3569,8 @@ function specDecision(key, t) {
     h('li', {}, h('strong', {}, specLabel(f.name) + ' · ' + r.rule),
       h('div', {}, h('strong', {}, 'When '), Object.entries(r.conditions).map(([k, v]) => specLabel(k) + ' = ' + v.join(' or ')).join(' and ')),
       h('div', {}, h('strong', {}, 'Then '), Object.entries(r.results).map(([k, v]) => specLabel(k) + ' = ' + v).join(', ')))));
-  const questions = new Map();
-  const names = new Map(s.features.map(f => [f.id, f.name]));
-  for (const q of s.questions) {
-    if (!questions.has(q.feature)) questions.set(q.feature, []);
-    questions.get(q.feature).push(q);
-  }
   return h('div', { class: 'spec-decision' },
+    refinementPanel(key, t),
     h('section', { class: 'panel' },
       h('h2', {}, 'What the requirements say'),
       testPlan(criterionLinks(items, s.review_items),
@@ -3527,10 +3583,6 @@ function specDecision(key, t) {
       assumptions.length ? h('div', {}, h('h3', {}, 'Inferred rules · ' + assumptions.length),
         h('p', { class: 'small muted' }, 'Check these assumptions against the intended behavior.'),
         h('ul', {}, assumptions)) : null,
-      s.questions.length ? h('div', {}, h('h3', {}, 'Open questions · ' + s.questions.length),
-        [...questions].map(([id, rows]) => h('details', { class: 'fold', open: s.questions.length <= 3 },
-          h('summary', {}, (id ? id + ' · ' : '') + specLabel(names.get(id) || 'Other questions') + ' (' + rows.length + ')'),
-          h('ul', {}, rows.map(q => h('li', {}, h('strong', {}, q.id), ' (' + q.kind + ') ' + q.text)))))) : null,
       s.warnings.length ? h('div', { class: 'notice' }, s.warnings.join(' · ')) : null),
     specGate(key, t));
 }

@@ -295,6 +295,12 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .spec-side { background: var(--panel-2); padding: 10px 14px; border-radius: 6px; line-height: 1.55; }
 .spec-side > strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
 .spec-side .small { margin-top: 4px; }
+.refinement-question { border-top: 1px solid var(--border); padding-top: 10px; }
+.refinement-question summary { cursor: pointer; line-height: 1.5; }
+.refinement-question summary strong { display: block; margin: 4px 0 0 18px; }
+.refinement-question[open] summary strong { color: var(--accent); }
+.refinement-context { margin: 12px 0 4px 18px; padding-left: 14px; border-left: 3px solid var(--accent); }
+.refinement-context ul { margin: 6px 0 14px; }
 .spec-decision h2 { margin-top: 0; }
 .spec-decision ul { padding-left: 20px; }
 .spec-decision .spec-sources { padding: 0; list-style: none; }
