@@ -3507,9 +3507,9 @@ function scenarioDrafts(key, ticket) {
   const counts = new Map();
   for (const { sc } of rows) counts.set(sc.id, (counts.get(sc.id) || 0) + 1);
   function describe({ f, sc }) {
-    const stop = reason => ({ reason });
-    if (sc.kind === 'gap') return stop('No expected result. Ask the owner to define the missing rule.');
-    if (sc.kind === 'conflict') return stop('Rules conflict. Resolve the expected result before writing a test.');
+    const stop = (reason, group = 'Check source') => ({ reason, group });
+    if (sc.kind === 'gap') return stop('No expected result. Ask the owner to define the missing rule.', 'Missing outcome');
+    if (sc.kind === 'conflict') return stop('Rules conflict. Resolve the expected result before writing a test.', 'Conflicts');
     if (!/^[a-f0-9]{64}$/.test(ticket.spec_version || '')) return stop('Reload a versioned SPEC to draft this test.');
     if (sc.kind !== 'rule' || !/^S\d+$/.test(sc.id) || counts.get(sc.id) !== 1 ||
         !/^F\d+$/.test(f.id) || f.id !== sc.feature || !unique(spec.features, 'id', f.id) ||
@@ -3518,12 +3518,12 @@ function scenarioDrafts(key, ticket) {
     }
     const rule = unique(f.decision_table, 'rule', sc.rules[0]);
     if (!rule || rule.label !== 'CONFIRMED' || !text(rule.quote)) {
-      return stop('Check the source of this rule. An inferred or unverified rule needs confirmation.');
+      return stop('Check the source of this rule. An inferred or unverified rule needs confirmation.', 'Check rule');
     }
     if (!Array.isArray(rule.acs) || !rule.acs.length || rule.acs.some(id => {
       const ac = unique(spec.requirement_items || [], 'id', id);
       return !/^AC\d+$/.test(id) || !ac || !['acceptance','constraint','edge-case'].includes(ac.kind) || !text(ac.evidence?.quote);
-    })) return stop('Confirm the linked acceptance criteria and their sources first.');
+    })) return stop('Confirm the linked acceptance criteria and their sources first.', 'Check criteria');
     const names = (f.variables || []).map(v => v.id);
     if (!names.length || names.length !== new Set(names).size || names.length !== Object.keys(sc.values || {}).length ||
         !names.every(n => text(n) && Object.hasOwn(sc.values, n) &&
@@ -3560,14 +3560,34 @@ function scenarioDrafts(key, ticket) {
         'Decision · Pending (record pass, fail or blocked and why) · ___',
       ].join('\n');
     }
-    return { draft, quote: rule.quote, worksheet };
+    return { draft, quote: rule.quote, worksheet, group: 'Drafts' };
   }
   const examples = rows.map(describe);
   const available = examples.filter(row => row.draft).length;
   const output = h('div', { class: 'scenario-preview', 'aria-live': 'polite' });
-  const picker = h('select', { 'aria-label': 'Scenario example', onchange: show },
-    rows.map(({ f, sc }, i) => h('option', { value: String(i) },
-      sc.id, examples[i].draft ? ' · Draft · ' : ' · Check · ', specLabel(f.name), sc.boundary ? ' · Boundary' : '')));
+  const picker = h('select', { 'aria-label': 'Scenario example', onchange: show });
+  // Keep original row indices even when IDs are ambiguous across features.
+  const all = rows.map((_, i) => i);
+  const groups = new Map([['All', all]]);
+  examples.forEach(({ group }, i) => {
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(i);
+  });
+  function filter(indices) {
+    const current = Number(picker.value);
+    put(picker, indices.map(i => {
+      const { f, sc } = rows[i];
+      return h('option', { value: String(i) }, sc.id, ' · ', examples[i].draft ? 'Draft' : examples[i].group,
+        ' · ', specLabel(f.name), sc.boundary ? ' · Boundary' : '');
+    }));
+    picker.value = String(indices.includes(current) ? current : indices[0]);
+    show();
+  }
+  const filters = groups.size > 2 ? h('fieldset', { class: 'scenario-filters' },
+    h('legend', {}, 'Show scenarios by first check needed'),
+    Array.from(groups, ([label, indices]) => h('label', {},
+      h('input', { type: 'radio', name: 'scenario-filter', value: label, checked: indices === all,
+        onchange: () => filter(indices) }), label + ' (' + indices.length + ')'))) : null;
   function show() {
     const { reason, draft, quote, worksheet } = examples[Number(picker.value)];
     if (reason) return put(output, h('p', { class: 'notice' }, reason));
@@ -3581,12 +3601,11 @@ function scenarioDrafts(key, ticket) {
         h('pre', { class: 'code' }, sheet),
         h('button', { type: 'button', class: 'btn', onclick: () => copyText(sheet, 'UAT worksheet copied') }, 'Copy UAT worksheet')));
   }
-  picker.value = '0';
-  show();
+  filter(all);
   return h('details', { class: 'panel fold scenario-drafts' },
     h('summary', {}, 'Scenario examples · ' + available + ' drafts · ' + (rows.length - available) + ' to check'),
     h('p', { class: 'muted' }, 'Choose a case to check its inputs and expected result. Confirm the action and units before testing.'),
-    picker, output);
+    filters, picker, output);
 }
 
 

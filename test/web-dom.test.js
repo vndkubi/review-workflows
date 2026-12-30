@@ -3270,3 +3270,36 @@ test('UAT worksheet quotes source data without letting it fill in a decision', (
   assert.doesNotMatch(copied, /[\n\u2028]Decision: passed/);
   assert.equal(JSON.stringify(t), before);
 });
+
+test('scenario filters keep the source index and clear old drafts when a decision is needed', () => {
+  const app = makeContext(), t = scenarioTicket(), f = t.spec.features[0];
+  f.scenarios.push({ ...f.scenarios[0], id: 'S3', kind: 'gap' });
+  const panel = app.scenarioDrafts('SHOP-7', t);
+  const select = elements(panel).find(e => e.tagName === 'select');
+  const choose = text => elements(panel).find(e => e.tagName === 'label' && e.textContent.includes(text));
+  assert.ok(choose('Missing outcome (1)'));
+  elements(choose('Missing outcome')).find(e => e.tagName === 'input').listeners.change();
+  assert.equal(select.value, '2');
+  assert.equal(elements(select).filter(e => e.tagName === 'option').length, 1);
+  assert.doesNotMatch(panel.textContent, /Copy UAT|Copy Gherkin/);
+  elements(choose('All')).find(e => e.tagName === 'input').listeners.change();
+  assert.equal(select.value, '2');
+  assert.match(panel.textContent, /No expected result/);
+  elements(choose('Drafts')).find(e => e.tagName === 'input').listeners.change();
+  assert.match(panel.textContent, /Copy UAT/);
+});
+
+test('scenario filters distinguish rule, linked criteria and unresolved source checks', () => {
+  for (const [edit, label] of [
+    [t => { t.spec.features[0].decision_table[0].label = 'INFERRED'; }, 'Check rule'],
+    [t => { t.spec.requirement_items[0].kind = 'inferred'; }, 'Check criteria'],
+    [t => { t.spec_version = ''; }, 'Check source'],
+  ]) {
+    const t = scenarioTicket();
+    edit(t);
+    const panel = makeContext().scenarioDrafts('SHOP-7', t);
+    assert.ok(panel.textContent.includes(label + ' (1)'));
+    assert.match(panel.textContent, /Conflicts \(1\)/);
+    assert.doesNotMatch(panel.textContent, /Drafts \(|Copy UAT/);
+  }
+});

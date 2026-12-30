@@ -295,6 +295,9 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .spec-side { background: var(--panel-2); padding: 10px 14px; border-radius: 6px; line-height: 1.55; }
 .spec-side > strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
 .spec-side .small { margin-top: 4px; }
+.scenario-filters { display: flex; flex-wrap: wrap; gap: .35rem 1rem; min-width: 0; margin: 0 0 .75rem; padding: 0; border: 0; }
+.scenario-filters legend { font-weight: 600; margin-bottom: .25rem; }
+.scenario-filters label { display: flex; gap: .35rem; align-items: center; min-height: 2rem; cursor: pointer; }
 .scenario-drafts select { width: 100%; max-width: 100%; }
 .uat-sheet { margin-top: 1rem; }
 .uat-sheet summary { cursor: pointer; font-weight: 600; padding: .65rem 0; }
