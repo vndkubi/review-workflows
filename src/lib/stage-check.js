@@ -1,0 +1,111 @@
+'use strict';
+// Offline CI check. A match describes submitted data and never records a gate.
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseArgs } = require('node:util');
+const { sha256 } = require('./util');
+const { uniqueKeys } = require('./json-recovery');
+const { projectDir } = require('./project-policy');
+
+const usage = 'arw check-stage <stage> --repo owner/name --artifact file.json [--json]';
+const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const text = v => typeof v === 'string' && !!v.trim();
+const checks = {
+  text,
+  empty: v => Array.isArray(v) && v.length === 0,
+  nonempty: v => Array.isArray(v) && v.length > 0,
+  equals: (v, rule) => v === rule.value,
+};
+
+function read(file, label, limit) {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > limit) throw Error();
+    const bytes = fs.readFileSync(file);
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const value = JSON.parse(raw);
+    if (!object(value) || !uniqueKeys(raw.trim())) throw Error();
+    return { value, digest: sha256(bytes) };
+  } catch {
+    throw Error('Check ' + label + ' file, size and UTF-8 JSON object with unique keys (limit ' + limit + ' bytes).');
+  }
+}
+
+function validate(policy) {
+  const rules = policy.rules;
+  if (policy.version !== 1 || Object.keys(policy).length !== 2 ||
+      !Array.isArray(rules) || !rules.length || rules.length > 100) throw Error('Expected version 1 and 1–100 rules.');
+  const ids = new Set();
+  for (const [i, r] of rules.entries()) {
+    const eq = r?.check === 'equals';
+    if (!object(r) || !text(r.id) || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(r.id) || ids.has(r.id) ||
+        !text(r.message) || r.message.length > 300 || /[\x00-\x1f\x7f]/.test(r.message) ||
+        !text(r.path) || r.path.length > 200 || !/^[A-Za-z_][\w-]*(?:\[\])?(?:\.[A-Za-z_][\w-]*(?:\[\])?)*$/.test(r.path) ||
+        !text(r.check) || !Object.hasOwn(checks, r.check) || Object.keys(r).length !== (eq ? 5 : 4) ||
+        (eq && !(text(r.value) || typeof r.value === 'boolean'))) {
+      throw Error('Invalid or duplicate rule at rules[' + i + ']. Check id, path, check, message and equals value.');
+    }
+    ids.add(r.id);
+  }
+  return rules;
+}
+
+function evaluate(rules, input) {
+  const issues = [];
+  let failed = 0, visits = 0;
+  for (const rule of rules) {
+    const parts = rule.path.split('.');
+    function fail(at) {
+      failed++;
+      if (issues.length < 100) issues.push({ id: rule.id, path: at, message: rule.message });
+    }
+    function visit(node, at, index) {
+      if (++visits > 1000000) throw Error('Stage check too large. Split the artifact or policy.');
+      if (index === parts.length) {
+        if (!checks[rule.check](node, rule)) fail(at);
+        return;
+      }
+      const part = parts[index], each = part.endsWith('[]');
+      const key = each ? part.slice(0, -2) : part;
+      const next = at ? at + '.' + key : key;
+      if (!object(node) || !Object.hasOwn(node, key)) return fail(next);
+      const value = node[key];
+      if (!each) return visit(value, next, index + 1);
+      if (!Array.isArray(value) || !value.length) return fail(next);
+      value.forEach((item, i) => visit(item, next + '[' + i + ']', index + 1));
+    }
+    visit(input, '', 0);
+  }
+  return { status: failed ? 'UNMET' : 'MET', rules: rules.length, failed, issues };
+}
+
+function run(args) {
+  if (args.length === 1 && args[0] === '--help') { console.log(usage); return 0; }
+  try {
+    const options = { repo: { type: 'string' }, artifact: { type: 'string' }, json: { type: 'boolean' } };
+    const { values, positionals, tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true });
+    const [stage] = positionals;
+    if (positionals.length !== 1 || !/^[a-z][a-z0-9-]{0,47}$/.test(stage) || !values.repo || !values.artifact ||
+        tokens.length !== Object.keys(values).length + 1) throw Error(usage);
+    const file = path.join(projectDir(values.repo), 'stages', stage + '.json');
+    const policy = read(file, 'policy for ' + values.repo + '/stages/' + stage + '.json', 128 * 1024);
+    const rules = validate(policy.value);
+    const input = read(values.artifact, 'artifact', 16 * 1024 * 1024);
+    const result = { repo: values.repo, stage, policy_sha256: policy.digest, artifact_sha256: input.digest,
+      ...evaluate(rules, input.value) };
+    if (values.json) console.log(JSON.stringify(result));
+    else {
+      console.log(stage + ' · ' + result.status + ' · ' + rules.length + ' rules · ' + result.failed + ' unmet checks');
+      for (const issue of result.issues) console.log(issue.id + ' · ' + issue.path + ' · ' + issue.message);
+      if (result.failed > result.issues.length) console.log('Showing the first 100 issues.');
+    }
+    return result.failed ? 1 : 0;
+  } catch (err) {
+    const error = err.code ? usage : err.message;
+    if (args.includes('--json')) console.log(JSON.stringify({ status: 'INVALID', error }));
+    else console.error(error);
+    return 2;
+  }
+}
+
+module.exports = { run };

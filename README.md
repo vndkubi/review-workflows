@@ -8,7 +8,7 @@ Use the CLI or the local dashboard. You choose the pull request, inspect the
 evidence and decide what to share. A model can propose a finding. ARW checks
 that its quotes match the pinned source. You still need to check the conclusion.
 
-[Installation](docs/setup.md) · [Review one PR](docs/reviewer-implementation.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
+[Installation](docs/setup.md) · [Review one PR](docs/reviewer-implementation.md) · [Project stage checks](docs/stage-check.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
 
 ## Quickstart
 

@@ -17,6 +17,10 @@ if (require.main === module) {
     );
     return;
   }
+  if (earlyCmd === 'check-stage') {
+    process.exitCode = require('../lib/stage-check').run(process.argv.slice(3));
+    return;
+  }
   if (earlyCmd === 'check') {
     try {
       const code = require('../lib/offline-check').runCheckCli(process.argv.slice(3));
@@ -55,6 +59,9 @@ const { publish } = require('../lib/publish');
 const github = require('../lib/github');
 
 const USAGE = `arw — evidence-first ticket analysis and PR review (codex CLI workers)
+
+Offline project policy (read-only, no model):
+  arw check-stage <stage> --repo owner/name --artifact file.json [--json]
 
 Ticket pipeline (understand the requirement; stops at each human gate):
   arw ticket <KEY> [--from-file ticket.md] [--extra notes.md ...] [--image screen.png ...] [--repo owner/name | --repo-dir <path>] [--redo intake|research|requirements|spec|analysis]

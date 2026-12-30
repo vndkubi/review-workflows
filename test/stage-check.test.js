@@ -1,0 +1,72 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { tmpDir } = require('./helpers');
+const { sha256 } = require('../src/lib/util');
+
+function fixture(stage, rules, value) {
+  const root = tmpDir('stage-check-');
+  const dir = path.join(root, 'acme', 'shop', 'stages');
+  fs.mkdirSync(dir, { recursive: true });
+  const artifact = path.join(root, 'artifact.json');
+  const policy = path.join(dir, stage + '.json');
+  fs.writeFileSync(policy, JSON.stringify({ version: 1, rules }));
+  fs.writeFileSync(artifact, '  ' + JSON.stringify(value));
+  function run(args = [], json = true) {
+    const res = spawnSync(process.execPath, [path.resolve(__dirname, '../src/cli/arw.js'), 'check-stage',
+      stage, '--repo', 'Acme/Shop', '--artifact', artifact, ...args, ...(json ? ['--json'] : [])],
+    { cwd: root, env: { ...process.env, ARW_PROJECTS_DIR: root, ARW_EXECUTOR_MODULE: 'must-not-load' }, encoding: 'utf8' });
+    assert.equal(res.signal, null);
+    return { code: res.status, text: res.stdout, data: json ? JSON.parse(res.stdout) : null };
+  }
+  return { artifact, policy, run };
+}
+const ac = { id: 'AC-1', path: 'requirement_items[].then', check: 'text', message: 'State the expected result' };
+
+test('SPEC checks every AC, reports exact location without values, and binds both files', () => {
+  const f = fixture('spec', [ac, { ...ac, id: 'GAPS', path: 'missing_dimensions', check: 'empty' }],
+    { requirement_items: [{ then: 'private' }, { then: ' ' }, {}], missing_dimensions: [] });
+  const result = f.run();
+  assert.equal(result.code, 1);
+  assert.equal(result.data.status, 'UNMET');
+  assert.equal(result.data.policy_sha256, sha256(fs.readFileSync(f.policy)));
+  assert.equal(result.data.artifact_sha256, sha256(fs.readFileSync(f.artifact)));
+  assert.deepEqual(result.data.issues.map(i => i.path), ['requirement_items[1].then', 'requirement_items[2].then']);
+  assert.doesNotMatch(result.text, /private/);
+  assert.match(f.run([], false).text, /AC-1.*requirement_items\[1\].then.*State the expected result/);
+  fs.writeFileSync(f.artifact, JSON.stringify({ requirement_items: [{ then: 'Refund' }], missing_dimensions: [] }));
+  const ok = f.run();
+  assert.equal(ok.code, 0);
+  assert.equal(ok.data.status, 'MET');
+  assert.notEqual(ok.data.artifact_sha256, result.data.artifact_sha256);
+  fs.writeFileSync(f.policy, JSON.stringify({ version: 1, rules: [{ ...ac, path: 'owner' }] }));
+  const changed = f.run();
+  assert.equal(changed.code, 1);
+  assert.notEqual(changed.data.policy_sha256, ok.data.policy_sha256);
+});
+
+test('implementation DoD distinguishes a reported pass from missing evidence', () => {
+  const f = fixture('implementation', [{ ...ac, id: 'IT', path: 'it.status', check: 'equals', value: 'passed' },
+    { ...ac, id: 'LOGS', path: 'reports', check: 'nonempty' }], { it: { status: 'passed' }, reports: ['run/7'] });
+  assert.equal(f.run().code, 0);
+  fs.writeFileSync(f.artifact, '{"it":{"status":true},"reports":[]}');
+  assert.deepEqual(f.run().data.issues.map(x => x.id), ['IT', 'LOGS']);
+});
+
+test('no silent success on empty lists, invalid policy, duplicate fields or missing rules', () => {
+  const f = fixture('spec', [ac], { requirement_items: [] });
+  assert.equal(f.run().code, 1);
+  for (const args of [['--repo','other/shop'], ['--unknown']]) assert.equal(f.run(args).code, 2);
+  fs.writeFileSync(f.artifact, '{"x":1,"x":2}');
+  assert.equal(f.run().code, 2);
+  fs.writeFileSync(f.artifact, '{}');
+  for (const rules of [[], [ac, ac], [{ ...ac, check: 'typo' }], [{ ...ac, extra: 1 }], [{ ...ac, path: 'a..b' }]]) {
+    fs.writeFileSync(f.policy, JSON.stringify({ version: 1, rules }));
+    assert.equal(f.run().code, 2);
+  }
+  fs.unlinkSync(f.policy);
+  assert.equal(f.run().data.status, 'INVALID');
+});
