@@ -1,6 +1,6 @@
 # Check a project’s Definition of Done
 
-Run one stage locally or as a required CI job. A team chooses which stages to run and what evidence each one needs. The command reads one JSON artifact and one policy. It needs no ticket, model, network service or previous stage.
+Run one stage locally or as a required CI job. A team chooses which stages to run and what evidence each one needs. The command reads one JSON artifact, one policy and an optional expected plan. It needs no ticket, model, network service or previous stage.
 
 ## Start with SPEC
 
@@ -70,4 +70,37 @@ Use lowercase stage names starting with a letter, then letters, digits or hyphen
 
 Inputs must be UTF-8 JSON objects. Limits are 128 KiB per policy, 16 MiB per artifact, 128 nesting levels, 200 characters per path, 300 per message and one million traversal steps. The report counts all failures and lists the first 100 with zero-based indices.
 
-**Trust boundary.** MET means the submitted fields match these rules. The job producing the artifact must establish provenance, verify the tested revision and ensure every required case is present. A fabricated status or incomplete list can satisfy structural checks. ARW does not open report URLs, execute policy code, judge the quality of prose, approve gates or automatically enforce this check during review. Use existing project checklists for review viewpoints and existing human gates for approval.
+**Trust boundary.** MET means the submitted fields match these rules. The job producing the artifact must establish provenance and verify the tested revision. Use the optional plan check below to enforce required IDs. A fabricated status or incomplete list can satisfy structural checks. ARW does not open report URLs, execute policy code, judge the quality of prose, approve gates or automatically enforce this check during review. Use existing project checklists for review viewpoints and existing human gates for approval.
+
+## Check the test report against a plan
+
+A status check alone can miss a scenario that never appears in the report. Add a `covers` rule to the IT policy and keep the independent status check.
+
+```json
+{
+  "version": 1,
+  "rules": [
+    { "id": "TRACE", "path": "tests[].scenario", "check": "covers", "expected": "scenarios[].id", "message": "Run the missing scenario." },
+    { "id": "RESULT", "path": "tests[].status", "check": "equals", "value": "passed", "message": "Resolve the test failure." }
+  ]
+}
+```
+
+Save this policy as `acme/shop/stages/it.json`. For an ARW ticket spec.json, set `expected` to `features[].scenarios[].id`. For a standalone plan, use the policy above with this plan.json.
+
+```json
+{"scenarios":[{"id":"SC1"},{"id":"SC2"}]}
+```
+
+The test producer records the SHA-256 of the exact plan bytes it used when executing tests. For an offline example, generate a simulated result with Node.
+
+```sh
+node -e "const fs=require('node:fs'),expected_sha256=require('node:crypto').createHash('sha256').update(fs.readFileSync('plan.json')).digest('hex');fs.writeFileSync('results.json',JSON.stringify({expected_sha256,tests:[{scenario:'SC1',status:'passed'},{scenario:'SC1',status:'passed'}]}))"
+node src/cli/arw.js check-stage it --repo acme/shop --artifact results.json --expected plan.json
+```
+
+The report shows `1/2 IDs reported`, identifies missing SC2 and returns 1. Repeated tests count once for coverage. Every submitted result still has to pass the status rule. The JSON report includes `expected_sha256` and per-rule `coverage` with counts of matched and required IDs. These measure presence only. A failed test can appear in coverage.
+
+Both paths must traverse an array. Expected IDs are unique across the whole selected plan, case-sensitive and 1–128 ASCII letters, digits, underscores, dots, colons or hyphens, starting with a letter, digit or underscore. Missing or unknown submitted IDs and a stale or absent digest are unmet checks. A digest mismatch suppresses coverage. Missing, empty or ambiguous plans are invalid. Passing `--expected` without a covers rule is also invalid.
+
+Pin an independently approved plan in CI. Never replace the digest on old results to match a new plan. Matching digests do not authenticate the producer or prove execution. Supply a filtered plan before testing if the stage owns only a subset of scenarios.

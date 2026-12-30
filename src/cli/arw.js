@@ -61,7 +61,7 @@ const github = require('../lib/github');
 const USAGE = `arw — evidence-first ticket analysis and PR review (codex CLI workers)
 
 Offline project policy (read-only, no model):
-  arw check-stage <stage> --repo owner/name --artifact file.json [--json]
+  arw check-stage <stage> --repo owner/name --artifact file.json [--expected plan.json] [--json]
 
 Ticket pipeline (understand the requirement; stops at each human gate):
   arw ticket <KEY> [--from-file ticket.md] [--extra notes.md ...] [--image screen.png ...] [--repo owner/name | --repo-dir <path>] [--redo intake|research|requirements|spec|analysis]

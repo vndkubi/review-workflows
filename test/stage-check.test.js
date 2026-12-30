@@ -70,3 +70,58 @@ test('no silent success on empty lists, invalid policy, duplicate fields or miss
   fs.unlinkSync(f.policy);
   assert.equal(f.run().data.status, 'INVALID');
 });
+
+const covers = { id: 'TRACE', path: 'tests[].scenario', check: 'covers',
+  expected: 'features[].scenarios[].id', message: 'Report every planned scenario.' };
+function traced() {
+  const f = fixture('it', [covers, { id: 'IT', path: 'tests[].status', check: 'equals', value: 'passed', message: 'Fix the test.' }], {});
+  const file = path.join(path.dirname(f.artifact), 'plan.json');
+  const plan = ids => fs.writeFileSync(file, JSON.stringify({ features: [{ scenarios: ids.map(id => ({ id })) }] }));
+  plan(['S1', 'S2']);
+  const digest = sha256(fs.readFileSync(file));
+  const report = (ids, hash = digest) => fs.writeFileSync(f.artifact, JSON.stringify({
+    expected_sha256: hash, tests: ids.map(scenario => ({ scenario, status: 'passed' })),
+  }));
+  report(['S1', 'S2']);
+  return { ...f, plan, report, digest, args: ['--expected', file] };
+}
+
+test('coverage counts distinct scenario IDs and reports missing expected paths without exposing submitted values', () => {
+  const f = traced();
+  f.report(['S2', 'S1', 'S2']);
+  const ok = f.run(f.args);
+  assert.equal(ok.code, 0);
+  assert.equal(ok.data.expected_sha256, f.digest);
+  assert.deepEqual(ok.data.coverage, [{ id: 'TRACE', matched: 2, required: 2 }]);
+  f.report(['S1', 'S1']);
+  const missing = f.run(f.args);
+  assert.equal(missing.code, 1);
+  assert.equal(missing.data.issues[0].path, 'expected.features[0].scenarios[1].id');
+  assert.match(f.run(f.args, false).text, /S2/);
+  f.report(['S1', 'private', null]);
+  const extra = f.run(f.args);
+  assert.equal(extra.data.failed, 3);
+  assert.doesNotMatch(extra.text, /private/);
+  f.report([]);
+  assert.equal(f.run(f.args).code, 1);
+});
+
+test('coverage requires a pinned plan and refuses empty, ambiguous or malformed obligations', () => {
+  const f = traced();
+  assert.equal(f.run().code, 2);
+  for (const ids of [[], ['S1', 'S1'], [' '], [1], ['S1', null]]) {
+    f.plan(ids);
+    assert.equal(f.run(f.args).code, 2);
+  }
+  f.plan(['S2', 'S1']);
+  const stale = f.run(f.args);
+  assert.equal(stale.code, 1);
+  assert.equal(stale.data.issues[0].path, 'expected_sha256');
+  assert.deepEqual(stale.data.coverage, []);
+  f.report(['S1', 'S2'], null);
+  assert.equal(f.run(f.args).code, 1);
+  for (const rule of [ac, { ...covers, expected: 'id' }, { ...covers, expected: 'x..y[]' }, { ...covers, value: true }]) {
+    fs.writeFileSync(f.policy, JSON.stringify({ version: 1, rules: [rule] }));
+    assert.equal(f.run(f.args).code, 2);
+  }
+});
