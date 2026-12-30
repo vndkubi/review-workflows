@@ -114,16 +114,29 @@ function limitedEvidence(count) {
   return count + (count === 1 ? ' finding' : ' findings') + ' with limited evidence';
 }
 
+function verificationTopics(source) {
+  const c = verificationCountsOf(source);
+  const topics = [c.gaps && 'coverage gaps', c.cannot_determine && 'undecided requirements',
+    c.unverified && 'unverified work'].filter(Boolean);
+  return topics.length > 1 ? topics.slice(0, -1).join(', ') + ' and ' + topics.at(-1) : topics[0];
+}
+
+function verificationButton(d, selectView, label) {
+  return selectView && h('button', { type: 'button', class: 'btn', onclick: () => {
+    state.jumpVerification = d.id;
+    selectView('Spec & Coverage', 'Verification');
+  } }, label);
+}
+
 function verificationBadge(source) {
   if (source && source.validated === false) return h('span', { class: 'badge warn', title: 'This run has no validation result yet' }, 'not validated');
   const c = verificationCountsOf(source);
-  const gaps = c.gaps + (c.gaps === 1 ? ' gap' : ' gaps');
+  const gaps = c.gaps + (c.gaps === 1 ? ' coverage gap' : ' coverage gaps');
   if (!verificationIssues(c)) return h('span', { class: 'badge' }, '0 coverage gaps reported');
   return h('span', {
     class: 'badge warn',
     title: 'Execution is separate from verification: these areas were not verified',
-  }, c.unverified || c.cannot_determine ? `${c.unverified} unverified · ${c.cannot_determine} cannot determine · ${gaps}`
-    : c.gaps + (c.gaps === 1 ? ' coverage gap' : ' coverage gaps'));
+  }, c.unverified || c.cannot_determine ? `${c.unverified} unverified · ${c.cannot_determine} undecided · ${gaps}` : gaps);
 }
 
 function sevCounts(c) {
@@ -343,6 +356,10 @@ async function startJob(promise, label) {
 }
 
 // ---------- router ----------
+function resetFindingFilters(group = 'open') {
+  Object.assign(state.filters, {group, bucket:'all', sev:new Set(['P1','P2','P3','P4']), tier:new Set(Object.keys(TIER_META))});
+}
+
 async function render(options) {
   state.navigationRead?.abort();
   state.navigationRead = new AbortController();
@@ -354,7 +371,7 @@ async function render(options) {
   const hash = location.hash || '#/';
   if (hash.startsWith('#/pr/') && state.reviewRoute !== hash) {
     state.reviewRoute = hash;
-    Object.assign(state.filters, {group:'open',bucket:'all',sev:new Set(['P1','P2','P3','P4']),tier:new Set(Object.keys(TIER_META))});
+    resetFindingFilters();
   }
   const changedRoute = state.route !== hash;
   if (changedRoute) {
@@ -513,7 +530,7 @@ const INBOX_ACTIONS = {
   Live: ['Running or queued', 'View job'],
   Progress: ['Failed or unfinished runs', 'Check run'],
   Findings: ['Open P1 or P2 findings', 'Inspect findings'],
-  Verification: ['Verification gaps', 'Review gaps'],
+  Verification: ['Verification pending', 'Check verification'],
   Brief: ['Other reviews', 'View summary'],
 };
 
@@ -633,8 +650,9 @@ function tabList(prefix, label, names, selected, choose) {
 // A later review may reuse I1 for a different expectation. Compare only
 // fields shared by Summary and Items, before reading any new citations.
 function reviewItemKey(d, key) {
-  const item = d.items?.find(r => r.id === key);
-  if (!item || !d.validation?.context_digest) return null;
+  const matches = d.items?.filter(r => r.id === key);
+  if (!key || matches?.length !== 1 || !d.validation?.context_digest) return null;
+  const [item] = matches;
   return JSON.stringify([d.id, d.validation.context_id, d.validation.context_digest, d.gate?.version,
     item.id, item.kind, item.label, item.text, item.expected, item.result,
     item.verdicts?.map(v => [v.unit_id, v.role, v.verdict, v.note, v.before])]);
@@ -778,8 +796,9 @@ async function renderPr(id, signal, reviewItem) {
     tabBar, panel,
   );
   const current = sub || primary;
+  const showItem = key => selectView('Spec & Coverage', 'Items', {key, snapshot:reviewItemKey(d, key)});
   if (current === 'Verification' && v) {
-    const center = verificationView(d);
+    const center = verificationView(d, showItem);
     add(body, center);
     if (state.jumpVerification === id) {
       state.jumpVerification = null;
@@ -843,7 +862,7 @@ async function renderPr(id, signal, reviewItem) {
       state.focusFindingId = findingId;
       selectView('Findings');
     }, () => selectView('Spec & Coverage', 'Flows'),
-    key => selectView('Spec & Coverage', 'Items', {key, snapshot:reviewItemKey(d, key)})));
+    showItem));
   } else if (current === 'Findings') {
     if (state.focusFindingId) {
       const target = d.findings.find(x => x.id === state.focusFindingId);
@@ -854,7 +873,7 @@ async function renderPr(id, signal, reviewItem) {
         state.filters.group = inFindingGroup(target) ? 'open' : 'all';
       }
     }
-    add(body, findingsView(d, reading), advisorView(d), refactorView(d));
+    add(body, findingsView(d, reading, selectView), advisorView(d), refactorView(d));
     if (state.focusFindingId) {
       const targetId = state.focusFindingId;
       state.focusFindingId = null;
@@ -1086,12 +1105,35 @@ function filePlanView(plan,id) {
     h('div',{class:'row'},back,count,next),list);
 }
 
+function mixedAnswers(item) {
+  return new Set((item.verdicts || []).map(n => n.verdict)).size > 1;
+}
+
 // Each count belongs to one runtime source. An issue may have more than one cause.
-function verificationView(d) {
+function verificationView(d, showItem) {
+  const items = d.items || [];
+  const ids = new Map();
+  for (const {id} of items) ids.set(id, (ids.get(id) || 0) + 1);
+  function itemLink(row, label) {
+    if (!showItem || !d.validation.context_digest || !row.id || ids.get(row.id) !== 1) return null;
+    return h('button', { type:'button', class:'btn', onclick:() => showItem(row.id) }, label + row.id);
+  }
+  // A mixed answer can still have a recorded pass. Keep shortcuts separate
+  // from the record counts. Never infer a relationship from synthesis prose.
+  const links = items.filter(mixedAnswers).map(row => {
+    const button = itemLink(row, 'Compare ');
+    if (!button) return null;
+    const rule = itemRule(row);
+    const answers = [...new Set(row.verdicts.map(n => ITEM_RESULT[n.verdict] || n.verdict))];
+    return h('div', {class:'my10'}, h('strong', {}, rule ? rule[1] : row.text || row.expected),
+      h('div', {class:'row mt8'}, button, answers.join(' / ')));
+  }).filter(Boolean);
+  const shortcuts = links.length ? h('details', {class:'fold small my10', open:links.length <= 5},
+    h('summary', {}, 'Mixed answers · ' + links.length + (links.length === 1 ? ' item' : ' items')), links) : null;
   const groups = [
     { key: 'gaps', title: 'Coverage gaps', source: 'Validation', rows: d.validation.gaps || [] },
     { key: 'cannot_determine', title: 'Undecided requirements', source: 'Review items',
-      rows: (d.items || []).filter(r => r.result === 'cannot_determine') },
+      rows: items.filter(r => r.result === 'cannot_determine') },
     { key: 'unverified', title: 'Unverified work', source: 'Synthesis', rows: d.overview?.unverified || [] },
   ];
   const query = h('input', { class: 'review-search', type: 'search', 'aria-label': 'Search verification records', placeholder: 'Search by file, unit, requirement or text…' });
@@ -1117,24 +1159,26 @@ function verificationView(d) {
             row.expected ? h('p', {}, 'Expected · ', row.expected) : null,
             (row.verdicts || []).map(v => h('div', { class: 'small' }, h('code', {}, v.unit_id + '/' + v.role), ' · ', v.verdict, ' · ', v.note)))
           : h('li', {}, row);
-        return li.textContent.toLowerCase().includes(term) ? li : null;
+        if (!li.textContent.toLowerCase().includes(term)) return null;
+        if (g.key === 'cannot_determine') add(li, itemLink(row, 'Open '));
+        return li;
       }).filter(Boolean);
       shown += rows.length;
       return rows.length ? h('section', { class: 'panel' },
         h('div', { class: 'row' }, h('h3', {}, g.title), h('span', { class: 'chip' }, g.source)),
         h('ol', {}, rows)) : null;
     });
-    put(count, shown + ' of ' + total + ' records');
+    put(count, total === 1 && shown === 1 ? '1 record' : shown + ' of ' + total + (total === 1 ? ' record' : ' records'));
     put(results, shown ? sections : h('p', {}, total ? 'No records match these filters.' : 'No verification records available.'));
   }
   query.addEventListener('input', update);
   update();
-  return h('div', { class: 'verification-center', tabindex: '-1' },
+  return h('div', { class: 'verification-center', tabindex: '-1', role:'region', 'aria-label':'Verification' },
     h('h2', {}, 'Verification'),
     h('p', { class: 'muted small' }, 'Records are grouped by source. Several records can refer to the same underlying problem.'),
     !d.overview ? h('div', { class: 'notice' }, 'Synthesis unavailable for this context. Unverified work may be missing.') : null,
     missing.length ? h('div', { class: 'notice bad' }, 'Counts differ from the summary for ', missing.map(g => g.title).join(', '), '.') : null,
-    h('div', { class: 'row' }, query, count),
+    shortcuts, h('div', { class: 'row' }, query, count),
     h('div', { class: 'filters' }, choices.map(c => c.button)), results);
 }
 
@@ -1186,17 +1230,15 @@ function prSummary(d, selectView, progress) {
       : otherRevision ? 'Progress belongs to a different review. Refresh before deciding.'
       : firstFailure ? [h('strong', {}, 'First failed step · ', firstFailure), '. See Diagnostics for details.']
       : runProblem ? 'Check Diagnostics for unfinished or failed steps before deciding.'
-      : pending ? 'Review the gaps before relying on this recommendation.'
+      : pending ? 'Check ' + verificationTopics(verification) + ' before relying on this recommendation.'
       : v.recommendation === 'changes_requested' ? 'Inspect the open findings before approving.' : 'Review the evidence before recording your decision.'),
     h('div', { class: 'row' },
       selectView && blocking.length ? h('button', { class: 'btn primary', onclick: () => {
         state.focusFindingId = blocking[0].source;
         selectView('Findings');
       } }, blocking.length === 1 ? 'Inspect first blocker' : 'Inspect first blocker · ' + blocking.length + ' total') : null,
-      selectView && pending ? h('button', { class: 'btn', onclick: () => {
-        state.jumpVerification = d.id;
-        selectView('Spec & Coverage', 'Verification');
-      } }, 'Inspect coverage · ' + verificationIssues(verification) + (verificationIssues(verification) === 1 ? ' record' : ' records')) : null),
+      pending ? verificationButton(d, selectView, 'Open verification · ' + verificationIssues(verification) +
+        (verificationIssues(verification) === 1 ? ' record' : ' records')) : null),
     v.evidence_gaps?.length ? h('details', { class: 'fold small mt8' },
       h('summary', {}, limitedEvidence(v.evidence_gaps.length)),
       v.evidence_gaps.map(g => h('p', {}, h('code', {}, g.id), ' · ',
@@ -1688,7 +1730,28 @@ function revealFinding(card) {
   card.scrollIntoView({ block: 'start' });
 }
 
-function findingsView(d, reading = ReviewNotes.open(d)) {
+function emptyFindings(d, selectView) {
+  const v = d.validation;
+  const verification = d.verification || verificationCountsOf(v);
+  const topics = verificationTopics(verification);
+  const incomplete = !v.complete || v.status !== 'EXECUTED_PASS' || d.reviewer?.status === 'partial';
+  const stale = Boolean(v.drift?.length);
+  const hint = stale ? 'The reviewed inputs changed. Refresh before deciding.'
+    : incomplete ? 'The review is incomplete. Check progress before deciding.'
+    : topics ? 'Check ' + topics + ' before deciding.'
+    : 'Check the reviewed scope before deciding.';
+  return h('section', {class:'panel'},
+    h('h3', {}, 'No findings reported'), h('p', {}, hint),
+    !d.overview ? h('p', {class:'notice'}, 'Synthesis unavailable. Unverified work may be missing.') : null,
+    !d.brief?.verdict?.blocking ? h('p', {class:'notice'}, 'Brief unavailable. Blocker classification is unknown.') : null,
+    !selectView || stale ? null : h('div', {class:'row'},
+      incomplete ? h('button', {type:'button', class:'btn', onclick:() => selectView('Diagnostics', 'Progress')}, 'Check progress')
+        : topics ? verificationButton(d, selectView, 'Open verification')
+          : d.items?.length ? h('button', {type:'button', class:'btn', onclick:() => selectView('Spec & Coverage','Items')}, 'View review items') : null));
+}
+
+function findingsView(d, reading = ReviewNotes.open(d), selectView) {
+  if (!d.findings.length && d.validation) return [emptyFindings(d, selectView)];
   const f = state.filters;
   const briefBlockers = d.brief?.verdict?.blocking;
   const blockers = briefBlockers ? new Set(briefBlockers.map(row => row.source)) : null;
@@ -1710,7 +1773,7 @@ function findingsView(d, reading = ReviewNotes.open(d)) {
     class: 'filter' + (selected.has(key) ? ' on' : ''), 'aria-pressed': String(selected.has(key)),
     onclick: () => { selected.has(key) ? selected.delete(key) : selected.add(key); render(); },
   }, key));
-  const refined = f.sev.size < 4 || f.tier.size < TIERS.length;
+  const refined = f.sev.size < 4 || TIERS.some(tier => !f.tier.has(tier));
   const filterBar = h('div', { class: 'filters' },
     !blockers ? h('span', { class: 'notice' }, 'Brief unavailable. Blocker classification is unknown.') : null,
     findingScope(d.findings, f.group, group => { f.group = group; f.bucket = 'all'; render(); }),
@@ -1729,7 +1792,14 @@ function findingsView(d, reading = ReviewNotes.open(d)) {
   const distinctBuckets = new Set(list.map(groupOf));
   let bodyNodes;
   if (!list.length) {
-    bodyNodes = [h('p', { class: 'muted' }, 'No findings match the filters.')];
+    const total = d.findings.length;
+    bodyNodes = [h('div', {class:'panel row'},
+      h('p', {role:'status'}, 'No findings match these filters.'),
+      h('button', {type:'button', class:'btn', onclick:() => {
+        resetFindingFilters('all');
+        state.tabFocus = {hash:location.hash, id:'review-panel'};
+        render();
+      }}, 'Show all ' + total + (total === 1 ? ' finding' : ' findings')))];
   } else if (f.bucket === 'all' && distinctBuckets.size > 1) {
     bodyNodes = [];
     for (const [bKey, bLbl] of BUCKET_META.slice(1)) {
@@ -2302,6 +2372,14 @@ function manualCheck(links, item = null, context = null) {
 
 // Present the existing words. Never infer a condition from a current
 // ticket, or treat a matched assumption as an approved requirement.
+function itemRule(row) {
+  // The rule format is produced by spec.js. Keep all keys and values
+  // together, and fall back to the original if the format is unfamiliar.
+  const suffix = ' → ' + row.expected;
+  return row.kind === 'rule' && row.text?.endsWith(suffix) &&
+    /^\w+ \((.+)\): when (.+)$/.exec(row.text.slice(0, -suffix.length));
+}
+
 function itemBehavior(row, sources) {
   const ac = row.kind === 'ac' && sources.length === 1 && sources[0].then === row.expected && sources[0];
   if (ac) return [
@@ -2310,11 +2388,7 @@ function itemBehavior(row, sources) {
       ac.given ? [h('dt', {}, 'Context'), h('dd', {}, ac.given)] : null,
       ac.when ? [h('dt', {}, 'When'), h('dd', {}, ac.when)] : null),
   ];
-  // The rule format is produced by spec.js. Keep all keys and values
-  // together, and fall back to the original if the format is unfamiliar.
-  const suffix = ' → ' + row.expected;
-  const rule = row.kind === 'rule' && row.text?.endsWith(suffix) &&
-    /^\w+ \((.+)\): when (.+)$/.exec(row.text.slice(0, -suffix.length));
+  const rule = itemRule(row);
   if (rule) {
     const label = key => key.replace(/_/g, ' ');
     const field = (name, value) => h('div', {}, h('span', {class:'muted'}, label(name) + ' · '), value);
@@ -2619,7 +2693,7 @@ function itemsView(d, jump) {
   const mismatches = [], concerns = [], other = [];
   for (const r of d.items) {
     const notes = r.verdicts || [];
-    const mixed = new Set(notes.map(n => n.verdict)).size > 1;
+    const mixed = mixedAnswers(r);
     const assumed = r.label === 'INFERRED';
     const open = mixed || assumed || !['pass','not_applicable'].includes(r.result) ||
       ['gap','contradiction'].includes(r.kind) || !r.text || r.label === 'UNKNOWN';

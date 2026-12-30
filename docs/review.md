@@ -362,6 +362,18 @@ describes execution. A completed run can still recommend changes or leave work
 unverified. Check the first failed step under **Diagnostics → Progress**. Coverage
 gaps and limitations on individual findings have separate counts.
 
+**No findings reported** describes the list. In **Summary**, choose **Open
+verification** to see coverage gaps, undecided requirements and unverified
+work. For example, a recorded pass can have different answers from two
+reviewers. Choose **Compare** with the item ID to open those answers together.
+These shortcuts use the recorded answers and do not add issues to the count.
+**Open** next to an undecided requirement leads to its review item. If the
+original item cannot be matched, check the current review.
+
+If filters hide existing findings, **Show all** resets the filters and includes
+duplicates and withdrawn findings. Use **Status → Open** to return to open
+findings. This only changes what you see.
+
 1. Open a finding to read the trigger, reported outcome and impact. **Read code first**
    opens the cited source with the analysis hidden. **Show analysis** reveals the
    scenario and the evidence. **Private observation** keeps your own note separate.

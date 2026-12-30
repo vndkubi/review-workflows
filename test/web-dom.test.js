@@ -1275,8 +1275,8 @@ test('a row with unverified work warns and never gets a green badge', () => {
   const table = app.__prTable([row]);
   const text = table.textContent;
   assert.match(text, /4 unverified/);
-  assert.match(text, /1 cannot determine/);
-  assert.match(text, /0 gaps/);
+  assert.match(text, /1 undecided/);
+  assert.match(text, /0 coverage gaps/);
   assert.match(text, /Verification/);
   assert.equal(elements(table).filter((el) => /badge ok/.test(el.className)).length, 0, 'no green badge while verification is pending');
 });
@@ -1305,7 +1305,7 @@ test('the inbox gives each review one next step while keeping overlapping signal
   const articles = elements(grouped).filter(el => el.tagName === 'article');
   assert.equal(articles.length, 4);
   assert.deepEqual(articles.map(el => elements(el).find(a => a.className === 'btn').textContent),
-    ['Check run', 'Inspect findings', 'Review gaps', 'View summary']);
+    ['Check run', 'Inspect findings', 'Check verification', 'View summary']);
   assert.match(articles[0].textContent, /P2 × 1/);
   assert.match(articles[0].textContent, /Run failed/);
   assert.match(articles[1].textContent, /4 unverified/);
@@ -1334,7 +1334,7 @@ test('zero coverage gaps can coexist with limited evidence on a finding', () => 
   for (const view of [app.__prTable([v]), summary]) {
     assert.match(view.textContent, /0 coverage gaps/);
     assert.match(view.textContent, /1 finding with limited evidence/);
-    assert.doesNotMatch(view.textContent, /No recorded gaps|Inspect coverage/);
+    assert.doesNotMatch(view.textContent, /No recorded gaps|Open verification/);
   }
   assert.match(summary.textContent, /Missing graph edge <img>/);
   assert.equal(elements(summary).some(el => el.tagName === 'img'), false);
@@ -1419,7 +1419,7 @@ test('coverage navigation exposes all three sources, including runs without item
     overview: { unverified: ['unexamined branch'] } };
   let route;
   const summary = app.__prSummary(d, (...args) => { route = args; });
-  elements(summary).find(el => el.tagName === 'button' && el.textContent.includes('Inspect coverage')).listeners.click();
+  elements(summary).find(el => el.tagName === 'button' && el.textContent.includes('Open verification')).listeners.click();
   assert.deepEqual(route, ['Spec & Coverage', 'Verification']);
   const root = view(d);
   assert.match(root.textContent, /unexamined branch/);
@@ -1432,6 +1432,92 @@ test('coverage navigation exposes all three sources, including runs without item
   assert.doesNotMatch(all.textContent, /I2/);
   d.overview = null;
   assert.match(view(d).textContent, /unavailable/i);
+});
+
+test('zero findings still points to unverified work even with zero coverage gaps', () => {
+  const app = makeContext();
+  const d = {id:'r', validation:{complete:true, status:'EXECUTED_PASS', recommendation:'no_blocking_findings', counts:{}},
+    findings:[], verification:{gaps:0, unverified:1, cannot_determine:0}, overview:{unverified:['Compare the two answers']}};
+  let route;
+  const go = (...args) => { route = args; };
+  const summary = app.__prSummary(d, go);
+  assert.match(summary.textContent, /Check unverified work/);
+  assert.doesNotMatch(summary.textContent, /Review the gaps|Inspect coverage/);
+  assert.match(summary.textContent, /0 coverage gaps/);
+  const empty = app.h('div', {}, app.__findingsView(d, {}, go));
+  assert.match(empty.textContent, /No findings reported/);
+  assert.doesNotMatch(empty.textContent, /filter|severity|approved/i);
+  assert.match(empty.textContent, /Check unverified work/);
+  const button = elements(empty).find(el => el.tagName === 'button' && el.textContent === 'Open verification');
+  button.listeners.click();
+  assert.deepEqual(route, ['Spec & Coverage','Verification']);
+  assert.equal(vm.runInContext('state.jumpVerification', app), d.id);
+  for (const [counts, hint] of [
+    [{cannot_determine:2}, 'Check undecided requirements'],
+    [{gaps:1}, 'Check coverage gaps'],
+    [{gaps:1, unverified:1, cannot_determine:1}, 'Check coverage gaps, undecided requirements and unverified work'],
+  ]) assert.ok(app.__prSummary({...d, verification:counts}, go).textContent.includes(hint));
+  const draw = x => app.h('div', {}, app.__findingsView({...d, ...x}, {}, go)).textContent;
+  assert.match(draw({overview:null, verification:{}}), /Synthesis unavailable/);
+  assert.match(draw({validation:{...d.validation, complete:false}}), /incomplete/i);
+  assert.match(draw({validation:{...d.validation, status:'EXECUTED_FAIL'}}), /incomplete/i);
+  assert.match(draw({validation:{...d.validation, drift:['changed']}}), /inputs changed/);
+  assert.match(draw({reviewer:{status:'partial'}}), /incomplete/i);
+});
+
+test('filtered findings can restore withdrawn and duplicate entries in one action', () => {
+  const app = makeContext();
+  app.location = {hash:'#/pr/sample'};
+  let draws = 0;
+  app.render = () => { draws++; };
+  const f = vm.runInContext('state.filters', app);
+  f.sev.clear();
+  f.tier.clear();
+  f.bucket = 'blocking';
+  const view = app.h('div', {}, app.__findingsView({findings:[
+    {id:'one', severity:'P2', state:'withdrawn'}, {id:'two', severity:'P4', canonical:false},
+  ]}, {}));
+  assert.doesNotMatch(view.textContent, /No findings reported/);
+  const reset = elements(view).find(el => el.tagName === 'button' && el.textContent === 'Show all 2 findings');
+  assert.ok(reset);
+  assert.equal(f.group, 'open');
+  assert.equal(f.sev.size, 0);
+  reset.listeners.click();
+  assert.equal(draws, 1);
+  assert.equal(f.group, 'all');
+  assert.equal(f.bucket, 'all');
+  assert.deepEqual([...f.sev].sort(), ['P1','P2','P3','P4']);
+  for (const tier of ['CORROBORATED','DISPUTED','SINGLE_PASS','UNPROVEN']) assert.ok(f.tier.has(tier));
+  // Withdrawn findings are controlled by Status, independently of confidence.
+  f.tier.delete('DISPUTED');
+  const narrowed = app.h('div', {}, app.__findingsView({findings:[
+    {id:'other', severity:'P3', state:'disputed'},
+  ]}, {}));
+  assert.match(narrowed.textContent, /filters active/);
+});
+
+test('verification links use unique structured answers and leave source counts unchanged', () => {
+  const app = makeContext();
+  const item = {id:'I2', result:'pass', text:evil, verdicts:[
+    {role:'business', unit_id:'B1', verdict:'pass', note:'Expected'},
+    {role:'technical', unit_id:'B1', verdict:'cannot_determine', note:'Missing evidence'}]};
+  const d = {id:'r', validation:{gaps:[],context_id:'c',context_digest:'d'}, gate:{version:'one'},
+    verification:{gaps:0, unverified:1, cannot_determine:1}, overview:{unverified:['Text mentions I3 and I9']},
+    items:[item, {id:'I3', result:'pass'}, {id:'I4', result:'cannot_determine', text:evil}]};
+  const clicked = [];
+  const view = app.verificationView(d, key => clicked.push(key));
+  const jump = root => elements(root).filter(el => el.tagName === 'button' && /^(Compare|Open) I\d+$/.test(el.textContent));
+  assert.match(view.textContent, /2 of 2 records/);
+  assert.match(view.textContent, /Text mentions I3 and I9/);
+  assert.equal(elements(view).some(el => el.tagName === 'img'), false);
+  for(const button of jump(view)) button.listeners.click();
+  assert.deepEqual(clicked.sort(), ['I2','I4']);
+  const duplicate = {...d, items:[...d.items, item]};
+  assert.equal(app.reviewItemKey(duplicate,'I2'), null);
+  assert.equal(jump(app.verificationView(duplicate, () => {})).length, 1);
+  assert.equal(jump(app.verificationView({...d, validation:{gaps:[]}}, () => {})).length, 0);
+  assert.equal(jump(app.verificationView({...d, items:[{...item,verdicts:[]}]}, () => {})).length, 0);
+  assert.equal(item.result, 'pass');
 });
 
 test('only findings listed by the brief carry its blocker label', () => {
@@ -1539,7 +1625,7 @@ test('prSummary separates execution complete from verification pending', () => {
   });
   assert.match(summary.textContent, /execution complete/);
   assert.match(summary.textContent, /4 unverified/);
-  assert.match(summary.textContent, /1 cannot determine/);
+  assert.match(summary.textContent, /1 undecided/);
   assert.equal(elements(summary).filter((el) => /badge ok/.test(el.className)).length, 0, 'no green badge while verification is pending');
 
   const incomplete = app.__prSummary({
