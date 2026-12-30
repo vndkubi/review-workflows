@@ -353,7 +353,7 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     const ptr = atToPtr(at);
     return isAllowedPtr(ptr) || (isAllowedPtr(ptr + '/start_line') && isAllowedPtr(ptr + '/end_line'));
   };
-  const fixEvidence = (ev, at, callerId, fileCoverage) => {
+  const fixEvidence = (ev, at, { callerId, fileCoverage, authority } = {}) => {
     if (!ev || typeof ev !== 'object') return;
     if ((ev.kind === 'code' || ev.kind === 'input') && 'sha256' in ev) {
       delete ev.sha256;
@@ -474,6 +474,12 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
     if (grounderEnabled() && ev.kind === 'code' && !ev.repo) {
       const grounded = groundCodeEvidence(ev, lines);
       if (grounded.ok) {
+        // A verbatim quote from the opposite revision is not a transcription
+        // error. Let the reviewer choose which version supports the finding.
+        if (authority) {
+          const other = sources.code(ev.path, ev.revision === 'base' ? 'reviewed' : 'base');
+          if (other && other.join('\n').includes(ev.quote.replace(/\r\n/g, '\n'))) return;
+        }
         // Shared tokens in nearby code cannot justify dropping a cited call site.
         if (callerId && ev.revision !== 'base') {
           const caller = unit?.impacts?.find(c => c.id === callerId);
@@ -501,7 +507,7 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
       }
     }
   };
-  const list = (arr, at, callerId, fileCoverage) => (Array.isArray(arr) ? arr.forEach((ev, i) => fixEvidence(ev, `${at}[${i}]`, callerId, fileCoverage)) : null);
+  const list = (arr, at, callerId, fileCoverage) => (Array.isArray(arr) ? arr.forEach((ev, i) => fixEvidence(ev, `${at}[${i}]`, { callerId, fileCoverage })) : null);
   // Coverage and verdict evidence may cite a diff hunk; the frozen source
   // supplies path, line and quote. An anchor that does not resolve is left
   // for the validator to name.
@@ -647,7 +653,7 @@ function canonicalizeCandidate(candidate, sources, unit = null, options = {}) {
       }
     }
     if (f.authority) {
-      fixEvidence(f.authority.source, `$.findings[${i}].authority.source`);
+      fixEvidence(f.authority.source, `$.findings[${i}].authority.source`, { authority: true });
       if (f.authority.kind === 'curated_viewpoint' && typeof f.authority.id === 'string' && f.authority.id.trim()) {
         const s = f.authority.source;
         const srcOk = Boolean(s && typeof s === 'object' && s.kind === 'input' && validateEvidence(s, sources, '').length === 0);
