@@ -88,18 +88,41 @@ mvn test "-Darw.head=$(git rev-parse HEAD)" "-Darw.review=$REVIEW_ID" \
   "-Darw.ac.demo.CartTest.appliesDiscount=AC1"
 ~~~
 
-Open **Compare a Maven Surefire XML file**, select the original
+Open **Compare Maven Surefire XML reports**, select the original
 `target/surefire-reports/TEST-demo.CartTest.xml` and choose **Compare XML**.
 For a byte comparison, enter the file SHA-256 recorded separately by trusted CI
 before comparing. Matching bytes alone cannot verify who ran the tests.
 Keep XML private. It may contain system properties and logs. The browser reads
 it locally and shows declared outcomes separately from review verdicts.
 
-Use a single flat UTF-8 Surefire suite (tested with 3.2.5), up to 2 MiB and
-1,000 unique tests. Map one criterion per class and method. Several tests can
-map to one criterion. Unmapped tests remain separate. For parameterized names,
-retries, multiple suites or other runners, use the spreadsheet option with
-distinct test IDs and the original commit and review ID.
+Use one flat UTF-8 Surefire suite per file (tested with 3.2.5), up to 2 MiB and
+1,000 unique tests each. Map one criterion per class and method. Several tests
+can map to one criterion. Unmapped tests remain separate. For parameterized
+names, retries or other runners, use the spreadsheet option with distinct test
+IDs and the original commit and review ID.
+
+### Compare reports from multiple Maven modules
+
+Configure a stable, distinct module ID in the Surefire plugin configuration.
+For example, when artifact IDs are unique across the build, use this block
+inside the plugin's configuration element. Keep the other properties above.
+
+~~~xml
+<systemPropertyVariables>
+  <arw.module>${project.artifactId}</arw.module>
+</systemPropertyVariables>
+~~~
+
+Select multiple reports, or use **Add another folder** to pick files from
+another module. ARW reads only selected files. Test identity includes the
+module, class and method. Repeated tests in one module, mismatched commits
+or review IDs, or any invalid report block the whole comparison.
+
+Paste one SHA-256 per expected file, in any order, from the independent CI
+artifact list to catch missing or extra files. Without that list ARW cannot
+tell if reports are missing. A match only accounts for the files in the list.
+For more than 100 files, 32 MiB or 10,000 tests, compare smaller groups
+and use a separate digest list for each group.
 
 ## Keep code excerpts after a PR review
 

@@ -3315,7 +3315,7 @@ function qaReviewFixture() {
 test('QA comparison keeps every matching test separate from review and flags other revisions', () => {
   const app = makeContext(), d = qaReviewFixture(), before = JSON.stringify(d);
   const panel = app.itemsView(d);
-  const box = elements(panel).find(e => e.tagName === 'textarea');
+  const box = elements(panel).find(e => e.tagName === 'textarea' && e.getAttribute('aria-label') === 'Test results');
   assert.ok(box);
   const row = 'AC1\tIT-1\tfailed\t' + d.identity.head_sha + '\t' + d.validation.context_id;
   box.value = [row, row.replace('IT-1\tfailed', 'UAT-2\tpassed'), row.replace(/a{40}/, 'c'.repeat(40)),
@@ -3339,7 +3339,7 @@ test('QA comparison keeps every matching test separate from review and flags oth
 
 test('QA comparison requires a complete bound review and unambiguous saved criteria', () => {
   const app = makeContext();
-  const visible = d => elements(app.itemsView(d)).some(e => e.tagName === 'textarea');
+  const visible = d => elements(app.itemsView(d)).some(e => e.tagName === 'textarea' && e.getAttribute('aria-label') === 'Test results');
   assert.ok(visible(qaReviewFixture()));
   for (const change of [
     d => { d.legacyUnbound = true; }, d => { d.validation.complete = false; },
@@ -3391,5 +3391,34 @@ test('Surefire refuses ambiguous mappings, missing revision, inconsistent totals
     const data = surefireFixture();
     change(data);
     assert.throws(() => app.surefireRows(data.suite), /Surefire/);
+  }
+});
+
+test('Surefire batches distinguish shared test names by module including unlinked tests', () => {
+  const app = makeContext(), d = qaReviewFixture();
+  const criteria = app.criterionLinks(d.reviewSpec.requirements, d.items);
+  const reports = ['api', 'worker'].map(name => {
+    const { suite, props, property } = surefireFixture();
+    props.children.push(property('arw.module', name));
+    if (name === 'worker') {
+      suite.attrs.failures = '1';
+      suite.children[1].children.push({ tagName: 'failure', children: [] });
+    }
+    return app.surefireRows(suite);
+  });
+  const result = app.combineSurefire(reports, criteria, d.identity.head_sha, d.validation.context_id);
+  assert.deepEqual(Array.from(result.matches.get('AC1'), r => [r.test, r.result]),
+    [['api · demo.Cart.first', 'passed'], ['worker · demo.Cart.first', 'failed']]);
+  assert.deepEqual([...result.unlinked], ['api · demo.Cart.manual · skipped', 'worker · demo.Cart.manual · skipped']);
+});
+
+test('one unusable Surefire report blocks the entire selection including duplicate unmapped tests', () => {
+  const app = makeContext(), d = qaReviewFixture();
+  const criteria = app.criterionLinks(d.reviewSpec.requirements, d.items);
+  const base = { ...app.surefireRows(surefireFixture().suite), module: 'api' };
+  for (const patch of [{ module: undefined }, { module: '../worker' }, { module: 'worker', context: 'c'.repeat(16) },
+    { module: 'worker', head: 'd'.repeat(40) }, {}, { rows: '' }, { module: 'worker', rows: base.rows.replace('AC1', 'AC9') }]) {
+    const result = app.combineSurefire([base, { ...base, ...patch }], criteria, d.identity.head_sha, d.validation.context_id);
+    assert.equal(typeof result, 'string');
   }
 });

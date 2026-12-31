@@ -2779,12 +2779,44 @@ function surefireRows(suite) {
   for (const [kind, value] of Object.entries(counts)) {
     check(attr(suite, kind === 'skipped' ? kind : kind + 's') === String(value));
   }
-  return { rows: rows.join('\n'), unlinked, head, context };
+  return { rows: rows.join('\n'), unlinked, head, context, module: props.get('arw.module'), ids: seen };
+}
+
+// A method can occur in several Maven modules, but a repeated method in
+// one module (even unlinked) could be a rerun. Never pick a winner.
+function combineSurefire(reports, criteria, head, context) {
+  const matches = new Map(), unlinked = [], seen = new Set();
+  for (const [i, report] of reports.entries()) {
+    const at = 'File ' + (i + 1) + ' · ';
+    if (report.head !== head || report.context !== context) return at + 'Different commit or review. Check the report target.';
+    const name = report.module;
+    if ((reports.length > 1 || name !== undefined) &&
+        (typeof name !== 'string' || !/^[A-Za-z0-9_][\w.:-]{0,127}$/.test(name))) {
+      return at + 'Set arw.module to a distinct Maven module ID for each module.';
+    }
+    const prefix = name ? name + ' · ' : '';
+    for (const test of report.ids) {
+      if (seen.has(prefix + test)) return at + 'Repeated test in the same module. Check for reruns or duplicate reports.';
+      seen.add(prefix + test);
+    }
+    if (seen.size > 10000) return 'Compare at most 10,000 tests at a time.';
+    for (const line of report.unlinked) unlinked.push(prefix + line);
+    if (!report.rows) continue;
+    const data = compareTestRows(report.rows, criteria, head, context, true);
+    if (typeof data === 'string') return at + data;
+    for (const [ac, rows] of data.matches) {
+      if (!matches.has(ac)) matches.set(ac, []);
+      for (const row of rows) matches.get(ac).push({ test: prefix + row.test, result: row.result });
+    }
+  }
+  return { matches, unlinked, excluded: [] };
 }
 
 function surefirePicker(display, reset) {
-  const file = h('input', { type: 'file', accept: '.xml', 'aria-label': 'Surefire XML report' });
-  const digest = h('input', { type: 'text', autocomplete: 'off', 'aria-label': 'Expected SHA-256', placeholder: 'SHA-256 from trusted CI' });
+  const slots = h('div', {});
+  const inputs = new Set();
+  const digest = h('textarea', { rows: 2, autocomplete: 'off', spellcheck: 'false',
+    'aria-label': 'Expected SHA-256', placeholder: 'One SHA-256 per file, in any order' });
   const status = h('div', { role: 'status', class: 'small' });
   let generation = 0;
   function clear() {
@@ -2795,38 +2827,83 @@ function surefirePicker(display, reset) {
     clear();
     reset();
   }
-  file.addEventListener('change', changed);
+  function addPicker() {
+    const file = h('input', { type: 'file', accept: '.xml', multiple: true,
+      'aria-label': 'Surefire XML report', onchange: changed });
+    const remove = () => {
+      changed();
+      inputs.delete(file);
+      row.remove();
+      if (!inputs.size) addPicker();
+    };
+    const row = h('div', { class: 'row' }, file,
+      h('button', { type: 'button', class: 'btn', onclick: remove }, 'Remove selection'));
+    inputs.add(file);
+    add(slots, row);
+    return file;
+  }
+  addPicker();
   digest.addEventListener('input', changed);
   async function load() {
     changed();
-    const current = generation, selected = file.files[0], expected = digest.value.trim().toLowerCase();
+    const current = generation, files = Array.from(inputs).flatMap(input => Array.from(input.files));
+    const hashes = digest.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const expected = new Set(hashes);
     const say = text => put(status, h('p', {}, text));
-    if (!selected || !selected.size || selected.size > 2097152) return say('Choose one nonempty XML file up to 2 MiB.');
-    if (expected && !/^[a-f0-9]{64}$/.test(expected)) return say('Use all 64 hexadecimal characters of the CI digest.');
-    say('Reading locally…');
+    if (!files.length || files.length > 100 || files.some(f => !f.size || f.size > 2097152) ||
+        files.reduce((sum, f) => sum + f.size, 0) > 32 * 1024 * 1024) {
+      return say('Choose up to 100 nonempty XML files, 2 MiB each and 32 MiB total.');
+    }
+    if (hashes.some(x => !/^[a-f0-9]{64}$/.test(x)) || hashes.length !== expected.size) {
+      return say('Provide one unique 64-character SHA-256 per report.');
+    }
+    if (hashes.length && hashes.length !== files.length) {
+      return say('Selected ' + files.length + ' files for ' + hashes.length + ' digests. Check for missing or extra files.');
+    }
+    const reports = [], details = [];
+    let total = 0, at = '';
     try {
-      const bytes = await selected.arrayBuffer();
-      const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
-        n => n.toString(16).padStart(2, '0')).join('');
-      if (current !== generation) return;
-      if (expected && expected !== hash) return say('File differs from the supplied digest. Check the CI artifact.');
-      const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      if (/<!DOCTYPE|<!ENTITY|<\?(?!xml\s)/i.test(xml)) return say('Use XML without DTDs, entities or processing instructions.');
-      const doc = new DOMParser().parseFromString(xml, 'application/xml');
-      if (doc.querySelector('parsererror')) return say('Check the XML syntax.');
-      const report = surefireRows(doc.documentElement);
-      display(report);
-      say((expected ? 'Matches supplied digest' : 'No independent digest supplied') + ' · SHA-256 ' + hash);
+      for (const [i, file] of files.entries()) {
+        at = 'File ' + (i + 1) + ' of ' + files.length + ' · ';
+        say(at + 'Reading locally…');
+        const bytes = await file.arrayBuffer();
+        if (current !== generation) return;
+        const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+          n => n.toString(16).padStart(2, '0')).join('');
+        if (current !== generation) return;
+        if (hashes.length && !expected.delete(hash)) return say(at + 'File differs from the supplied digest list or repeats a file.');
+        const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        if (/<!DOCTYPE|<!ENTITY|<\?(?!xml\s)/i.test(xml)) return say(at + 'Use XML without DTDs, entities or processing instructions.');
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        if (doc.querySelector('parsererror')) return say(at + 'Check the XML syntax.');
+        const report = surefireRows(doc.documentElement);
+        total += report.ids.size;
+        if (total > 10000) return say('Compare at most 10,000 tests at a time.');
+        reports.push(report);
+        details.push(at + 'SHA-256 ' + hash);
+      }
+      display(reports);
+      const note = hashes.length ? 'Matches supplied digest list' : 'No independent digest supplied. File completeness unknown.';
+      put(status, h('p', {}, note), files.length === 1 ? details[0] :
+        h('details', {}, h('summary', {}, 'File digests (' + files.length + ')'), details.map(line => h('div', {}, line))));
     } catch {
-      if (current === generation) say('Cannot read this report. Check UTF-8, Surefire counts, unique tests and ARW properties.');
+      if (current === generation) say(at + 'Cannot read this report. Check UTF-8, Surefire counts, unique tests and ARW properties.');
     }
   }
   const panel = h('details', { class: 'qa-file' },
-    h('summary', {}, 'Compare a Maven Surefire XML file'),
-    h('p', {}, 'One suite, up to 1,000 tests. CI must record arw.head, arw.review and arw.ac.package.Class.method properties.'),
+    h('summary', {}, 'Compare Maven Surefire XML reports'),
+    h('p', {}, 'Select one or more reports. For multiple files, set arw.module in each suite alongside arw.head, arw.review and the arw.ac mappings.'),
+    slots, h('button', { type: 'button', class: 'btn', onclick: () => addPicker().focus() }, 'Add another folder'),
+    h('label', {}, 'CI file digests (optional)', digest),
     h('p', { class: 'small' }, 'Read locally. A matching digest checks file bytes only. Verify the producer separately.'),
-    file, h('label', {}, 'CI file digest (optional)', digest), h('button', { type: 'button', class: 'btn', onclick: load }, 'Compare XML'), status);
-  return { panel, clear: () => { clear(); file.value = ''; digest.value = ''; } };
+    h('button', { type: 'button', class: 'btn', onclick: load }, 'Compare XML'), status);
+  return { panel, clear: () => {
+    clear();
+    digest.value = '';
+    inputs.clear();
+    put(slots);
+    addPicker();
+  } };
 }
 
 function testComparison(d, criteria) {
@@ -2847,20 +2924,17 @@ function testComparison(d, criteria) {
     reset();
     display();
   }
-  function display(report) {
-    (report ? xml.panel : results).append(output);
-    if (report && (report.head !== head || report.context !== context)) {
-      return put(output, h('p', { class: 'notice' }, 'Different commit or review. Check the report target.'));
-    }
-    if (report && !report.rows) return put(output, h('p', { class: 'notice' }, 'No linked tests. Check the arw.ac mappings.'));
-    const data = compareTestRows(report ? report.rows : input.value, criteria, head, context, !!report);
+  function display(reports) {
+    (reports ? xml.panel : results).append(output);
+    const data = reports ? combineSurefire(reports, criteria, head, context) : compareTestRows(input.value, criteria, head, context);
     if (typeof data === 'string') return put(output, h('p', { class: 'notice' }, data));
     const { matches, excluded } = data;
     const failures = Array.from(matches.values()).flat().filter(row => ['failed', 'error'].includes(row.result)).length;
     put(output,
-      report ? h('h4', {}, 'Surefire report') : null,
-      report?.unlinked.length ? h('details', { open: true }, h('summary', {}, report.unlinked.length, report.unlinked.length === 1 ? ' unlinked test' : ' unlinked tests'),
-        h('ul', {}, report.unlinked.map(line => h('li', {}, line)))) : null,
+      reports ? h('h4', {}, reports.length === 1 ? 'Surefire report' : reports.length + ' Surefire reports') : null,
+      reports && !matches.size ? h('p', { class: 'notice' }, 'No linked tests. Check the arw.ac mappings.') : null,
+      data.unlinked?.length ? h('details', { open: true }, h('summary', {}, data.unlinked.length, data.unlinked.length === 1 ? ' unlinked test' : ' unlinked tests'),
+        h('ul', {}, data.unlinked.map(line => h('li', {}, line)))) : null,
       h('h4', {}, matches.size, ' of ', criteria.size, ' criteria have matching reports',
         failures ? h('span', { class: 'err' }, ' · ', failures, failures === 1 ? ' failed result' : ' failed results') : null),
       h('p', { class: 'muted' }, 'Reported results only. A match does not verify execution or change review coverage.'),
