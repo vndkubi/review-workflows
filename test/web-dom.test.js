@@ -1971,6 +1971,12 @@ test('standard progress distinguishes reported zero from unknown and partial usa
   assert.match(await text({missing_input:1,missing_usage:1}),/tokens in 0 \(1 missing\) .* out 0/);
   assert.match(await text({tokens_in:null}),/tokens in unknown/);
   assert.match(await text({calls:0}),/No review receipts yet/);
+  assert.match(await text({tokens_in:100,cached_input:60}),/60[.,]00% cached.*40 uncached/);
+  assert.match(await text({tokens_in:10,cached_input:0}),/0[.,]00% cached.*10 uncached/);
+  assert.match(await text({tokens_in:10,cached_input:null}),/Cache and uncached input unknown/);
+  assert.match(await text({cached_input:0}),/No input tokens/);
+  assert.doesNotMatch(await text({calls:0}),/uncached/);
+  assert.doesNotMatch(await text({missing_input:undefined}),/uncached/);
   assert.match(await text({missing_input:undefined,missing_output:undefined,missing_usage:1}),
     /usage unknown for 1/);
 });

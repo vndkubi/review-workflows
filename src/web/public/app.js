@@ -5458,6 +5458,7 @@ async function prProgressView(id, snapshot) {
     if (value == null || missing === p.calls) return 'unknown';
     return fmtNum(value) + (missing ? ' (' + missing + ' missing)' : '');
   }
+  const cache = standard && p.calls ? cacheRate(p.tokens_in, p.cached_input) : null;
   const etaParts = [
     `units ${done}/${total}${total ? ` (${pct}%)` : ''}`,
     p.elapsed_ms ? `elapsed ${fmtMs(p.elapsed_ms)}` : null,
@@ -5506,6 +5507,10 @@ async function prProgressView(id, snapshot) {
     stepsView(p.steps),records,
     total ? h('progress', { class: 'prog-bar', value: pct, max: 100, 'aria-label': 'Unit job progress', 'aria-valuetext': done+' of '+total+' unit jobs' }) : null,
     h('div', { class: 'row small' }, h('span', { class: 'muted' }, etaParts.join(' · '))),
+    standard && p.calls ? h('div', { class:'small progress-cache' },
+      cache ? cache + ' cached · ' + fmtNum(p.tokens_in - p.cached_input) + ' uncached input'
+        : p.tokens_in === 0 && p.cached_input === 0 ? 'No input tokens' : 'Cache and uncached input unknown',
+      h('span', { class:'muted' }, ' · Recorded review calls only, including repairs. Excludes planning.')) : null,
     standard && p.missing_usage ? h('div', { class: 'notice' },
       'Incomplete usage for ' + p.missing_usage + ' of ' + p.calls +
       ' review calls. Reported totals exclude missing values and planning.') : null,

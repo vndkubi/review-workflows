@@ -62,6 +62,11 @@ Check the file inventory, exclusions and minimum number of calls before
 starting. A live review sends eligible source to the configured provider.
 See [Repository review](docs/repository-review.md) for limits and continuation.
 
+For a standard PR, open **Diagnostics → Progress** during review to see the
+share of input served from cache and the uncached token count. Both use
+recorded review calls including repairs. Planning and calls still in flight
+are excluded. Missing input or cache counts make both values unknown.
+
 ### Read the result
 
 1. Check the head commit and the report status. A partial review can contain

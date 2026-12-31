@@ -225,6 +225,7 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
   }
   out.other = parsed.jobs.filter((j) => /^(rebuttal-|synthesis)/.test(j.label));
   const unitElapsed = [];
+  let cachedInput = 0;
   // Standard PRs report revision receipts only. Reviewer sessions use their own ledger.
   const standard = !id.includes('~');
   if (standard) Object.assign(out, { missing_usage: 0, missing_input: 0, missing_output: 0 });
@@ -235,6 +236,11 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
         out.calls += 1;
         if (standard) {
           const inputMissing = r.missingInput || missingInput(r);
+          // Use the Calls view's validity rules. A partial sum cannot give a cache rate.
+          if (cachedInput !== null) {
+            const cached = withCacheCount(r).usage.cached_input_tokens;
+            cachedInput = cached === null ? null : cachedInput + cached;
+          }
           const output = r.usage?.output_tokens;
           const outputMissing = !Number.isSafeInteger(output) || output < 0 ||
             r.missing_usage?.includes('output_tokens') ||
@@ -257,6 +263,7 @@ function prProgress(id, { active = false, jobStatus = null, finishedAt } = {}) {
   if (standard) {
     if (!Number.isSafeInteger(out.tokens_in)) out.tokens_in = null;
     if (!Number.isSafeInteger(out.tokens_out)) out.tokens_out = null;
+    out.cached_input = out.calls && out.tokens_in !== null ? cachedInput : null;
   }
   out.total_units = out.units.length;
   out.done_units = out.units.filter((u) => u.status === 'EXECUTED_PASS' || u.live === 'accepted').length;

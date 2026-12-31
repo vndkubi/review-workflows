@@ -48,6 +48,26 @@ test('an accepted plain draft does not mark a failed technical pass green', () =
     [line('start T1-technical attempt=1 mode=full'),line('batch done')].join('\n')).jobs[0].state,'unfinished');
 });
 
+test('standard progress counts cached input across all review attempts only when complete', () => {
+  const { prProgress } = require('../src/web/insights');
+  const id='acme__demo__4824', dir=path.join(process.env.ARW_RUNS_DIR,'prs',id,'review');
+  const rev=path.join(dir,'revisions','abc');
+  fs.mkdirSync(rev,{recursive:true});
+  fs.writeFileSync(path.join(dir,'context.json'),JSON.stringify({context_id:'abc'}));
+  const row=(input_tokens,cached_input_tokens)=>({usage:{input_tokens,cached_input_tokens,output_tokens:0}});
+  function cached(...rows) {
+    fs.writeFileSync(path.join(rev,'receipts.json'),JSON.stringify({packet:rows}));
+    return prProgress(id,{active:true}).cached_input;
+  }
+  assert.equal(cached(row(80,40),{...row(20,20),mode:'repair'}),60);
+  assert.equal(cached(row(1,0)),0);
+  assert.equal(cached(row(0,0)),0);
+  assert.equal(cached(),null);
+  for (const r of [row(3),row(3,4),row(1,-1),row(2,0.5),row(null,0),
+    {...row(3,1),missing_usage:['cached_input_tokens']},{...row(3,0),turns:0},
+    row(Number.MAX_SAFE_INTEGER,0)]) assert.equal(cached(row(10,1),r),null);
+});
+
 test('standard progress counts incomplete receipts once and keeps known fields independently', () => {
   const { prProgress } = require('../src/web/insights');
   const id='acme__demo__4823', dir=path.join(process.env.ARW_RUNS_DIR,'prs',id,'review');
