@@ -69,7 +69,16 @@ are excluded. Missing input or cache counts make both values unknown.
 
 ### Discover business flows from two local revisions
 
-In **Review inbox → Business discovery**, select two configured checkouts.
+In **Review inbox → Business discovery**, select a Java server and revision,
+then choose **Inspect Java scope** to check the layout before tracing.
+This standalone job lists conventional Java source roots, controller filename
+counts and OpenAPI YAML candidates at the pinned commit. It saves paths and
+counts locally. It needs no client, model, JDK or parser installation.
+Nested roots appear in the inventory but are outside the current flow tracer.
+A matching name alone does not prove an API binding. Incomplete listings
+fail the job, including invalid path encoding or a tree listing over 128 MiB.
+
+For flow tracing, select two configured checkouts.
 Choose HEAD, a local branch, a full remote-tracking ref or a full commit ID
 for each. For example, enter `master` on both sides. ARW pins local commits
 before queuing. It does not fetch, build the projects or include uncommitted

@@ -447,7 +447,9 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['POST', /^\/api\/discovery$/, (m,q,body) => {
       let job;
       try { job = require('./discovery').job(body); }
-      catch { throw data.httpError(400,'Choose two distinct configured repositories with available local refs. Discovery is unavailable in restricted mode.'); }
+      catch { throw data.httpError(400,body?.mode === 'java-scope' ?
+        'Choose a configured server with a local revision. Source inspection is unavailable in restricted mode.' :
+        'Choose two distinct configured repositories with available local refs. Discovery is unavailable in restricted mode.'); }
       return queue.enqueue(job);
     }],
     ['GET', /^\/api\/jobs\/([\w-]+)\/flows$/, m => {

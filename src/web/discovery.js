@@ -42,6 +42,10 @@ function resolve([client,clientRef,server,serverRef]) {
 }
 
 function job(body) {
+  if (body.mode === 'java-scope') {
+    const {repo,sha} = pin(body.server,body.serverRef);
+    return {kind:'discovery',title:'Java source scope · '+repo,args:['java-scope',repo,sha]};
+  }
   const [a,b] = resolve([body.client,body.clientRef,body.server,body.serverRef]);
   return {kind:'discovery',title:a.repo+' + '+b.repo,args:[a.repo,a.sha,b.repo,b.sha]};
 }
@@ -194,17 +198,22 @@ function readReport(job,finishing = false) {
   const digest = sha256(bytes);
   if (!finishing && digest !== job.flowDigest) throw Error();
   const report = JSON.parse(bytes);
-  if (JSON.stringify(report.args) !== JSON.stringify(job.args) || !report.flows?.length) throw Error();
+  if (JSON.stringify(report.args) !== JSON.stringify(job.args)) throw Error();
+  if (job.args[0] === 'java-scope') {
+    if (job.args.length !== 3 || !full.test(job.args[2]) || !Array.isArray(report.scope?.roots)) throw Error();
+  } else if (!report.flows?.length) throw Error();
   return {report,digest};
 }
 
-if (require.main === module) {
+async function main() {
   try {
     const args = process.argv.slice(2);
-    const result = discover(args);
+    const result = args[0] === 'java-scope'
+      ? {args,scope:await require('./source-scope').inspectScope(pin(args[1],args[2]))}
+      : discover(args);
     if (process.env.ARW_DISCOVERY_JOB) {
       fs.writeFileSync(location(process.env.ARW_DISCOVERY_JOB),JSON.stringify(result),{flag:'wx'});
-      console.log(result.flows.length+' write candidates. Inspect gaps in the result.');
+      console.log(result.scope ? 'Java source inventory complete. Inspect excluded paths in the result.' : result.flows.length+' write candidates. Inspect gaps in the result.');
     } else console.log(JSON.stringify(result,null,2));
   } catch (err) {
     console.error(err.message.startsWith('Install parsers') || err.message.startsWith('Cannot read supported') ?
@@ -212,4 +221,5 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
+if (require.main === module) main();
 module.exports = {revision,job,connect,compareLengths,discover,readReport};

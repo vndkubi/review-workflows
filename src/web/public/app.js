@@ -5127,12 +5127,25 @@ function renderDiscovery() {
       h('label',{},'Repository',repo),h('label',{},'Branch or commit',ref))};
   };
   const client = side('Angular client'), server = side('Java server');
+  const inspect = h('button',{class:'btn',type:'button',onclick:async ()=>{
+    if (!server.repo.value) { status.textContent = 'Choose a Java server repository.'; return; }
+    inspect.disabled = start.disabled = true;
+    status.textContent = 'Resolving server revision…';
+    try {
+      const job = await api('POST','/api/discovery',{mode:'java-scope',server:server.repo.value,
+        serverRef:server.ref.value.trim()});
+      await refreshJobs();
+      if (inspect.isConnected) location.hash = '#/job/'+job.id;
+    } catch (err) { status.textContent = err.message; }
+    finally { inspect.disabled = start.disabled = false; }
+  }},'Inspect Java scope');
+  server.box.append(h('p',{},'Find source folders and OpenAPI files using Git paths alone. No client or JDK needed.'),inspect);
   const start = h('button',{class:'btn primary',type:'button',onclick:async ()=>{
     if (!client.repo.value || !server.repo.value || client.repo.value === server.repo.value) {
       status.textContent = 'Choose two different repositories.';
       return;
     }
-    start.disabled = true;
+    inspect.disabled = start.disabled = true;
     status.textContent = 'Resolving local commits…';
     try {
       const job = await api('POST','/api/discovery',{client:client.repo.value,clientRef:client.ref.value.trim(),
@@ -5140,13 +5153,13 @@ function renderDiscovery() {
       await refreshJobs();
       if (start.isConnected) location.hash = '#/job/'+job.id;
     } catch (err) { status.textContent = err.message; }
-    finally { start.disabled = false; }
+    finally { inspect.disabled = start.disabled = false; }
   }},'Discover flows');
   put($main,h('div',{class:'flow-discovery'},
     h('a',{href:'#/'},'← Review inbox'),h('h1',{},'Business discovery'),
     h('p',{},'Trace writes from Angular components through OpenAPI to Java services and repositories. No PR, SPEC or model required.'),
     h('p',{},'Use HEAD, a local branch such as master, a remote-tracking ref such as refs/remotes/origin/main, or a full commit ID. No fetch. Uncommitted edits are excluded.'),
-    repos.length < 2 ? h('p',{class:'notice'},'Add two local checkouts in ',h('a',{href:'#/settings/workspace'},'Workspace settings'),'.') : null,
+    repos.length < 2 ? h('p',{class:'notice'},'For flow tracing, add two local checkouts in ',h('a',{href:'#/settings/workspace'},'Workspace settings'),'.') : null,
     h('div',{class:'pair-cells'},client.box,server.box),
     h('p',{},'Requires the optional route parsers. Java tracing needs JDK 11+. Jobs keep local source excerpts.'),
     start,status,h('a',{href:'#/jobs'},'Open previous jobs')));
@@ -5655,11 +5668,53 @@ function discoveryResult(report,job,signal) {
     h('label',{},'Show',filter),count,results,h('a',{href:'#/discovery'},'Discover another pair'));
 }
 
+function javaScopeResult({args,scope}) {
+  const {roots,specs,bytes,otherJava,skipped} = scope;
+  const direct = roots.find(row=>row.path === 'src/main/java')?.files || 0;
+  const total = roots.reduce((n,row)=>n+row.files,0);
+  const gaps = [
+    !direct && 'No Java files under the repository’s top-level src/main/java.',
+    direct > 1000 && 'More than 1,000 top-level Java files.',
+    total > direct && (total-direct)+' Java files in nested roots are outside flow tracing.',
+    specs.length !== 1 && 'Flow tracing requires exactly one openapi.yaml or openapi.yml.',
+    bytes > 5*1024*1024 && 'The repository listing exceeds the 5 MiB OpenAPI reader limit.'
+  ].filter(Boolean);
+  const rows = specs.map(path=>({path})).concat(roots);
+  const list = h('div',{}), count = h('p',{role:'status'});
+  const query = h('input',{type:'search','aria-label':'Filter paths',placeholder:'Filter paths',oninput:()=>draw(0)});
+  const more = h('button',{class:'btn',type:'button'},'Show more');
+  const draw = offset=>{
+    const term = query.value.trim().toLowerCase();
+    const matches = rows.filter(row=>row.path.toLowerCase().includes(term));
+    if (!offset) put(list);
+    const end = Math.min(offset+40,matches.length);
+    for (const row of matches.slice(offset,end)) {
+      list.append(h('div',{class:'panel'},h('code',{},row.path),h('div',{},
+        row.files == null ? 'OpenAPI filename' : row.files+' Java files · '+row.controllers+
+          ' controller names · '+(row.path === 'src/main/java' ? 'Top level' : 'Outside tracing'))));
+    }
+    count.textContent = end+' of '+matches.length+' matching paths';
+    more.hidden = end === matches.length;
+    more.onclick = ()=>draw(end);
+  };
+  draw(0);
+  return h('section',{class:'java-scope panel'},h('h2',{},'Java source scope'),
+    h('p',{},args[1],' · ',h('code',{},args[2])),
+    h('strong',{},total+' Java files across '+roots.length+' source roots · '+specs.length+' OpenAPI files'),
+    h('p',{},'Git paths only. Controller filenames are clues. No endpoints, calls or behavior verified.'),
+    h('h3',{},'Can I trace this server?'),
+    gaps.length ? h('ul',{class:'notice'},gaps.map(g=>h('li',{},g))) :
+      h('p',{},'The layout looks eligible. File sizes, syntax and client compatibility still need checking.'),
+    h('p',{},otherJava+' other Java files outside src/main/java trees. '+skipped+' links or submodules excluded.'),
+    h('a',{href:'#/discovery'},'Back to business discovery'),
+    h('h3',{},'Source roots and API candidates'),query,count,list,more);
+}
+
 async function loadDiscovery(job,progress,signal) {
   if (job.kind !== 'discovery' || job.status !== 'succeeded') return;
   try {
     const result = await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
-    if (!signal?.aborted) put(progress,discoveryResult(result,job,signal));
+    if (!signal?.aborted) put(progress,result.scope ? javaScopeResult(result) : discoveryResult(result,job,signal));
   } catch (err) {
     if (!signal?.aborted) put(progress,h('p',{class:'notice'},err.message));
   }
