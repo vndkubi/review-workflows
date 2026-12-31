@@ -989,6 +989,31 @@ function logTools(pres, name) {
   return h('div', { class: 'row' }, search, h('label', {}, errorsOnly, ' Errors only'), h('button', { class: 'btn', onclick: download }, 'Download logs'));
 }
 
+// A path convention, not a build graph. Keep every unrecognized path together.
+function planJavaGroups(rows) {
+  const groups = new Map(), other = {files:0,attention:0};
+  for (const row of rows) {
+    let bucket = other;
+    if (row.file.endsWith('.java')) {
+      const parts = row.file.split('/'), i = parts.indexOf('src'), kind = parts[i+1];
+      if (i >= 0 && i === parts.lastIndexOf('src') && (kind === 'main' || kind === 'test') &&
+          parts[i+2] === 'java' && !parts.some(p=>!p || p === '.' || p === '..')) {
+        const prefix = parts.slice(0,i).join('/');
+        if (!groups.has(prefix)) groups.set(prefix,{prefix,main:0,test:0,attention:0});
+        bucket = groups.get(prefix);
+        bucket[kind]++;
+      }
+    }
+    if (bucket === other) other.files++;
+    if (row.attention) bucket.attention++;
+    row.sourceGroup = bucket;
+  }
+  if (!groups.size) return [];
+  const ordered = [...groups.keys()].sort().map(key=>groups.get(key));
+  if (other.files) ordered.push(other);
+  return ordered;
+}
+
 function filePlanView(plan,id) {
   if (!plan?.files.length) return null;
   const rows = plan.files.map(file=>({file,owners:[],attention:false}));
@@ -1000,6 +1025,18 @@ function filePlanView(plan,id) {
     }
   }
   for (const row of rows) if (!row.owners.length) row.attention = true;
+  const sources = planJavaGroups(rows);
+  const sourceLabel = s => (s.files ? 'Other paths · '+s.files+(s.files===1?' file':' files')
+    : (s.prefix || '.')+'/ · '+s.main+' main · '+s.test+' test')+
+    ' · '+s.attention+(s.attention===1?' needs':' need')+' attention';
+  const source = h('select',{class:'review-search','aria-label':'Java source group',onchange:update},
+    h('option',{},'All paths'),sources.map(s=>h('option',{},sourceLabel(s))));
+  // Keep the full option readable below the focus ring on narrow screens.
+  const selected = h('p',{class:'small mono',role:'status'});
+  const browse = sources.length ? [
+    h('p',{},h('label',{class:'row'},'Java source group',source)),selected,
+    h('p',{class:'small muted'},'Totals use the full plan. Groups pair .java files under src/main/java and src/test/java by folder. Counts do not measure test coverage.')
+  ] : null;
   const query = h('input',{type:'search',class:'review-search','aria-label':'Search file assignments',
     placeholder:'File, folder or exact unit ID…'});
   const filter = h('input',{type:'checkbox'});
@@ -1068,6 +1105,7 @@ function filePlanView(plan,id) {
         }
         add(line,b.files===1?'Distinct':group!=null?'Repeated':h('button',{type:'button',class:'btn',onclick:()=>{
           group = b.group;
+          source.selectedIndex = 0;
           query.value = '';
           filter.checked = mixed.checked = false;
           groupFilter.hidden = false;
@@ -1098,8 +1136,10 @@ function filePlanView(plan,id) {
   }
   function update() {
     const term = query.value.trim().toLowerCase();
+    const scope = sources[source.selectedIndex-1];
+    put(selected,scope ? sourceLabel(scope) : '');
     start = 0;
-    matches = rows.filter(r=>(!filter.checked || r.attention) &&
+    matches = rows.filter(r=>(!scope || r.sourceGroup === scope) && (!filter.checked || r.attention) &&
       (!mixed.checked || r.mixed) &&
       (group == null || r.edits?.blocks.some(b=>b.group===group)) &&
       (!term || r.file.toLowerCase().includes(term) || r.owners.some(u=>u.id.toLowerCase()===term)));
@@ -1108,11 +1148,11 @@ function filePlanView(plan,id) {
   query.addEventListener('input',update);
   filter.addEventListener('change',update);
   update();
-  return h('section',{class:'panel stack'},h('h2',{},'File assignments · '+rows.length+' reviewable files'),
+  return h('section',{class:browse?'panel stack java-scope':'panel stack'},h('h2',{},'File assignments · '+rows.length+' reviewable files'),
     h('p',{class:'small'},'Job status describes the whole unit. A completed job does not prove that every file was reviewed.'),
     !plan.bound ? h('div',{class:'notice'},'No matching validation. Job status is unknown.') : null,
     plan.context && id && !isDemoMode() ? [h('div',{class:'row'},compare),editSummary,editFilters] : null,
-    query,h('label',{},filter,' Needs attention ('+rows.filter(r=>r.attention).length+') · Unassigned or required job incomplete or unknown'),
+    browse,query,h('label',{},filter,' Needs attention ('+rows.filter(r=>r.attention).length+') · Unassigned or required job incomplete or unknown'),
     h('div',{class:'row'},back,count,next),list);
 }
 

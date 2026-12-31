@@ -67,6 +67,14 @@ share of input served from cache and the uncached token count. Both use
 recorded review calls including repairs. Planning and calls still in flight
 are excluded. Missing input or cache counts make both values unknown.
 
+For a multi-module Java change, open **Diagnostics → Plan → Java source group**.
+Choose a folder to see its planned `.java` files under `src/main/java` and
+`src/test/java` together. **Other paths** keeps everything else accessible.
+Use **Needs attention** to find unassigned files or incomplete or unknown
+required jobs. Group totals describe the full plan even while you search.
+The folders reflect paths only. A zero test count does not establish missing
+coverage. Selecting a group leaves the review scope unchanged.
+
 ### Discover business flows from two local revisions
 
 In **Review inbox → Business discovery**, select a Java server and revision,

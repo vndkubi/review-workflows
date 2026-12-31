@@ -183,6 +183,59 @@ function makeContext() {
   return context;
 }
 
+test('Plan groups Java paths exactly and counts a file needing attention once across units',()=>{
+  const files=['src/test/java/R.java','api/src/main/java/A.java','api/src/test/java/T.java',
+    'api2/src/main/java/B.java','API/src/main/java/B.java','api/src/main/java/a.xml','src/x/src/main/java/A.java'];
+  const units=[
+    {id:'T1',required:true,jobs:[{status:'EXECUTED_PASS'}],files:[1,2,3]},
+    {id:'T2',required:true,jobs:[{status:null},{status:'INCONCLUSIVE'}],files:[2]},
+    {id:'T3',required:false,jobs:[{status:null}],files:[4]},
+  ];
+  const view=makeContext().filePlanView({files,units,bound:true});
+  const find=tag=>elements(view).find(e=>e.tagName===tag);
+  const picker=find('select');
+  assert.ok(picker);
+  assert.equal(picker.getAttribute('aria-label'),'Java source group');
+  assert.deepEqual(picker.children.slice(1).map(o=>o.textContent),[
+    './ · 0 main · 1 test · 1 needs attention',
+    'API/ · 1 main · 0 test · 0 need attention',
+    'api/ · 1 main · 1 test · 1 needs attention',
+    'api2/ · 1 main · 0 test · 0 need attention',
+    'Other paths · 2 files · 2 need attention',
+  ]);
+  function choose(index) { picker.selectedIndex=index; picker.listeners.change(); }
+  const shown=()=>elements(find('ol')).filter(e=>e.tagName==='code').map(e=>e.textContent);
+  choose(3);
+  assert.deepEqual(shown(),files.slice(1,3));
+  const summary=elements(view).find(e=>e.getAttribute?.('role')==='status' && e.textContent.includes('api/'));
+  assert.equal(summary?.tagName,'p');
+  assert.match(summary.textContent,/api\/ · 1 main · 1 test · 1 needs attention/);
+  const filter=elements(view).find(e=>e.getAttribute?.('type')==='checkbox');
+  filter.checked=true;
+  filter.listeners.change();
+  assert.deepEqual(shown(),[files[2]]);
+  const query=find('input');
+  query.value='T1';
+  query.listeners.input();
+  choose(5);
+  assert.deepEqual(shown(),[]);
+  query.value='';
+  query.listeners.input();
+  assert.deepEqual(shown(),files.slice(-2));
+  choose(0);
+  assert.equal(summary.textContent,'');
+  filter.checked=false;
+  filter.listeners.change();
+  assert.deepEqual(shown(),files);
+});
+
+test('Plan keeps the flat list if there is no conventional Java source group',()=>{
+  const files=['src/main/kotlin/A.kt','test/java/Test.java','api/src/it/java/Test.java'];
+  const view=makeContext().filePlanView({files,units:[],bound:false});
+  assert.equal(elements(view).some(e=>e.tagName==='select'),false);
+  assert.deepEqual(elements(view).filter(e=>e.tagName==='code').map(e=>e.textContent),files);
+});
+
 // Seen on appsmithorg/appsmith#21720. A cancelled queued job has no
 // run.json, so opening its session link used to fetch a missing report.
 test('a queued reviewer cancellation has no report, a started one still loads its evidence',async()=>{
