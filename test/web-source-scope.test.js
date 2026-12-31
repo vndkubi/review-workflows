@@ -20,6 +20,14 @@ test('saved source inventories stay bound to the exact server and revision',t=>{
   t.after(()=>fs.unlinkSync(file));
   run.flowDigest = readReport(run,true).digest;
   assert.deepEqual(readReport(run).report.args,args);
+  const extended = {...run,args:[...args,'maven']};
+  assert.throws(()=>readReport(extended,true));
+  fs.writeFileSync(file,JSON.stringify({args:extended.args,scope:{roots:[]}}));
+  assert.throws(()=>readReport(extended,true));
+  fs.writeFileSync(file,JSON.stringify({args:extended.args,scope:{roots:[],maven:{rows:[]}}}));
+  extended.flowDigest = readReport(extended,true).digest;
+  assert.deepEqual(readReport(extended).report.scope.maven.rows,[]);
+  fs.writeFileSync(file,JSON.stringify({args,scope:{roots:[]}}));
   assert.throws(()=>readReport({...run,args:['java-scope','acme/other',args[2]]}));
   assert.throws(()=>readReport({...run,args:['java-scope',args[1],'b'.repeat(40)]}));
   const saved = process.env.ARW_PAYMENT_DATA;
@@ -53,6 +61,20 @@ test('source scope counts regular files and separates nested, root and nonstanda
   assert.equal(data.otherJava,1);
   assert.equal(data.skipped,3);
   assert.equal(data.bytes,bytes.length);
+});
+
+test('Maven inspection uses only nearest regular pinned POMs and reports gaps',async()=>{
+  const {mavenScope} = require('../src/web/maven-scope');
+  const poms = new Map();
+  const data = await scopeFromTree([item('pom.xml'),item('one/pom.xml','120000 blob'),
+    item('one/openapi.yml'),item('two/pom.xml'),item('three/openapi.yaml')],undefined,poms);
+  assert.equal(poms.get('two/pom.xml'),'a'.repeat(40));
+  assert.equal(poms.get('one/pom.xml'),null);
+  assert.equal(data.maven,undefined);
+  assert.match(mavenScope('',[data.specs[0]],poms).rows[0].gap,/regular/);
+  assert.match(mavenScope('',[data.specs[1]],new Map()).rows[0].gap,/No ancestor/);
+  assert.match(mavenScope('',Array(257).fill('openapi.yml'),poms).gap,/large/);
+  assert.deepEqual(mavenScope('',[],poms),{rows:[]});
 });
 
 test('empty trees are explicit and malformed or oversized inventories never yield partial totals',async()=>{

@@ -78,6 +78,15 @@ Nested roots appear in the inventory but are outside the current flow tracer.
 A matching name alone does not prove an API binding. Incomplete listings
 fail the job, including invalid path encoding or a tree listing over 128 MiB.
 
+Select **Check Maven declarations** before inspection to look for literal
+`inputSpec` or `specificationUri` paths in plugin executions in the nearest
+ancestor `pom.xml`. Install or update the optional route parsers first.
+ARW reads pinned Git blobs and saves declaration locations without running
+Maven. Profiles, inheritance and property expansion other than a leading
+`${project.basedir}/` are unsupported. Duplicate matches remain unverified.
+Test paths are flagged. Confirm the intended contract before tracing.
+A declaration alone does not establish deployment or client compatibility.
+
 For flow tracing, select two configured checkouts.
 Choose HEAD, a local branch, a full remote-tracking ref or a full commit ID
 for each. For example, enter `master` on both sides. ARW pins local commits

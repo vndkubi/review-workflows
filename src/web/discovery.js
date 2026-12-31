@@ -44,7 +44,9 @@ function resolve([client,clientRef,server,serverRef]) {
 function job(body) {
   if (body.mode === 'java-scope') {
     const {repo,sha} = pin(body.server,body.serverRef);
-    return {kind:'discovery',title:'Java source scope · '+repo,args:['java-scope',repo,sha]};
+    const extra = body.maven === true ? ['maven'] : [];
+    return {kind:'discovery',title:(extra.length ? 'Java scope with Maven' : 'Java source scope')+' · '+repo,
+      args:['java-scope',repo,sha,...extra]};
   }
   const [a,b] = resolve([body.client,body.clientRef,body.server,body.serverRef]);
   return {kind:'discovery',title:a.repo+' + '+b.repo,args:[a.repo,a.sha,b.repo,b.sha]};
@@ -200,7 +202,9 @@ function readReport(job,finishing = false) {
   const report = JSON.parse(bytes);
   if (JSON.stringify(report.args) !== JSON.stringify(job.args)) throw Error();
   if (job.args[0] === 'java-scope') {
-    if (job.args.length !== 3 || !full.test(job.args[2]) || !Array.isArray(report.scope?.roots)) throw Error();
+    const maven = job.args.length === 4 && job.args[3] === 'maven';
+    if ((!maven && job.args.length !== 3) || Boolean(report.scope?.maven) !== maven ||
+        !full.test(job.args[2]) || !Array.isArray(report.scope?.roots)) throw Error();
   } else if (!report.flows?.length) throw Error();
   return {report,digest};
 }
@@ -209,7 +213,7 @@ async function main() {
   try {
     const args = process.argv.slice(2);
     const result = args[0] === 'java-scope'
-      ? {args,scope:await require('./source-scope').inspectScope(pin(args[1],args[2]))}
+      ? {args,scope:await require('./source-scope').inspectScope(pin(args[1],args[2]),args[3] === 'maven')}
       : discover(args);
     if (process.env.ARW_DISCOVERY_JOB) {
       fs.writeFileSync(location(process.env.ARW_DISCOVERY_JOB),JSON.stringify(result),{flag:'wx'});
