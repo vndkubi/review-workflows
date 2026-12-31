@@ -2769,7 +2769,7 @@ function surefireRows(suite) {
       result = kind === 'failure' ? 'failed' : kind;
     }
     const key = 'arw.ac.' + id;
-    if (!props.has(key)) unlinked.push(id + ' · ' + result);
+    if (!props.has(key)) unlinked.push({ test: id, result });
     else {
       const ac = props.get(key);
       check(/^AC[1-9]\d*$/.test(ac));
@@ -2800,7 +2800,7 @@ function combineSurefire(reports, criteria, head, context) {
       seen.add(prefix + test);
     }
     if (seen.size > 10000) return 'Compare at most 10,000 tests at a time.';
-    for (const line of report.unlinked) unlinked.push(prefix + line);
+    for (const row of report.unlinked) unlinked.push({ test: prefix + row.test, result: row.result });
     if (!report.rows) continue;
     const data = compareTestRows(report.rows, criteria, head, context, true);
     if (typeof data === 'string') return at + data;
@@ -2810,6 +2810,18 @@ function combineSurefire(reports, criteria, head, context) {
     }
   }
   return { matches, unlinked, excluded: [] };
+}
+
+function failedTestRows({ matches, unlinked = [] }) {
+  const failed = row => row.result === 'failed' || row.result === 'error';
+  const out = { matches: new Map(), unlinked: unlinked.filter(failed) };
+  let count = out.unlinked.length;
+  for (const [id, rows] of matches) {
+    const failures = rows.filter(failed);
+    if (failures.length) out.matches.set(id, failures);
+    count += failures.length;
+  }
+  return { ...out, count };
 }
 
 function surefirePicker(display, reset) {
@@ -2928,23 +2940,37 @@ function testComparison(d, criteria) {
     (reports ? xml.panel : results).append(output);
     const data = reports ? combineSurefire(reports, criteria, head, context) : compareTestRows(input.value, criteria, head, context);
     if (typeof data === 'string') return put(output, h('p', { class: 'notice' }, data));
-    const { matches, excluded } = data;
-    const failures = Array.from(matches.values()).flat().filter(row => ['failed', 'error'].includes(row.result)).length;
+    const failures = failedTestRows(data);
+    const list = h('div', {});
+    const toggle = h('button', { type: 'button', onclick: () => render(!filtered) });
+    let filtered = false;
+    function render(onlyFailures) {
+      filtered = onlyFailures;
+      toggle.textContent = filtered ? 'Show all results' : 'Show failures only';
+      const { matches, unlinked } = filtered ? failures : data;
+      const entries = filtered ? Array.from(matches.keys(), id => [id, criteria.get(id)]) : Array.from(criteria);
+      const tests = rows => h('ul', {}, rows.map(({ test, result }) =>
+        h('li', {}, test, ' · ', h('strong', { class: ['failed', 'error'].includes(result) ? 'err' : '' }, result))));
+      put(list,
+        filtered ? h('p', {}, 'Showing failed tests and errors only.') : null,
+        unlinked?.length ? h('details', { open: true }, h('summary', {}, unlinked.length,
+          unlinked.length === 1 ? ' unlinked test' : ' unlinked tests'), tests(unlinked)) : null,
+        entries.map(([id, { ac }]) => h('div', { class: 'qa-result' },
+          h('strong', {}, id, ac.kind === 'inferred' ? ' · Inferred' : ''), ' · ', ac.then,
+          matches.has(id) ? tests(matches.get(id)) : h('div', { class: 'muted' }, 'No matching result'))));
+    }
+    render(false);
     put(output,
       reports ? h('h4', {}, reports.length === 1 ? 'Surefire report' : reports.length + ' Surefire reports') : null,
-      reports && !matches.size ? h('p', { class: 'notice' }, 'No linked tests. Check the arw.ac mappings.') : null,
-      data.unlinked?.length ? h('details', { open: true }, h('summary', {}, data.unlinked.length, data.unlinked.length === 1 ? ' unlinked test' : ' unlinked tests'),
-        h('ul', {}, data.unlinked.map(line => h('li', {}, line)))) : null,
-      h('h4', {}, matches.size, ' of ', criteria.size, ' criteria have matching reports',
-        failures ? h('span', { class: 'err' }, ' · ', failures, failures === 1 ? ' failed result' : ' failed results') : null),
+      reports && !data.matches.size ? h('p', { class: 'notice' }, 'No linked tests. Check the arw.ac mappings.') : null,
+      h('h4', {}, data.matches.size, ' of ', criteria.size, ' criteria have matching reports'),
+      failures.count ? h('div', { class: 'row' },
+        h('strong', { class: 'err' }, failures.count, failures.count === 1 ? ' failed result' : ' failed results',
+          failures.unlinked.length ? ' (' + failures.unlinked.length + ' unlinked)' : ''), toggle) : null,
       h('p', { class: 'muted' }, 'Reported results only. A match does not verify execution or change review coverage.'),
-      excluded.length ? h('details', { open: true }, h('summary', {}, excluded.length, ' excluded'),
-        h('ul', {}, excluded.map(line => h('li', {}, line)))) : null,
-      Array.from(criteria, ([id, { ac }]) => h('div', { class: 'qa-result' },
-        h('strong', {}, id, ac.kind === 'inferred' ? ' · Inferred' : ''), ' · ', ac.then,
-        matches.has(id) ? h('ul', {}, matches.get(id).map(({ test, result }) =>
-          h('li', {}, test, ' · ', h('strong', { class: ['failed', 'error'].includes(result) ? 'err' : '' }, result)))) :
-          h('div', { class: 'muted' }, 'No matching result'))));
+      data.excluded.length ? h('details', { open: true }, h('summary', {}, data.excluded.length, ' excluded'),
+        h('ul', {}, data.excluded.map(line => h('li', {}, line)))) : null,
+      list);
   }
   const request = () => copyText([
     'Test request · ' + (d.reviewSpec.kind === 'requirement' ? 'Approved at review time' : 'Confirm requirements before testing'),

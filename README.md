@@ -101,6 +101,11 @@ can map to one criterion. Unmapped tests remain separate. For parameterized
 names, retries or other runners, use the spreadsheet option with distinct test
 IDs and the original commit and review ID.
 
+Choose **Show failures only** to isolate failed tests and execution errors.
+The total includes unlinked failures. Excluded rows stay visible as warnings
+and do not count. **Show all results** restores skipped, blocked and passing
+tests and criteria without a matching result.
+
 ### Compare reports from multiple Maven modules
 
 Configure a stable, distinct module ID in the Surefire plugin configuration.

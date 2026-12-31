@@ -3370,7 +3370,7 @@ function surefireFixture() {
 test('Surefire keeps unlinked cases out of the mapped results and preserves execution errors', () => {
   const app = makeContext(), { suite } = surefireFixture();
   const out = app.surefireRows(suite);
-  assert.deepEqual([...out.unlinked], ['demo.Cart.manual · skipped']);
+  assert.deepEqual(Array.from(out.unlinked, r => r.test + ' · ' + r.result), ['demo.Cart.manual · skipped']);
   assert.equal(out.rows, ['AC1\tdemo.Cart.first\tpassed', 'AC2\tdemo.Cart.second\terror']
     .map(s => s + '\t' + 'a'.repeat(40) + '\t' + 'b'.repeat(16)).join('\n'));
 });
@@ -3409,7 +3409,7 @@ test('Surefire batches distinguish shared test names by module including unlinke
   const result = app.combineSurefire(reports, criteria, d.identity.head_sha, d.validation.context_id);
   assert.deepEqual(Array.from(result.matches.get('AC1'), r => [r.test, r.result]),
     [['api · demo.Cart.first', 'passed'], ['worker · demo.Cart.first', 'failed']]);
-  assert.deepEqual([...result.unlinked], ['api · demo.Cart.manual · skipped', 'worker · demo.Cart.manual · skipped']);
+  assert.deepEqual(Array.from(result.unlinked, r => r.test + ' · ' + r.result), ['api · demo.Cart.manual · skipped', 'worker · demo.Cart.manual · skipped']);
 });
 
 test('one unusable Surefire report blocks the entire selection including duplicate unmapped tests', () => {
@@ -3421,4 +3421,25 @@ test('one unusable Surefire report blocks the entire selection including duplica
     const result = app.combineSurefire([base, { ...base, ...patch }], criteria, d.identity.head_sha, d.validation.context_id);
     assert.equal(typeof result, 'string');
   }
+});
+
+test('failure view includes unmapped errors and preserves mixed criterion results on return', () => {
+  const app = makeContext();
+  const rows = [{ test: 'api', result: 'passed' }, { test: 'worker', result: 'failed' }];
+  const matches = new Map([['AC1', rows], ['AC2', [{ test: 'manual', result: 'blocked' }]]]);
+  const unlinked = [{ test: 'other', result: 'error' }, { test: 'failed', result: 'skipped' }];
+  const failures = app.failedTestRows({ matches, unlinked });
+  assert.equal(failures.count, 2);
+  assert.deepEqual([...failures.unlinked], [unlinked[0]]);
+  assert.deepEqual([...failures.matches.keys()], ['AC1']);
+  assert.deepEqual([...failures.matches.get('AC1')], [rows[1]]);
+  assert.equal(matches.get('AC1').length, 2);
+  assert.equal(unlinked.length, 2);
+});
+
+test('failure view counts matching rows only and never interprets a test name as a result', () => {
+  const app = makeContext();
+  const matches = new Map([['AC1', [{ test: 'failed', result: 'passed' }, { test: 'error', result: 'skipped' }]]]);
+  assert.equal(app.failedTestRows({ matches, excluded: ['failed'] }).count, 0);
+  assert.equal(app.failedTestRows({ matches: new Map(), unlinked: [{ result: 'failed' }] }).count, 1);
 });
