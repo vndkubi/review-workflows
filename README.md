@@ -67,6 +67,35 @@ share of input served from cache and the uncached token count. Both use
 recorded review calls including repairs. Planning and calls still in flight
 are excluded. Missing input or cache counts make both values unknown.
 
+### Discover business flows from two local revisions
+
+In **Review inbox → Business discovery**, select two configured checkouts.
+Choose HEAD, a local branch, a full remote-tracking ref or a full commit ID
+for each. For example, enter `master` on both sides. ARW pins local commits
+before queuing. It does not fetch, build the projects or include uncommitted
+changes. No PR, saved review, SPEC or model is required.
+
+Install the optional parsers in ARW with
+`npm ci --ignore-scripts --prefix tools/route-parsers`. Use JDK 11+ for the
+Java steps. You can also run the job directly, for example
+`node src/web/discovery.js team/web master team/api master`.
+
+Open the completed job under **Jobs**. Filter **Missing steps** to find
+gaps. Each detected write can show a component caller, client request,
+OpenAPI operation, controller call and repository call. Labels come from
+the API summary or client method. Check the pinned snippets before using
+these candidates to draft business rules. Method names alone cannot prove
+runtime routing, authorization, transaction outcomes or business intent.
+
+This covers the Angular and OpenAPI subset below, direct relative service
+imports with field injection, and Java controllers calling a service with
+one matching implementation and a save or delete call. Component and Java
+scans each allow up to 1,000 files under `src/app` and `src/main/java`
+respectively, with the same Git read limits as route matching. Unsupported
+steps can be absent. Reads, background jobs and other frameworks are outside
+this view. Dashboard reports include source lines in `runs/.jobs` and are
+unavailable in restricted mode. Treat these local files as private.
+
 ### Compare a client and server before release
 
 In **Review inbox → E2E review**, choose two completed reviews from different

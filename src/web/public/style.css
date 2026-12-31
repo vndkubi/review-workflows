@@ -997,3 +997,11 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 .pair-overview table { table-layout: fixed; }
 .pair-overview .linkbtn { overflow-wrap: anywhere; min-height: 28px; text-align: left; }
 .pair-overview select[hidden] { display: none; }
+
+.flow-discovery { max-width: 960px; overflow-wrap: anywhere; }
+.flow-discovery input, .flow-discovery select { box-sizing: border-box; display: block; width: 100%; margin: 6px 0 12px; }
+.flow-discovery summary code { display: block; margin: 5px 0 0 16px; white-space: normal; }
+.flow-discovery .chip { margin-left: 8px; }
+.flow-discovery .panel { margin-bottom: 10px; min-width: 0; }
+.flow-discovery pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-discovery ol { padding-left: 24px; }

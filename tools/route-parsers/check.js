@@ -115,3 +115,15 @@ test('unsupported body declarations preserve the route without attributing bound
     assert.equal(row.body,null,value);
   }
 });
+
+test('component import and receiver identify a service; assignments revoke that link',()=>{
+  const callers = require('./components');
+  const file = 'src/app/orders/add.component.ts';
+  const text = "import {inject} from '@angular/core'; import {Orders} from './orders.service';"+
+    "class Add { api=inject(Orders); run(){ this.api.create(); } }";
+  const [hit] = callers([{file,text}]);
+  assert.equal(hit.service,'src/app/orders/orders.service.ts');
+  assert.equal(hit.serviceClass,'Orders');
+  assert.equal(hit.method,'create');
+  assert.deepEqual(callers([{file,text:text.replace('this.api.create','this.api = other; this.api.create')}]),[]);
+});

@@ -1,5 +1,5 @@
 'use strict';
-// Sequential job queue: each job runs the `arw` CLI as a child process with
+// Sequential job queue: each job runs a fixed ARW entry point as a child process with
 // output to a log file, so the dashboard never does model work itself and
 // every job is reproducible from the command line it shows.
 const { spawn } = require('node:child_process');
@@ -12,6 +12,7 @@ const { RUNS } = require('../lib/runs');
 const DIR = path.join(RUNS, '.jobs');
 const STATE = path.join(DIR, 'queue.json');
 const CLI = path.join(ROOT, 'src', 'cli', 'arw.js');
+const DISCOVERY = path.join(ROOT, 'src', 'web', 'discovery.js');
 const KEEP_FINISHED = 50;
 
 function alive(pid) {
@@ -57,7 +58,7 @@ class JobQueue {
 
   // kind: short label; args: CLI arguments after `arw`; target: run link.
   enqueue({ kind, args, target, title }) {
-    const dup = this.jobs.find((j) => ['queued', 'running'].includes(j.status) && JSON.stringify(j.args) === JSON.stringify(args));
+    const dup = this.jobs.find((j) => (j.kind === 'discovery') === (kind === 'discovery') && ['queued', 'running'].includes(j.status) && JSON.stringify(j.args) === JSON.stringify(args));
     if (dup) return dup;
     const job = {
       id: `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
@@ -65,7 +66,7 @@ class JobQueue {
       title,
       args,
       target,
-      command: `node src/cli/arw.js ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`,
+      command: `node ${kind === 'discovery' ? 'src/web/discovery.js' : 'src/cli/arw.js'} ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`,
       status: 'queued',
       queued_at: nowIso(),
     };
@@ -102,7 +103,9 @@ class JobQueue {
     fs.writeSync(out, `$ ${next.command}\n`);
     // ARW_DEBUG: an error leaves its stack trace in the job log, for debugging.
     const env = { ...process.env, ARW_DEBUG: process.env.ARW_DEBUG || '1' };
-    const child = spawn(process.execPath, [CLI, ...next.args], { cwd: ROOT, stdio: ['ignore', out, out], windowsHide: true, env, detached: process.platform !== 'win32' });
+    const discovery = next.kind === 'discovery';
+    if (discovery) env.ARW_DISCOVERY_JOB = next.id;
+    const child = spawn(process.execPath, [discovery ? DISCOVERY : CLI, ...next.args], { cwd: ROOT, stdio: ['ignore', out, out], windowsHide: true, env, detached: process.platform !== 'win32' });
     fs.closeSync(out);
     Object.assign(next, { status: 'running', pid: child.pid, started_at: nowIso() });
     this.save();
@@ -118,6 +121,10 @@ class JobQueue {
     // Exit 3: the review stopped at AWAITING_INTENT; a person confirms the
     // intent at its SPEC gate. That is a wait, not a failure.
     let partial = false;
+    if (job.kind === 'discovery' && code === 0 && !job.cancel_requested && !lostTracking) {
+      try { job.flowDigest = require('./discovery').readReport(job,true).digest; }
+      catch { code = 1; }
+    }
     if (job.kind === 'repository' && code === 1) {
       try {
         const report = require('../lib/repository-store').readReport(job.target.id);

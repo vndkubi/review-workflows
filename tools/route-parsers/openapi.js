@@ -64,7 +64,8 @@ module.exports = function openapi([{file,text}],rootId) {
       let body = remaining ? requestBody(api,op,['paths',route,verb],cite) : null;
       if (body && body.fields.length > remaining) body = null;
       if (body) remaining -= body.fields.length;
-      rows.push({root,path,route,verb,body,operation:op.operationId,file,line:counter.linePos(node.range[0]).line});
+      const summary = typeof op.summary === 'string' ? op.summary.slice(0,240) : '';
+      rows.push({root,path,route,verb,body,summary,operation:op.operationId,file,line:counter.linePos(node.range[0]).line});
     }
   }
   return rows;

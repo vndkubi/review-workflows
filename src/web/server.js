@@ -444,6 +444,16 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/tickets\/([^/]+)\/calls$/, (m) => insights.ticketCalls(m[1])],
     ['GET', /^\/api\/tickets\/([^/]+)\/intake$/, (m) => insights.ticketIntake(m[1])],
     ['GET', /^\/api\/tickets\/([^/]+)\/file$/, (m, q) => insights.ticketFile(m[1], q.get('path'))],
+    ['POST', /^\/api\/discovery$/, (m,q,body) => {
+      let job;
+      try { job = require('./discovery').job(body); }
+      catch { throw data.httpError(400,'Choose two distinct configured repositories with available local refs. Discovery is unavailable in restricted mode.'); }
+      return queue.enqueue(job);
+    }],
+    ['GET', /^\/api\/jobs\/([\w-]+)\/flows$/, m => {
+      try { return require('./discovery').readReport(queue.get(m[1])).report; }
+      catch { throw data.httpError(409,'Flow report missing, changed or unavailable. Run discovery again.'); }
+    }],
     ['GET', /^\/api\/jobs$/, () => queue.list()],
     ['GET', /^\/api\/jobs\/([\w-]+)\/log$/, (m, q) => queue.readLog(m[1], q.get('from'))],
     ['POST', /^\/api\/jobs\/([\w-]+)\/cancel$/, (m) => queue.cancel(m[1]) || Promise.reject(data.httpError(404, 'no such job'))],

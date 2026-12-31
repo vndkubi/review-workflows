@@ -10,24 +10,28 @@ function rootId(url) {
 }
 
 // Read regular Git blobs by object ID. Bound both the tree listing and payload.
-function sources(cwd, sha, client) {
+function sources(cwd, sha, client, scope) {
   if (!cwd || !fs.existsSync(cwd) || !/^[a-f0-9]{40}$/.test(sha)) throw Error();
   const run = (args,input)=>execFileSync('git',args,{cwd,input,windowsHide:true,timeout:8000,
     stdio:['pipe','pipe','pipe'],maxBuffer:5*1024*1024,env:{...process.env,GIT_NO_REPLACE_OBJECTS:'1',
       GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'}});
   const decode = bytes=>new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  const tree = run(['ls-tree','-rz',sha,'--',...(client ? ['src/app','src/environments/environment.ts'] : ['.'])]);
+  const tree = run(['ls-tree','-rz',sha,'--',...(scope === 'java' ? ['src/main/java'] : client ? ['src/app','src/environments/environment.ts'] : ['.'])]);
   const files = [];
   for (const entry of decode(tree).split('\0')) {
     if (!entry) continue;
     const file = entry.slice(entry.indexOf('\t')+1);
-    if (client ? !(file.endsWith('.service.ts') || file === 'src/environments/environment.ts') :
+    if (scope === 'java') {
+      if (!file.endsWith('.java')) continue;
+    } else if (scope === 'components') {
+      if (!file.endsWith('.component.ts')) continue;
+    } else if (client ? !(file.endsWith('.service.ts') || file === 'src/environments/environment.ts') :
       !/(^|\/)openapi\.ya?ml$/i.test(file)) continue;
     const match = /^100(?:644|755) blob ([a-f0-9]{40})\t/.exec(entry);
     if (!match || !/^[\w./-]+$/.test(file)) throw Error();
     files.push({file,id:match[1]});
   }
-  if (!files.length || files.length > 101 || (!client && files.length !== 1)) throw Error();
+  if (!files.length || files.length > (scope ? 1000 : 101) || (!scope && !client && files.length !== 1)) throw Error();
   const bytes = run(['cat-file','--batch'],files.map(f=>f.id+'\n').join(''));
   let offset = 0;
   for (const f of files) {
@@ -64,4 +68,4 @@ function inventory(source, client) {
   return {base:read(source.base_sha),head:read(source.head_sha)};
 }
 
-module.exports = {inventory,rootId};
+module.exports = {inventory,rootId,sources};

@@ -1,0 +1,165 @@
+'use strict';
+// Dashboard job. All source reads come from Git objects at the two selected
+// commits. No builds, package resolution or annotation processing in either repo.
+const fs = require('node:fs');
+const path = require('node:path');
+const {execFileSync} = require('node:child_process');
+const {reposConfig} = require('../lib/github');
+const {RUNS} = require('../lib/runs');
+const {sha256} = require('../lib/util');
+const {sources,rootId} = require('./route-inventory');
+
+const full = /^[a-f0-9]{40}$/;
+function revision(ref) {
+  if (typeof ref !== 'string' || ref.length > 180 || !/^[\w][\w./-]*$/.test(ref) ||
+      ref.includes('..') || ref.includes('//') || ref.endsWith('/') || ref.endsWith('.')) throw Error();
+  if (ref === 'HEAD' || full.test(ref) || /^refs\/(heads|remotes)\/.+/.test(ref)) return ref;
+  if (ref.startsWith('refs/')) throw Error();
+  return 'refs/heads/'+ref;
+}
+
+function permitted() {
+  if (require('../lib/payment-data').restricted()) throw Error('Unavailable in restricted mode.');
+}
+function pin(repo,ref) {
+  permitted();
+  const config = reposConfig().repos;
+  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !Object.hasOwn(config,repo)) throw Error();
+  const cwd = fs.realpathSync(config[repo].checkout);
+  const git = args=>execFileSync('git',args,{cwd,windowsHide:true,timeout:4000,encoding:'utf8',
+    stdio:['ignore','pipe','ignore'],env:{...process.env,GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1',
+      GIT_TERMINAL_PROMPT:'0'}}).trim();
+  if (git(['rev-parse','--show-prefix'])) throw Error();
+  const sha = git(['rev-parse','--verify','--end-of-options',revision(ref)+'^{commit}']);
+  if (!full.test(sha) || (full.test(ref) && sha !== ref)) throw Error();
+  return {repo,sha,cwd,gitDir:fs.realpathSync(path.resolve(cwd,git(['rev-parse','--git-common-dir'])))};
+}
+
+function resolve([client,clientRef,server,serverRef]) {
+  const a = pin(client,clientRef), b = pin(server,serverRef);
+  if (a.gitDir === b.gitDir) throw Error();
+  return [a,b];
+}
+
+function job(body) {
+  const [a,b] = resolve([body.client,body.clientRef,body.server,body.serverRef]);
+  return {kind:'discovery',title:a.repo+' + '+b.repo,args:[a.repo,a.sha,b.repo,b.sha]};
+}
+
+const only = rows=>rows.length === 1 ? rows[0] : null;
+function connect(call,ops,views,events,types) {
+  const ui = call.serviceClass ? only(views.filter(v=>v.service === call.file &&
+    v.serviceClass === call.serviceClass && v.method === call.method)) : null;
+  const op = call.path ? only(ops.filter(o=>o.root === call.root && o.verb === call.verb && o.path === call.path)) : null;
+  const action = op && only(events.filter(r=>/Controller(?:V\d+)?\.java$/.test(r.file) &&
+    r.in === op.operation && r.owner?.endsWith('Service') && /^(save|delete)/.test(r.name) && r.params === 1));
+  const impl = action && only(types.filter(v=>v.supers.includes(action.owner)));
+  const save = impl && only(events.filter(r=>r.file === impl.file && r.in === action.name &&
+    r.owner?.endsWith('Repository') && ['save','delete'].includes(r.name) && r.params === 1));
+  return {ui,op,action,save};
+}
+
+function java(files) {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'arw-flow-'));
+  try {
+    for (const {file,text} of files) {
+      if (!/^src\/main\/java\/(?:[\w-]+\/)*[\w-]+\.java$/.test(file)) throw Error();
+      const dest = path.join(dir,file);
+      fs.mkdirSync(path.dirname(dest),{recursive:true});
+      fs.writeFileSync(dest,text,{flag:'wx'});
+    }
+    const graph = require('../lib/java-ast').javaCallGraph(dir,files.map(r=>r.file),{
+      classpath:'',env:{...process.env,ARW_INDEX_CACHE:'off'},timeoutMs:90000});
+    if (graph.error || graph.parseErrors.length || graph.ambiguous.size || graph.warnings.length) throw Error();
+    const events = [];
+    for (const [key,list] of graph.calls) {
+      const [file,line] = key.split(':');
+      for (const event of list) events.push({...event,file,line:Number(line)});
+    }
+    return {types:[...graph.types.values()],events};
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true,maxRetries:3});
+  }
+}
+
+function discover(args) {
+  const [a,b] = resolve(args);
+  let angular, openapi, callers;
+  try {
+    angular = require('../../tools/route-parsers/angular');
+    openapi = require('../../tools/route-parsers/openapi');
+    callers = require('../../tools/route-parsers/components');
+  } catch { throw Error('Install parsers in ARW with npm ci --ignore-scripts --prefix tools/route-parsers.'); }
+  const gaps = [], lines = new Map();
+  function read(pin,scope) {
+    const files = sources(pin.cwd,pin.sha,pin === a,scope);
+    for (const {file,text} of files) lines.set(file,text.split('\n'));
+    return files;
+  }
+  let calls, views = [], ops = [], graph = {events:[],types:[]};
+  console.log('Reading Angular service calls at '+a.sha);
+  try {
+    calls = angular(read(a),rootId);
+    if (!calls.length || calls.length > 500) throw Error();
+  } catch { throw Error('Cannot read supported Angular writes. Check environment.ts, service paths and limits.'); }
+  try { views = callers(read(a,'components')); }
+  catch { gaps.push('Component sources unavailable or unsupported.'); }
+  console.log('Reading OpenAPI at '+b.sha);
+  try {
+    const result = openapi(read(b),rootId);
+    if (result.length > 500) throw Error();
+    ops = result;
+  } catch { gaps.push('OpenAPI unavailable or unsupported.'); }
+  if (ops.length) {
+    console.log('Indexing Java calls. No project build.');
+    try { graph = java(read(b,'java')); }
+    catch { gaps.push('Java calls unavailable. Check JDK 11+, source paths, syntax and size limits.'); }
+  }
+  function cite(row,label) {
+    if (!row) return null;
+    const quote = lines.get(row.file)?.[row.line-1]?.trim();
+    if (!quote || quote.length > 512 || label.length > 200) return null;
+    return {label,file:row.file,line:row.line,quote};
+  }
+  const flows = calls.map(call=>{
+    const {ui,op,action,save} = connect(call,ops,views,graph.events,graph.types);
+    const steps = [cite(ui,ui && path.basename(ui.file,'.component.ts')),cite(call,call.method),
+      cite(op,op?.operation),cite(action,action && action.in+' → '+action.name),
+      cite(save,save && save.owner.split('.').pop()+'.'+save.name)];
+    return {method:call.method,verb:call.verb,route:op?.route || call.path || null,
+      summary:op?.summary || '',steps};
+  });
+  return {args,gaps,flows};
+}
+
+function location(id) {
+  if (!/^[a-z0-9]+-[a-f0-9]{6}$/.test(id)) throw Error();
+  return path.join(RUNS,'.jobs',id+'.flows.json');
+}
+
+function readReport(job,finishing = false) {
+  permitted();
+  if (job?.kind !== 'discovery' || (!finishing && job.status !== 'succeeded')) throw Error();
+  const bytes = fs.readFileSync(location(job.id));
+  const digest = sha256(bytes);
+  if (!finishing && digest !== job.flowDigest) throw Error();
+  const report = JSON.parse(bytes);
+  if (JSON.stringify(report.args) !== JSON.stringify(job.args) || !report.flows?.length) throw Error();
+  return {report,digest};
+}
+
+if (require.main === module) {
+  try {
+    const args = process.argv.slice(2);
+    const result = discover(args);
+    if (process.env.ARW_DISCOVERY_JOB) {
+      fs.writeFileSync(location(process.env.ARW_DISCOVERY_JOB),JSON.stringify(result),{flag:'wx'});
+      console.log(result.flows.length+' write candidates. Inspect gaps in the result.');
+    } else console.log(JSON.stringify(result,null,2));
+  } catch (err) {
+    console.error(err.message.startsWith('Install parsers') || err.message.startsWith('Cannot read supported') ?
+      err.message : 'Discovery failed. Check configured repositories, commits and local tools.');
+    process.exitCode = 1;
+  }
+}
+module.exports = {revision,job,connect,discover,readReport};

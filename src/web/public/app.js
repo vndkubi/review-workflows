@@ -393,7 +393,8 @@ async function render(options) {
         if (!state.hasRuns) throw new Error('Review list unavailable.');
       }
     }
-    if (view === 'e2e' && !isDemoMode()) renderPairReview(signal);
+    if (view === 'discovery' && !isDemoMode()) renderDiscovery();
+    else if (view === 'e2e' && !isDemoMode()) renderPairReview(signal);
     else if(view==='tickets') renderTickets();
     else if(view==='workspace')await renderWorkspace(arg, signal);
     else if(view==='kb') put($main,h('p',{},'Knowledge Bank has been retired. ',h('a',{href:'#/'},'Back to reviews')));
@@ -479,7 +480,8 @@ function renderHome() {
   acceptance.append(feedback);
   put($main,
     h('div', { class: 'row' }, h('h1', {}, 'Review inbox'), totals, h('span', { class: 'spacer' }),
-      summary, isDemoMode() ? null : h('a', {class:'btn',href:'#/e2e'}, 'E2E review')),
+      summary, isDemoMode() ? null : h('a',{class:'btn',href:'#/discovery'},'Business discovery'),
+      isDemoMode() ? null : h('a', {class:'btn',href:'#/e2e'}, 'E2E review')),
     h('details', { class: 'fold small my10' }, h('summary', {}, 'Tickets, repositories & tools'),
       h('div', { class: 'row mt8' }, h('a', { class: 'btn', href: '#/new-ticket' }, '+ New ticket'),
         isDemoMode() ? null : h('a', { class: 'btn', href: '#/repository' }, 'Repository reviews'),
@@ -5091,7 +5093,7 @@ function renderJobs() {
     h('h1', {}, 'Jobs'),
     h('div', { class: 'row' }, [...new Set(state.jobs.map(j => j.status))].map(status =>
       h('span', { class: 'chip' }, state.jobs.filter(j => j.status === status).length + ' ' + status))),
-    h('p', { class: 'muted small' }, `Jobs run one at a time, oldest first${waiting.length ? ` · ${waiting.length} waiting` : ''}. Each is an arw CLI command you can also run in a terminal.`),
+    h('p', { class: 'muted small' }, `Jobs run one at a time, oldest first${waiting.length ? ` · ${waiting.length} waiting` : ''}. You can also run the displayed command in a terminal.`),
     state.jobs.length ? h('table', {},
       h('thead', {}, h('tr', {}, ['Job', 'Status', 'Queued', 'Finished', 'Command', ''].map((c) => h('th', {}, c)))),
       h('tbody', {}, [...new Set(['running','queued','awaiting','failed','succeeded','cancelled',...state.jobs.map(j => j.status)])].flatMap(status => {
@@ -5114,6 +5116,89 @@ function renderJobs() {
 }
 
 // The log streams over Server-Sent Events as the job writes it.
+function renderDiscovery() {
+  const repos = state.config.repos;
+  const status = h('p',{role:'status'});
+  const side = name=>{
+    const repo = h('select',{'aria-label':name+' repository'},h('option',{value:''},'Choose repository'),
+      repos.map(value=>h('option',{value},value)));
+    const ref = h('input',{type:'text','aria-label':name+' revision',value:'HEAD',maxlength:'180'});
+    return {repo,ref,box:h('section',{class:'panel'},h('h2',{},name),
+      h('label',{},'Repository',repo),h('label',{},'Branch or commit',ref))};
+  };
+  const client = side('Angular client'), server = side('Java server');
+  const start = h('button',{class:'btn primary',type:'button',onclick:async ()=>{
+    if (!client.repo.value || !server.repo.value || client.repo.value === server.repo.value) {
+      status.textContent = 'Choose two different repositories.';
+      return;
+    }
+    start.disabled = true;
+    status.textContent = 'Resolving local commits…';
+    try {
+      const job = await api('POST','/api/discovery',{client:client.repo.value,clientRef:client.ref.value.trim(),
+        server:server.repo.value,serverRef:server.ref.value.trim()});
+      await refreshJobs();
+      if (start.isConnected) location.hash = '#/job/'+job.id;
+    } catch (err) { status.textContent = err.message; }
+    finally { start.disabled = false; }
+  }},'Discover flows');
+  put($main,h('div',{class:'flow-discovery'},
+    h('a',{href:'#/'},'← Review inbox'),h('h1',{},'Business discovery'),
+    h('p',{},'Trace writes from Angular components through OpenAPI to Java services and repositories. No PR, SPEC or model required.'),
+    h('p',{},'Use HEAD, a local branch such as master, a remote-tracking ref such as refs/remotes/origin/main, or a full commit ID. No fetch. Uncommitted edits are excluded.'),
+    repos.length < 2 ? h('p',{class:'notice'},'Add two local checkouts in ',h('a',{href:'#/settings/workspace'},'Workspace settings'),'.') : null,
+    h('div',{class:'pair-cells'},client.box,server.box),
+    h('p',{},'Requires the optional route parsers. Java tracing needs JDK 11+. Jobs keep local source excerpts.'),
+    start,status,h('a',{href:'#/jobs'},'Open previous jobs')));
+}
+
+function discoveryResult(report) {
+  const {args,flows,gaps} = report;
+  const incomplete = r=>r.steps.some(s=>!s);
+  const missing = flows.filter(incomplete).length;
+  const filter = h('select',{'aria-label':'Flow filter'},
+    h('option',{value:'all'},'All writes ('+flows.length+')'),
+    h('option',{value:'gap'},'Missing steps ('+missing+')'),
+    ...['post','put','patch','delete'].map(v=>h('option',{value:v},v.toUpperCase())));
+  const results = h('div',{}), count = h('p',{role:'status'});
+  const names = ['Component','Client request','OpenAPI','Controller to service','Service to repository'];
+  function draw() {
+    const selected = flows.filter(r=>filter.value === 'all' || filter.value === r.verb ||
+      (filter.value === 'gap' && incomplete(r)));
+    count.textContent = selected.length ? selected.length+' matching writes' : 'No writes in this group. Try another filter.';
+    put(results,selected.map(r=>{
+      const steps = h('ol',{});
+      const row = h('details',{class:'panel',ontoggle:()=>{
+        if (!row.open || steps.children.length) return;
+        put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},names[i]+' · '),
+          step ? [step.label,h('div',{class:'small muted'},(i<2 ? args[0] : args[2])+' · '+step.file+':'+step.line),
+            h('pre',{class:'code'},step.quote)] : h('span',{},'No unique supported link'))));
+      }},h('summary',{},h('strong',{},r.summary || r.method),
+        h('span',{class:'chip'},incomplete(r) ? 'Missing steps' : '5 source references'),
+        h('code',{},r.verb.toUpperCase()+' '+(r.route || 'Unknown path'))),steps);
+      return row;
+    }));
+  }
+  filter.addEventListener('change',draw);
+  draw();
+  return h('section',{class:'flow-discovery'},h('h2',{},'Business flows'),
+    h('p',{},(flows.length-missing)+' of '+flows.length+' detected writes have all five source references.'),
+    h('p',{},'Static candidates only. API summaries come from OpenAPI. Matching names do not prove routing, permissions, a database commit or a successful user journey. Reads and background jobs are outside this view.'),
+    gaps.map(g=>h('p',{class:'notice'},g)),
+    h('details',{},h('summary',{},'Pinned revisions'),h('p',{},args[0]+' · '+args[1]),h('p',{},args[2]+' · '+args[3])),
+    h('label',{},'Show',filter),count,results,h('a',{href:'#/discovery'},'Discover another pair'));
+}
+
+async function loadDiscovery(job,progress,signal) {
+  if (job.kind !== 'discovery' || job.status !== 'succeeded') return;
+  try {
+    const result = await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
+    if (!signal?.aborted) put(progress,discoveryResult(result));
+  } catch (err) {
+    if (!signal?.aborted) put(progress,h('p',{class:'notice'},err.message));
+  }
+}
+
 function renderJob(id) {
   const signal = state.navigationRead?.signal;
   const job = state.jobs.find((j) => j.id === id);
@@ -5159,6 +5244,7 @@ function renderJob(id) {
     };
     state.timers.push(pollVisible(refresh, 2000, true));
   }
+  if (job.kind === 'discovery' && job.status === 'succeeded') loadDiscovery(job,progress,signal);
   followJob(id, {
     pre: log,
     onStatus: (j) => drawHead(j, false),
@@ -5167,6 +5253,7 @@ function renderJob(id) {
       if (signal?.aborted) return;
       const last = state.jobs.find((j) => j.id === id) || job;
       drawHead(last, true);
+      if (job.status !== 'succeeded') await loadDiscovery(last,progress,signal);
       if (last.status === 'interrupted') put(progress);
       await refreshBenchmark();
       for (const stop of state.timers) stop();
