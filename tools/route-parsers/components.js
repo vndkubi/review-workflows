@@ -68,7 +68,7 @@ function continuations(call,cls,imports,f) {
   return new Set(all).size === all.length ? result : null;
 }
 
-module.exports = function callers(files,forms = []) {
+module.exports = function callers(files,forms = [],dates) {
   const lookup = formLookup(forms);
   const edges = [];
   for (const {file,text} of files) {
@@ -94,7 +94,8 @@ module.exports = function callers(files,forms = []) {
           const receiver = n.expression.expression;
           if (ts.isPropertyAccessExpression(receiver) && receiver.expression.kind === ts.SyntaxKind.ThisKeyword &&
               ts.findAncestor(n,ts.isClassDeclaration) === cls) {
-            calls.push({form:fields.has(receiver.name.text) ? lookup(n,imports) : null,
+            const form = fields.has(receiver.name.text) ? lookup(n,imports) : null;
+            calls.push({form,...(form && dates ? {dateInput:dates.component(n,imports)} : {}),
               branches:fields.has(receiver.name.text) ? continuations(n,cls,imports,f) : null,
               receiver:receiver.getText(),...fields.get(receiver.name.text),file,
               method:n.expression.name.text,line:f.getLineAndCharacterOfPosition(n.expression.name.getStart()).line+1});

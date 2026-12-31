@@ -220,3 +220,53 @@ test('shadowed rules, early exits and missing files cannot imply client enforcem
   assert.equal(formResult({schema:['schema(p=>','schema(async p=>']}),null);
   assert.equal(formResult({schema:['minLength(p.phone,10);','minLength(p.phone,limit);']}).unknown[0].line,4);
 });
+
+function orderDate(uiEdit=s=>s,serviceEdit=s=>s) {
+  const dates=require('./request-dates');
+  const ui=uiEdit(`import moment from 'moment';
+import {inject} from '@angular/core';
+import {form} from '@angular/forms/signals';
+import {firstValueFrom} from 'rxjs';
+import {Orders} from './orders.service';
+import {saveSchema} from './save-form';
+class Editor {
+  api=inject(Orders);
+  editor=form(this.data,saveSchema,{submission:{action:async () => {
+    const {due}=this.data();
+    const item={due:moment(due).format('YYYY-MM-DD')};
+    try { await firstValueFrom(this.api.create(item)); }
+    catch (error) { this.error.set(String(error)); }
+  }}});
+}`);
+  const api=serviceEdit(service.slice(0,service.indexOf('  search')).replace('class Service','export class Orders')+
+    '  create(order:Order) { return this.http.post(this.entityUrl, order); }\n}');
+  const [call]=angular([{file:'src/environments/environment.ts',text:env},
+    {file:'src/app/orders/orders.service.ts',text:api}],rootId,dates);
+  const [view]=require('./components')([{file:'src/app/orders/editor.component.ts',text:ui}],
+    [{file:'src/app/orders/save-form.ts',text:"import {schema,required} from '@angular/forms/signals';\nexport const saveSchema=schema(p=>{required(p.due);});"}],dates);
+  return dates.match(view,call);
+}
+
+test('a form date reaches the HTTP body by parameter position even with different local names',()=>{
+  const hit=orderDate();
+  assert.equal(hit.field,'due');
+  assert.deepEqual(hit.refs.map(r=>r.line),[10,11,12,7,7]);
+  assert.equal(hit.refs[4].file,'src/app/orders/orders.service.ts');
+});
+
+test('date candidates require a direct form read, unambiguous literal and unchanged body argument',()=>{
+  for (const [from,to] of [
+    ['this.data()','this.other()'],['const {due}','const {due:other}'],['moment(due)','moment(other)'],
+    ['moment(due)','moment?.(due)'],['.format(','.format?.('],['create(item)','create(\nitem)'],
+    ["'YYYY-MM-DD'",'pattern'],['async ()','async (moment)'],["from 'moment'","from 'other'"],
+    ['{due:moment','{...extra,due:moment'],['{due:moment','{due:other,due:moment'],
+    ['try {','item.due=other; try {'],['create(item)','create(other)'],['create(item)','create(wrap(item))'],
+    ['const item','let item'],['firstValueFrom(this','wrap(this'],['{due:moment','{[key]:0,due:moment'],
+  ]) assert.equal(orderDate(s=>s.replace(from,to)),null,to);
+  for (const [from,to] of [
+    ['order);','copy);'],['order);','wrap(order));'],['return this.http','order.due = other; return this.http'],
+    ['this.entityUrl,','rewrite(order),'],['this.entityUrl,','(order.due=next,url),'],
+    ['return this.http','const copy=mutate(order); return this.http'],
+    ['create(order:Order)','create(id:number,order:Order)'],
+  ]) assert.equal(orderDate(undefined,s=>s.replace(from,to)),null,to);
+});

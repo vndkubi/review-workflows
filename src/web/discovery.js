@@ -109,8 +109,9 @@ function compareLengths(form,op,cite) {
 
 function discover(args) {
   const [a,b] = resolve(args);
-  let angular, openapi, callers;
+  let angular, openapi, callers, dates;
   try {
+    dates = require('../../tools/route-parsers/request-dates');
     angular = require('../../tools/route-parsers/angular');
     openapi = require('../../tools/route-parsers/openapi');
     callers = require('../../tools/route-parsers/components');
@@ -124,13 +125,13 @@ function discover(args) {
   let calls, views = [], ops = [], graph = {events:[],types:[]};
   console.log('Reading Angular service calls at '+a.sha);
   try {
-    calls = angular(read(a),rootId);
+    calls = angular(read(a),rootId,dates);
     if (!calls.length || calls.length > 500) throw Error();
   } catch { throw Error('Cannot read supported Angular writes. Check environment.ts, service paths and limits.'); }
   let forms = [];
   try { forms = read(a,'forms'); }
   catch { gaps.push('Form sources unavailable or outside supported paths.'); }
-  try { views = callers(read(a,'components'),forms); }
+  try { views = callers(read(a,'components'),forms,dates); }
   catch { gaps.push('Component sources unavailable or unsupported.'); }
   console.log('Reading OpenAPI at '+b.sha);
   try {
@@ -172,7 +173,10 @@ function discover(args) {
     }
     const form = formEvidence(ui?.form);
     const lengthPairs = steps.slice(0,3).every(Boolean) ? compareLengths(form,op,cite) : [];
-    return {form,lengthPairs,branches,method:call.method,verb:call.verb,route:op?.route || call.path || null,
+    const date = form && steps[0] && steps[1] && dates.match(ui,call);
+    const refs = date && date.refs.map(r=>cite(r,'Date field'));
+    const dateCheck = refs?.every(Boolean) ? {field:date.field,refs} : null;
+    return {form,lengthPairs,dateCheck,branches,method:call.method,verb:call.verb,route:op?.route || call.path || null,
       summary:op?.summary || '',steps};
   });
   return {args,gaps,flows};

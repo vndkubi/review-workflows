@@ -3882,3 +3882,21 @@ test('a delayed baseline cannot replace the new choice or hide a failed read',as
   await select.listeners.change();
   assert.doesNotMatch(panel.textContent,/Report unavailable/);
 });
+
+test('a date check in the copied brief includes source locations without copying raw expressions',async()=>{
+  const app=makeContext(),report=orderDiscovery(),row=report.flows[0];
+  const refs=[10,11,12,21,22].map(line=>({file:'shop.ts',line,quote:'private expression'}));
+  row.form=null;
+  row.lengthPairs=[];
+  row.dateCheck={field:'due',refs};
+  const panel=app.flowBrief(report,row);
+  let copied;
+  app.copyText=text=>{copied=text;};
+  await panel.children.find(el=>el.tagName==='button').listeners.click();
+  for (const token of ['due','YYYY-MM-DD','after reload','Not run',...refs.map(r=>'shop.ts:'+r.line)]) {
+    assert.ok(copied.includes(token),token);
+  }
+  assert.doesNotMatch(copied,/private expression/);
+  delete row.dateCheck;
+  assert.doesNotMatch(app.flowBrief(report,row).textContent,/YYYY-MM-DD/);
+});

@@ -139,4 +139,4 @@ function formLookup(files) {
     return info ? {...info,form:ref(form),argument:ref(id)} : null;
   };
 }
-module.exports = {formLookup,namedImports};
+module.exports = {formLookup,namedImports,ref};

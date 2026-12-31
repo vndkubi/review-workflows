@@ -95,7 +95,7 @@ function endpoint(method,arg) {
   return null;
 }
 
-module.exports = function angular(files,rootId) {
+module.exports = function angular(files,rootId,dates) {
   const root = rootId(baseUrl(files));
   return files.filter(s=>s.file.endsWith('.service.ts')).flatMap(source=>{
     const f = parse(source);
@@ -114,7 +114,8 @@ module.exports = function angular(files,rootId) {
         call.arguments.length && http?.initializer?.getText() === 'inject(HttpClient)';
       const serviceClass = supported && method.parent.modifiers?.some(m=>m.kind === ts.SyntaxKind.ExportKeyword) ?
         method.parent.name?.text : null;
-      return {root,serviceClass,file:source.file,line:f.getLineAndCharacterOfPosition(call.expression.name.getStart()).line+1,
+      return {...(dates && serviceClass ? {dateBody:dates.service(call,method)} : {}),
+        root,serviceClass,file:source.file,line:f.getLineAndCharacterOfPosition(call.expression.name.getStart()).line+1,
         verb:call.expression.name.text,method:method?.name.getText().slice(0,120) || 'Unknown',
         path:supported ? endpoint(method,call.arguments[0]) : null};
     });

@@ -95,6 +95,14 @@ length, digits and whitespace checks with their source lines. Other
 statements need manual review. Missing links do not imply unrestricted
 input. These rules do not establish API enforcement or product intent.
 
+Use **Date formatting** when available to trace a date from an Angular
+signal form to the HTTP body argument. Expand **Check date** on the write
+to inspect the source. The brief includes a manual check for typed input,
+the picker and the value after reload. This recognizes a single same-name
+field formatted with Moment as `YYYY-MM-DD` in a direct submission.
+Other transformations, interceptors and stored values remain unverified.
+Run discovery again to inspect jobs saved before this check was available.
+
 **Paired length limits** shows same-name form and JSON request fields
 with explicit minimum and maximum lengths on both sides. Choose
 **Different length limits** to focus on disagreements. Expand a field

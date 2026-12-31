@@ -5213,6 +5213,12 @@ function flowBrief({args,gaps},row) {
     limits.push(pair.field+' · Form '+pair.client.join('–')+' · API '+pair.api.join('–')+
       '. Try '+pair.cases.map(c=>c.n).join(', ')+'.'+(differing.length ? ' Different limits at '+differing.join(', ')+'.' : ''));
   }
+  if (row.dateCheck) {
+    const {field,refs:locations} = row.dateCheck;
+    for (const ref of locations) source('Client',ref);
+    observed.push(field+' · The form action formats this date as YYYY-MM-DD before passing the object to the HTTP service.');
+    tests.push(dateTest(field));
+  }
   if (limits.length) tests.push('Try the listed ASCII lengths separately in the form and API. Check the serialized value. Same-name fields may be transformed.');
   tests.push('Simulate a failed request. Check the message, retained input and whether retrying changes data twice.');
   const sections = [
@@ -5342,11 +5348,26 @@ function flowComparison(job,current,signal) {
 }
 
 
+function dateTest(field) {
+  return 'For '+field+', choose a date such as 4 March. Try the picker and typed input separately. Compare the displayed date, request body and value after reload. Check how ambiguous input is handled.';
+}
+
+function dateEvidence(check) {
+  if (!check) return null;
+  const labels = ['Read form data','Format date','Pass object','Receive argument','Send body'];
+  return h('details',{class:'date-check'},h('summary',{},'Check '+check.field+' · formatted as YYYY-MM-DD'),
+    h('p',{},dateTest(check.field)),
+    h('p',{class:'muted'},'Source only. The input format, actual request and saved date are unverified.'),
+    check.refs.map((r,i)=>h('div',{},h('b',{},labels[i]),h('div',{class:'small muted'},r.file+':'+r.line),
+      h('pre',{class:'code'},r.quote))));
+}
+
 function discoveryResult(report,job,signal) {
   const {args,flows,gaps} = report;
   const incomplete = r=>r.steps.some(s=>!s);
   const missing = flows.filter(incomplete).length;
   const paired = flows.filter(r=>r.branches).length;
+  const dates = flows.filter(r=>r.dateCheck).length;
   const withRules = flows.filter(r=>r.form?.rules.length).length;
   const changed = r=>r.lengthPairs?.some(pair=>pair.differs);
   const compared = flows.filter(r=>r.lengthPairs?.length).length;
@@ -5406,6 +5427,7 @@ function discoveryResult(report,job,signal) {
   }
   const filter = h('select',{'aria-label':'Flow filter'},
     h('option',{value:'all'},'All writes ('+flows.length+')'),
+    dates ? h('option',{value:'dates'},'Date formatting ('+dates+')') : null,
     h('option',{value:'bounds'},'Paired length limits ('+compared+')'),
     h('option',{value:'different'},'Different length limits ('+differences+')'),
     h('option',{value:'rules'},'With input rules ('+withRules+')'),
@@ -5416,6 +5438,7 @@ function discoveryResult(report,job,signal) {
   const names = ['Component','Client request','OpenAPI','Controller to service','Service to repository'];
   function draw() {
     const selected = flows.filter(r=>filter.value === 'all' || filter.value === r.verb ||
+      (filter.value === 'dates' && r.dateCheck) ||
       (filter.value === 'bounds' && r.lengthPairs?.length) ||
       (filter.value === 'different' && changed(r)) ||
       (filter.value === 'rules' && r.form?.rules.length) ||
@@ -5425,12 +5448,13 @@ function discoveryResult(report,job,signal) {
       const checks = h('div',{}), steps = h('ol',{}), response = h('div',{});
       const row = h('details',{class:'panel',ontoggle:()=>{
         if (!row.open || steps.children.length) return;
-        put(checks,flowBrief(report,r),boundaries(r),inputs(r.form));
+        put(checks,flowBrief(report,r),dateEvidence(r.dateCheck),boundaries(r),inputs(r.form));
         put(response,followUp(r.branches));
         put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},names[i]+' · '),
           step ? [step.label,h('div',{class:'small muted'},(i<2 ? args[0] : args[2])+' · '+step.file+':'+step.line),
             h('pre',{class:'code'},step.quote)] : h('span',{},'No unique supported link'))));
       }},h('summary',{},h('strong',{},r.summary || r.method),
+        r.dateCheck ? h('span',{class:'chip'},'Check date') : null,
         changed(r) ? h('span',{class:'chip'},'Check length limits') : null,
         h('span',{class:'chip'},incomplete(r) ? 'Missing steps' : '5 source references'),
         h('code',{},r.verb.toUpperCase()+' '+(r.route || 'Unknown path'))),checks,steps,response);
@@ -5442,6 +5466,7 @@ function discoveryResult(report,job,signal) {
   return h('section',{class:'flow-discovery'},h('h2',{},'Business flows'),
     h('p',{},(flows.length-missing)+' of '+flows.length+' detected writes have all five source references.'),
     h('p',{},paired+' of '+flows.length+' writes show both client response paths.'),
+    flows.some(r=>'dateCheck' in r) ? h('p',{},dates+' of '+flows.length+' writes show a date formatting step. Other date paths are unknown.') : null,
     flows.some(r=>r.lengthPairs) ? h('p',{},compared+' of '+flows.length+' writes have paired length limits. '+differences+' show differences.') : null,
     h('p',{},'Static candidates only. API summaries come from OpenAPI. Matching names do not prove routing, permissions, a database commit or a successful user journey. Reads and background jobs are outside this view.'),
     gaps.map(g=>h('p',{class:'notice'},g)),
