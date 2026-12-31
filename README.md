@@ -73,6 +73,34 @@ See [Repository review](docs/repository-review.md) for limits and continuation.
    see which tasks consumed the most tokens. A feedback label leaves the
    approval decision unchanged.
 
+## Compare a Maven test report with a review
+
+In **Coverage → Items → Compare test results**, choose **Copy test request** to get
+the saved criterion IDs, commit and review ID. The comparison needs a completed,
+bound review with readable criteria. Keep the review ID with the test request.
+Use the actual tested Git revision from the CI checkout. Never relabel an old report.
+
+For a Maven Surefire test named `demo.CartTest.appliesDiscount`, set these properties
+when the trusted CI job runs the tests. Replace AC1 with the criterion that the test exercises.
+
+~~~sh
+mvn test "-Darw.head=$(git rev-parse HEAD)" "-Darw.review=$REVIEW_ID" \
+  "-Darw.ac.demo.CartTest.appliesDiscount=AC1"
+~~~
+
+Open **Compare a Maven Surefire XML file**, select the original
+`target/surefire-reports/TEST-demo.CartTest.xml` and choose **Compare XML**.
+For a byte comparison, enter the file SHA-256 recorded separately by trusted CI
+before comparing. Matching bytes alone cannot verify who ran the tests.
+Keep XML private. It may contain system properties and logs. The browser reads
+it locally and shows declared outcomes separately from review verdicts.
+
+Use a single flat UTF-8 Surefire suite (tested with 3.2.5), up to 2 MiB and
+1,000 unique tests. Map one criterion per class and method. Several tests can
+map to one criterion. Unmapped tests remain separate. For parameterized names,
+retries, multiple suites or other runners, use the spreadsheet option with
+distinct test IDs and the original commit and review ID.
+
 ## Keep code excerpts after a PR review
 
 For one completed, unrestricted PR with an ARW-managed detached worktree,

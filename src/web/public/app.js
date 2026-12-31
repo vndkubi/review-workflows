@@ -2693,7 +2693,7 @@ function reviewItemList(issues, other, byId) {
 
 // A pasted report is an observation from the reader, never a review verdict.
 // Require a revision and context on every row so mixed exports stay visible.
-function compareTestRows(raw, criteria, head, context) {
+function compareTestRows(raw, criteria, head, context, xml = false) {
   if (!raw || raw.length > 200000) return 'Paste a report of up to 200,000 characters.';
   const lines = raw.replace(/\r?\n$/, '').split(/\r?\n/);
   if (lines.length > 1000) return 'Compare at most 1,000 rows at a time.';
@@ -2703,7 +2703,7 @@ function compareTestRows(raw, criteria, head, context) {
     const [ac, test, result, sha, review] = fields;
     const row = 'Row ' + (i + 1);
     if (fields.length !== 5 || !/^AC[1-9]\d*$/.test(ac) || !/^[\w][\w.:-]{0,127}$/.test(test) ||
-        !['passed', 'failed', 'blocked', 'skipped'].includes(result) ||
+        (!['passed', 'failed', 'blocked', 'skipped'].includes(result) && !(xml && result === 'error')) ||
         !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) || !/^[0-9a-f]{16}$/.test(review)) {
       return row + ' · Check the five tab-separated values and use full IDs.';
     }
@@ -2722,6 +2722,113 @@ function compareTestRows(raw, criteria, head, context) {
   return { matches, excluded };
 }
 
+// Read one flat Surefire suite. Only explicit property mappings can associate
+// a test with a criterion. Never render XML nodes, properties or failure logs.
+function surefireRows(suite) {
+  const check = ok => { if (!ok) throw Error('Unsupported or inconsistent Surefire report.'); };
+  const children = node => Array.from(node.children);
+  const attr = (node, name) => node.getAttribute(name);
+  check(suite?.tagName === 'testsuite' && !suite.namespaceURI);
+  const cases = [], props = new Map();
+  let hasProps = false;
+  for (const node of children(suite)) {
+    check(!node.namespaceURI);
+    if (node.tagName === 'testcase') cases.push(node);
+    else if (node.tagName === 'properties') {
+      check(!hasProps);
+      hasProps = true;
+      for (const p of children(node)) {
+        const key = attr(p, 'name');
+        check(p.tagName === 'property' && !p.namespaceURI && !p.children.length && key);
+        if (!key.startsWith('arw.')) continue;
+        check(!props.has(key));
+        props.set(key, attr(p, 'value'));
+      }
+    } else check(['system-out', 'system-err'].includes(node.tagName) && !node.children.length);
+  }
+  const head = props.get('arw.head'), context = props.get('arw.review');
+  check(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) && /^[a-f0-9]{16}$/.test(context));
+  check(cases.length && cases.length <= 1000 && attr(suite, 'tests') === String(cases.length));
+  const rows = [], unlinked = [], seen = new Set();
+  const counts = { failure: 0, error: 0, skipped: 0 };
+  for (const c of cases) {
+    const cls = attr(c, 'classname'), name = attr(c, 'name');
+    check(Array.from(c.attributes || []).every(a => ['name', 'classname', 'time', 'group'].includes(a.name)));
+    check(Array.from(c.childNodes || []).every(n => n.nodeType === 1 || (n.nodeType === 3 && !n.textContent.trim())));
+    check(cls && name && /^[\w]+(?:\.[\w]+)*$/.test(cls) && /^\w+$/.test(name) && attr(c, 'status') === null);
+    const id = cls + '.' + name;
+    check(id.length <= 128 && !seen.has(id));
+    seen.add(id);
+    let result = 'passed';
+    for (const child of children(c)) {
+      const kind = child.tagName;
+      check(!child.namespaceURI && !child.children.length);
+      if (kind === 'system-out' || kind === 'system-err') continue;
+      check(result === 'passed' && Object.hasOwn(counts, kind));
+      counts[kind]++;
+      result = kind === 'failure' ? 'failed' : kind;
+    }
+    const key = 'arw.ac.' + id;
+    if (!props.has(key)) unlinked.push(id + ' · ' + result);
+    else {
+      const ac = props.get(key);
+      check(/^AC[1-9]\d*$/.test(ac));
+      rows.push([ac, id, result, head, context].join('\t'));
+    }
+  }
+  for (const [kind, value] of Object.entries(counts)) {
+    check(attr(suite, kind === 'skipped' ? kind : kind + 's') === String(value));
+  }
+  return { rows: rows.join('\n'), unlinked, head, context };
+}
+
+function surefirePicker(display, reset) {
+  const file = h('input', { type: 'file', accept: '.xml', 'aria-label': 'Surefire XML report' });
+  const digest = h('input', { type: 'text', autocomplete: 'off', 'aria-label': 'Expected SHA-256', placeholder: 'SHA-256 from trusted CI' });
+  const status = h('div', { role: 'status', class: 'small' });
+  let generation = 0;
+  function clear() {
+    generation++;
+    put(status);
+  }
+  function changed() {
+    clear();
+    reset();
+  }
+  file.addEventListener('change', changed);
+  digest.addEventListener('input', changed);
+  async function load() {
+    changed();
+    const current = generation, selected = file.files[0], expected = digest.value.trim().toLowerCase();
+    const say = text => put(status, h('p', {}, text));
+    if (!selected || !selected.size || selected.size > 2097152) return say('Choose one nonempty XML file up to 2 MiB.');
+    if (expected && !/^[a-f0-9]{64}$/.test(expected)) return say('Use all 64 hexadecimal characters of the CI digest.');
+    say('Reading locally…');
+    try {
+      const bytes = await selected.arrayBuffer();
+      const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+        n => n.toString(16).padStart(2, '0')).join('');
+      if (current !== generation) return;
+      if (expected && expected !== hash) return say('File differs from the supplied digest. Check the CI artifact.');
+      const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if (/<!DOCTYPE|<!ENTITY|<\?(?!xml\s)/i.test(xml)) return say('Use XML without DTDs, entities or processing instructions.');
+      const doc = new DOMParser().parseFromString(xml, 'application/xml');
+      if (doc.querySelector('parsererror')) return say('Check the XML syntax.');
+      const report = surefireRows(doc.documentElement);
+      display(report);
+      say((expected ? 'Matches supplied digest' : 'No independent digest supplied') + ' · SHA-256 ' + hash);
+    } catch {
+      if (current === generation) say('Cannot read this report. Check UTF-8, Surefire counts, unique tests and ARW properties.');
+    }
+  }
+  const panel = h('details', { class: 'qa-file' },
+    h('summary', {}, 'Compare a Maven Surefire XML file'),
+    h('p', {}, 'One suite, up to 1,000 tests. CI must record arw.head, arw.review and arw.ac.package.Class.method properties.'),
+    h('p', { class: 'small' }, 'Read locally. A matching digest checks file bytes only. Verify the producer separately.'),
+    file, h('label', {}, 'CI file digest (optional)', digest), h('button', { type: 'button', class: 'btn', onclick: load }, 'Compare XML'), status);
+  return { panel, clear: () => { clear(); file.value = ''; digest.value = ''; } };
+}
+
 function testComparison(d, criteria) {
   const v = d.validation, head = d.identity?.head_sha, context = v?.context_id;
   if (!criteria || d.legacyUnbound !== false || d.reviewSpec?.citationsUnavailable ||
@@ -2729,13 +2836,31 @@ function testComparison(d, criteria) {
       !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) || !/^[0-9a-f]{16}$/.test(context)) return null;
   const output = h('div', { 'aria-live': 'polite' });
   const input = h('textarea', { 'aria-label': 'Test results', autocomplete: 'off', spellcheck: 'false',
-    placeholder: 'Criterion ID    Test ID    Result    Commit SHA    Review ID', oninput: () => put(output) });
+    placeholder: 'Criterion ID    Test ID    Result    Commit SHA    Review ID', oninput: reset });
+  const results = h('div', {});
+  const xml = surefirePicker(display, () => put(output));
+  function reset() {
+    xml.clear();
+    put(output);
+  }
   function compare() {
-    const data = compareTestRows(input.value, criteria, head, context);
+    reset();
+    display();
+  }
+  function display(report) {
+    (report ? xml.panel : results).append(output);
+    if (report && (report.head !== head || report.context !== context)) {
+      return put(output, h('p', { class: 'notice' }, 'Different commit or review. Check the report target.'));
+    }
+    if (report && !report.rows) return put(output, h('p', { class: 'notice' }, 'No linked tests. Check the arw.ac mappings.'));
+    const data = compareTestRows(report ? report.rows : input.value, criteria, head, context, !!report);
     if (typeof data === 'string') return put(output, h('p', { class: 'notice' }, data));
     const { matches, excluded } = data;
-    const failures = Array.from(matches.values()).flat().filter(row => row.result === 'failed').length;
+    const failures = Array.from(matches.values()).flat().filter(row => ['failed', 'error'].includes(row.result)).length;
     put(output,
+      report ? h('h4', {}, 'Surefire report') : null,
+      report?.unlinked.length ? h('details', { open: true }, h('summary', {}, report.unlinked.length, report.unlinked.length === 1 ? ' unlinked test' : ' unlinked tests'),
+        h('ul', {}, report.unlinked.map(line => h('li', {}, line)))) : null,
       h('h4', {}, matches.size, ' of ', criteria.size, ' criteria have matching reports',
         failures ? h('span', { class: 'err' }, ' · ', failures, failures === 1 ? ' failed result' : ' failed results') : null),
       h('p', { class: 'muted' }, 'Reported results only. A match does not verify execution or change review coverage.'),
@@ -2744,7 +2869,7 @@ function testComparison(d, criteria) {
       Array.from(criteria, ([id, { ac }]) => h('div', { class: 'qa-result' },
         h('strong', {}, id, ac.kind === 'inferred' ? ' · Inferred' : ''), ' · ', ac.then,
         matches.has(id) ? h('ul', {}, matches.get(id).map(({ test, result }) =>
-          h('li', {}, test, ' · ', h('strong', { class: result === 'failed' ? 'err' : '' }, result)))) :
+          h('li', {}, test, ' · ', h('strong', { class: ['failed', 'error'].includes(result) ? 'err' : '' }, result)))) :
           h('div', { class: 'muted' }, 'No matching result'))));
   }
   const request = () => copyText([
@@ -2757,6 +2882,7 @@ function testComparison(d, criteria) {
   return h('details', { class: 'qa-compare' },
     h('summary', {}, 'Compare test results with these criteria'),
     h('button', { type: 'button', class: 'btn', onclick: request }, 'Copy test request'),
+    xml.panel,
     h('p', {}, 'Paste five columns from a spreadsheet, separated by tabs, without a header. Use the IDs recorded by the tester.'),
     h('strong', {}, 'Criterion ID · Test ID · Result · Full commit SHA · Review ID'),
     h('p', { class: 'small' }, 'Use passed, failed, blocked or skipped. Use short test IDs like IT-01. Exclude private data. Nothing is saved when leaving this view.'),
@@ -2764,8 +2890,8 @@ function testComparison(d, criteria) {
     input,
     h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn', onclick: compare }, 'Compare results'),
-      h('button', { type: 'button', class: 'btn', onclick: () => { input.value = ''; put(output); input.focus(); } }, 'Clear results')),
-    output);
+      h('button', { type: 'button', class: 'btn', onclick: () => { input.value = ''; reset(); input.focus(); } }, 'Clear results')),
+    results);
 }
 
 function itemsView(d, jump) {

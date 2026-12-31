@@ -3352,3 +3352,44 @@ test('QA comparison requires a complete bound review and unambiguous saved crite
     assert.equal(visible(d), false);
   }
 });
+
+function surefireFixture() {
+  const node = (tagName, attrs, ...children) => ({
+    tagName, children, getAttribute: k => attrs[k] ?? null, attrs,
+  });
+  const property = (name, value) => node('property', { name, value });
+  const props = node('properties', {}, property('arw.head', 'a'.repeat(40)), property('arw.review', 'b'.repeat(16)),
+    property('arw.ac.demo.Cart.first', 'AC1'), property('arw.ac.demo.Cart.second', 'AC2'));
+  const suite = node('testsuite', { tests: '3', failures: '0', errors: '1', skipped: '1' }, props,
+    node('testcase', { name: 'first', classname: 'demo.Cart' }),
+    node('testcase', { name: 'second', classname: 'demo.Cart' }, node('error', {})),
+    node('testcase', { name: 'manual', classname: 'demo.Cart' }, node('skipped', {})));
+  return { suite, props, node, property };
+}
+
+test('Surefire keeps unlinked cases out of the mapped results and preserves execution errors', () => {
+  const app = makeContext(), { suite } = surefireFixture();
+  const out = app.surefireRows(suite);
+  assert.deepEqual([...out.unlinked], ['demo.Cart.manual · skipped']);
+  assert.equal(out.rows, ['AC1\tdemo.Cart.first\tpassed', 'AC2\tdemo.Cart.second\terror']
+    .map(s => s + '\t' + 'a'.repeat(40) + '\t' + 'b'.repeat(16)).join('\n'));
+});
+
+test('Surefire refuses ambiguous mappings, missing revision, inconsistent totals and retries', () => {
+  const app = makeContext();
+  for (const change of [
+    ({ props }) => props.children.shift(),
+    ({ props }) => props.children.push(props.children[0]),
+    ({ props }) => { props.children[2].attrs.value = 'AC1\tAC2'; },
+    ({ suite }) => { suite.attrs.failures = '1'; },
+    ({ suite }) => { suite.children[1].attrs.status = 'notrun'; },
+    ({ suite }) => { suite.children[1].attrs.name = 'second'; },
+    ({ suite, node }) => suite.children[1].children.push(node('flakyFailure', {})),
+    ({ suite, node }) => suite.children[2].children.push(node('failure', {})),
+    ({ suite }) => { suite.tagName = 'testsuites'; },
+  ]) {
+    const data = surefireFixture();
+    change(data);
+    assert.throws(() => app.surefireRows(data.suite), /Surefire/);
+  }
+});
