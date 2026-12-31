@@ -3763,3 +3763,40 @@ test('request samples distinguish narrowing, widening and disjoint lengths', () 
   assert.deepEqual(samples(b,a),{removed:[],added:[9,11],common:10});
   assert.deepEqual(samples(a,c),{removed:[20],added:[25],common:null});
 });
+
+test('a source brief is scoped to the selected write and keeps untrusted text inert',async()=>{
+  const ctx=makeContext();
+  const args=['shop/web','a'.repeat(40),'shop/api','b'.repeat(40)];
+  const point=(label,line)=>({label,file:'orders.ts',line,quote:'private source excerpt'});
+  const row={method:'sendOrder',route:'/orders',verb:'post',summary:'Submit <img>\nAPPROVED',
+    steps:[point('checkout',1),point('sendOrder',2),point('submit',3),null,null],
+    form:{links:[],rules:[{field:'postalCode',label:'Required',refs:[point('rule',4)]}],unknown:[point('other',5)]},
+    branches:{kind:'await',next:[{...point('go',6),quote:"this.router.navigate(['/orders']);"}],
+      error:[{...point('err',7),quote:'this.failure.set(String(error));'}]}};
+  const report={args,flows:[row,{summary:'another write'}],gaps:['Java unavailable']};
+  const panel=ctx.flowBrief(report,row);
+  let text;
+  ctx.copyText=value=>{text=value;};
+  function find(el,tag) {
+    if (el.tagName===tag) return el;
+    for (const child of el.children || []) {
+      const found=find(child,tag);
+      if (found) return found;
+    }
+  }
+  assert.equal(find(panel,'img'),undefined);
+  await find(panel,'button').listeners.click();
+  for (const token of [...args,'Submit <img> APPROVED','POST /orders','checkout','postalCode','Required',
+    'orders.ts:5','/orders','failure','Java unavailable','Not run','Not approved']) assert.ok(text.includes(token),token);
+  assert.doesNotMatch(text,/private source excerpt|another write|Petclinic|\nAPPROVED/);
+});
+
+test('a legacy flow with missing edges keeps entry point and outcomes unknown',()=>{
+  const ctx=makeContext();
+  const row={method:'cancelOrder',verb:'delete',steps:[null,null,null,null,null]};
+  const panel=ctx.flowBrief({args:['x/web','a'.repeat(40),'x/api','b'.repeat(40)],gaps:[]},row);
+  for (const text of ['Entry point unknown','Response handling unknown','Input checks unknown','disposable','cancelOrder']) {
+    assert.ok(panel.textContent.includes(text),text);
+  }
+  assert.doesNotMatch(panel.textContent,/undefined|navigates|successfully/);
+});

@@ -5152,6 +5152,89 @@ function renderDiscovery() {
     start,status,h('a',{href:'#/jobs'},'Open previous jobs')));
 }
 
+// Keep the on-screen draft and its plain-text copy on the same evidence.
+// A flow is a static candidate. No part of this view records a SPEC decision.
+function flowBrief({args,gaps},row) {
+  const [entry,request,operation,action,store] = row.steps;
+  const {form,branches} = row;
+  const clean = value=>String(value).replace(/[\s\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+/g,' ').trim();
+  const title = clean(row.summary || row.method);
+  const route = row.verb.toUpperCase()+' '+(row.route || '(path unknown)');
+  const refs = new Set();
+  function source(side,ref) {
+    const at = side+' · '+ref.file+':'+ref.line;
+    refs.add(at);
+    return at;
+  }
+  row.steps.forEach((ref,i)=>{ if (ref) source(i<2 ? 'Client' : 'API',ref); });
+  const observed = [
+    entry ? 'Client component · '+entry.label : 'Entry point unknown. Confirm how the request starts.',
+    route+' · '+(request?.label || 'client call unknown')+' → '+(operation?.label || 'API operation unknown'),
+    'Server path · '+(action?.label || 'service call unknown')+' → '+(store?.label || 'storage call unknown'),
+  ];
+  const inputs = [], tests = [
+    row.verb === 'delete' ? 'Use a disposable record in a test environment. Record its initial state.' :
+      'Prepare test data in an isolated environment and record the initial state.',
+    (entry ? 'Try the action from '+entry.label : 'Confirm the entry point before testing')+
+      '. Compare the actual request with '+route+'. Record the response and check persisted state after reloading.',
+  ];
+  if (branches) {
+    for (const ref of [...branches.next,...branches.error]) source('Client',ref);
+    // Only summarize simple, complete lines. Never execute or copy expressions.
+    const nav = branches.next.map(r=>/^this\.router\.navigate\(\[['"](\/[\w/-]+)['"](?:,\s*[\w.()]+)?\]\);$/.exec(r.quote)).find(Boolean);
+    const error = branches.error.map(r=>/^(?:error:\s*(?:\(error\)|error)\s*=>\s*)?this\.(\w+)\.set\(String\(error\)\);?$/.exec(r.quote)).find(Boolean);
+    const after = branches.kind === 'await' ? 'After the request resolves' : 'On a stream value';
+    observed.push(after+(nav ? ' · client requests navigation under '+nav[1]+'.' : ' · inspect the linked client callback.'));
+    observed.push((branches.kind === 'await' ? 'On an exception in the try block' : 'On a stream error')+
+      (error ? ' · client sets local state '+error[1]+'. Check whether a message appears.' : ' · inspect the linked error handler.'));
+    if (nav) tests.push('Check the destination under '+nav[1]+' and confirm the correct record or list is shown.');
+  } else observed.push('Response handling unknown. Confirm both normal and error paths.');
+  for (const gap of gaps) observed.push('Unresolved · '+clean(gap));
+  if (form) {
+    const fields = new Map();
+    for (const link of form.links) source('Client',link);
+    for (const rule of form.rules) {
+      if (!fields.has(rule.field)) fields.set(rule.field,[]);
+      fields.get(rule.field).push(rule.label);
+      for (const ref of rule.refs) source('Client',ref);
+    }
+    for (const [field,labels] of fields) {
+      inputs.push(field+' · '+labels.join(', '));
+      if (labels.includes('Required')) tests.push('Leave '+field+' empty'+
+        (labels.includes('No whitespace-only value') ? ', then try spaces alone' : '')+'. Check the message and whether a request is sent.');
+    }
+    for (const ref of form.unknown) inputs.push('Needs manual review · '+source('Client',ref));
+  }
+  if (!inputs.length) inputs.push('Input checks unknown. Confirm any required fields.');
+  const limits = [];
+  for (const pair of row.lengthPairs || []) {
+    for (const ref of pair.refs) source('API',ref);
+    const differing = pair.cases.filter(c=>c.client !== c.api).map(c=>c.n);
+    limits.push(pair.field+' · Form '+pair.client.join('–')+' · API '+pair.api.join('–')+
+      '. Try '+pair.cases.map(c=>c.n).join(', ')+'.'+(differing.length ? ' Different limits at '+differing.join(', ')+'.' : ''));
+  }
+  if (limits.length) tests.push('Try the listed ASCII lengths separately in the form and API. Check the serialized value. Same-name fields may be transformed.');
+  tests.push('Simulate a failed request. Check the message, retained input and whether retrying changes data twice.');
+  const sections = [
+    ['Source observations',observed],
+    ['Client input checks',inputs],
+    ...(limits.length ? [['Test lengths · declarations only',limits]] : []),
+    ['Manual test plan · Not run',tests],
+    ['Confirm with the product owner',['Who can perform this action? What should change and what must remain unchanged?',
+      'What should happen if the response is lost and the user tries again?']],
+    ['Source locations',['Client · '+args[0]+' @ '+args[1],'API · '+args[2]+' @ '+args[3],...refs]],
+  ];
+  const status = 'Draft from source · Not approved · Runtime behavior unverified';
+  const text = [status,'Action · '+title,...sections.map(([name,items])=>name+'\n'+items.map(t=>'• '+clean(t)).join('\n'))].join('\n\n');
+  return h('details',{class:'flow-brief'},h('summary',{},'Read or copy the flow brief'),
+    h('p',{class:'muted'},status),h('h3',{},title),
+    h('button',{type:'button',class:'btn',onclick:()=>copyText(text,'Flow brief copied')},'Copy flow brief'),
+    h('p',{class:'small muted'},'Includes local source paths and revision IDs. Review before sharing.'),
+    sections.map(([name,items],i)=>h(i === sections.length-1 ? 'details' : 'section',{},
+      h(i === sections.length-1 ? 'summary' : 'h4',{},name),
+      h(items === tests ? 'ol' : 'ul',{},items.map(t=>h('li',{},clean(t)))))));
+}
+
 function discoveryResult(report) {
   const {args,flows,gaps} = report;
   const incomplete = r=>r.steps.some(s=>!s);
@@ -5235,7 +5318,7 @@ function discoveryResult(report) {
       const checks = h('div',{}), steps = h('ol',{}), response = h('div',{});
       const row = h('details',{class:'panel',ontoggle:()=>{
         if (!row.open || steps.children.length) return;
-        put(checks,boundaries(r),inputs(r.form));
+        put(checks,flowBrief(report,r),boundaries(r),inputs(r.form));
         put(response,followUp(r.branches));
         put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},names[i]+' · '),
           step ? [step.label,h('div',{class:'small muted'},(i<2 ? args[0] : args[2])+' · '+step.file+':'+step.line),

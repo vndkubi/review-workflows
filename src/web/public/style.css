@@ -1005,6 +1005,12 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 .flow-discovery .panel { margin-bottom: 10px; min-width: 0; }
 .flow-discovery pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .flow-discovery ol { padding-left: 24px; }
+.flow-brief { margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.flow-brief > summary { font-weight: 600; }
+.flow-brief li { margin: 4px 0; }
+.flow-brief ul { padding-left: 20px; }
+.flow-brief h4 { margin: 16px 0 6px; }
+.flow-brief section { border-top: 1px solid var(--border); }
 .flow-discovery .length-pair { padding: 8px 0; border-top: 1px solid var(--border); }
 .flow-discovery .length-pair table { display: table; table-layout: fixed; margin-bottom: 10px; }
 .flow-discovery .length-pair caption { text-align: left; color: var(--muted); }

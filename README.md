@@ -75,6 +75,12 @@ for each. For example, enter `master` on both sides. ARW pins local commits
 before queuing. It does not fetch, build the projects or include uncommitted
 changes. No PR, saved review, SPEC or model is required.
 
+Expand a write and choose **Read or copy the flow brief** to prepare a
+plain-text draft from the saved report. It separates source observations,
+unexecuted manual tests and questions for the product owner. Check source
+locations and both revision IDs before sharing. Copying includes repository
+names, paths and field details. This does not approve a SPEC or run tests.
+
 Expand a write to inspect the component after an awaited request or in
 paired RxJS next/error callbacks. Direct navigation helpers may appear
 alongside their call sites. These are static paths. A catch can also handle
