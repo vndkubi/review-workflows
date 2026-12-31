@@ -5352,6 +5352,81 @@ function dateTest(field) {
   return 'For '+field+', choose a date such as 4 March. Try the picker and typed input separately. Compare the displayed date, request body and value after reload. Check how ambiguous input is handled.';
 }
 
+// These are user observations, never evidence for the review or its gates.
+function compareField({expected,sent,read,code,same,done}) {
+  const hasValue = s=>typeof s === 'string' && s.length > 0 && !/[\r\n]/.test(s);
+  const pair = (a,b)=>!hasValue(a) || !hasValue(b) ? 'Unknown' : a === b ? 'Same' : 'Different';
+  const response = !/^[2-5]\d\d$/.test(code) ? 'Unknown' :
+    code === '202' ? 'Accepted' : code.startsWith('2') ? '2xx' : 'Non-2xx';
+  const fresh = same === true && done === true ? read : null;
+  const pairs = [pair(expected,sent),pair(sent,fresh),pair(expected,fresh)];
+  const next = [];
+  if (pairs[0] === 'Different') next.push('Check how the client prepared the request.');
+  if (pairs[1] === 'Different') next.push('Check the response and fetch the record again.');
+  if (!next.length && pairs[2] === 'Different') next.push('Capture the outgoing value to locate the difference.');
+  return {response,pairs,next};
+}
+
+function fieldCheck(row) {
+  const text = ()=>h('textarea',{rows:1,autocomplete:'off',spellcheck:'false',autocorrect:'off',autocapitalize:'none'});
+  const expected = text(), sent = text(), read = text();
+  const code = h('input',{type:'text',inputmode:'numeric',autocomplete:'off'});
+  const same = h('input',{type:'checkbox',autocomplete:'off'});
+  const done = h('input',{type:'checkbox',autocomplete:'off'});
+  const output = h('div',{role:'status','aria-atomic':'true'});
+  const labels = ['Expected vs request','Request vs readback','Expected vs readback'];
+  const fields = [expected,sent,read,code];
+  function clear() {
+    for (const el of fields) el.value = '';
+    same.checked = done.checked = false;
+    put(output);
+  }
+  function update(event) {
+    if (fields.includes(event.target)) same.checked = done.checked = false;
+    const {response,pairs,next} = compareField({expected:expected.value,sent:sent.value,read:read.value,
+      code:code.value,same:same.checked,done:done.checked});
+    const message = response === 'Accepted' ? 'HTTP 202 · Check again after processing finishes.' :
+      response === '2xx' ? 'HTTP 2xx · Check the stored value separately.' :
+      response === 'Non-2xx' ? 'Outside 2xx · Inspect the response and check for side effects.' :
+      code.value ? 'Enter an HTTP status from 200 to 599.' : 'HTTP status unknown.';
+    put(output,h('p',{},message),
+      [expected,sent,read].some(el=>/[\r\n]/.test(el.value)) ? h('p',{class:'notice'},'Use one line per value. Multiline values are unknown.') : null,
+      pairs.map((result,i)=>h('div',{class:'field-pair'},labels[i],h('strong',{},result))),
+      next.length ? h('p',{class:'notice'},next.join(' ')) : null,
+      read.value && !(same.checked && done.checked) ? h('p',{},'Confirm both checks above to compare the readback.') : null);
+  }
+  const panel = h('details',{class:'field-check',oninput:update},
+    h('summary',{},'Compare a field after a manual test'),
+    h('p',{},'Use test data only. Compare one field in the same format. Spaces count. Leave missing values blank.'),
+    h('div',{class:'field-values'},
+      h('label',{},'Expected value',expected),h('label',{},'Sent in request',sent),
+      h('label',{},'Read after reload',read),h('label',{},'HTTP status (optional)',code)),
+    h('label',{},same,'I checked the same record and field.'),
+    h('label',{},done,'Processing finished before I read it again.'),
+    output,h('button',{class:'btn',type:'button',onclick:()=>{ clear(); expected.focus(); }},'Clear values'),
+    h('p',{class:'small muted'},'Local comparison only. Closing this check or the write clears it. Values stay out of the brief and report.'));
+  // A quick close and reopen can coalesce into one toggle event. Observe
+  // removals of the open attribute even if the final state is open again.
+  const observer = new MutationObserver(records=>{
+    for (const {target,oldValue} of records) {
+      if (oldValue === null) continue;
+      clear();
+      if (target === row) panel.open = false;
+    }
+  });
+  for (const el of [panel,row]) observer.observe(el,{attributeFilter:['open'],attributeOldValue:true});
+  return panel;
+}
+
+window.addEventListener('pagehide',()=>{
+  for (const el of document.querySelectorAll('.field-check textarea, .field-check input')) {
+    if (el.type === 'checkbox') el.checked = false;
+    else el.value = '';
+  }
+  for (const el of document.querySelectorAll('.field-check [role="status"]')) put(el);
+});
+
+
 function dateEvidence(check) {
   if (!check) return null;
   const labels = ['Read form data','Format date','Pass object','Receive argument','Send body'];
@@ -5448,7 +5523,7 @@ function discoveryResult(report,job,signal) {
       const checks = h('div',{}), steps = h('ol',{}), response = h('div',{});
       const row = h('details',{class:'panel',ontoggle:()=>{
         if (!row.open || steps.children.length) return;
-        put(checks,flowBrief(report,r),dateEvidence(r.dateCheck),boundaries(r),inputs(r.form));
+        put(checks,flowBrief(report,r),dateEvidence(r.dateCheck),fieldCheck(row),boundaries(r),inputs(r.form));
         put(response,followUp(r.branches));
         put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},names[i]+' · '),
           step ? [step.label,h('div',{class:'small muted'},(i<2 ? args[0] : args[2])+' · '+step.file+':'+step.line),

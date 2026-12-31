@@ -1011,6 +1011,14 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 .flow-brief ul { padding-left: 20px; }
 .flow-brief h4 { margin: 16px 0 6px; }
 .flow-brief section { border-top: 1px solid var(--border); }
+.field-check { margin: 12px 0; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.field-check > summary { font-weight: 600; }
+.field-check .field-values { display: grid; gap: 0 12px; grid-template-columns: repeat(auto-fit,minmax(min(100%,175px),1fr)); }
+.field-check textarea { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 12px; min-height: 36px; resize: vertical; }
+.field-check > label { display: flex; align-items: baseline; gap: 8px; padding: 5px 0; }
+.flow-discovery .field-check input[type=checkbox] { width: auto; margin: 0; }
+.field-check .field-pair { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid var(--border); padding: 6px 0; }
+.field-check .btn { margin-top: 8px; }
 .flow-discovery .length-pair { padding: 8px 0; border-top: 1px solid var(--border); }
 .flow-discovery .length-pair table { display: table; table-layout: fixed; margin-bottom: 10px; }
 .flow-discovery .length-pair caption { text-align: left; color: var(--muted); }

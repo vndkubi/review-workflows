@@ -95,6 +95,15 @@ length, digits and whitespace checks with their source lines. Other
 statements need manual review. Missing links do not imply unrestricted
 input. These rules do not establish API enforcement or product intent.
 
+After testing a write, expand **Compare a field after a manual test**.
+Use disposable test data. Enter the expected value, what was sent and what
+you read back in the same format. Confirm the record and completion before
+comparing the readback. HTTP status alone cannot prove persistence. Only
+exact single-line text is compared. Missing values remain unknown. ARW
+keeps these inputs in the open panel and excludes them from copied briefs,
+saved reports and review decisions. Closing the check or changing filters
+clears them.
+
 Use **Date formatting** when available to trace a date from an Angular
 signal form to the HTTP body argument. Expand **Check date** on the write
 to inspect the source. The brief includes a manual check for typed input,

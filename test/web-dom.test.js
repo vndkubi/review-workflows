@@ -3900,3 +3900,61 @@ test('a date check in the copied brief includes source locations without copying
   delete row.dateCheck;
   assert.doesNotMatch(app.flowBrief(report,row).textContent,/YYYY-MM-DD/);
 });
+
+test('field comparisons distinguish both transitions and never infer a write from HTTP',()=>{
+  const {compareField}=makeContext();
+  const sample={expected:'04',sent:'04',read:'04',code:'201',same:true,done:true};
+  const result=patch=>Array.from(compareField({...sample,...patch}).pairs);
+  const yes='Same',no='Different',unknown='Unknown';
+  assert.deepEqual(result({}),[yes,yes,yes]);
+  assert.deepEqual(result({expected:'4'}),[no,yes,no]);
+  assert.deepEqual(result({sent:'04 '}),[no,no,yes]);
+  assert.deepEqual(result({read:'4'}),[yes,no,no]);
+  assert.deepEqual(result({read:'4',sent:' 4'}),[no,no,no]);
+  assert.deepEqual(result({expected:''}),[unknown,yes,unknown]);
+  assert.deepEqual(result({sent:'a\nb'}),[unknown,unknown,yes]);
+  for (const patch of [{done:false,code:'202'},{same:false},{done:undefined},{read:''}]) {
+    assert.deepEqual(result(patch),[yes,unknown,unknown]);
+  }
+  for (const code of ['200','202','204','409','500','','2e2','600']) assert.deepEqual(result({code}),[yes,yes,yes]);
+  for (const code of ['2e2','600',' 201','99','100']) assert.equal(compareField({...sample,code}).response,'Unknown');
+  assert.equal(compareField({...sample,code:'202'}).response,'Accepted');
+  assert.equal(compareField({...sample,code:'500'}).response,'Non-2xx');
+  assert.equal(compareField(sample).response,'2xx');
+  assert.equal(compareField(sample).next.length,0);
+  assert.equal(compareField({...sample,sent:'changed'}).next.length,2);
+  assert.match(compareField({...sample,read:'x',sent:''}).next[0],/outgoing/);
+  assert.equal(compareField({...sample,read:'x',done:false}).next.length,0);
+});
+
+test('a manual field check forgets values and confirmations on close',()=>{
+  const app=makeContext(), row=new Element('details');
+  let notify;
+  const watched=[];
+  app.MutationObserver=class {
+    constructor(fn) { notify=fn; }
+    observe(el,options) { watched.push(el); assert.equal(options.attributeOldValue,true); }
+  };
+  const panel=app.fieldCheck(row);
+  assert.deepEqual(watched,[panel,row]);
+  function all(el) {return [el,...(el.children || []).flatMap(all)];}
+  const controls=all(panel).filter(el=>['textarea','input'].includes(el.tagName));
+  assert.equal(controls.length,6);
+  for (const el of controls) {
+    assert.equal(el.getAttribute('autocomplete'),'off');
+    if (el.getAttribute('type')==='checkbox') el.checked=true;
+    else el.value=el.tagName==='textarea'?'<private>':'201';
+  }
+  panel.listeners.input({target:controls.at(-1)});
+  assert.doesNotMatch(panel.textContent,/private|PASS|FAIL/);
+  assert.match(panel.textContent,/Same/);
+  // Closing and immediately reopening a write may coalesce its toggle events.
+  row.open=panel.open=true;
+  notify([{target:row,oldValue:''},{target:row,oldValue:null}]);
+  assert.equal(panel.open,false);
+  for (const el of controls) {
+    if (el.getAttribute('type')==='checkbox') assert.equal(el.checked,false);
+    else assert.equal(el.value,'');
+  }
+  assert.doesNotMatch(panel.textContent,/Same/);
+});
