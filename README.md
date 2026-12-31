@@ -113,6 +113,14 @@ length, digits and whitespace checks with their source lines. Other
 statements need manual review. Missing links do not imply unrestricted
 input. These rules do not establish API enforcement or product intent.
 
+Use **Form field** to find writes with a cited form rule for the exact
+field name in this report. For example, choose `telephone` to compare the
+create and update forms. Each write shows its own rules and any paired
+API length limits. A shared name does not establish a shared meaning.
+Counts cover the entire report. **Show** narrows these results by write,
+so a length difference may concern a different field. **Show all writes**
+clears both filters. Fields without linked rules may be missing.
+
 After testing a write, expand **Compare a field after a manual test**.
 Use disposable test data. Enter the expected value, what was sent and what
 you read back in the same format. Confirm the record and completion before

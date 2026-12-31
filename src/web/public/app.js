@@ -5590,6 +5590,27 @@ function dateEvidence(check) {
       h('pre',{class:'code'},r.quote))));
 }
 
+// A field name is a lookup key within this report, never a join between writes.
+function citedFormFields(row) {
+  const fields = new Map();
+  for (const rule of row.form?.rules || []) {
+    if (!rule.field || !rule.refs?.length) continue;
+    if (!fields.has(rule.field)) fields.set(rule.field,[]);
+    fields.get(rule.field).push(rule.label);
+  }
+  return fields;
+}
+
+function fieldSummary(row,name,labels) {
+  const pairs = row.lengthPairs?.filter(pair=>pair.field === name);
+  const pair = pairs?.length === 1 && pairs[0];
+  const range = pair?.refs?.length && pair.api;
+  const valid = Array.isArray(range) && range.length === 2 && range.every(Number.isSafeInteger) &&
+    range[0] >= 0 && range[0] <= range[1];
+  const length = valid ? (range[0] === range[1] ? 'exactly '+range[0] : range.join('–')) : 'unknown';
+  return h('span',{},h('b',{},name),' · Form · '+labels.join(', ')+' · API length '+length);
+}
+
 function discoveryResult(report,job,signal) {
   const {args,flows,gaps} = report;
   const incomplete = r=>r.steps.some(s=>!s);
@@ -5662,17 +5683,39 @@ function discoveryResult(report,job,signal) {
     h('option',{value:'unknown'},'Unknown client response handling ('+(flows.length-paired)+')'),
     h('option',{value:'gap'},'Missing steps ('+missing+')'),
     ...['post','put','patch','delete'].map(v=>h('option',{value:v},v.toUpperCase())));
+  filter.value = 'all';
+  const counts = new Map();
+  const writes = flows.map(row=>{
+    const fields = citedFormFields(row);
+    for (const name of fields.keys()) counts.set(name,(counts.get(name)||0)+1);
+    return {row,fields};
+  });
+  const field = h('select',{'aria-label':'Form field'},h('option',{value:''},'All fields'),
+    [...counts.keys()].sort().map(name=>h('option',{value:name},name+' ('+counts.get(name)+')')));
+  const reset = h('button',{class:'btn',type:'button',onclick:()=>{
+    filter.value = 'all';
+    field.value = '';
+    draw();
+    filter.focus();
+  }},'Show all writes');
   const results = h('div',{}), count = h('p',{role:'status'});
   const names = ['Component','Client request','OpenAPI','Controller to service','Service to repository'];
   function draw() {
-    const selected = flows.filter(r=>filter.value === 'all' || filter.value === r.verb ||
+    const key = field.value;
+    const selected = writes.filter(({row:r,fields})=>(!key || fields.has(key)) && (
+      filter.value === 'all' || filter.value === r.verb ||
       (filter.value === 'dates' && r.dateCheck) ||
       (filter.value === 'bounds' && r.lengthPairs?.length) ||
       (filter.value === 'different' && changed(r)) ||
       (filter.value === 'rules' && r.form?.rules.length) ||
-      (filter.value === 'unknown' && !r.branches) || (filter.value === 'gap' && incomplete(r)));
-    count.textContent = selected.length ? selected.length+' matching writes' : 'No writes in this group. Try another filter.';
-    put(results,selected.map(r=>{
+      (filter.value === 'unknown' && !r.branches) || (filter.value === 'gap' && incomplete(r))));
+    const total = key ? counts.get(key) : flows.length;
+    count.textContent = selected.length ? selected.length+' of '+total+' matching '+(total === 1 ? 'write' : 'writes')+(key ? ' for '+key : '') :
+      'No writes in this group. Try another filter.';
+    reset.hidden = !key && filter.value === 'all';
+    // Closing a write also clears any transient manual comparison before removal.
+    for (const row of results.children) if (row.open) row.open = false;
+    put(results,selected.map(({row:r,fields})=>{
       const checks = h('div',{}), steps = h('ol',{}), response = h('div',{});
       const row = h('details',{class:'panel',ontoggle:()=>{
         if (!row.open || steps.children.length) return;
@@ -5683,13 +5726,15 @@ function discoveryResult(report,job,signal) {
             h('pre',{class:'code'},step.quote)] : h('span',{},'No unique supported link'))));
       }},h('summary',{},h('strong',{},r.summary || r.method),
         r.dateCheck ? h('span',{class:'chip'},'Check date') : null,
-        changed(r) ? h('span',{class:'chip'},'Check length limits') : null,
+        changed(r) ? h('span',{class:'chip'},key ? 'Different limits in this write' : 'Check length limits') : null,
         h('span',{class:'chip'},incomplete(r) ? 'Missing steps' : '5 source references'),
-        h('code',{},r.verb.toUpperCase()+' '+(r.route || 'Unknown path'))),checks,steps,response);
+        h('code',{},r.verb.toUpperCase()+' '+(r.route || 'Unknown path')),
+        key ? fieldSummary(r,key,fields.get(key)) : null),checks,steps,response);
       return row;
     }));
   }
   filter.addEventListener('change',draw);
+  field.addEventListener('change',draw);
   draw();
   return h('section',{class:'flow-discovery'},h('h2',{},'Business flows'),
     h('p',{},(flows.length-missing)+' of '+flows.length+' detected writes have all five source references.'),
@@ -5700,7 +5745,12 @@ function discoveryResult(report,job,signal) {
     gaps.map(g=>h('p',{class:'notice'},g)),
     h('details',{},h('summary',{},'Pinned revisions'),h('p',{},args[0]+' · '+args[1]),h('p',{},args[2]+' · '+args[3])),
     flowComparison(job,report,signal),
-    h('label',{},'Show',filter),count,results,h('a',{href:'#/discovery'},'Discover another pair'));
+    h('label',{},'Show',filter),
+    counts.size ? [h('label',{},'Form field',field),
+      h('p',{class:'small muted'},'Counts include all writes with a linked form rule for that exact name. Other uses may be missing. ',
+        'Names can mean different things. Show applies to the whole write. Open a write to check sources. ',
+        'Changing filters clears manual comparisons.')] : null,
+    reset,count,results,h('a',{href:'#/discovery'},'Discover another pair'));
 }
 
 function javaScopeResult({args,scope}) {

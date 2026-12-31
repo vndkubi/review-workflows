@@ -3828,6 +3828,60 @@ function orderDiscovery() {
       lengthPairs:[{field:'code',client:[1,20],api:[1,20],refs:[ref]}]}]};
 }
 
+test('form field lookup keeps separate writes, their own limits and gaps, and resets both filters',()=>{
+  const {discoveryResult}=makeContext(), report=orderDiscovery(), [first]=report.flows;
+  const rule=(field,label='Required')=>({field,label,refs:[first.steps[0]]});
+  first.form.rules=[rule('code'),rule('code','Digits only')];
+  report.flows.push({...first,method:'update',verb:'put',route:'/other',lengthPairs:[]},
+    {...first,method:'cancel',form:{rules:[rule('Code')]}},
+    {...first,method:'delete',verb:'delete',form:null});
+  const view=discoveryResult(report,{id:'active'});
+  const nodes=el=>[el,...(el.children||[]).flatMap(nodes)];
+  const find=label=>nodes(view).find(el=>el.attributes?.['aria-label']===label);
+  const shown=()=>nodes(view).filter(el=>el.tagName==='details'&&el.className==='panel');
+  const field=find('Form field'), group=find('Flow filter');
+  assert.ok(field);
+  assert.equal(shown().length,4);
+  assert.equal(field.children.find(o=>o.attributes.value==='code').textContent,'code (2)');
+  field.value='code';
+  field.listeners.change();
+  assert.equal(shown().length,2);
+  const [create,edit]=shown().map(el=>el.children[0].textContent);
+  assert.match(create,/POST \/orders/);
+  assert.match(create,/Required.*Digits only/);
+  assert.match(create,/API length 1–20/);
+  assert.match(edit,/PUT \/other/);
+  assert.match(edit,/API length unknown/);
+  group.value='delete';
+  group.listeners.change();
+  assert.equal(shown().length,0);
+  assert.match(view.textContent,/No writes/);
+  nodes(view).find(el=>el.tagName==='button'&&el.textContent==='Show all writes').listeners.click();
+  assert.equal(field.value,'');
+  assert.equal(group.value,'all');
+  assert.equal(shown().length,4);
+});
+
+test('form field lookup requires cited form rules and a unique supported API range in this report',()=>{
+  const {discoveryResult}=makeContext(), report=orderDiscovery(), [row]=report.flows;
+  const render=()=>discoveryResult(report,{id:'active'});
+  const lookup=view=>view.children.flatMap(el=>el.children||[]).find(el=>el.attributes?.['aria-label']==='Form field');
+  row.form=null;
+  assert.equal(lookup(render()),undefined);
+  row.form={rules:[{field:'missing',label:'Unknown',refs:[]}]};
+  assert.equal(lookup(render()),undefined);
+  row.form.rules.push({field:'code',label:'Required',refs:[row.steps[0]]});
+  const [pair]=row.lengthPairs;
+  for(const pairs of [[pair,pair],[{...pair,refs:[]}],[{...pair,api:[20,1]}],[{...pair,field:'Code'}],undefined]){
+    row.lengthPairs=pairs;
+    const view=render(), select=lookup(view);
+    select.value='code';
+    select.listeners.change();
+    assert.match(view.textContent,/API length unknown/);
+    assert.doesNotMatch(view.textContent,/missing \(1\)/);
+  }
+});
+
 test('saved reports compare each field in both directions and ignore moved lines',()=>{
   const {flowDelta}=makeContext();
   const before=orderDiscovery(), after=orderDiscovery();
