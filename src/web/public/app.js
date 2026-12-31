@@ -2995,6 +2995,36 @@ function surefirePicker(display, reset) {
   } };
 }
 
+// A shared criterion is a reason to compare the two observations. It does
+// not establish that a particular test exercised the path in a review note.
+function testReview(d, { ac, links }, results) {
+  if (!links.length) return h('p', { class: 'muted' }, 'No linked review item.');
+  const direct = links.filter(item => item.kind === 'ac');
+  const compare = direct.length === 1 && direct[0].result === 'pass' && !mixedAnswers(direct[0]) &&
+    results.some(row => row.result === 'failed');
+  const body = h('div', {});
+  const fold = h('details', { class: 'qa-review', ontoggle: () => {
+    if (!fold.open || body.children.length) return;
+    add(body,
+      h('p', { class: 'small' }, 'Compare the test setup with the path reviewed. A shared criterion alone does not establish the cause.'),
+      links.map(item => {
+        const notes = item.verdicts || [];
+        return h('div', { class: 'check-copy' },
+          h('strong', {}, item.id, item.kind === 'ac' ? ' · Criterion' : item.kind === 'rule' ? ' · Related rule' : ' · Related item',
+            ' · ', ITEM_RESULT[item.result] || 'Unknown', mixedAnswers(item) ? ' · Mixed answers' : '',
+            item.label === 'INFERRED' ? ' · Inferred' : ''),
+          item.kind !== 'ac' && item.text ? h('p', {}, item.text) : null,
+          notes.length ? notes.map(note => h('div', {},
+            h('p', {}, h('strong', {}, note.role, ' · ', note.unit_id, ' · ', ITEM_RESULT[note.verdict] || note.verdict),
+              h('span', { class: 'check-original' }, note.note)),
+            note.before ? h('p', { class: 'small muted' }, 'Before this change · ', note.before.text) : null,
+            checkEvidence(d, item.id, note))) : h('p', { class: 'muted' }, 'No review notes recorded.'));
+      }));
+  } }, h('summary', {}, 'Review notes for ', ac.id,
+    compare ? h('span', { class: 'warn' }, ' · Review matched · At least one test failed') : null), body);
+  return fold;
+}
+
 function testComparison(d, criteria) {
   const v = d.validation, head = d.identity?.head_sha, context = v?.context_id;
   if (!criteria || d.legacyUnbound !== false || d.reviewSpec?.citationsUnavailable ||
@@ -3036,7 +3066,8 @@ function testComparison(d, criteria) {
           unlinked.length === 1 ? ' unlinked test' : ' unlinked tests'), tests(unlinked)) : null,
         entries.map(([id, { ac }]) => h('div', { class: 'qa-result' },
           h('strong', {}, id, ac.kind === 'inferred' ? ' · Inferred' : ''), ' · ', ac.then,
-          matches.has(id) ? tests(matches.get(id)) : h('div', { class: 'muted' }, 'No matching result'))));
+          matches.has(id) ? tests(matches.get(id)) : h('div', { class: 'muted' }, 'No matching result'),
+          testReview(d, criteria.get(id), matches.get(id) || []))));
     }
     render(false);
     put(output,

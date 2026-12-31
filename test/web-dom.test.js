@@ -3468,3 +3468,45 @@ test('test plans refuse duplicate keys, reused methods, unknown criteria and uns
   }
   assert.equal(typeof app.compareTestPlan(plan, criteria, [{ rows: '' }]), 'string');
 });
+
+test('a failed test can be compared with the saved review without inferring a defect', () => {
+  const app = makeContext(), d = qaReviewFixture();
+  d.items[0].verdicts = [{ role: 'technical', unit_id: 'V0', verdict: 'pass', note: '<img> once', evidence: [] }];
+  const before = JSON.stringify(d), root = app.itemsView(d);
+  const box = elements(root).find(e => e.getAttribute('aria-label') === 'Test results');
+  box.value = ['AC1', 'IT1', 'failed', d.identity.head_sha, d.validation.context_id].join('\t');
+  elements(root).find(e => e.tagName === 'button' && e.textContent === 'Compare results').listeners.click();
+  const rows = elements(root).filter(e => e.className === 'qa-result');
+  assert.match(rows[0].textContent, /Review matched.*test failed/);
+  assert.match(rows[1].textContent, /No linked review item/);
+  const fold = elements(rows[0]).find(e => e.className === 'qa-review');
+  assert.doesNotMatch(fold.textContent, /once/);
+  fold.open = true;
+  fold.listeners.toggle();
+  fold.listeners.toggle();
+  assert.equal(fold.textContent.split('<img> once').length, 2);
+  assert.match(fold.textContent, /No citations recorded/);
+  assert.ok(!elements(fold).some(e => e.tagName === 'img'));
+  assert.equal(JSON.stringify(d), before);
+  box.listeners.input();
+  assert.ok(!elements(root).some(e => e.className === 'qa-review'));
+});
+
+test('test comparisons distinguish mixed answers, related rules and missing outcomes', () => {
+  const app = makeContext(), d = qaReviewFixture();
+  const ac = d.reviewSpec.requirements[0], direct = d.items[0];
+  const rule = { ...direct, id: 'R1', kind: 'rule' };
+  const mixed = { ...direct, verdicts: [{ verdict: 'pass' }, { verdict: 'fail' }] };
+  const draw = (links, results) => app.testReview(d, { ac, links }, results.map(result => ({ result })));
+  for (const rows of [[], ['skipped'], ['blocked'], ['error'], ['passed']]) {
+    assert.doesNotMatch(draw([direct], rows).textContent, /Review matched.*test failed/);
+  }
+  for (const links of [[rule], [mixed], [direct, { ...direct, id: 'I3', result: 'fail' }]]) {
+    assert.doesNotMatch(draw(links, ['failed']).textContent, /Review matched.*test failed/);
+  }
+  const details = draw([mixed, rule], ['failed']);
+  details.open = true;
+  details.listeners.toggle();
+  assert.match(details.textContent, /Mixed answers/);
+  assert.match(details.textContent, /R1.*Related rule/);
+});

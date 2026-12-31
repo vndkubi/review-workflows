@@ -106,6 +106,12 @@ The total includes unlinked failures. Excluded rows stay visible as warnings
 and do not count. **Show all results** restores skipped, blocked and passing
 tests and criteria without a matching result.
 
+Open **Review notes** under a criterion to compare the reported tests with
+the saved review. Expand a reference to inspect the cited code. If the review
+matched but a test failed, check the test setup and inputs against the path
+described in the note. A related rule may cover several criteria. These
+links do not change review results or establish why a test failed.
+
 ### Check for missing tests against a CI plan
 
 Two modules may test the same requirement. A passing API test can leave the
