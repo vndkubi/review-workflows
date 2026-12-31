@@ -3800,3 +3800,85 @@ test('a legacy flow with missing edges keeps entry point and outcomes unknown',(
   }
   assert.doesNotMatch(panel.textContent,/undefined|navigates|successfully/);
 });
+
+function orderDiscovery() {
+  const ref={file:'orders.ts',line:5,quote:'<input>'};
+  const rules=['minLength','maxLength'].map(bound=>({field:'code',bound,refs:[ref]}));
+  return {args:['shop/web','a'.repeat(40),'shop/api','b'.repeat(40)],gaps:[],flows:[
+    {method:'place',verb:'post',route:'/orders',steps:[ref,ref,{label:'placeOrder'}],form:{rules},
+      lengthPairs:[{field:'code',client:[1,20],api:[1,20],refs:[ref]}]}]};
+}
+
+test('saved reports compare each field in both directions and ignore moved lines',()=>{
+  const {flowDelta}=makeContext();
+  const before=orderDiscovery(), after=orderDiscovery();
+  after.flows[0].lengthPairs[0].refs[0].line++;
+  assert.equal(flowDelta(before,after).changes.length,0);
+  for (const side of ['client','api']) {
+    const pair=after.flows[0].lengthPairs[0];
+    pair[side]=[10,10];
+    const delta=flowDelta(before,after);
+    assert.equal(delta.fields,1);
+    assert.equal(delta.changes.length,1);
+    assert.equal(delta.changes[0].side,side);
+    assert.equal(delta.changes[0].before.refs[0].line,5);
+    assert.equal(delta.changes[0].after.refs[0].line,6);
+    assert.deepEqual([...delta.changes[0].samples.removed],[9,11]);
+    assert.deepEqual([...flowDelta(after,before).changes[0].samples.added],[9,11]);
+    pair[side]=[1,20];
+  }
+});
+
+test('unmatched writes, duplicate fields, legacy reports and incomplete evidence remain gaps',()=>{
+  const {flowDelta}=makeContext();
+  const baseline=orderDiscovery();
+  for (const change of [
+    (r,f)=>r.flows.push(f),r=>r.flows.pop(),(r,f)=>f.route='/other',(r,f)=>f.method='other',
+    (r,f)=>f.steps[2]=null,(r,f)=>f.steps[2].label='other',(r,f)=>f.verb='put',
+    (r,f)=>delete f.lengthPairs,(r,f)=>f.lengthPairs.push(f.lengthPairs[0]),
+    (r,f)=>f.lengthPairs[0].refs=[],(r,f)=>f.form=null
+  ]) {
+    const target=orderDiscovery();
+    target.flows[0].lengthPairs[0].api=[2,5];
+    change(target,target.flows[0]);
+    for (const delta of [flowDelta(baseline,target),flowDelta(target,baseline)]) {
+      assert.equal(delta.fields,0);
+      assert.equal(delta.changes.length,0);
+      assert.ok(delta.gaps.length);
+    }
+  }
+  for (const index of [0,2]) {
+    const target=orderDiscovery();
+    target.args[index]='different/repo';
+    assert.throws(()=>flowDelta(baseline,target),/repositories/);
+  }
+});
+
+test('a delayed baseline cannot replace the new choice or hide a failed read',async()=>{
+  const app=makeContext();
+  await new Promise(resolve=>setImmediate(resolve));
+  const report=orderDiscovery(), {state}=vm.runInContext('({state})',app);
+  const job={id:'active',kind:'discovery',status:'succeeded',args:report.args};
+  state.jobs=[job,{...job,id:'old'},{...job,id:'new'},{...job,id:'failed',status:'failed'},
+    {...job,id:'other',args:['shop/mobile',...report.args.slice(1)]}];
+  const panel=app.flowComparison(job,report);
+  const select=panel.children[1].children.find(el=>el.tagName === 'select');
+  assert.equal(select.children.length,3);
+  let finish;
+  app.api=async(method,url)=>{
+    assert.equal(method,'GET');
+    if (url === '/api/jobs/old/flows') return new Promise(resolve=>{finish=resolve;});
+    throw Error('Report unavailable');
+  };
+  select.value='old';
+  const first=select.listeners.change();
+  select.value='new';
+  await select.listeners.change();
+  finish(report);
+  await first;
+  assert.match(panel.textContent,/Report unavailable/);
+  assert.doesNotMatch(panel.textContent,/changed limits/);
+  select.value='';
+  await select.listeners.change();
+  assert.doesNotMatch(panel.textContent,/Report unavailable/);
+});

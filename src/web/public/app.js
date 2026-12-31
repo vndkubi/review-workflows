@@ -5235,7 +5235,114 @@ function flowBrief({args,gaps},row) {
       h(items === tests ? 'ol' : 'ul',{},items.map(t=>h('li',{},clean(t)))))));
 }
 
-function discoveryResult(report) {
+function flowDelta(base,current) {
+  if ([0,2].some(i=>base.args[i] !== current.args[i])) throw Error('Choose the same repositories in the same roles.');
+  // A duplicate is unresolved even if its first occurrence looks like a match.
+  function index(rows,key) {
+    const map=new Map();
+    for (const row of rows) {
+      const id=key(row);
+      if (id) map.set(id,map.has(id) ? null : row);
+    }
+    return map;
+  }
+  const key=r=>r.route && r.steps[2]?.label && JSON.stringify([r.verb,r.route,r.method,r.steps[2].label]);
+  const label=r=>r.method+' · '+r.verb.toUpperCase()+' '+(r.route || 'unknown route');
+  const left=index(base.flows,key), right=index(current.flows,key);
+  const changes=[], gaps=[];
+  let fields=0, writes=0;
+  function bounds(row,pair) {
+    if (!pair?.refs?.length) return null;
+    const rules=row.form?.rules.filter(r=>r.field === pair.field && r.bound);
+    if (!rules || rules.length !== 2 || rules.some(r=>!r.refs?.length)) return null;
+    const range=([min,max],refs)=>({min,max,refs});
+    return {client:range(pair.client,rules.flatMap(r=>r.refs)),api:range(pair.api,pair.refs)};
+  }
+  for (const row of base.flows) {
+    if (!left.get(key(row)) || !right.get(key(row))) gaps.push('Baseline · '+label(row)+' · no unique match');
+  }
+  for (const row of current.flows) {
+    const old=left.get(key(row)), name=label(row);
+    if (!old || !right.get(key(row))) {
+      gaps.push('Current · '+name+' · no unique match');
+      continue;
+    }
+    const [a,b]=[old,row].map(r=>index(r.lengthPairs || [],p=>p.field));
+    const names=new Set([...a.keys(),...b.keys()]);
+    if (!names.size) gaps.push(name+' · no paired length limits');
+    const start=fields;
+    for (const field of names) {
+      const from=bounds(old,a.get(field)), to=bounds(row,b.get(field));
+      if (!from || !to) {
+        gaps.push(name+' · '+field+' · missing or ambiguous limits');
+        continue;
+      }
+      fields++;
+      for (const side of ['client','api']) {
+        const before=from[side], after=to[side];
+        if (before.min !== after.min || before.max !== after.max) {
+          changes.push({name,field,side,before,after,samples:requestSamples(before,after)});
+        }
+      }
+    }
+    if (fields > start) writes++;
+  }
+  return {changes,gaps,fields,writes};
+}
+
+function flowComparison(job,current,signal) {
+  const options=state.jobs.filter(j=>j.kind === 'discovery' && j.status === 'succeeded' && j.id !== job.id &&
+    j.args[0] === current.args[0] && j.args[2] === current.args[2]);
+  if (!options.length) return h('p',{class:'muted'},'Run discovery again for the same repositories to compare length limits.');
+  const pick=h('select',{'aria-label':'Baseline discovery job'},h('option',{value:''},'Choose a saved report'),
+    options.map(j=>h('option',{value:j.id},'Client '+j.args[1].slice(0,10)+' · API '+j.args[3].slice(0,10)+' · '+j.id)));
+  const output=h('div',{}), status=h('p',{role:'status'});
+  const range=r=>r.min === r.max ? 'exactly '+r.min : r.min+'–'+r.max;
+  function show(base) {
+    const {changes,gaps,fields,writes}=flowDelta(base,current);
+    const versions=[base,current].map(({args},i)=>h('div',{},h('b',{},i ? 'Current' : 'Baseline'),
+      [0,2].map(k=>h('div',{},args[k]+' · '+args[k+1]))));
+    const cards=changes.map(({name,field,side,before,after,samples})=>{
+      const offset=side === 'api' ? 2 : 0;
+      return h('details',{class:'length-pair'},
+        h('summary',{},h('strong',{},field+' · '+(offset ? 'API' : 'Form')+' '+range(before)+' → '+range(after)),
+          h('code',{},name)),
+        h('ul',{},samples.removed.length ? h('li',{},'Only within baseline limits: '+samples.removed.join(', ')) : null,
+          samples.added.length ? h('li',{},'Only within current limits: '+samples.added.join(', ')) : null,
+          h('li',{},samples.common == null ? 'No shared length.' : 'Within both limits: '+samples.common)),
+        h('details',{},h('summary',{},'Inspect both sources'),[before,after].map(({refs},i)=>{
+          const args=[base,current][i].args;
+          return h('div',{},h('b',{},(i ? 'Current' : 'Baseline')+' · '+args[offset]+' · '+args[offset+1]),
+            refs.map(r=>h('div',{},r.file+':'+r.line,h('pre',{class:'code'},r.quote))));
+        })));
+    });
+    put(output,h('details',{},h('summary',{},'Compared revisions'),versions),
+      base.gaps.map(g=>h('p',{class:'notice'},'Baseline · '+g)),
+      current.gaps.map(g=>h('p',{class:'notice'},'Current · '+g)),
+      cards.length ? h('p',{},'Try the sample lengths in ASCII through the form and directly through the API. Check what was sent, the response and the saved value after reloading.') : null,
+      cards,gaps.length ? h('details',{},h('summary',{},'Not compared ('+gaps.length+')'),h('ul',{},gaps.map(g=>h('li',{},g)))) : null,
+      h('p',{class:'muted'},'Only paired length limits are compared. Other fields, rules and runtime behavior are unchecked.'));
+    put(status,(fields ? changes.length+' changed limits' : 'No comparable limits')+' · '+fields+' field pairs across '+writes+' of '+current.flows.length+' current writes.');
+  }
+  let revision=0;
+  pick.addEventListener('change',async()=>{
+    const version=++revision;
+    put(output);
+    put(status,pick.value ? 'Loading baseline…' : '');
+    if (!pick.value) return;
+    try {
+      const base=await api('GET','/api/jobs/'+encodeURIComponent(pick.value)+'/flows',undefined,signal);
+      if (version === revision && !signal?.aborted) show(base);
+    } catch (err) {
+      if (version === revision && !signal?.aborted) put(status,err.message);
+    }
+  });
+  return h('details',{class:'flow-comparison'},h('summary',{},'Compare with a saved report'),
+    h('label',{},'Baseline for length limits',pick),status,output);
+}
+
+
+function discoveryResult(report,job,signal) {
   const {args,flows,gaps} = report;
   const incomplete = r=>r.steps.some(s=>!s);
   const missing = flows.filter(incomplete).length;
@@ -5339,6 +5446,7 @@ function discoveryResult(report) {
     h('p',{},'Static candidates only. API summaries come from OpenAPI. Matching names do not prove routing, permissions, a database commit or a successful user journey. Reads and background jobs are outside this view.'),
     gaps.map(g=>h('p',{class:'notice'},g)),
     h('details',{},h('summary',{},'Pinned revisions'),h('p',{},args[0]+' · '+args[1]),h('p',{},args[2]+' · '+args[3])),
+    flowComparison(job,report,signal),
     h('label',{},'Show',filter),count,results,h('a',{href:'#/discovery'},'Discover another pair'));
 }
 
@@ -5346,7 +5454,7 @@ async function loadDiscovery(job,progress,signal) {
   if (job.kind !== 'discovery' || job.status !== 'succeeded') return;
   try {
     const result = await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
-    if (!signal?.aborted) put(progress,discoveryResult(result));
+    if (!signal?.aborted) put(progress,discoveryResult(result,job,signal));
   } catch (err) {
     if (!signal?.aborted) put(progress,h('p',{class:'notice'},err.message));
   }

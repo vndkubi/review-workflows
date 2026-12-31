@@ -102,6 +102,13 @@ for ASCII boundary cases and the source lines behind each limit. Verify
 the serialized value and actual response separately. Other constraints,
 transformations and fields without paired limits remain unchecked.
 
+Open **Compare with a saved report** on a completed job. Pick a baseline
+for the same client and server repositories. The open job is the current
+side. Compare changes in form and API length limits, inspect both sources
+and try the suggested lengths. **Not compared** lists ambiguous or missing
+matches. A changed limit alone cannot tell you whether a write succeeds.
+Check the outgoing request and read the saved value back after reloading.
+
 Install the optional parsers in ARW with
 `npm ci --ignore-scripts --prefix tools/route-parsers`. Use JDK 11+ for the
 Java steps. You can also run the job directly, for example
