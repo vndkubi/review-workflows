@@ -3443,3 +3443,28 @@ test('failure view counts matching rows only and never interprets a test name as
   assert.equal(app.failedTestRows({ matches, excluded: ['failed'] }).count, 0);
   assert.equal(app.failedTestRows({ matches: new Map(), unlinked: [{ result: 'failed' }] }).count, 1);
 });
+
+test('a passed API test does not account for the same planned worker test', () => {
+  const app = makeContext(), criteria = new Map([['AC1', {}]]);
+  const link = { ac: 'AC1', component: 'api', test: 'Cart.run', decision: 'D1', scenario: 'S1' };
+  const plan = JSON.stringify({ links: [link, { ...link, component: 'worker', scenario: 'S2' }] });
+  const report = { module: 'api', rows: 'AC1\tCart.run\tpassed\tx\ty\nAC1\tCart.extra\tfailed\tx\ty' };
+  const data = app.compareTestPlan(plan, criteria, [report]);
+  assert.equal(data.missing.length, 1);
+  assert.equal(data.missing[0].scenario, 'S2');
+  assert.equal(data.extra.length, 1);
+  assert.match(data.extra[0], /Cart.extra/);
+  assert.equal(data.required, 2);
+});
+
+test('test plans refuse duplicate keys, reused methods, unknown criteria and unscoped reports', () => {
+  const app = makeContext(), criteria = new Map([['AC1', {}]]);
+  const link = { ac: 'AC1', component: 'api', test: 'Cart.run', decision: 'D1', scenario: 'S1' };
+  const plan = JSON.stringify({ links: [link] });
+  for (const text of [plan.replace('"ac"', '"ac":"AC2","ac"'), plan.replace('"links"', '"links":[],"links"'),
+    plan.replace('AC1', 'AC2'), plan.replace('Cart.run', 'Cart.*'), plan.replace('D1', ''),
+    JSON.stringify({ links: [link, { ...link, scenario: 'S2' }] }), '{"links":[]}', '{']) {
+    assert.equal(typeof app.compareTestPlan(text, criteria, [{ module: 'api', rows: '' }]), 'string');
+  }
+  assert.equal(typeof app.compareTestPlan(plan, criteria, [{ rows: '' }]), 'string');
+});

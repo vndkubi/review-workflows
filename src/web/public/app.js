@@ -2779,7 +2779,7 @@ function surefireRows(suite) {
   for (const [kind, value] of Object.entries(counts)) {
     check(attr(suite, kind === 'skipped' ? kind : kind + 's') === String(value));
   }
-  return { rows: rows.join('\n'), unlinked, head, context, module: props.get('arw.module'), ids: seen };
+  return { rows: rows.join('\n'), unlinked, head, context, module: props.get('arw.module'), plan: props.get('arw.plan.sha256'), ids: seen };
 }
 
 // A method can occur in several Maven modules, but a repeated method in
@@ -2824,9 +2824,65 @@ function failedTestRows({ matches, unlinked = [] }) {
   return { ...out, count };
 }
 
+// The five-field check-stage plan has one scenario per module and method.
+// Presence and outcome are separate. Never infer a link from a method name.
+function compareTestPlan(raw, criteria, reports) {
+  const invalid = 'Check plan.json for unique links with ac, component, test, decision and scenario IDs.';
+  let plan;
+  try { plan = JSON.parse(raw); } catch { return invalid; }
+  const links = plan?.links;
+  if (!Array.isArray(links) || !links.length || links.length > 10000 || Object.keys(plan).length !== 1 ||
+      // The only allowed strings are IDs and known keys. Count key delimiters
+      // before accepting the parsed shape so duplicate JSON keys cannot disappear.
+      raw.match(/"\s*:/g)?.length !== 1 + 5 * links.length) return invalid;
+  const pending = new Map(), extra = [], reported = [];
+  const id = value => typeof value === 'string' && /^[\w][\w.:-]{0,127}$/.test(value);
+  for (const [i, link] of links.entries()) {
+    if (!link || Object.keys(link).length !== 5 || !id(link.decision) || !id(link.scenario) ||
+        !id(link.component) || !id(link.test) || !/^\w+(?:\.\w+)+$/.test(link.test) ||
+        !criteria.has(link.ac)) return 'Link ' + (i + 1) + ' · ' + invalid;
+    const key = link.component + ' · ' + link.test;
+    if (pending.has(key)) return 'Plan repeats a method in the same module. Use one scenario per method.';
+    pending.set(key, link);
+  }
+  for (const report of reports) {
+    if (!report.module) return 'Set arw.module on every report when comparing a plan.';
+    if (!report.rows) continue;
+    for (const row of report.rows.split('\n')) {
+      const [ac, test, result] = row.split('\t');
+      const key = report.module + ' · ' + test;
+      if (pending.get(key)?.ac === ac) {
+        reported.push({ ...pending.get(key), result });
+        pending.delete(key);
+      } else extra.push(ac + ' · ' + key);
+    }
+  }
+  return { required: links.length, missing: [...pending.values()], extra, reported };
+}
+
+function testPlanSummary({ required, missing, extra, reported }) {
+  const item = row => h('li', {}, row.ac, ' · ', row.decision, ' · ', row.scenario,
+    ' · ', row.component, ' · ', row.test, row.result ? h('strong', {}, ' · ', row.result) : null);
+  return h('div', {},
+    h('h4', {}, reported.length, ' of ', required, ' planned tests reported'),
+    h('p', { class: 'muted' }, 'Counts include failed and skipped tests. Unlinked tests do not satisfy the plan.'),
+    missing.length ? h('details', { open: true }, h('summary', {}, missing.length, ' missing from reports'),
+      h('ul', {}, missing.map(item))) : null,
+    reported.length ? h('details', {}, h('summary', {}, 'Reported scenarios'),
+      h('ul', {}, reported.map(item))) : null,
+    extra.length ? h('details', { open: true }, h('summary', {}, extra.length, ' mappings outside the plan'),
+      h('ul', {}, extra.map(line => h('li', {}, line)))) : null);
+}
+
+async function fileDigest(bytes) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+    n => n.toString(16).padStart(2, '0')).join('');
+}
+
 function surefirePicker(display, reset) {
   const slots = h('div', {});
   const inputs = new Set();
+  const plan = h('input', { type: 'file', accept: '.json', 'aria-label': 'Expected test plan', onchange: changed });
   const digest = h('textarea', { rows: 2, autocomplete: 'off', spellcheck: 'false',
     'aria-label': 'Expected SHA-256', placeholder: 'One SHA-256 per file, in any order' });
   const status = h('div', { role: 'status', class: 'small' });
@@ -2872,16 +2928,27 @@ function surefirePicker(display, reset) {
     if (hashes.length && hashes.length !== files.length) {
       return say('Selected ' + files.length + ' files for ' + hashes.length + ' digests. Check for missing or extra files.');
     }
+    const expectedPlan = plan.files[0];
     const reports = [], details = [];
     let total = 0, at = '';
     try {
+      let raw, planHash;
+      if (expectedPlan) {
+        at = 'Plan · ';
+        if (!expectedPlan.size || expectedPlan.size > 16 * 1024 * 1024) return say('Choose a nonempty plan up to 16 MiB.');
+        say('Reading plan locally…');
+        const bytes = await expectedPlan.arrayBuffer();
+        if (current !== generation) return;
+        planHash = await fileDigest(bytes);
+        if (current !== generation) return;
+        raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      }
       for (const [i, file] of files.entries()) {
         at = 'File ' + (i + 1) + ' of ' + files.length + ' · ';
         say(at + 'Reading locally…');
         const bytes = await file.arrayBuffer();
         if (current !== generation) return;
-        const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
-          n => n.toString(16).padStart(2, '0')).join('');
+        const hash = await fileDigest(bytes);
         if (current !== generation) return;
         if (hashes.length && !expected.delete(hash)) return say(at + 'File differs from the supplied digest list or repeats a file.');
         const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -2889,16 +2956,18 @@ function surefirePicker(display, reset) {
         const doc = new DOMParser().parseFromString(xml, 'application/xml');
         if (doc.querySelector('parsererror')) return say(at + 'Check the XML syntax.');
         const report = surefireRows(doc.documentElement);
+        if (expectedPlan && report.plan !== planHash) return say(at + 'Missing or different arw.plan.sha256. Check the original plan used by CI.');
         total += report.ids.size;
         if (total > 10000) return say('Compare at most 10,000 tests at a time.');
         reports.push(report);
         details.push(at + 'SHA-256 ' + hash);
       }
-      display(reports);
+      display(reports, raw);
       const note = hashes.length ? 'Matches supplied digest list' : 'No independent digest supplied. File completeness unknown.';
-      put(status, h('p', {}, note), files.length === 1 ? details[0] :
+      put(status, h('p', {}, note), planHash ? h('p', {}, 'Plan SHA-256 · ', planHash) : null, files.length === 1 ? details[0] :
         h('details', {}, h('summary', {}, 'File digests (' + files.length + ')'), details.map(line => h('div', {}, line))));
     } catch {
+      if (current === generation && at === 'Plan · ') return say('Cannot read plan.json. Check UTF-8 and file access.');
       if (current === generation) say(at + 'Cannot read this report. Check UTF-8, Surefire counts, unique tests and ARW properties.');
     }
   }
@@ -2906,12 +2975,20 @@ function surefirePicker(display, reset) {
     h('summary', {}, 'Compare Maven Surefire XML reports'),
     h('p', {}, 'Select one or more reports. For multiple files, set arw.module in each suite alongside arw.head, arw.review and the arw.ac mappings.'),
     slots, h('button', { type: 'button', class: 'btn', onclick: () => addPicker().focus() }, 'Add another folder'),
+    h('details', {}, h('summary', {}, 'Check planned tests (optional)'),
+      h('p', {}, 'Choose the independent check-stage plan.json. Each suite needs arw.module and arw.plan.sha256. Matching bytes do not prove who ran the tests.'),
+      h('div', { class: 'row' }, plan, h('button', { type: 'button', class: 'btn', onclick: () => {
+        plan.value = '';
+        changed();
+        plan.focus();
+      } }, 'Remove plan'))),
     h('label', {}, 'CI file digests (optional)', digest),
     h('p', { class: 'small' }, 'Read locally. A matching digest checks file bytes only. Verify the producer separately.'),
     h('button', { type: 'button', class: 'btn', onclick: load }, 'Compare XML'), status);
   return { panel, clear: () => {
     clear();
     digest.value = '';
+    plan.value = '';
     inputs.clear();
     put(slots);
     addPicker();
@@ -2936,10 +3013,12 @@ function testComparison(d, criteria) {
     reset();
     display();
   }
-  function display(reports) {
+  function display(reports, rawPlan) {
     (reports ? xml.panel : results).append(output);
     const data = reports ? combineSurefire(reports, criteria, head, context) : compareTestRows(input.value, criteria, head, context);
     if (typeof data === 'string') return put(output, h('p', { class: 'notice' }, data));
+    const plan = rawPlan === undefined ? null : compareTestPlan(rawPlan, criteria, reports);
+    if (typeof plan === 'string') return put(output, h('p', { class: 'notice' }, plan));
     const failures = failedTestRows(data);
     const list = h('div', {});
     const toggle = h('button', { type: 'button', onclick: () => render(!filtered) });
@@ -2962,6 +3041,7 @@ function testComparison(d, criteria) {
     render(false);
     put(output,
       reports ? h('h4', {}, reports.length === 1 ? 'Surefire report' : reports.length + ' Surefire reports') : null,
+      plan ? testPlanSummary(plan) : null,
       reports && !data.matches.size ? h('p', { class: 'notice' }, 'No linked tests. Check the arw.ac mappings.') : null,
       h('h4', {}, data.matches.size, ' of ', criteria.size, ' criteria have matching reports'),
       failures.count ? h('div', { class: 'row' },

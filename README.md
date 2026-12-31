@@ -106,6 +106,32 @@ The total includes unlinked failures. Excluded rows stay visible as warnings
 and do not count. **Show all results** restores skipped, blocked and passing
 tests and criteria without a matching result.
 
+### Check for missing tests against a CI plan
+
+Two modules may test the same requirement. A passing API test can leave the
+worker scenario untested. Open **Check planned tests** in the XML comparison
+and select the independent [check-stage plan](docs/stage-check.md) used by CI.
+For example, save this as `plan.json` before running the tests.
+
+~~~json
+{"links":[
+  {"ac":"AC1","decision":"D1","scenario":"SC1","component":"api","test":"demo.CartTest.appliesDiscount"},
+  {"ac":"AC1","decision":"D1","scenario":"SC2","component":"worker","test":"demo.CartTest.appliesDiscount"}
+]}
+~~~
+
+Set `arw.module` to the component and `arw.plan.sha256` to the lowercase SHA-256
+of the original file bytes in each suite alongside the existing review and
+criterion properties. Compute the digest in trusted CI before execution.
+Never retrofit a new digest onto old results.
+
+Use exactly these five ID fields with one scenario per module and method,
+up to 10,000 links and 16 MiB. Missing tests, unexpected mappings and
+unlinked tests stay separate. Open **Reported scenarios** for individual
+outcomes. A skipped or failed test counts as reported. A digest match alone
+cannot establish execution or provenance. Run the independent CI status
+rule and keep human approval separate.
+
 ### Compare reports from multiple Maven modules
 
 Configure a stable, distinct module ID in the Surefire plugin configuration.
