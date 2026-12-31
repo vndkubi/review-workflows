@@ -69,3 +69,49 @@ test('server routes retain line numbers and reject duplicate shapes or overrides
 test('retired checkouts cannot supply routes',()=>{
   for (const side of [true,false]) assert.deepEqual(inventory({checkout:null},side),{base:null,head:null});
 });
+
+const bodySpec = spec+`      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Order'
+components:
+  schemas:
+    Order:
+      type: object
+      properties:
+        note:
+          type: string
+          minLength: 0
+          maxLength: 255
+`;
+
+test('JSON request limits cite the reference and both scalar lines',()=>{
+  const {body} = api(bodySpec)[0];
+  assert.equal(body.schema,'Order');
+  assert.equal(body.ref.line,12);
+  const [field] = body.fields;
+  assert.deepEqual([field.key,field.min,field.max],['note',0,255]);
+  assert.equal(field.low.line,20);
+  assert.equal(field.high.line,21);
+  assert.equal(field.high.quote,'maxLength: 255');
+});
+
+test('unsupported body declarations preserve the route without attributing bounds',()=>{
+  for (const [part,value] of [
+    ['requestBody:', 'responses:'],['application/json:', 'text/plain:'],
+    ['application/json:', 'text/plain: {}\n          application/json:'],
+    ['#/components/schemas/Order','other.yml#/components/schemas/Order'],
+    ['#/components/schemas/Order','#/components/schemas/Missing'],
+    ['type: object','type: object\n      allOf: []'],
+    ['type: string','type: number'],['type: string','type: string\n          readOnly: true'],
+    ['type: string','type: string\n          oneOf: []'],
+    ['minLength: 0','minLength: -1'],['minLength: 0','minLength: 256'],
+    ['maxLength: 255','maxLength: 4.5'],['maxLength: 255','maxLength: "255"'],
+    ['maxLength: 255','description: none']
+  ]) {
+    const [row] = api(bodySpec.replace(part,value));
+    assert.equal(row.operation,'saveOrder');
+    assert.equal(row.body,null,value);
+  }
+});

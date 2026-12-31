@@ -7867,6 +7867,57 @@ function routeMatch(call,operations) {
   return hits.length === 1 && hits[0].operation ? hits[0] : null;
 }
 
+function requestLimits(call,server) {
+  const base = routeMatch(call,server.base || []), head = routeMatch(call,server.head || []);
+  if (!base?.body || !head?.body || base.route !== head.route || base.operation !== head.operation ||
+      base.body.schema !== head.body.schema) return null;
+  const current = new Map(head.body.fields.map(f=>[f.key,f]));
+  const checked = base.body.fields.filter(f=>current.has(f.key));
+  if (!checked.length) return null;
+  const changed = checked.map(before=>({before,after:current.get(before.key)}))
+    .filter(({before,after})=>before.min !== after.min || before.max !== after.max);
+  return {base,head,checked:checked.length,changed};
+}
+
+function requestSamples(before,after) {
+  const min = Math.max(before.min,after.min);
+  return {removed:compareLengths(before,after),added:compareLengths(after,before),
+    common:min <= Math.min(before.max,after.max) ? min : null};
+}
+
+function requestPanel(limits,server) {
+  if (!limits) return h('p',{class:'small'},'Request lengths not compared. Check both operations and their JSON schemas.');
+  const {base,head,checked,changed} = limits;
+  const intro = 'Server request lengths · '+changed.length+' changed out of '+checked+' compared';
+  if (!changed.length) return h('p',{class:'small'},intro);
+  const select = h('select',{'aria-label':'Changed request field'},changed.map(({before})=>
+    h('option',{},base.body.schema+'.'+before.key)));
+  const detail = h('div',{});
+  function evidence(label,op,field,key) {
+    const reader = {id:server.id,pairPin:server,validation:{context_id:server.context.slice(0,16)}};
+    const range = field.min === field.max ? 'exactly '+field.min : field.min+'–'+field.max;
+    const unit = field.min === 1 && field.max === 1 ? ' character' : ' characters';
+    return h('section',{class:'panel'},h('strong',{},label+' · '+range+unit),
+      h('p',{class:'small'},server[key].slice(0,12)),
+      h('ul',{},[op.body.ref,field.low,field.high].map(r=>FindingReader.citation(reader,{
+        kind:'code',revision:key === 'base' ? 'base' : 'reviewed',path:op.file,
+        start_line:r.line,end_line:r.line,quote:r.quote}))));
+  }
+  function update() {
+    const {before,after} = changed[select.selectedIndex];
+    const {removed,added,common} = requestSamples(before,after);
+    put(detail,h('p',{},'Try these character counts with otherwise valid data.'),
+      h('ul',{},removed.length ? h('li',{},'Base only · '+removed.join(', ')) : null,
+        added.length ? h('li',{},'New only · '+added.join(', ')) : null,
+        h('li',{},common === null ? 'No shared length' : 'Both versions · '+common)),
+      h('div',{class:'pair-cells'},evidence('Base server',base,before,'base'),evidence('New server',head,after,'head')));
+  }
+  select.addEventListener('change',update);
+  update();
+  return h('section',{class:'request-limits'},h('h3',{},intro),
+    h('p',{},'Only declared lengths are compared. Patterns, client payloads and live responses are unchecked.'),select,detail);
+}
+
 function pairRoutes(client,server,signal) {
   const output = h('div',{}), status = h('p',{role:'status'});
   const run = h('button',{type:'button',class:'btn',onclick:load},'Find write routes');
@@ -7891,11 +7942,11 @@ function pairRoutes(client,server,signal) {
         status.textContent = 'No supported Angular write calls found. Other request styles are not checked.';
         return;
       }
-      const pairs = calls.map(call=>({call,op:routeMatch(call,operations)}));
+      const pairs = calls.map(call=>({call,op:routeMatch(call,operations),limits:requestLimits(call,s)}));
       const matched = pairs.filter(r=>r.op).length;
       status.textContent = matched+' of '+calls.length+' detected writes have a candidate · '+(calls.length-matched)+' unresolved';
-      const select = h('select',{'aria-label':'Client write'},pairs.map(({call,op})=>
-        h('option',{},call.method+' · '+call.verb.toUpperCase()+' '+(op?.route || call.path || 'Unknown')+(op ? '' : ' · unresolved'))));
+      const select = h('select',{'aria-label':'Client write'},pairs.map(({call,op,limits})=>
+        h('option',{},call.method+' · '+call.verb.toUpperCase()+' '+(op?.route || call.path || 'Unknown')+(limits?.changed.length ? ' · length changed' : op ? '' : ' · unresolved'))));
       const detail = h('div',{});
       function side(label,pin,key,r,name) {
         const reader = {id:pin.id,pairPin:pin,validation:{context_id:pin.context.slice(0,16)}};
@@ -7911,16 +7962,18 @@ function pairRoutes(client,server,signal) {
       function inspect() {
         if (select.selectedIndex < 0) return put(detail,h('p',{},
           'No unique call with the previous file, method and verb. Select a write to inspect.'));
-        const {call,op} = pairs[select.selectedIndex];
+        const {call,op,limits} = pairs[select.selectedIndex];
         selection = identity(call);
         put(detail,h('h3',{},call.verb.toUpperCase()+' '+(op?.route || call.path || 'Unknown path')),
           h('div',{class:'pair-cells'},side('Client',client,a,call,call.method),op ?
             side('OpenAPI',server,b,op,op.operation) :
             h('p',{},call.path ? 'No unique operation. Check the server URL, path and method.' :
-              'Cannot resolve the URL from this service. Inspect the call manually.')));
+              'Cannot resolve the URL from this service. Inspect the call manually.')),requestPanel(limits,server));
       }
       select.addEventListener('change',inspect);
-      put(rows,h('label',{},'Client write',select),detail);
+      put(rows,h('p',{class:'small'},'Server request lengths compared for '+pairs.filter(p=>p.limits).length+
+        ' of '+pairs.length+' writes · '+pairs.filter(p=>p.limits?.changed.length).length+' with changes'),
+        h('label',{},'Client write',select),detail);
       inspect();
     }
     choose.addEventListener('change',show);

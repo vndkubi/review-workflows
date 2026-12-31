@@ -3737,3 +3737,29 @@ test('E2E routes require a unique path on the same server root and HTTP method',
   assert.equal(routeMatch(c,[op,{...op,operation:'duplicate'}]),null);
   assert.equal(routeMatch({...c,path:null},[op]),null);
 });
+
+test('request length comparisons require an unambiguous binding across server versions', () => {
+  const {requestLimits} = makeContext();
+  const call = {root:'a',verb:'post',path:'/accounts'};
+  const field = {key:'name',min:1,max:20};
+  const op = {...call,route:call.path,operation:'create',body:{schema:'Account',fields:[field]}};
+  const other = {...op,body:{schema:'Account',fields:[{...field,min:10,max:10}]}};
+  const result = head=>requestLimits(call,{base:[op],head});
+  assert.equal(result([op]).changed.length,0);
+  assert.equal(result([other]).changed[0].before.max,20);
+  assert.equal(result([other]).changed[0].after.max,10);
+  for (const diff of [{operation:'other'},{route:'/other'},{root:'b'},{verb:'put'},{body:null},
+    {body:{schema:'Other',fields:[field]}},{body:{schema:'Account',fields:[{...field,key:'other'}]}}]) {
+    assert.equal(result([{...other,...diff}]),null);
+  }
+  for (const head of [null,[],[other,other]]) assert.equal(result(head),null);
+});
+
+test('request samples distinguish narrowing, widening and disjoint lengths', () => {
+  const {requestSamples} = makeContext();
+  const a = {min:1,max:20}, b = {min:10,max:10}, c = {min:25,max:28};
+  const samples = (x,y)=>JSON.parse(JSON.stringify(requestSamples(x,y)));
+  assert.deepEqual(samples(a,b),{removed:[9,11],added:[],common:10});
+  assert.deepEqual(samples(b,a),{removed:[],added:[9,11],common:10});
+  assert.deepEqual(samples(a,c),{removed:[20],added:[25],common:null});
+});

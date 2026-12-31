@@ -115,6 +115,15 @@ Limits include 100 service files, 1 MiB per file, 5 MiB per Git read and
 500 declarations per side per revision. These are static candidates. Check
 production settings, path parameter values, payloads and execution separately.
 
+In **Client write**, **length changed** marks a difference between the base
+and new server for the same method, route, operation ID and local JSON
+request schema. Inspect the schema reference and bounds on both revisions.
+Try the suggested lengths with otherwise valid data. Only direct string
+properties with explicit minimum and maximum lengths are compared (up to
+50 per operation and 500 per revision). Added or removed fields, composed
+schemas, other media types and response bodies are outside this comparison.
+A shared length need not satisfy a pattern or other business rules.
+
 **Field length changes** compares literal min/max declarations in saved patches
 (up to 4 MiB, 50,000 lines and 200 declarations each). It looks for single-line named HTML
 text or tel inputs, adjacent Angular minLength/maxLength rules and simple
