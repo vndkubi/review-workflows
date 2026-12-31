@@ -988,6 +988,13 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 .pair-review label, .pair-review section { min-width: 0; }
 .pair-cells { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin: 12px 0; }
 .pair-observation { white-space: pre-wrap; border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
+.bulk-check { white-space: normal; margin-top: 12px; }
+.bulk-check summary { cursor: pointer; font-weight: 600; }
+.bulk-check textarea { min-height: 4rem; resize: vertical; }
+.bulk-item { display: grid; grid-template-columns: 1fr 1.6fr 1.3fr; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
+.bulk-item code { white-space: normal; overflow-wrap: anywhere; }
+.pair-observation .bulk-item { grid-template-columns: minmax(0,1fr); gap: 4px; }
+@media (max-width: 720px) { .bulk-item { grid-template-columns: minmax(0,1fr); gap: 4px; } }
 @media (max-width: 720px) { .pair-cells { grid-template-columns: 1fr; } }
 
 .pair-lengths select { display: block; max-width: 100%; margin: 4px 0 10px; }

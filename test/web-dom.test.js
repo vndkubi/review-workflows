@@ -3637,6 +3637,94 @@ test('review items show only explicit finding references with their status and c
   assert.doesNotMatch(view.textContent, /Other finding/);
 });
 
+test('bulk snapshots join by exact requested ID and preserve missing replies and mixed outcomes', () => {
+  const {compareBulkLists} = makeContext();
+  const request = '["01","1","C","c","__proto__"]';
+  const reply = '[{"id":"C","success":false,"error":"no_permission"},{"id":"01","success":true},' +
+    '{"id":"1","success":false,"error":"duplicate"},{"id":"__proto__","success":false}]';
+  const rows = compareBulkLists(request,reply,'["B","1","c"]','["C","D","c"]');
+  assert.deepEqual(Array.from(rows,x=>[x.id,x.success,x.error,x.immediate,x.reloaded]), [
+    ['01',true,null,false,false],['1',false,'duplicate',true,false],
+    ['C',false,'no_permission',false,true],['c',null,null,true,true],['__proto__',false,null,false,false],
+  ]);
+  assert.equal(compareBulkLists('["A"]','[]','[]','[]')[0].success,null);
+});
+
+test('bulk input never chooses between duplicate keys, unrelated results or incomplete captures', () => {
+  const {compareBulkLists} = makeContext();
+  const good = ['["A"]','[{"id":"A","success":false}]','[]','[]'];
+  assert.equal(compareBulkLists(...good)[0].success,false);
+  const invalid = [
+    [0,'[]'],[0,'[1]'],[0,'[" A"]'],[0,'["A","A"]'],[0,'["<img>"]'],[0,JSON.stringify(['a'.repeat(129)])],
+    [1,'[null]'],[1,'[{"id":"B","success":true}]'],[1,'[{"id":"A","success":0}]'],
+    [1,'[{"id":"A","success":false,"success":true}]'],[1,'[{"id":"B","\\u0069d":"A","success":true}]'],
+    [1,'[{"id":"A","success":true,"error":"duplicate"}]'],[1,'[{"id":"A","success":false,"error":null}]'],
+    [1,'[{"id":"A","success":true,"secret":"abc"}]'],[1,'[{"id":"A","success":true},{"id":"A","success":false}]'],
+    [2,''],[2,'["B","B"]'],[3,'{}'],[3,'["A",null]'],[3,'not-json-secret'],
+    [3,JSON.stringify(Array.from({length:10001},(_,i)=>String(i)))],[2,' '.repeat(999999)+'[]'],
+  ];
+  for (const [i,v] of invalid) {
+    const args = good.slice();
+    args[i] = v;
+    assert.throws(()=>compareBulkLists(...args), e=>/^(Requested IDs|Item results|Visible )/.test(e.message) && !e.message.includes('secret'));
+  }
+});
+
+test('bulk checks keep each pair observation separate, require matching scope and clear stale snapshots', () => {
+  const app = makeContext();
+  const observers = [];
+  app.MutationObserver = class { constructor(f){observers.push(f);} observe(){} };
+  const row = {request:'["A","C"]',response:'[{"id":"C","success":false}]'};
+  assert.equal(app.bulkCheck({...row,request:'[GET] /items'}),null);
+  assert.equal(app.bulkCheck({...row,response:'[OK]'}),null);
+  assert.equal(app.bulkCheck({...row,response:'{"items":[]}'}),null);
+  const panel = app.bulkCheck(row);
+  const nodes = tag => elements(panel).filter(n=>n.tagName===tag);
+  const fields = nodes('textarea');
+  assert.equal(fields.length,2);
+  assert.ok(fields.every(f=>f.getAttribute('spellcheck')==='false' && f.getAttribute('autocomplete')==='off'));
+  const submit = () => nodes('button').find(n=>n.textContent==='Compare lists').listeners.click();
+  const check = nodes('input')[0];
+  fields[0].value = '[]';
+  fields[1].value = '["C"]';
+  submit();
+  assert.doesNotMatch(panel.textContent,/Absent → Visible/);
+  check.checked = true;
+  submit();
+  assert.match(panel.textContent,/2 requested · 1 changed after reload · 1 missing result/);
+  assert.match(panel.textContent,/No result/);
+  assert.match(panel.textContent,/Absent → Visible/);
+  fields[0].listeners.input();
+  assert.equal(check.checked,false);
+  assert.doesNotMatch(panel.textContent,/Absent → Visible/);
+  check.checked = true;
+  submit();
+  observers[0]([{oldValue:''},{oldValue:null}]);
+  assert.equal(check.checked,false);
+  assert.deepEqual(fields.map(f=>f.value),['','']);
+  assert.doesNotMatch(panel.textContent,/Absent → Visible/);
+  assert.equal(row.request,'["A","C"]');
+  assert.equal(row.response,'[{"id":"C","success":false}]');
+});
+
+test('bulk results page in request order and show every late change without truncating the list', () => {
+  const app = makeContext();
+  const ids = Array.from({length:10000},(_,i)=>'A'+i);
+  const rows = app.compareBulkLists(JSON.stringify(ids),'[]','[]','["A9999"]');
+  const view = app.bulkResults(rows);
+  const idsShown = () => elements(view).map(n=>n.getAttribute('data-item-id')).filter(Boolean);
+  assert.equal(idsShown().length,40);
+  assert.equal(idsShown()[0],'A0');
+  const next = elements(view).find(n=>n.tagName==='button' && n.textContent==='Next');
+  next.listeners.click();
+  assert.equal(idsShown()[0],'A40');
+  const filter = elements(view).find(n=>n.tagName==='input');
+  filter.checked = true;
+  filter.listeners.change();
+  assert.deepEqual(idsShown(),['A9999']);
+  assert.match(view.textContent,/Absent → Visible/);
+});
+
 test('E2E observations distinguish interaction, old failures, missing and conflicting results', () => {
   const { pairMatrix } = makeContext();
   const client = {repo:'org/app',base:'a'.repeat(40),head:'b'.repeat(40)};

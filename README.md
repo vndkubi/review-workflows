@@ -201,6 +201,34 @@ directly. The hint requires unambiguous operation IDs and source lines.
 Older reports, unsupported declarations and other paths have no hint.
 This does not rule out another way to read the record.
 
+### Check a bulk action
+
+In **Review inbox → E2E review**, open **Check a bulk action** to see which
+items appear or disappear after a reload. You can use it without saved reviews.
+Use anonymized test data from one completed action and the same list filter
+and page range. For example, try the following captures.
+
+| Field | JSON |
+|---|---|
+| Requested IDs | `["A","C"]` |
+| Item results | `[{"id":"A","success":true},{"id":"C","success":false,"error":"rejected"}]` |
+| Visible right after | `["B","D"]` |
+| Visible after reload | `["B","C","D"]` |
+
+Confirm the scope and choose **Compare lists**. C reappeared after reload.
+Check the filter, concurrent edits and server state before calling it a bug.
+Only requested IDs appear. Missing replies show **No result**. Use an empty
+array for a known empty list. Leave the check unfinished if a capture is missing.
+Each array accepts up to 10,000 entries and one million characters. Use unique,
+case-sensitive string IDs and error codes of 1–128 ASCII letters, digits or
+underscores, with dots, hyphens and colons also allowed after the first character.
+
+For a single observation in a version cell, put the first two arrays on one
+line each in **Request** and **Response** to open **Check this bulk action**.
+The original row is still included in copied observations. Extra snapshots
+stay in the tab and clear when the check closes. They do not affect findings,
+SPEC links, test verdicts or approvals.
+
 ### Compare a client and server before release
 
 In **Review inbox → E2E review**, choose two completed reviews from different

@@ -5668,11 +5668,11 @@ function fieldCheck(row) {
 }
 
 window.addEventListener('pagehide',()=>{
-  for (const el of document.querySelectorAll('.field-check textarea, .field-check input')) {
+  for (const el of document.querySelectorAll('.field-check textarea, .field-check input, .bulk-check textarea, .bulk-check input')) {
     if (el.type === 'checkbox') el.checked = false;
     else el.value = '';
   }
-  for (const el of document.querySelectorAll('.field-check [role="status"]')) put(el);
+  for (const el of document.querySelectorAll('.field-check [role="status"], .bulk-check .bulk-output')) put(el);
 });
 
 
@@ -8351,6 +8351,131 @@ window.addEventListener('hashchange', () => {
   pollVisible(refreshSidebar, 10000);
 })();
 
+// Match observations by ID, never by response order. Membership in a filtered
+// list says nothing by itself about whether the server committed a write.
+function compareBulkLists(requested, results, immediate, reloaded) {
+  const valid = x => typeof x === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/.test(x);
+  function list(text, name) {
+    if (text.length > 1000000) throw Error(name+' exceeds 1 million characters.');
+    let rows;
+    try { rows = JSON.parse(text); } catch { /* Never echo private input in parser errors. */ }
+    if (!Array.isArray(rows) || rows.length > 10000) throw Error(name+' needs a JSON array of up to 10,000 entries.');
+    return rows;
+  }
+  function ids(text, name) {
+    const rows = list(text,name);
+    if (!rows.every(valid) || new Set(rows).size !== rows.length) throw Error(name+' needs unique string IDs.');
+    return new Set(rows);
+  }
+  const sent = ids(requested,'Requested IDs');
+  if (!sent.size) throw Error('Requested IDs must include at least one ID.');
+  const replies = new Map();
+  let keys = 0;
+  for (const row of list(results,'Item results')) {
+    if (!valid(row?.id) || !sent.has(row.id) || replies.has(row.id))
+      throw Error('Item results must use requested IDs at most once each.');
+    const hasError = Object.hasOwn(row,'error');
+    if (typeof row.success !== 'boolean' || (hasError && (row.success || !valid(row.error))) ||
+        Object.keys(row).length !== (hasError ? 3 : 2))
+      throw Error('Item results need only id, boolean success and an optional error code for false.');
+    keys += hasError ? 3 : 2;
+    replies.set(row.id,row);
+  }
+  // As in compareTestPlan, allowed strings cannot contain a quote. Count
+  // delimiters before accepting JSON.parse's last value for a duplicate key.
+  if ((results.match(/"\s*:/g) || []).length !== keys) throw Error('Item results contain repeated keys.');
+  const first = ids(immediate,'Visible right after'), last = ids(reloaded,'Visible after reload');
+  return Array.from(sent, id => {
+    const result = replies.get(id);
+    return {id, success:result?.success ?? null, error:result?.error ?? null,
+      immediate:first.has(id), reloaded:last.has(id)};
+  });
+}
+
+function bulkResults(rows) {
+  const changed = rows.filter(r=>r.immediate !== r.reloaded);
+  const missing = rows.filter(r=>r.success === null).length;
+  const only = h('input',{type:'checkbox', onchange:()=>{ start = 0; draw(); }});
+  const visible = flag => flag ? 'Visible' : 'Absent';
+  const list = h('div',{}), range = h('span',{role:'status'});
+  const size = 40;
+  let start = 0;
+  const move = (label,step) => h('button',{class:'btn',type:'button',onclick:()=>{ start += step; draw(); }},label);
+  const prev = move('Previous',-size), next = move('Next',size);
+  function draw() {
+    const shown = only.checked ? changed : rows;
+    prev.disabled = !start;
+    next.disabled = start+size >= shown.length;
+    prev.hidden = next.hidden = shown.length <= size;
+    put(range,shown.length ? (start+1)+'–'+Math.min(start+size,shown.length)+' of '+shown.length : 'No changes');
+    put(list,shown.slice(start,start+size).map(r=>h('div',{'data-item-id':r.id,class:'bulk-item'},
+      h('code',{},r.id),
+      h('span',{},r.success === null ? 'No result' : 'success: '+r.success+(r.error ? ' · '+r.error : '')),
+      h(r.immediate !== r.reloaded ? 'strong' : 'span',{},visible(r.immediate)+' → '+visible(r.reloaded)))));
+  }
+  draw();
+  return h('section',{},
+    h('p',{role:'status'},rows.length+' requested · '+changed.length+' changed after reload · '+missing+
+      (missing === 1 ? ' missing result' : ' missing results')),
+    h('div',{class:'row'},h('label',{},only,' Changes only'),prev,range,next),
+    h('p',{class:'small'},'List visibility · Right after → After reload. Only requested IDs are shown.'),
+    list,
+    h('p',{class:'small'},'Compare with the intended behavior. A filter, another update or a delayed refresh can change visibility. The list alone cannot confirm a write.'));
+}
+
+function bulkCheck(row) {
+  if (row) {
+    // Request and Response in the version matrix normally contain free text.
+    try {
+      if (![row.request,row.response].every(text=>text.trimStart().startsWith('[') && Array.isArray(JSON.parse(text)))) return null;
+    } catch { return null; }
+  }
+  const output = h('div',{class:'bulk-output'});
+  const same = h('input',{type:'checkbox',onchange:()=>put(output)});
+  const fields = [];
+  function field(name, placeholder) {
+    const input = h('textarea',{rows:3,placeholder,spellcheck:'false',autocomplete:'off',
+      oninput:()=>{ same.checked = false; put(output); }});
+    fields.push(input);
+    return h('label',{},name,input);
+  }
+  const inputs = h('div',{class:'pair-cells'},
+    row ? null : [field('Requested IDs','["A","C"]'),
+      field('Item results','[{"id":"A","success":true},{"id":"C","success":false,"error":"rejected"}]')],
+    field('Visible right after','["B","D"]'),field('Visible after reload','["B","C","D"]'));
+  function clear() {
+    for (const input of fields) input.value = '';
+    same.checked = false;
+    put(output);
+  }
+  function compare() {
+    if (!same.checked) return put(output,h('p',{role:'alert'},'Check the filter, page range and processing status first.'));
+    const data = fields.map(el=>el.value);
+    if (row) data.unshift(row.request,row.response);
+    try {
+      put(output,bulkResults(compareBulkLists(...data)));
+    } catch (err) {
+      put(output,h('p',{role:'alert'},err.message));
+    }
+  }
+  const panel = h('details',{class:'panel bulk-check'},
+    h('summary',{},row ? 'Check this bulk action' : 'Check a bulk action'),
+    h('p',{},row ? 'Uses Request and Response above. New snapshots stay out of copied observations.'
+      : 'Compare one action without loading reviews. These snapshots are separate from the version pairs below.'),
+    h('p',{class:'small'},'Use anonymized test IDs. Paste JSON arrays of strings for each list. Use [] for an empty list. Enter one result per returned ID with id, success and an optional error code on failure.'),
+    inputs,
+    h('label',{},same,' I checked the same filter and page range after processing finished.'),
+    h('p',{class:'row'},
+      h('button',{type:'button',class:'btn primary',onclick:compare},'Compare lists'),
+      h('button',{type:'button',class:'btn',onclick:()=>{ clear(); fields[0].focus(); }},'Clear snapshots')),
+    h('small',{},'Closing clears the snapshots. This check runs no tests and cannot change a review.'),
+    output);
+  new MutationObserver(changes=>{
+    if (changes.some(change=>change.oldValue !== null)) clear();
+  }).observe(panel,{attributeFilter:['open'],attributeOldValue:true});
+  return panel;
+}
+
 // Test evidence stays in the browser. A matching string is never a review gate.
 function pairMatrix(raw, client, server) {
   if (client.repo.toLowerCase() === server.repo.toLowerCase()) throw Error('Choose two different repositories.');
@@ -8856,6 +8981,7 @@ function renderPairReview(signal) {
             h('div', {}, 'Request · ', row.request), h('div', {}, 'Response · ', row.response),
             h('div', {}, 'Expected · ', row.expected), h('div', {}, 'Observed · ', row.observed),
             h('small', {}, 'Evidence · ', row.evidence),
+            rows.length === 1 ? bulkCheck(row) : null,
             ref && rows.length === 1 ? pairLinkEditor(ref,row,names[i],4*choose.selectedIndex+i,links,refresh) : null))))));
     }
     choose.addEventListener('change', update);
@@ -8918,6 +9044,8 @@ function renderPairReview(signal) {
   }
   put($main, h('div', {class:'pair-review'},
     h('a', {href:'#/'}, '← Review inbox'), h('h1', {}, 'E2E review'),
+    bulkCheck(),
+    h('h2', {}, 'Compare versions'),
     h('p', {}, 'Compare one feature across two completed PR, local branch or commit range reviews. No tests run here. Results do not change findings or approvals.'),
     h('div', {class:'pair-cells'}, h('label', {}, 'Client ', client), h('label', {}, 'Server ', server)),
     h('label',{},'Shared SPEC (optional)',reference),
