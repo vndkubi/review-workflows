@@ -5200,6 +5200,38 @@ function renderDiscovery() {
     start,status,h('a',{href:'#/jobs'},'Open previous jobs')));
 }
 
+// Older reports have no readback. A declaration on its own cannot prove
+// what was requested, whether the caller has access, or what was persisted.
+function readbackCheck(row) {
+  const {operation,refs} = row.readback || {};
+  const api = row.steps[2];
+  if (!api?.file || !row.steps[1] || !['put','patch'].includes(row.verb) ||
+      !/\/\{[\w-]+\}$/.test(row.route) || typeof operation !== 'string' || !/^[\w.-]{1,150}$/.test(operation) ||
+      !Array.isArray(refs) || refs.length !== 3) return null;
+  const quotes = [row.route+':','get:','operationId: '+operation];
+  if (!quotes.every((quote,i)=>{
+    const ref = refs[i];
+    return ref?.file === api.file && Number.isSafeInteger(ref.line) && ref.line > 0 &&
+      (!i || ref.line > refs[i-1].line) && ref.quote === quote;
+  })) return null;
+  return {refs,route:'GET '+row.route+' · '+operation,
+    instruction:'After processing finishes, use the same path IDs with an authorized test account. '+
+      'Check that the response identifies the same record. Compare the saved field with the request and the reloaded screen.'};
+}
+
+function readbackHint({args},row) {
+  const check = readbackCheck(row);
+  if (!check) return null;
+  return h('section',{class:'readback-hint'},
+    h('h3',{},'How can I check the saved value?'),
+    h('code',{},check.route),h('p',{},check.instruction),
+    h('p',{class:'muted'},'Manual check · Not run. OpenAPI declares this GET. Access and persistence are unverified.'),
+    h('details',{},h('summary',{},'Inspect API sources'),
+      h('p',{class:'small muted'},args[2]+' · '+args[3]),
+      check.refs.map(ref=>h('div',{},h('div',{class:'small muted'},ref.file+':'+ref.line),
+        h('pre',{class:'code'},ref.quote)))));
+}
+
 // Keep the on-screen draft and its plain-text copy on the same evidence.
 // A flow is a static candidate. No part of this view records a SPEC decision.
 function flowBrief({args,gaps},row) {
@@ -5226,6 +5258,11 @@ function flowBrief({args,gaps},row) {
     (entry ? 'Try the action from '+entry.label : 'Confirm the entry point before testing')+
       '. Compare the actual request with '+route+'. Record the response and check persisted state after reloading.',
   ];
+  const check = readbackCheck(row);
+  if (check) {
+    for (const ref of check.refs) source('API',ref);
+    tests.push('OpenAPI declares '+check.route+'. '+check.instruction);
+  }
   if (branches) {
     for (const ref of [...branches.next,...branches.error]) source('Client',ref);
     // Only summarize simple, complete lines. Never execute or copy expressions.
@@ -5719,7 +5756,7 @@ function discoveryResult(report,job,signal) {
       const checks = h('div',{}), steps = h('ol',{}), response = h('div',{});
       const row = h('details',{class:'panel',ontoggle:()=>{
         if (!row.open || steps.children.length) return;
-        put(checks,flowBrief(report,r),dateEvidence(r.dateCheck),fieldCheck(row),boundaries(r),inputs(r.form));
+        put(checks,flowBrief(report,r),dateEvidence(r.dateCheck),readbackHint(report,r),fieldCheck(row),boundaries(r),inputs(r.form));
         put(response,followUp(r.branches));
         put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},names[i]+' · '),
           step ? [step.label,h('div',{class:'small muted'},(i<2 ? args[0] : args[2])+' · '+step.file+':'+step.line),
@@ -5741,7 +5778,7 @@ function discoveryResult(report,job,signal) {
     h('p',{},paired+' of '+flows.length+' writes show both client response paths.'),
     flows.some(r=>'dateCheck' in r) ? h('p',{},dates+' of '+flows.length+' writes show a date formatting step. Other date paths are unknown.') : null,
     flows.some(r=>r.lengthPairs) ? h('p',{},compared+' of '+flows.length+' writes have paired length limits. '+differences+' show differences.') : null,
-    h('p',{},'Static candidates only. API summaries come from OpenAPI. Matching names do not prove routing, permissions, a database commit or a successful user journey. Reads and background jobs are outside this view.'),
+    h('p',{},'Static candidates only. API summaries come from OpenAPI. Matching names do not prove routing, permissions, a database commit or a successful user journey. Suggested GET checks are manual. Read flows and background jobs are not traced.'),
     gaps.map(g=>h('p',{class:'notice'},g)),
     h('details',{},h('summary',{},'Pinned revisions'),h('p',{},args[0]+' · '+args[1]),h('p',{},args[2]+' · '+args[3])),
     flowComparison(job,report,signal),

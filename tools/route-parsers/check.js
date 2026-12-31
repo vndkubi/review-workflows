@@ -66,6 +66,65 @@ test('server routes retain line numbers and reject duplicate shapes or overrides
   }
 });
 
+const readSpec = spec+`      parameters:
+        - {name: key, in: path, required: true}
+    get:
+      operationId: readOrder
+      parameters:
+        - {name: key, in: path, required: true}
+      responses:
+        '200': {description: Order}
+`;
+const forDiscovery = text=>openapi([{file:'openapi.yml',text}],rootId,{readback:true});
+
+test('discovery alone cites the item route, GET and operation without adding a write',()=>{
+  for (const verb of ['put','patch']) {
+    const text = readSpec.replace('put:',verb+':');
+    const [{readback,...row}] = forDiscovery(text);
+    assert.deepEqual(api(text),[row]);
+    assert.equal(readback.operation,'readOrder');
+    assert.deepEqual(readback.refs.map(r=>[r.line,r.quote]),[
+      [5,'/orders/{key}:'],[10,'get:'],[11,'operationId: readOrder']]);
+  }
+});
+
+test('unsupported readbacks leave the original inventory intact',()=>{
+  for (const text of [spec,readSpec.replace('put:','post:'),readSpec.replace('put:','delete:'),
+    readSpec.replace('/{key}',''),readSpec.replace('name: key','name: other'),
+    readSpec.replace('required: true','required: false'),readSpec.replace('readOrder','saveOrder'),
+    readSpec.replace('readOrder','readOrder\n      servers: []'),
+    readSpec.replace('readOrder','readOrder\n      $ref: other'),
+    readSpec.replace('readOrder','readOrder\n      deprecated: true'),
+    readSpec.replace('readOrder','readOrder\n      requestBody: {}'),
+    readSpec.replace('readOrder','{toString: invalid}'),
+    readSpec+'  /elsewhere:\n    trace:\n      operationId: saveOrder\n',
+    readSpec.replace("'200'","'404'"),readSpec.replace('get:','get: null\n    x:'),
+    readSpec.replace('operationId: readOrder','operationId: >-\n        readOrder'),
+    readSpec+'  /elsewhere:\n    head:\n      operationId: readOrder\n']) {
+    assert.deepEqual(forDiscovery(text),api(text),text);
+  }
+});
+
+test('ambiguous YAML status keys, operation IDs outside paths and external IDs cannot suggest a GET',()=>{
+  for (const text of [
+    readSpec.replace("'200':",'0xc8:'),
+    readSpec.replace("'200':","200: {$ref: elsewhere}\n        '200':"),
+    readSpec.replace('3.0.1','3.1.0')+'webhooks:\n  receipt:\n    post:\n      operationId: readOrder\n',
+    readSpec.replace('required: true',"required: true, schema: {$ref: './id.yml'}"),
+  ]) assert.deepEqual(forDiscovery(text),api(text),text);
+});
+
+test('manual checks skip deprecated writes without hiding them from the inventory',()=>{
+  for (const verb of ['put','patch']) {
+    for (const flag of ['true','null',"'false'",'false']) {
+      const text = readSpec.replace('put:',verb+':\n      deprecated: '+flag);
+      const [{readback,...write}] = forDiscovery(text);
+      assert.deepEqual([write],api(text));
+      assert.equal(!!readback,flag === 'false',verb+' '+flag);
+    }
+  }
+});
+
 test('retired checkouts cannot supply routes',()=>{
   for (const side of [true,false]) assert.deepEqual(inventory({checkout:null},side),{base:null,head:null});
 });

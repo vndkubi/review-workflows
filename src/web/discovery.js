@@ -141,7 +141,7 @@ function discover(args) {
   catch { gaps.push('Component sources unavailable or unsupported.'); }
   console.log('Reading OpenAPI at '+b.sha);
   try {
-    const result = openapi(read(b),rootId);
+    const result = openapi(read(b),rootId,{readback:true});
     if (result.length > 500) throw Error();
     ops = result;
   } catch { gaps.push('OpenAPI unavailable or unsupported.'); }
@@ -182,8 +182,14 @@ function discover(args) {
     const date = form && steps[0] && steps[1] && dates.match(ui,call);
     const refs = date && date.refs.map(r=>cite(r,'Date field'));
     const dateCheck = refs?.every(Boolean) ? {field:date.field,refs} : null;
-    return {form,lengthPairs,dateCheck,branches,method:call.method,verb:call.verb,route:op?.route || call.path || null,
+    const row = {form,lengthPairs,dateCheck,branches,method:call.method,verb:call.verb,route:op?.route || call.path || null,
       summary:op?.summary || '',steps};
+    if (steps[1] && steps[2] && op?.readback) {
+      const {operation,refs} = op.readback;
+      const sources = refs.map(ref=>cite({file:op.file,line:ref.line},operation));
+      if (sources.every((source,i)=>source?.quote === refs[i].quote)) row.readback = {operation,refs:sources};
+    }
+    return row;
   });
   return {args,gaps,flows};
 }

@@ -3956,6 +3956,36 @@ test('a delayed baseline cannot replace the new choice or hide a failed read',as
   assert.doesNotMatch(panel.textContent,/Report unavailable/);
 });
 
+test('manual readback keeps the GET, path IDs and API citations together in the card and brief',async()=>{
+  const app=makeContext(), report=orderDiscovery(), row=report.flows[0];
+  const file='openapi.yml';
+  row.form=null;
+  row.lengthPairs=[];
+  row.verb='put';
+  row.route='/orders/{key}';
+  row.steps[2]={file,line:6,label:'saveOrder'};
+  const refs=['/orders/{key}:','get:','operationId: readOrder'].map((quote,i)=>({file,line:i+1,quote}));
+  row.readback={operation:'readOrder',refs};
+  const hint=app.readbackHint(report,row);
+  assert.equal(hint.className,'readback-hint');
+  const panel=app.flowBrief(report,row);
+  let copied;
+  app.copyText=text=>{copied=text;};
+  await panel.children.find(el=>el.tagName==='button').listeners.click();
+  for(const text of [hint.textContent,panel.textContent,copied]){
+    for (const token of ['GET /orders/{key}','readOrder','Not run','same','ID',...refs.map(r=>file+':'+r.line)])
+      assert.ok(text.includes(token),token);
+  }
+  for(const ref of refs)assert.ok(hint.textContent.includes(ref.quote));
+  for(const patch of [{readback:null},{verb:'post'},{route:'/other/{id}'},
+    {readback:{operation:'other',refs}},{readback:{operation:'readOrder',refs:refs.slice(1)}},
+    {readback:{operation:'readOrder',refs:refs.map(r=>({...r,file:'other.yml'}))}}]){
+    const other={...row,...patch};
+    assert.equal(app.readbackHint(report,other),null);
+    assert.doesNotMatch(app.flowBrief(report,other).textContent,/GET \/orders|readOrder/);
+  }
+});
+
 test('a date check in the copied brief includes source locations without copying raw expressions',async()=>{
   const app=makeContext(),report=orderDiscovery(),row=report.flows[0];
   const refs=[10,11,12,21,22].map(line=>({file:'shop.ts',line,quote:'private expression'}));

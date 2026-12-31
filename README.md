@@ -176,9 +176,22 @@ imports with field injection, and Java controllers calling a service with
 one matching implementation and a save or delete call. Component and Java
 scans each allow up to 1,000 files under `src/app` and `src/main/java`
 respectively, with the same Git read limits as route matching. Unsupported
-steps can be absent. Reads, background jobs and other frameworks are outside
+steps can be absent. Read flows, background jobs and other frameworks are outside
 this view. Dashboard reports include source lines in `runs/.jobs` and are
 unavailable in restricted mode. Treat these local files as private.
+
+After a PUT or PATCH, open **How can I check the saved value?** when
+available. The flow brief includes the same manual check. For example,
+after updating `/owners/{ownerId}`, use the same ID for the suggested GET
+in an authorized test environment. Wait for processing to finish, check
+the record identity and compare the value with the request and the screen
+after reload. ARW never sends the request or assumes the write succeeded.
+
+New discovery jobs look for a GET with a 200 response on the same OpenAPI
+path ending in a parameter. Both operations must declare the path IDs
+directly. The hint requires unambiguous operation IDs and source lines.
+Older reports, unsupported declarations and other paths have no hint.
+This does not rule out another way to read the record.
 
 ### Compare a client and server before release
 
