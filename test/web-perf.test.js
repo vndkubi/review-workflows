@@ -595,11 +595,12 @@ test('manual PR size check reads just the selected revision metadata and respect
 
 // A local diff also lives under runs/prs. Summing the sidebar, or every
 // revision in the retrospective, gives the wrong cost per completed PR.
-function costExample(n, { local = false, at = new Date().toISOString() } = {}) {
+function costExample(n, { local = false, at = new Date().toISOString(), project = 'sample/meter', restricted = false } = {}) {
   const {sha256Value} = require('../src/lib/util');
   const repo = 'sample/meter', dir = prDir(repo, n);
   const body = {
-    execution: {model:'review-model', judge_model:'judge-model'},
+    project,
+    execution: {model:'review-model', judge_model:'judge-model', ...(restricted && {payment_data:'restricted'})},
     source: {base_sha:'a'.repeat(40), head_sha:n.toString(16).padStart(40, '0')},
     inputs: [{id:'intent', kind:'ticket', sha256:'1'.repeat(64)}],
   };
@@ -626,6 +627,79 @@ function costExample(n, { local = false, at = new Date().toISOString() } = {}) {
   save();
   return {dir, revision, context, handle, run, validation, receipts, save};
 }
+
+test('size check includes only recorded input for this standard PR and keeps GitHub size if history breaks', async t => {
+  fs.writeFileSync(process.env.ARW_REPOS_FILE, JSON.stringify({repos:{'sample/meter':{checkout:tmpDir('arw-size-')}}}));
+  const {call} = await serve(t);
+  const a = costExample(231);
+  a.run.validation_sha256 = require('../src/lib/artifacts').validationDigest(a.validation);
+  a.save();
+  const gh = {number:231, state:'OPEN', headRefOid:'a'.repeat(40), changedFiles:2001, additions:200000, deletions:1};
+  const original = cp.execFile;
+  cp.execFile = (file,args,opts,cb) => {
+    if (file !== 'gh') return original(file,args,opts,cb);
+    setImmediate(() => cb(null,JSON.stringify(gh)));
+  };
+  t.after(() => { cp.execFile = original; });
+  async function previous() {
+    const r = await call('GET','/api/github/pr-size?repo=sample/meter&pr=231');
+    assert.equal(r.status,200);
+    assert.equal(r.json.changedFiles,2001);
+    return r.json.previous;
+  }
+  const expected = {id:'sample__meter__231', head:a.run.identity.head_sha, complete:true,
+    calls:2, input:88, cached:66, unattributed:1};
+  assert.deepEqual(await previous(), expected);
+  a.receipts.job[0].missing_usage = ['cached_input_tokens'];
+  a.validation.gaps = [{id:'pending'}];
+  a.run.validation_sha256 = require('../src/lib/artifacts').validationDigest(a.validation);
+  a.save();
+  assert.deepEqual(await previous(), {...expected, cached:null, complete:false});
+  // A legacy run may carry the restriction only in the frozen execution manifest.
+  // The first version of this preview exposed 88 input and 66 cached tokens here.
+  const legacy = costExample(231,{restricted:true});
+  legacy.run.validation_sha256 = require('../src/lib/artifacts').validationDigest(legacy.validation);
+  legacy.save();
+  assert.equal(await previous(), undefined);
+  a.receipts.job[0].missing_usage = ['input_tokens'];
+  a.save();
+  assert.equal(await previous(), undefined);
+  fs.writeFileSync(path.join(a.revision,'validation.json'), '{');
+  assert.equal(await previous(), undefined);
+});
+
+test('PR size history fails closed on identity, mode, context, validation or accounting mismatch', () => {
+  const a = costExample(232);
+  const read = () => data.savedPrCost('sample/meter',232);
+  const stamp = require('../src/lib/artifacts').validationDigest;
+  a.run.validation_sha256 = stamp(a.validation);
+  a.save();
+  assert.ok(read());
+  for (const patch of [{local:{mode:'branch'}},{reviewer:true},{repo:'Sample/meter'},{pr:233}]) {
+    const saved = a.run.identity;
+    a.run.identity = {...saved,...patch};
+    a.save();
+    assert.equal(read(), undefined);
+    a.run.identity = saved;
+  }
+  a.run.payment_data = 'restricted';
+  a.save();
+  assert.equal(read(), undefined);
+  delete a.run.payment_data;
+  a.validation.complete = false;
+  a.save();
+  assert.equal(read(), undefined);
+  a.run.validation_sha256 = stamp(a.validation);
+  a.save();
+  assert.equal(read().complete,false);
+  a.receipts.job[0].usage.input_tokens++;
+  a.save();
+  assert.equal(read(), undefined);
+  const other = costExample(233,{project:'other/meter'});
+  other.run.validation_sha256 = stamp(other.validation);
+  other.save();
+  assert.equal(data.savedPrCost('sample/meter',233),undefined);
+});
 
 test('review costs count one current plan and review, keep local diffs separate and flag incomplete usage', async t => {
   const {call} = await serve(t);

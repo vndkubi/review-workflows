@@ -145,12 +145,17 @@ function snapshot(validation, frozen, identity, plan, review) {
 
 // The Insights rollup uses the same counters as Diagnostics. Keep the
 // extra receipt checks local to this view and the exported snapshot stable.
-function reviewCostRow(dir, revision, validation, frozen, identity) {
+function reviewCostRow(dir, revision, validation, frozen, identity, { preview = false } = {}) {
   if (!validation) return {reason:'No saved validation'};
   const plan = stage(path.join(dir, 'plan-work'), validation.usage?.plan);
   const review = stage(revision, validation.usage);
   const s = snapshot(validation, frozen, identity, plan, review);
-  return checkedRow(validation, frozen, identity, plan, review, s);
+  const row = checkedRow(validation, frozen, identity, plan, review, s);
+  if (!preview) return row;
+  if (row.kind !== 'pr' || row.missing || s.totalTokens == null || s.head === s.base ||
+      ![s.head,s.base].every(oid => typeof oid === 'string' && /^[a-f0-9]{40}$/.test(oid))) return null;
+  return {head:s.head, complete:row.complete, calls:row.calls, input:s.reportedInput,
+    cached:s.cachedInput, unattributed:row.unattributed};
 }
 
 function checkedRow(validation, frozen, identity, plan, review, s) {

@@ -195,7 +195,7 @@ function listRuns() {
 
 // Read one current validation per ordinary review, on demand. A context
 // can change while this request is in flight. Never combine generations.
-function savedCost(dir, id, since) {
+function savedCost(dir, id, since, target = null) {
   const files = [path.join(dir,'run.json'),path.join(dir,'review','context.json')];
   const initial = cache.filesSig(files);
   const run = readJsonIfExists(files[0]);
@@ -204,6 +204,9 @@ function savedCost(dir, id, since) {
   if (since && (!at || !Number.isFinite(Date.parse(at)))) return {id,reason:'Review date unavailable'};
   if (since && at < since) return null;
   const identity = run.identity;
+  if (target && (run.kind !== 'pr-review' || run.payment_data === 'restricted' ||
+      identity?.repo !== target.repo || identity.pr !== target.pr || identity.local != null || identity.reviewer))
+    return null;
   if (typeof identity?.repo !== 'string' || !identity.repo.includes('/') || !Number.isSafeInteger(identity.pr) ||
       (identity.local != null && typeof identity.local.mode !== 'string') ||
       identity.repo.replace('/', '__') + '__' + identity.pr !== id)
@@ -215,15 +218,34 @@ function savedCost(dir, id, since) {
   const inputs = ['context.json','validation.json','receipts.json'].map(name => path.join(revision,name));
   inputs.push(path.join(dir,'plan-work','receipts.json'));
   const signature = cache.filesSig(inputs);
-  const row = cache.cached('review-cost:'+dir, () => initial+'|'+context+'|'+signature, () => {
+  const read = () => {
     const frozen = readJsonIfExists(inputs[0]);
     if (frozen?.context_id !== context || frozen.context_digest !== pointer.context_digest ||
         frozen.context_digest?.slice(0,16) !== context) return {reason:'Context no longer matches'};
-    return require('./pr-cost').reviewCostRow(dir, revision, readJsonIfExists(inputs[1]), frozen, identity);
-  });
+    // Older restricted runs marked the frozen execution manifest only.
+    if (target && frozen.execution?.payment_data === 'restricted') return null;
+    const validation = readJsonIfExists(inputs[1]);
+    if (target && (frozen.project !== target.repo || !validation ||
+        require('../lib/artifacts').validationDigest(validation) !== run.validation_sha256)) return null;
+    return require('./pr-cost').reviewCostRow(dir, revision, validation, frozen, identity, { preview: !!target });
+  };
+  // A manual size check reads one PR afresh. Keep its extra fields out of Insights.
+  const row = target ? read() : cache.cached('review-cost:'+dir, () => initial+'|'+context+'|'+signature, read);
   if (initial !== cache.filesSig(files) || signature !== cache.filesSig(inputs))
     return {id,reason:'Changed while reading. Refresh to try again.'};
   return {id,...row};
+}
+
+// Cost history is optional. A damaged or private review must not break GitHub size checks.
+function savedPrCost(repo, pr) {
+  try {
+    if (require('../lib/payment-data').restricted() || !Number.isSafeInteger(pr) || pr < 1 ||
+        !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repo)) return;
+    const dir = prDir(repo, pr), id = path.basename(dir);
+    if (prDirFromId(id).repo !== repo || !fs.lstatSync(dir).isDirectory()) return;
+    const row = savedCost(dir, id, null, {repo, pr});
+    if (row?.head) return row;
+  } catch { /* unavailable */ }
 }
 
 async function reviewCosts(sinceDays) {
@@ -1094,4 +1116,4 @@ function sourceSnippet(id, file, { repo, sourceRefId, contextId, allowDiff = fal
   return { path: file, revision, sha: rev, from, to, highlight: [Number(start), Number(end)], lines: lines.slice(from - 1, to) };
 }
 
-module.exports = { listRuns, reviewCosts, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, sourceAnalysis, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };
+module.exports = { listRuns, reviewCosts, savedPrCost, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, sourceAnalysis, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };

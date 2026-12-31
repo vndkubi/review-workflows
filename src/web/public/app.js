@@ -4721,6 +4721,24 @@ function specWritingExample(pr) {
     h('p', {class:'small muted'}, 'Here, 200 means the client read the status. Only ready means the user can download the file.'));
 }
 
+function savedPrCostPanel(previous, head) {
+  if (!previous) return null;
+  const {id, input, cached, calls, unattributed} = previous;
+  const rate = cacheRate(input, cached);
+  return h('div', {class:'panel'},
+    h('strong', {}, 'Saved standard review · ', previous.head === head ? 'Same head' : 'Different head'),
+    h('div', {class:'small'}, 'Base and settings not compared. ',
+      previous.complete ? 'Saved review complete.' : 'Saved review incomplete or has gaps.'),
+    h('p', {}, fmtNum(input)+' input tokens · ',
+      rate ? [rate+' cached · ', h('strong', {}, fmtNum(input-cached)+' uncached')]
+        : cached == null ? 'Input cache unknown' : 'No input tokens',
+      ' · '+costCount(calls,'call')),
+    h('div', {class:'small'}, 'Past planning and review only. ',
+      unattributed ? costCount(unattributed,'call')+' without a model name. ' : null,
+      h('a', {href:'#/pr/'+id, target:'_blank', rel:'noopener'}, 'Open saved review'),
+      ' in a new tab → Diagnostics → Cost'));
+}
+
 function renderNewReview() {
   const repo = repoSelect(false);
   // One PR, or several to queue ("12, 15, 20"): one review job each, run one after another.
@@ -4840,7 +4858,7 @@ function renderNewReview() {
   const sizeResult = h('div', { role: 'status' });
   const sizeButton = h('button', { type: 'button', class: 'btn', onclick: checkSize }, 'Check PR size');
   const sizePanel = h('div', { class: 'stack', hidden: true },
-    h('div', { class: 'row' }, sizeButton, h('small', {}, 'GitHub metadata only · No model calls')), sizeResult);
+    h('div', { class: 'row' }, sizeButton, h('small', {}, 'GitHub metadata and local history · No model calls')), sizeResult);
   let sizeTarget = '', sizeRequest = 0;
   async function checkSize() {
     if (!sizeTarget || sizeButton.disabled) return;
@@ -4857,7 +4875,8 @@ function renderNewReview() {
         s.large ? h('p', {}, 'Large diff. GitHub totals exceed '+fmtNum(s.limits.files)+' files or '
           +fmtNum(s.limits.lines)+' changed lines. '+(s.state === 'OPEN'
             ? 'Check call, time and input limits in Reviewer mode before starting.' : 'Check the scope before starting.')) : null,
-        h('small', {}, 'Snapshot only. The revision and reviewable paths may change. Token cost is unknown.')));
+        h('small', {}, 'Snapshot only. The revision and reviewable paths may change. Token cost is unknown.')),
+        savedPrCostPanel(s.previous, s.headRefOid));
     } catch (err) {
       if (request === sizeRequest) put(sizeResult, h('p', { role: 'alert' }, err.message+' Try checking again.'));
     } finally {

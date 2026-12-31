@@ -481,6 +481,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
             // Gross GitHub counts can include paths excluded from the eventual review.
             const { limits } = require('../lib/pr-size').prSize([], []);
             resolve({ repo, number, state, headRefOid, changedFiles, additions, deletions, limits,
+              previous: data.savedPrCost(repo, pr),
               large: changedFiles > limits.files || additions + deletions > limits.lines });
           });
       });

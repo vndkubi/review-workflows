@@ -1712,6 +1712,24 @@ test('Cost compares observed totals locally only for matching completed scope an
   assert.match(compare(JSON.stringify({...old, totalTokens:130, reportedTokens:130, reportedInput:110})), /-10 tokens/);
 });
 
+test('PR size history compares full heads and separates a previous review from a rerun estimate', () => {
+  const app = makeContext();
+  const head = 'a'.repeat(40);
+  const previous = {id:'sample__meter__1',head,input:88,cached:66,complete:true,calls:2,unattributed:1};
+  const panel = app.savedPrCostPanel(previous,head);
+  assert.match(panel.textContent,/Saved standard review.*Same head.*Base and settings not compared/);
+  assert.match(panel.textContent,/88 input.*75[.,]00% cached.*22 uncached.*2 calls.*1 call without a model name/);
+  const link = elements(panel).find(n => n.tagName === 'a');
+  assert.equal(link.getAttribute('href'),'#/pr/sample__meter__1');
+  assert.equal(link.getAttribute('target'),'_blank');
+  assert.equal(link.getAttribute('rel'),'noopener');
+  const changed = app.savedPrCostPanel({...previous,complete:false,cached:null},'a'.repeat(39)+'b');
+  assert.match(changed.textContent,/Different head.*incomplete.*cache unknown/i);
+  assert.doesNotMatch(changed.textContent,/Same head|% cached|0 uncached/);
+  assert.doesNotMatch(app.savedPrCostPanel({...previous,input:0,cached:0},head).textContent,/NaN|% cached/);
+  assert.equal(app.savedPrCostPanel(undefined,head),null);
+});
+
 test('PR actions can inspect a matching cost snapshot before refresh without starting a job', async () => {
   const app = makeContext();
   const d = {id:'org__repo__1', identity:{repo:'org/repo', pr:1}, validation:{context_id:'abc'}, gate:{version:'v1'}};

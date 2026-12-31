@@ -446,6 +446,19 @@ and operations such as revalidation still require a checkout. The command
 keeps decisions and attempts unchanged. Ordinary `clean` does not create
 an archive.
 
+## Before starting a large PR
+
+Enter one PR number in **New review** and choose **Check PR size**. Alongside
+GitHub's file and line counts, look for a saved standard review. It shows
+past planning and review calls, input tokens, cache share and uncached input.
+Open the saved review in a new tab and choose **Diagnostics → Cost** for details.
+
+**Same head** compares the full commit IDs. The base, settings and review
+scope may have changed. Past usage does not predict the next bill. The check
+never starts or skips a review. It excludes local diffs and Reviewer sessions.
+If the saved record or token counts cannot be matched, size still works.
+Missing cache data appears as unknown.
+
 ## SPEC selection per PR
 
 In New review, use standard PR review and enter one or more PR numbers.
