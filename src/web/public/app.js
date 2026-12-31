@@ -3288,10 +3288,41 @@ function screenPathsView(d) {
       'Checks named handlers in the same file for React, Compose and SwiftUI. Other bindings, navigation and runtime state may be missed.'));
 }
 
+function sourceAnalysisPanel(data) {
+  if (!data) return null;
+  const { java, index, prepMs } = data;
+  const number = n => n.toLocaleString('en-US');
+  const status = { PARTIAL:'Partial', AVAILABLE:'Available', UNAVAILABLE:'Unavailable',
+    DISABLED:'Disabled', NOT_APPLICABLE:'No indexed Java' }[java?.status] || 'Unknown';
+  const scope = java?.total ? ` · ${number(java.selected)} of ${number(java.total)} indexed Java files in the graph` : '';
+  let next = null;
+  if (java?.status === 'UNAVAILABLE') {
+    next = (java.attempted != null ? `The last attempt selected ${number(java.attempted)} ${java.attempted === 1 ? 'file' : 'files'}. ` : '') +
+      'No Java graph was available. Check the compiler diagnostics and trace callers manually.';
+  } else if (java?.status === 'PARTIAL') {
+    const outside = java.total - java.selected;
+    next = outside ? `Check for callers in the ${number(outside)} indexed Java ${outside === 1 ? 'file' : 'files'} outside this graph.`
+      : 'Some Java evidence is incomplete even with all indexed files selected. Check unresolved calls manually.';
+  }
+  const pct = index ? 100 * index.hits / (index.hits + index.misses) : null;
+  const rate = !index ? null : pct > 99.99 && index.misses ? '>99.99%' : pct > 0 && pct < 0.01 ? '<0.01%' : pct.toFixed(2) + '%';
+  return h('details', { class:'panel source-analysis' },
+    h('summary', {}, 'Java scope · ', status, scope),
+    next ? h('p', {}, next) : null,
+    java?.cached != null ? h('p', {}, java.cached ? 'Head graph reused' : 'Head graph built for this run') : null,
+    h('p', {}, h('strong', {}, 'Source index · '), index
+      ? `${rate} cache hit rate (${number(index.hits)} ${index.hits === 1 ? 'hit' : 'hits'}, ${number(index.misses)} ${index.misses === 1 ? 'miss' : 'misses'})` : 'Hit rate unknown'),
+    h('p', {class:'small muted'}, 'Index lookups measure local source reuse. They do not measure review coverage or cached model tokens.'),
+    h('p', {}, h('strong', {}, 'Evidence preparation · '),
+      prepMs == null ? 'Time unknown' : (prepMs < 1000 ? number(prepMs) + ' ms' : (prepMs / 1000).toFixed(2) + ' s'),
+      ' · Excludes model calls and later checks.'));
+}
+
 function impactView(d) {
   const m = d.impact;
-  if (!m) return [h('p', { class: 'muted' }, 'No impact index: this run has no static evidence (it was planned before impact analysis, or planning failed).')];
-  if (m.error) return [h('div', { class: 'notice bad' }, `Impact analysis failed: ${m.error}`)];
+  const panel = sourceAnalysisPanel(d.sourceAnalysis);
+  if (!m) return [panel, h('p', { class: 'muted' }, 'No impact index is available for this run.')];
+  if (m.error) return [panel, h('div', { class: 'notice bad' }, `Impact analysis failed: ${m.error}`)];
   const detail = h('div', { class: 'vp-detail' });
   const site = (e) => ({ kind: 'code', repo: e.repo, path: e.from.path, start_line: e.from.line, end_line: e.from.line, quote: '' });
   const answer = c => h('section', {class:'panel mt8'},
@@ -3339,6 +3370,7 @@ function impactView(d) {
   const order = ['broken', 'cannot_determine', 'not_answered', 'compatible', 'not_affected'];
   const out = [
     h('p', { class: 'muted small mt12' }, `Call sites of the declarations this PR changes, from a ${m.engine} index of ${m.scanned} files (comments and strings ignored). Direct callers that resolve to the changed declaration are required checks: a reviewer answers each by reading the caller.`),
+    panel,
     d.behavior?h('details',{class:'panel'},h('summary',{},'Behavioral impact · ',d.behavior.mode||'unavailable',' · experimental'),
       h('p',{},'Caller and service links are static candidates. First 100 per group.'),
       behaviorPanel(d),

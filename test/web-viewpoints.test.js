@@ -43,6 +43,47 @@ test('viewpointView: a run from before the matrix has none', () => {
 // ---------- the Impact tab ----------
 const { impactView } = require('../src/web/data');
 
+test('conflicting observations cannot hide Java files as not applicable or imply graph reuse', () => {
+  const { sourceAnalysis } = require('../src/web/data');
+  const disabled = { status:'DISABLED', effective:'none', reason:'NOT_APPLICABLE', selected:0, total:0 };
+  const read = (j, impact, graph_metrics) =>
+    sourceAnalysis({impact, graph_metrics, capabilities:{javac_ast:j}}).java;
+  assert.equal(read(disabled, {javac_total:55}), null);
+  assert.equal(read(disabled, {javac_total:0}, {javac_scoped_files:3}), null);
+  assert.equal(read(disabled, {javac_total:0}, {javac_scope_mode:'all'}), null);
+  const full = {status:'AVAILABLE', effective:'all', total:8, selected:8};
+  assert.equal(read(full, {javac_cached:true}, {javac_cached:false}).cached, null);
+  assert.equal(read(full, {javac_cached:true}, {javac_cached:true}).cached, true);
+});
+
+test('source analysis separates accepted Java scope, failed attempts and index lookups', () => {
+  const { sourceAnalysis } = require('../src/web/data');
+  const java = { status:'UNAVAILABLE', effective:'none', selected:0, total:8880, attempts:[{selected:139}] };
+  const metrics = { pre_freeze_ms:42608, brain_backend:'sqlite', brain_cache_hits:10017, brain_cache_misses:4 };
+  const read = (j, m = metrics, impact = {}) => sourceAnalysis({ impact, graph_metrics:m, capabilities:{javac_ast:j} });
+  assert.equal(sourceAnalysis(null), null);
+  assert.equal(sourceAnalysis({ impact:{} }), null);
+  assert.deepEqual(read(java), {
+    java:{status:'UNAVAILABLE', selected:0, total:8880, attempted:139, cached:null},
+    prepMs:42608, index:{hits:10017, misses:4},
+  });
+  const all = {status:'PARTIAL', effective:'all', selected:20, total:20};
+  assert.deepEqual(read(all, metrics, {javac_cached:false}).java,
+    {status:'PARTIAL', selected:20, total:20, attempted:null, cached:false});
+  assert.equal(read({...all, total:21}).java, null);
+  assert.equal(read({...all, effective:'scoped', selected:21}).java, null);
+  assert.equal(read(all, metrics, {javac_total:22}).java, null);
+  assert.equal(read({...all, status:'AVAILABLE', effective:'scoped'}).java, null);
+  assert.equal(read({...java, status:'DISABLED', reason:'CONFIG_OFF'}).java.status,'DISABLED');
+  assert.equal(read({...java, total:0, status:'DISABLED', reason:'NOT_APPLICABLE'}).java.status,'NOT_APPLICABLE');
+  assert.equal(read(java,{...metrics,brain_backend:null}).index,null);
+  assert.equal(read(java,{...metrics,brain_cache_hits:0,brain_cache_misses:0}).index,null);
+  for (const bad of [null, '0', NaN, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, {}]) {
+    const data = read({...java,selected:bad},{...metrics,pre_freeze_ms:bad,brain_cache_hits:bad});
+    assert.deepEqual(data,{java:null,prepMs:null,index:null});
+  }
+});
+
 test('impact keeps every owner and separates repositories, overloads and unlinked checks', () => {
   const from = { path:'Call.java', line:8, symbol:'Call.run' };
   const to = { path:'A.java', symbol:'A.run', start:3 };

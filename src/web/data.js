@@ -397,6 +397,42 @@ function viewpointView(checks, packets, checklistText) {
   return { viewpoints: ids.map((id) => ({ id, text: text.get(id) || '' })), units: [...new Set(checks.map((c) => c.unit_id))], tally, cells };
 }
 
+// Display only recorded observations. A failed attempt can select files
+// without producing a graph, and source-index hits are independent of javac.
+function sourceAnalysis(data) {
+  const metrics = data?.graph_metrics;
+  const j = data?.capabilities?.javac_ast;
+  if (!metrics && !j) return null;
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const hits = metrics?.brain_cache_hits, misses = metrics?.brain_cache_misses;
+  const index = typeof metrics?.brain_backend === 'string' && metrics.brain_backend.trim() &&
+    count(hits) && count(misses) && count(hits + misses) && hits + misses > 0 ? { hits, misses } : null;
+  const prepMs = count(metrics?.pre_freeze_ms) ? metrics.pre_freeze_ms : null;
+  const impact = data.impact;
+  const agrees = (observed, expected) => observed === undefined || observed === expected;
+  const consistent = j && agrees(impact?.javac_total, j.total) &&
+    [impact, metrics].every(record => agrees(record?.javac_scoped_files, j.selected) &&
+      agrees(record?.javac_scope_mode, j.effective));
+  let java = null;
+  if (consistent && j.status === 'DISABLED' && j.effective === 'none' && j.selected === 0) {
+    if (j.reason === 'CONFIG_OFF') java = { status: 'DISABLED' };
+    if (j.reason === 'NOT_APPLICABLE' && j.total === 0) java = { status: 'NOT_APPLICABLE' };
+  } else if (consistent && count(j.selected) && count(j.total) && j.total > 0 && j.selected <= j.total) {
+    const { status, selected, total } = j;
+    if (status === 'UNAVAILABLE' && j.effective === 'none' && selected === 0) {
+      const last = Array.isArray(j.attempts) && j.attempts.at(-1)?.selected;
+      java = { status, selected, total, attempted: count(last) && last <= total ? last : null, cached: null };
+    } else if (selected > 0 && !impact?.ast_error && !impact?.error &&
+      ((j.effective === 'all' && selected === total && ['PARTIAL', 'AVAILABLE'].includes(status)) ||
+       (j.effective === 'scoped' && status === 'PARTIAL'))) {
+      const cached = impact?.javac_cached;
+      java = { status, selected, total, attempted: null,
+        cached: typeof cached === 'boolean' && agrees(metrics?.javac_cached, cached) ? cached : null };
+    }
+  }
+  return { java, index, prepMs };
+}
+
 // The impact view: each changed declaration with its direct call sites, the
 // caller checks the reviewers answered (with evidence), and the deeper
 // levels that show how far a change reaches. Name-only and other-repository
@@ -792,6 +828,7 @@ function prDetail(id, view = null) {
     overview: null,
     gate: null,
   };
+  if (needsImpact) out.sourceAnalysis = sourceAnalysis(staticData);
   // The impact index exists from planning on; caller verdicts join it once validated.
   out.preliminary = null;
   if (!validation) {
@@ -1057,4 +1094,4 @@ function sourceSnippet(id, file, { repo, sourceRefId, contextId, allowDiff = fal
   return { path: file, revision, sha: rev, from, to, highlight: [Number(start), Number(end)], lines: lines.slice(from - 1, to) };
 }
 
-module.exports = { listRuns, reviewCosts, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };
+module.exports = { listRuns, reviewCosts, ticketDetail, prDetail, prLiveFindings, viewpointView, impactView, sourceAnalysis, prDriverLog, sourceSnippet, prDirFromId, ticketDirFromKey, httpError, PR_ID, TICKET_KEY };

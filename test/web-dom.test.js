@@ -1981,6 +1981,25 @@ test('standard progress distinguishes reported zero from unknown and partial usa
     /usage unknown for 1/);
 });
 
+test('impact distinguishes source reuse from Java analysis and model tokens', async () => {
+  const app = makeContext();
+  await new Promise(resolve=>setImmediate(resolve));
+  const view = sourceAnalysis => app.h('div',{},app.impactView({sourceAnalysis})).textContent;
+  const java = {status:'UNAVAILABLE',selected:0,total:8880,attempted:139,cached:null};
+  const failed = view({java, index:{hits:10017,misses:4},prepMs:42608});
+  for (const s of ['Unavailable','0 of 8,880','139','10,017 hits','4 misses','99.96%','42.61 s','token']) assert.ok(failed.includes(s),s);
+  assert.doesNotMatch(failed,/100%|100\.00%|Head graph reused/);
+  const scoped = view({java:{status:'PARTIAL',selected:268,total:8833,cached:true},index:{hits:0,misses:42}});
+  for (const s of ['Partial','8,565','Head graph reused','0.00%']) assert.ok(scoped.includes(s),s);
+  assert.match(view({java:{status:'DISABLED'}}),/Disabled/);
+  assert.match(view({java:{status:'NOT_APPLICABLE'}}),/No indexed Java/);
+  assert.match(view({index:{hits:1,misses:1}}), /50\.00% cache hit rate \(1 hit, 1 miss\)/);
+  assert.match(view({index:{hits:1000000,misses:1}}), />99\.99%/);
+  assert.match(view({index:{hits:1,misses:1000000}}), /<0\.01%/);
+  assert.doesNotMatch(view({java:null,index:null,prepMs:null}),/0%|0 of|0 s/);
+  assert.doesNotMatch(view(null),/Source index/);
+});
+
 test('impact shows differing caller verdicts and each unit note without choosing an answer', async () => {
   const app = makeContext();
   await new Promise(resolve=>setImmediate(resolve));
