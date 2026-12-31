@@ -7853,6 +7853,97 @@ function pairLinkEditor(ref,row,name,index,links,onChange) {
 }
 
 
+function routePair(pin,detail) {
+  for (const key of ['id','repo','base','head','context','validation']) {
+    if (pin[key] !== detail[key]) throw Error('Review changed. Reload revisions.');
+  }
+  if (detail.routes.error) throw Error(detail.routes.error);
+  return detail.routes;
+}
+
+function routeMatch(call,operations) {
+  if (!call.path || !call.root) return null;
+  const hits = operations.filter(op=>op.root === call.root && op.path === call.path && op.verb === call.verb);
+  return hits.length === 1 && hits[0].operation ? hits[0] : null;
+}
+
+function pairRoutes(client,server,signal) {
+  const output = h('div',{}), status = h('p',{role:'status'});
+  const run = h('button',{type:'button',class:'btn',onclick:load},'Find write routes');
+  const names = {head:'New',base:'Base'};
+  function display(c,s) {
+    const choices = ['head','base'].flatMap(a=>['head','base'].map(b=>({a,b})));
+    const choose = h('select',{'aria-label':'Route revisions'},choices.map(({a,b})=>
+      h('option',{},names[a]+' client · '+names[b].toLowerCase()+' server')));
+    const rows = h('div',{});
+    let selection;
+    const identity = c=>JSON.stringify([c.file,c.method,c.verb]);
+    function show() {
+      const {a,b} = choices[choose.selectedIndex];
+      const calls = c[a], operations = s[b];
+      put(rows);
+      if (!calls || !operations) {
+        status.textContent = 'Unknown · Cannot read '+[!calls && 'client',!operations && 'server'].filter(Boolean).join(' and ')+
+          ' declarations. Check the pinned checkout, supported syntax and size limits.';
+        return;
+      }
+      if (!calls.length) {
+        status.textContent = 'No supported Angular write calls found. Other request styles are not checked.';
+        return;
+      }
+      const pairs = calls.map(call=>({call,op:routeMatch(call,operations)}));
+      const matched = pairs.filter(r=>r.op).length;
+      status.textContent = matched+' of '+calls.length+' detected writes have a candidate · '+(calls.length-matched)+' unresolved';
+      const select = h('select',{'aria-label':'Client write'},pairs.map(({call,op})=>
+        h('option',{},call.method+' · '+call.verb.toUpperCase()+' '+(op?.route || call.path || 'Unknown')+(op ? '' : ' · unresolved'))));
+      const detail = h('div',{});
+      function side(label,pin,key,r,name) {
+        const reader = {id:pin.id,pairPin:pin,validation:{context_id:pin.context.slice(0,16)}};
+        const ev = {kind:'code',revision:key === 'base' ? 'base' : 'reviewed',path:r.file,
+          start_line:r.line,end_line:r.line,quote:r.quote};
+        return h('section',{class:'panel'},h('strong',{},label+' · '+name),
+          h('ul',{},FindingReader.citation(reader,ev)),h('p',{class:'small'},pin.repo+' · '+pin[key].slice(0,12)));
+      }
+      if (selection) {
+        const found = calls.filter(c=>identity(c) === selection);
+        select.selectedIndex = found.length === 1 ? calls.indexOf(found[0]) : -1;
+      }
+      function inspect() {
+        if (select.selectedIndex < 0) return put(detail,h('p',{},
+          'No unique call with the previous file, method and verb. Select a write to inspect.'));
+        const {call,op} = pairs[select.selectedIndex];
+        selection = identity(call);
+        put(detail,h('h3',{},call.verb.toUpperCase()+' '+(op?.route || call.path || 'Unknown path')),
+          h('div',{class:'pair-cells'},side('Client',client,a,call,call.method),op ?
+            side('OpenAPI',server,b,op,op.operation) :
+            h('p',{},call.path ? 'No unique operation. Check the server URL, path and method.' :
+              'Cannot resolve the URL from this service. Inspect the call manually.')));
+      }
+      select.addEventListener('change',inspect);
+      put(rows,h('label',{},'Client write',select),detail);
+      inspect();
+    }
+    choose.addEventListener('change',show);
+    put(output,h('label',{},'Route revisions',choose),rows);
+    show();
+  }
+  async function load() {
+    run.disabled = true;
+    put(output);
+    status.textContent = 'Reading pinned declarations…';
+    try {
+      const pair = await Promise.all([client,server].map(async (pin,i)=>routePair(pin,
+        await api('GET','/api/prs/'+encodeURIComponent(pin.id)+'?view='+(i ? 'pair-api' : 'pair-writes'),undefined,signal))));
+      display(...pair);
+    } catch (err) {
+      status.textContent = err.message;
+    } finally { run.disabled = false; }
+  }
+  return h('details',{class:'pair-routes'},h('summary',{},'Angular writes and OpenAPI'),
+    h('p',{},'Compare service calls with the declared server URL, method and path. Uses environment.ts. Deployment settings, payloads and runtime behavior are unverified.'),
+    run,status,output);
+}
+
 function renderPairReview(signal) {
   const available = state.runs.prs.filter(r => !r.id.includes('~') && r.complete && r.status === 'EXECUTED_PASS');
   const select = name => h('select', {'aria-label':name},
@@ -7958,6 +8049,7 @@ function renderPairReview(signal) {
           h('p', {}, 'Base ', h('code', {}, pin.base)), h('p', {}, 'New ', h('code', {}, pin.head)),
           h('a', {href:'#/pr/' + encodeURIComponent(pin.id),target:'_blank',rel:'noopener'}, 'Open review in new tab')))),
         ref ? pairSpecView(ref,pair) : null,
+        pairRoutes(a,b,signal),
         pairLengths(a,b,names),
         h('h2', {}, 'Compare test results'),
         h('p', {}, 'Copy the four rows into a spreadsheet. Set the same PBI and scenario on each row. Fill the last five columns. Omit untested pairs. Repeat for each scenario.'),

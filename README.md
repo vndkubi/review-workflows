@@ -13,7 +13,7 @@ that its quotes match the pinned source. You still need to check the conclusion.
 ## Quickstart
 
 Run these commands from the ARW checkout with a supported Node.js LTS release (22, 24 or 26) and Git.
-There are no npm dependencies. Choose the example that fits your task.
+Core review needs no npm dependencies. Choose the example that fits your task.
 
 ```bash
 # Explore a sample review. Press Ctrl+C to stop the demo.
@@ -96,6 +96,24 @@ saved quote with the cited lines at the review revision. A saved quote can
 remain visible when the checkout is gone. Unmatched answers cannot supply
 citations. These are references recorded by each review. They do not establish
 a connection between the two code paths or prove a test ran.
+
+**Angular writes and OpenAPI** is optional. To enable it, run
+`npm ci --ignore-scripts --prefix tools/route-parsers` in ARW and restart the
+dashboard. Run `node --test tools/route-parsers/check.js` to check the parsers.
+Choose **Find write routes**, a base/new combination and a call. Select the
+file links to inspect the pinned Git lines. A shared SPEC is optional.
+
+This reads regular Git blobs from both checkouts. It looks for direct
+`this.http` POST, PUT, PATCH and DELETE calls in `src/app/**/*.service.ts`
+with an injected Angular HttpClient, a literal `REST_API_URL` in
+`src/environments/environment.ts` and simple entity paths or local URL
+templates. It compares the literal server root, method and path shape against
+one OpenAPI 3 `openapi.yaml` or `openapi.yml` with a single server and operation
+IDs. Other callers can be absent. Dynamic bindings, overrides, ambiguous
+routes and missing checkouts may leave results unresolved or unknown.
+Limits include 100 service files, 1 MiB per file, 5 MiB per Git read and
+500 declarations per side per revision. These are static candidates. Check
+production settings, path parameter values, payloads and execution separately.
 
 **Field length changes** compares literal min/max declarations in saved patches
 (up to 4 MiB, 50,000 lines and 200 declarations each). It looks for single-line named HTML

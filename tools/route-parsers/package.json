@@ -1,0 +1,8 @@
+{
+  "name": "arw-route-parsers",
+  "private": true,
+  "dependencies": {
+    "typescript": "5.9.3",
+    "yaml": "2.8.3"
+  }
+}

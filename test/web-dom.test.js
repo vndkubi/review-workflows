@@ -3715,3 +3715,25 @@ test('shared SPEC inventory keeps order, handles delimiter collisions and reache
   assert.ok(rows.every((r,i)=>r.links===1 && r.index===i && r.matches[0].state==='Different wording'));
   assert.equal(rows[999].matches[1].ac.id,'999');
 });
+
+test('E2E route inventory requires the same pinned review and validation', () => {
+  const { routePair } = makeContext();
+  const pin = {id:'team__app__1',repo:'team/app',base:'a',head:'b',context:'c',validation:'d'};
+  const snapshot = {...pin,routes:{base:[],head:[]}};
+  assert.equal(routePair(pin,snapshot),snapshot.routes);
+  for (const field of Object.keys(pin)) {
+    assert.throws(()=>routePair(pin,{...snapshot,[field]:'changed'}),/Reload/);
+  }
+});
+
+test('E2E routes require a unique path on the same server root and HTTP method', () => {
+  const { routeMatch } = makeContext();
+  const c = {root:'hash',path:'/owners/{}',verb:'put'};
+  const op = {...c,operation:'save'};
+  assert.equal(routeMatch(c,[op]),op);
+  for (const other of [{verb:'post'},{root:'elsewhere'},{path:'/pets/{}'},{operation:null}]) {
+    assert.equal(routeMatch(c,[{...op,...other}]),null);
+  }
+  assert.equal(routeMatch(c,[op,{...op,operation:'duplicate'}]),null);
+  assert.equal(routeMatch({...c,path:null},[op]),null);
+});

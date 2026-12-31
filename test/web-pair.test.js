@@ -46,6 +46,7 @@ test('pair pins require the original run, complete validation and unchanged pack
   }
   for (const change of [{gaps:['gap']},{drift:['change']},{complete:false},{context_digest:'stale'}]) {
     bind({...validation,...change});
+    for (const view of ['pair-writes','pair-api']) assert.throws(()=>prDetail(id,view),/unavailable/);
     assert.throws(read,/unavailable/);
   }
   for (const change of [{identity:{...identity,head_sha:source.base_sha}},

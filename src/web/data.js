@@ -724,6 +724,10 @@ function pairPin(id, view) {
     require('../lib/artifacts').verifyArtifacts(dir, v, run, bytes);
     const pin = { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256,
       lengths:patchLengths(dir,ctx) };
+    if (view === 'pair-writes' || view === 'pair-api') {
+      pin.routes = require('./route-inventory').inventory(ctx.source,view === 'pair-writes');
+      return pin;
+    }
     if (view !== 'pair-pin') pin.basis = pairBasis(dir,ctx,v);
     if (bytes) pin.answers = pairAnswers(v,pin.basis,bytes);
     return pin;
@@ -731,7 +735,7 @@ function pairPin(id, view) {
 }
 
 function prDetail(id, view = null) {
-  if (['pair-pin','pair-spec','pair-evidence'].includes(view)) return pairPin(id,view);
+  if (['pair-pin','pair-spec','pair-evidence','pair-writes','pair-api'].includes(view)) return pairPin(id,view);
   const { dir: versionDir } = prDirFromId(id);
   const { reviewVersion } = require('../lib/runs');
   const strict = id.includes('~');
