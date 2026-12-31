@@ -7618,6 +7618,49 @@ function pairReference(ticket) {
   return {key:ticket.key,version,criteria,mode:formal ? 'Formal SPEC' : 'Lightweight requirements'};
 }
 
+function pairEvidenceRows(pin,ref,detail,ticket) {
+  const {answers,...current} = detail;
+  const reference = pairReference(ticket);
+  if (JSON.stringify(current) !== JSON.stringify(pin) || ref.key !== reference.key ||
+      ref.version !== reference.version || ref.mode !== reference.mode) {
+    throw Error('Review or SPEC changed. Reload revisions before inspecting evidence.');
+  }
+  const rows = new Map(answers.map(r=>[r.id,r.notes]));
+  if (rows.size !== answers.length) throw Error('Ambiguous review items.');
+  return rows;
+}
+
+function pairEvidence(pin,ref,checks) {
+  const content = h('div',{});
+  const button = h('button',{class:'btn',type:'button',onclick:read},'Show review evidence');
+  async function read() {
+    button.disabled = true;
+    put(content,h('p',{role:'status'},'Checking recorded answers…'));
+    try {
+      const [detail,ticket] = await Promise.all([
+        api('GET','/api/prs/'+encodeURIComponent(pin.id)+'?view=pair-evidence'),
+        api('GET','/api/tickets/'+encodeURIComponent(ref.key)),
+      ]);
+      const rows = pairEvidenceRows(pin,ref,detail,ticket);
+      const reader = {id:pin.id,validation:{context_id:pin.context.slice(0,16)},pairPin:pin};
+      put(content,h('p',{class:'small'},'Citations support individual answers. A review item may cover several criteria.'),
+        checks.map(check=>{
+          const notes = rows.get(check.id);
+          return h('div',{},h('strong',{},check.id+' · '+check.result),
+            notes?.length ? notes.map(note=>h('div',{class:'pair-observation'},
+              h('b',{},note.role+' · '+note.unit_id+' · '+note.verdict),
+              h('p',{},note.note),checkEvidence(reader,check.id,note))) :
+              h('p',{},'No recorded answer for this item.'));
+        }));
+      button.hidden = true;
+    } catch (err) {
+      put(content,h('p',{class:'notice',role:'status'},err.message));
+      button.disabled = false;
+    }
+  }
+  return h('div',{class:'pair-evidence'},button,content);
+}
+
 function pairSpecView(ref,pair) {
   const panel = h('div', {});
   const select = h('select', {'aria-label':'Reference criterion'},ref.criteria.map((ac,i)=>
@@ -7637,7 +7680,8 @@ function pairSpecView(ref,pair) {
         found ? statement(found) : null,
         match.state === 'Different wording' ? h('p',{},'The same ID refers to different text. Check which version applies.') : null,
         match.state === 'Same wording' && found.checks.length ?
-          h('div',{},'Recorded review items',h('ul',{},found.checks.map(c=>h('li',{},c.id+' · '+c.result)))) :
+          h('div',{},'Recorded review items',h('ul',{},found.checks.map(c=>h('li',{},c.id+' · '+c.result))),
+            pairEvidence(pair[i],ref,found.checks)) :
           h('p',{},'No unique check linked to the reference. Inspect this review separately.'),
         h('a',{href:'#/pr/'+encodeURIComponent(pair[i].id),target:'_blank',rel:'noopener'},'Inspect '+(i ? 'server' : 'client')+' review'));
     })));

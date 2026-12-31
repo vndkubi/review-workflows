@@ -85,6 +85,13 @@ does not regrade either PR or automatically assign test results to a requirement
 changes. Unknown means the input could not be verified, including missing or
 duplicate criteria, over 1,000 criteria or a frozen input larger than 4 MiB.
 
+For a unique wording match with recorded checks, choose **Show review evidence**
+on either side. Expand a role's references and select a file to compare its
+saved quote with the cited lines at the review revision. A saved quote can
+remain visible when the checkout is gone. Unmatched answers cannot supply
+citations. These are references recorded by each review. They do not establish
+a connection between the two code paths or prove a test ran.
+
 **Field length changes** compares literal min/max declarations in saved patches
 (up to 4 MiB, 50,000 lines and 200 declarations each). It looks for single-line named HTML
 text or tel inputs, adjacent Angular minLength/maxLength rules and simple

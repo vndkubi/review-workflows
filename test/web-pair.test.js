@@ -76,9 +76,12 @@ test('E2E SPEC is opt-in and bound to review inputs, independent of the live tic
   save('../../context.json',pointer);
   save('context.json',{...pointer,source,inputs});
   const job = {unit_id:'V0',role:'technical',status:'EXECUTED_PASS'};
-  save('packets/technical/V0.json',{...job,context_digest:digest});
+  const note = {unit_id:'V0',role:'technical',note:'check',verdict:'unknown'};
+  const evidence = [{kind:'code',path:'order.js',start_line:1,end_line:1,quote:'created'}];
+  const packet = {...job,context_digest:digest,item_verdicts:[{...note,item:'I1',evidence}]};
+  save('packets/technical/V0.json',packet);
   const validation = {...pointer,status:'EXECUTED_PASS',complete:true,jobs:[job],gaps:[],drift:[],
-    items:[{id:'I1',kind:'ac',result:'unknown'}],artifacts:{packets:packetHashes(dir,pointer.context_id,[job])}};
+    items:[{id:'I1',kind:'ac',result:'unknown',verdicts:[note]}],artifacts:{packets:packetHashes(dir,pointer.context_id,[job])}};
   save('validation.json',validation);
   save('../../../run.json',{kind:'pr-review',identity:{repo:'team/shop',pr:43,...source},
     phases:{batch:{status:'EXECUTED_PASS'}},validation_sha256:validationDigest(validation)});
@@ -90,9 +93,21 @@ test('E2E SPEC is opt-in and bound to review inputs, independent of the live tic
   assert.equal(read().criteria[0].kind,'inferred');
   assert.equal(read().criteria[0].evidence,undefined);
   assert.deepEqual(read().criteria[0].checks,[{id:'I1',result:'unknown'}]);
+  assert.equal(prDetail(id,'pair-spec').answers,undefined);
+  const detail = () => prDetail(id,'pair-evidence');
+  assert.deepEqual(detail().answers,[{id:'I1',notes:[{...note,evidence}]}]);
+  save('packets/technical/V0.json',{...packet,item_verdicts:[]});
+  assert.throws(detail,/unavailable/);
+  save('packets/technical/V0.json',packet);
+  note.note = 'changed';
+  save('validation.json',validation);
+  save('../../../run.json',{kind:'pr-review',identity:{repo:'team/shop',pr:43,...source},
+    phases:{batch:{status:'EXECUTED_PASS'}},validation_sha256:validationDigest(validation)});
+  assert.equal(detail().answers[0].notes[0].evidence,null);
   for (const e of inputs) {
     fs.writeFileSync(path.join(rev,e.snapshot),content[e.id]+' ');
     assert.equal(read().state,'Unknown');
+    assert.deepEqual(detail().answers,[]);
     fs.writeFileSync(path.join(rev,e.snapshot),content[e.id]);
   }
 });

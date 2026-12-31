@@ -114,6 +114,13 @@ const FindingReader = (() => {
       try {
         const s = await api('GET', sourceUrl(d, ev));
         if (request !== version) return;
+        if (d.pairPin && !ev.repo) {
+          const sha = ev.revision === 'base' ? d.pairPin.base : d.pairPin.head;
+          if (s.sha !== sha || s.path !== ev.path || s.revision !== (ev.revision || 'reviewed') ||
+              s.highlight?.[0] !== ev.start_line || s.highlight?.[1] !== ev.end_line) {
+            throw Error('Source changed. Reload both reviews.');
+          }
+        }
         const match = compareQuote(ev, s);
         put(holder, h('div', { class: 'mono' }, where, ' · ', s.sha?.slice(0, 10), s.diff ? ' · Saved diff · cited lines only' : s.archived ? ' · Archived excerpt' : ''),
           match.message,

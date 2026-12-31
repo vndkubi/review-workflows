@@ -3672,3 +3672,20 @@ test('E2E links require a unique cell and the exact selected expectation', async
   assert.equal((await page.readPairObservations(json,pair,ref)).links.get(3996),'AC0');
   await assert.rejects(save([...many,rows[0]],[[0,'AC0']]));
 });
+
+test('E2E evidence stays bound to the selected review and shared reference', () => {
+  const { pairEvidenceRows } = makeContext();
+  const pin = {id:'p',context:'ctx',validation:'v',basis:{criteria:[]}};
+  const ref = {key:'T',mode:'Formal SPEC',version:'a'.repeat(64)};
+  const ticket = {key:'T',spec_version:ref.version,
+    spec:{requirement_items:[{id:'AC1',given:'a',when:'b',then:'c'}]}};
+  const answers = [{id:'i1',notes:[{unit_id:'U1',role:'technical'}]}];
+  const detail = {...pin,answers};
+  assert.equal(pairEvidenceRows(pin,ref,detail,ticket).get('i1')[0].unit_id,'U1');
+  for (const key of ['id','context','validation','basis']) {
+    assert.throws(()=>pairEvidenceRows(pin,ref,{...detail,[key]:'other'},ticket));
+  }
+  assert.throws(()=>pairEvidenceRows(pin,ref,detail,{...ticket,spec_version:'b'.repeat(64)}));
+  assert.throws(()=>pairEvidenceRows(pin,ref,detail,{...ticket,key:'different'}));
+  assert.throws(()=>pairEvidenceRows(pin,ref,{...detail,answers:answers.concat(answers)},ticket));
+});

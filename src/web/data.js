@@ -687,7 +687,23 @@ function pairBasis(dir, ctx, v) {
 }
 
 
-function pairPin(id, includeSpec) {
+// Hold on to the exact packet bytes verified with the pair. One item may
+// serve multiple criteria, but its answers must never cross units or roles.
+function pairAnswers(v,basis,bytes) {
+  const ids = new Set(basis.criteria.flatMap(ac=>ac.checks.map(c=>c.id)));
+  if (!ids.size) return [];
+  const packets = v.jobs.filter(j=>j.status === 'EXECUTED_PASS').map(({unit_id,role})=>{
+    const raw = bytes.get(packetRel(unit_id,role));
+    if (!raw) throw Error('Missing verified packet');
+    return {unit_id,role,packet:JSON.parse(raw.toString('utf8'))};
+  });
+  const answer = specAnswers(v,packets);
+  return v.items.filter(r=>ids.has(r.id)).map(r=>({
+    id:r.id,notes:(r.verdicts || []).map(note=>answer(r.id,note)),
+  }));
+}
+
+function pairPin(id, view) {
   const { dir, repo, pr, attempt } = prDirFromId(id);
   const unavailable = () => httpError(409, 'Review unavailable. Choose a completed, verified PR or committed range and reload.');
   if (attempt || require('../lib/payment-data').restricted()) throw unavailable();
@@ -704,14 +720,18 @@ function pairPin(id, includeSpec) {
         base !== identity.base_sha || head !== identity.head_sha || ctx.context_id !== ctx.context_digest.slice(0,16) ||
         v.context_id !== ctx.context_id || v.context_digest !== ctx.context_digest ||
         v.status !== 'EXECUTED_PASS' || v.complete !== true || v.drift.length || v.gaps.length) throw unavailable();
-    require('../lib/artifacts').verifyArtifacts(dir, v, run);
-    return { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256,
-      lengths:patchLengths(dir,ctx), ...(includeSpec ? {basis:pairBasis(dir,ctx,v)} : {}) };
+    const bytes = view === 'pair-evidence' ? new Map() : undefined;
+    require('../lib/artifacts').verifyArtifacts(dir, v, run, bytes);
+    const pin = { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256,
+      lengths:patchLengths(dir,ctx) };
+    if (view !== 'pair-pin') pin.basis = pairBasis(dir,ctx,v);
+    if (bytes) pin.answers = pairAnswers(v,pin.basis,bytes);
+    return pin;
   } catch { throw unavailable(); }
 }
 
 function prDetail(id, view = null) {
-  if (view === 'pair-pin' || view === 'pair-spec') return pairPin(id,view === 'pair-spec');
+  if (['pair-pin','pair-spec','pair-evidence'].includes(view)) return pairPin(id,view);
   const { dir: versionDir } = prDirFromId(id);
   const { reviewVersion } = require('../lib/runs');
   const strict = id.includes('~');
