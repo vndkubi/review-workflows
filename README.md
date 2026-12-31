@@ -85,6 +85,11 @@ does not regrade either PR or automatically assign test results to a requirement
 changes. Unknown means the input could not be verified, including missing or
 duplicate criteria, over 1,000 criteria or a frozen input larger than 4 MiB.
 
+Expand **Review items** to see which criteria link to items on both sides,
+one side or neither. Filter the list and select an ID to inspect the wording
+and results. A link can point to an unresolved item. Some criteria only apply
+to one side. Neither the link count nor its absence establishes test coverage.
+
 For a unique wording match with recorded checks, choose **Show review evidence**
 on either side. Expand a role's references and select a file to compare its
 saved quote with the cited lines at the review revision. A saved quote can

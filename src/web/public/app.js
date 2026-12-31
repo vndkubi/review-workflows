@@ -7597,13 +7597,82 @@ function pairCriteriaValid(rows) {
     new Set(rows.map(r=>r.id)).size === rows.length;
 }
 
-function pairCriterion(ac,rows) {
-  if (!pairCriteriaValid(rows) || !pairCriteriaValid([ac])) return {state:'Unknown'};
-  const same = rows.filter(r=>r.given === ac.given && r.when === ac.when && r.then === ac.then);
-  if (same.length > 1) return {state:'Ambiguous'};
-  if (same.length === 1) return {state:'Same wording',ac:same[0]};
-  const reused = rows.find(r=>r.id === ac.id);
-  return reused ? {state:'Different wording',ac:reused} : {state:'No exact match'};
+function pairMatcher(rows) {
+  if (!pairCriteriaValid(rows)) return () => ({state:'Unknown'});
+  const wording = r=>JSON.stringify([r.given,r.when,r.then]);
+  const byId = new Map(), byText = new Map();
+  for (const row of rows) {
+    const key = wording(row);
+    byText.set(key,byText.has(key) ? null : row);
+    byId.set(row.id,row);
+  }
+  return ac=>{
+    if (!pairCriteriaValid([ac])) return {state:'Unknown'};
+    const same = byText.get(wording(ac));
+    if (same === null) return {state:'Ambiguous'};
+    if (same) return {state:'Same wording',ac:same};
+    const reused = byId.get(ac.id);
+    return reused ? {state:'Different wording',ac:reused} : {state:'No exact match'};
+  };
+}
+
+function pairInventory(criteria,pair) {
+  const lookups = pair.map(({basis})=>pairMatcher(basis.criteria));
+  return criteria.map((ac,index)=>{
+    const matches = lookups.map(lookup=>lookup(ac));
+    const links = matches.filter(m=>m.state === 'Same wording' && m.ac.checks.length).length;
+    return {index,ac,matches,links};
+  });
+}
+
+function pairOverview(rows,pair,choose) {
+  const size = 20;
+  const counts = [0,0,0];
+  for (const row of rows) counts[row.links]++;
+  const filter = h('select',{'aria-label':'Filter by linked reviews'},
+    h('option',{value:'all'},'All criteria ('+rows.length+')'),
+    ['Neither side','One side','Both sides'].map((name,i)=>h('option',{value:String(i)},name+' ('+counts[i]+')')));
+  const page = h('select',{'aria-label':'Criteria page'});
+  const content = h('div',{});
+  const status = h('p',{class:'small',role:'status'});
+  let filtered;
+  function describe(m,i) {
+    if (m.state === 'Unknown') return pair[i].basis.state === 'No SPEC inputs' ? 'No SPEC' : 'Unknown';
+    if (m.state === 'Ambiguous') return 'Multiple matches';
+    if (m.state === 'Different wording') return 'Wording differs';
+    if (m.state === 'No exact match') return 'No match';
+    const n = m.ac.checks.length;
+    const results = [...new Set(m.ac.checks.map(c=>c.result))].join(', ');
+    const label = n ? n+(n === 1 ? ' item' : ' items')+' · '+results : 'No item';
+    return label+(m.ac.kind === 'inferred' ? ' · inferred' : '');
+  }
+  function show() {
+    const start = Math.max(0,page.selectedIndex)*size;
+    const visible = filtered.slice(start,start+size);
+    status.textContent = visible.length ? 'Showing '+(start+1)+'–'+(start+visible.length)+' of '+filtered.length :
+      'No criteria in this group. Choose another filter.';
+    put(content,visible.length ? h('table',{'aria-label':'Review items by criterion'},
+      h('thead',{},h('tr',{},['Criterion','Client','Server'].map(t=>h('th',{scope:'col'},t)))),
+      h('tbody',{},visible.map(({ac,index,matches})=>h('tr',{},
+        h('th',{scope:'row'},h('button',{type:'button',class:'linkbtn',onclick:()=>choose(index)},
+          ac.id+(ac.kind === 'inferred' ? ' · inferred' : '')),
+          h('div',{},ac.then.length > 90 ? ac.then.slice(0,90)+'…' : ac.then)),
+        matches.map((m,i)=>h('td',{},describe(m,i))))))) : null);
+  }
+  function refresh() {
+    filtered = filter.value === 'all' ? rows : rows.filter(r=>r.links === Number(filter.value));
+    const pages = Math.ceil(filtered.length/size);
+    put(page,Array.from({length:pages},(_,i)=>h('option',{},'Page '+(i+1)+' of '+pages)));
+    page.hidden = pages <= 1;
+    show();
+  }
+  filter.addEventListener('change',refresh);
+  page.addEventListener('change',show);
+  refresh();
+  return h('details',{class:'pair-overview'},
+    h('summary',{},'Review items · Both sides '+counts[2]+' · One side '+counts[1]+' · Neither '+counts[0]),
+    h('p',{},'Select an ID for details. Counts show links only. An item can be unresolved or shared. Some criteria apply to just one side.'),
+    filter,page,status,content);
 }
 
 function pairReference(ticket) {
@@ -7662,6 +7731,7 @@ function pairEvidence(pin,ref,checks) {
 }
 
 function pairSpecView(ref,pair) {
+  const rows = pairInventory(ref.criteria,pair);
   const panel = h('div', {});
   const select = h('select', {'aria-label':'Reference criterion'},ref.criteria.map((ac,i)=>
     h('option',{value:String(i)},ac.id+' · '+ac.then.slice(0,100))));
@@ -7671,7 +7741,7 @@ function pairSpecView(ref,pair) {
   function update() {
     const ac = ref.criteria[select.selectedIndex];
     put(panel,statement(ac),h('div',{class:'pair-cells'},pair.map(({basis,repo},i)=>{
-      const match = pairCriterion(ac,basis.criteria);
+      const match = rows[select.selectedIndex].matches[i];
       const found = match.ac;
       return h('section',{class:'panel'},
         h('strong',{},(i ? 'Server' : 'Client')+' · '+repo),
@@ -7693,6 +7763,12 @@ function pairSpecView(ref,pair) {
     h('p',{},ref.mode+' · Reference only. Check its current decision before relying on it.'),
     h('a',{href:'#/ticket/'+encodeURIComponent(ref.key),target:'_blank',rel:'noopener'},'Open saved SPEC in new tab'),
     h('details',{},h('summary',{},'Reference version'),h('code',{},ref.version)),
+    pairOverview(rows,pair,index=>{
+      select.selectedIndex = index;
+      update();
+      select.focus();
+      select.scrollIntoView({block:'center'});
+    }),
     h('label',{},'Criterion',select),panel,
     h('p',{class:'small'},'Only Given, When and Then text is compared. The same wording does not prove the same source, execution or coverage. Test observations below are separate.'));
 }

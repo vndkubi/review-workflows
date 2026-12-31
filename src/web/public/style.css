@@ -992,3 +992,8 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 
 .pair-lengths select { display: block; max-width: 100%; margin: 4px 0 10px; }
 .pair-lengths label { min-width: 0; }
+
+.pair-overview { margin: 12px 0; }
+.pair-overview table { table-layout: fixed; }
+.pair-overview .linkbtn { overflow-wrap: anywhere; min-height: 28px; text-align: left; }
+.pair-overview select[hidden] { display: none; }

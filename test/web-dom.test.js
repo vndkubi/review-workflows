@@ -3592,9 +3592,9 @@ test('length differences distinguish existing, deployment order and combined cha
 });
 
 test('E2E criteria compare all three statements and keep inferred status separate', () => {
-  const { pairCriterion } = makeContext();
+  const { pairMatcher } = makeContext();
   const ac = {id:'AC1',given:'a',when:'b',then:'c'};
-  const match = (...criteria)=>pairCriterion(ac,criteria);
+  const match = (...criteria)=>pairMatcher(criteria)(ac);
   assert.equal(match({...ac,id:'AC2',kind:'inferred'}).ac.kind,'inferred');
   for (const key of ['given','when','then']) {
     assert.equal(match({...ac,[key]:'other'}).state,'Different wording');
@@ -3688,4 +3688,30 @@ test('E2E evidence stays bound to the selected review and shared reference', () 
   assert.throws(()=>pairEvidenceRows(pin,ref,detail,{...ticket,spec_version:'b'.repeat(64)}));
   assert.throws(()=>pairEvidenceRows(pin,ref,detail,{...ticket,key:'different'}));
   assert.throws(()=>pairEvidenceRows(pin,ref,{...detail,answers:answers.concat(answers)},ticket));
+});
+
+test('shared SPEC inventory counts linked sides only for unique wording and recorded items', () => {
+  const { pairInventory } = makeContext();
+  const ac = {id:'AC',given:'a',when:'b',then:'c',checks:[{id:'I1',result:'unknown'}]};
+  const side = (...criteria)=>({basis:{criteria}});
+  const row = (a,b)=>pairInventory([ac],[a,b])[0];
+  const yes = side({...ac,id:'elsewhere',kind:'inferred'}), none = side({...ac,checks:[]});
+  assert.equal(row(yes,yes).links,2);
+  assert.equal(row(yes,none).links,1);
+  assert.equal(row(none,yes).links,1);
+  assert.equal(row(none,none).links,0);
+  assert.equal(row(side({...ac,when:'changed'}),side(ac,{...ac,id:'second'})).links,0);
+  assert.equal(row(side(),side(ac,ac)).links,0);
+  assert.equal(row(yes,none).matches[0].ac.kind,'inferred');
+  assert.equal(row(yes,none).matches[0].ac.checks[0].result,'unknown');
+});
+
+test('shared SPEC inventory keeps order, handles delimiter collisions and reaches criterion 1000', () => {
+  const { pairInventory } = makeContext();
+  const criteria = Array.from({length:1000},(_,i)=>({id:String(i),given:'a|b',when:'c',then:String(i),checks:[{}]}));
+  const other = criteria.map(r=>({...r,given:'a',when:'b|c'})).reverse();
+  const rows = pairInventory(criteria,[{basis:{criteria:other}},{basis:{criteria}}]);
+  assert.equal(rows.length,1000);
+  assert.ok(rows.every((r,i)=>r.links===1 && r.index===i && r.matches[0].state==='Different wording'));
+  assert.equal(rows[999].matches[1].ac.id,'999');
 });
