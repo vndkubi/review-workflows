@@ -626,6 +626,17 @@ function attachItemFindings(validation, packets, items) {
 }
 
 // A pair uses saved revisions only. Never trust a branch name or inbox cache as a pin.
+function patchLengths(dir,ctx) {
+  try {
+    const file = path.join(revisionDir(dir,ctx.context_id),'review.patch');
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 4*1024*1024) return [];
+    const bytes = fs.readFileSync(file);
+    if (sha256(bytes) !== ctx.source.patch_sha256) return [];
+    return require('./contract-lengths').extractLengths(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  } catch { return []; }
+}
+
 function pairPin(id) {
   const { dir, repo, pr, attempt } = prDirFromId(id);
   const unavailable = () => httpError(409, 'Review unavailable. Choose a completed, verified PR or committed range and reload.');
@@ -644,7 +655,7 @@ function pairPin(id) {
         v.context_id !== ctx.context_id || v.context_digest !== ctx.context_digest ||
         v.status !== 'EXECUTED_PASS' || v.complete !== true || v.drift.length || v.gaps.length) throw unavailable();
     require('../lib/artifacts').verifyArtifacts(dir, v, run);
-    return { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256 };
+    return { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256, lengths:patchLengths(dir,ctx) };
   } catch { throw unavailable(); }
 }
 

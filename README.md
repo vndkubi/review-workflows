@@ -75,6 +75,15 @@ the saved review bindings and shows the base and new commit on each side.
 The base may be a merge base. Confirm it is the version you want to test.
 A branch moving later does not update a saved review.
 
+**Field length changes** compares literal min/max declarations in saved patches
+(up to 4 MiB, 50,000 lines and 200 declarations each). It looks for single-line named HTML
+text or tel inputs, adjacent Angular minLength/maxLength rules and simple
+YAML string properties. All four sides need a matching field name. Select
+the source for each ambiguous declaration. Check the route and payload first.
+Try the suggested lengths on each version pair, including the baseline.
+Other validators, encoding, storage and runtime behavior remain unchecked.
+Missing, unsupported or unverifiable excerpts leave the comparison unknown.
+
 Use **Copy four rows** to prepare a spreadsheet for one scenario. Keep the
 repository IDs and full SHAs. Paste tab-separated rows without a header,
 one PBI per comparison, up to 1,000 rows and 1 million characters.

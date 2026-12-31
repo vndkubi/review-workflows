@@ -7658,6 +7658,7 @@ function renderPairReview(signal) {
         h('section', {class:'panel'}, h('strong', {}, (i ? 'Server' : 'Client') + ' · ' + pin.repo),
           h('p', {}, 'Base ', h('code', {}, pin.base)), h('p', {}, 'New ', h('code', {}, pin.head)),
           h('a', {href:'#/pr/' + encodeURIComponent(pin.id),target:'_blank',rel:'noopener'}, 'Open review in new tab')))),
+        pairLengths(a,b,names),
         h('h2', {}, 'Compare test results'),
         h('p', {}, 'Copy the four rows into a spreadsheet. Set the same PBI and scenario on each row. Fill the last five columns. Omit untested pairs. Repeat for each scenario.'),
         h('button', {class:'btn',onclick:()=>copyText(template)}, 'Copy four rows'),
@@ -7676,4 +7677,69 @@ function renderPairReview(signal) {
     h('button', {class:'btn primary my10',onclick:()=>{reset();load(false);}}, 'Load revisions'),
     available.length < 2 ? h('p', {class:'notice'}, 'Complete reviews in two repositories first.') : null,
     status, pins, output));
+}
+
+function compareLengths(a,b) {
+  const examples = [];
+  if (a.min < b.min) examples.push(Math.min(a.max,b.min-1));
+  if (a.max > b.max) examples.push(Math.max(a.min,b.max+1));
+  return examples;
+}
+
+function lengthSummary(rules) {
+  const [baseClient,newClient,baseServer,newServer] = rules;
+  const different = (a,b) => a.min !== b.min || a.max !== b.max;
+  const checks = [];
+  if (different(baseClient,baseServer)) checks.push('baseline already differs');
+  if (different(baseClient,newServer)) checks.push('server first');
+  if (different(newClient,baseServer)) checks.push('client first');
+  if (different(newClient,newServer)) checks.push('both updated');
+  return checks.length ? 'Check these combinations · '+checks.join(' · ') : 'Same limits across all four pairs';
+}
+
+function pairLengths(client,server,names) {
+  const groups = new Map();
+  for (const [i,pin] of [client,server].entries()) {
+    for (const r of pin.lengths || []) {
+      if (!groups.has(r.field)) groups.set(r.field,[[],[],[],[]]);
+      groups.get(r.field)[2*i + Number(r.side === 'head')].push(r);
+    }
+  }
+  const fields = [...groups.keys()].filter(k=>groups.get(k).every(xs=>xs.length));
+  if (!fields.length) return h('p', {class:'small'}, 'Length comparison unknown · No complete set of supported declarations in both saved patches.');
+  const choose = h('select', {'aria-label':'Compare field lengths'},fields.map(k=>h('option',{value:k},k)));
+  const results = h('div', {});
+  function selectField() {
+    const choices = groups.get(choose.value);
+    const cells = h('div', {});
+    const selectors = choices.map((list,i) => {
+      const name = ['Base client','New client','Base server','New server'][i];
+      const select = h('select', {'aria-label':name+' declaration',onchange:update},
+        list.length > 1 ? h('option',{value:''},'Select source…') : null,
+        list.map((v,j)=>h('option',{value:String(j)},v.file+' · L'+v.line+(v.end === v.line ? '' : '–'+v.end))));
+      return {name,select};
+    });
+    function update() {
+      const rules = selectors.map(({select},i)=>select.value === '' ? null : choices[i][Number(select.value)]);
+      if (rules.includes(null)) return put(cells,h('p',{role:'status'},'Unknown · Select the declarations for the same operation.'));
+      put(cells,h('p',{role:'status'},h('strong',{},lengthSummary(rules))),
+        h('div',{class:'pair-cells'},names.map((name,i)=>{
+        const web = rules[i>>1], api = rules[2+i%2];
+        const send = compareLengths(web,api), block = compareLengths(api,web);
+        return h('section',{class:'panel'},h('strong',{},name),
+          h('p',{},'Client '+web.min+'–'+web.max+' · Server '+api.min+'–'+api.max),
+          send.length ? h('p',{class:'notice'},'Outside server range · Try lengths '+send.join(', ')) : null,
+          block.length ? h('p',{},'Outside client range · Try lengths '+block.join(', ')) : null,
+          !send.length && !block.length ? h('p',{},'Same length limits') : null);
+      })));
+    }
+    put(results,h('div',{class:'pair-cells'},selectors.map(({name,select})=>h('label',{},name,select))),cells);
+    update();
+  }
+  choose.addEventListener('change',selectField);
+  selectField();
+  return h('section',{class:'pair-lengths'},h('h2',{},'Field length changes'),
+    h('p',{},'Check that these declarations belong to the same operation. Matching names alone cannot establish that link.'),
+    h('label',{},'Field ',choose),results,
+    h('p',{class:'small'},'Saved patch excerpts only. Check other validators, storage and the actual response before attributing a regression. No tests ran.'));
 }

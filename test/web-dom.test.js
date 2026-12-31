@@ -3568,3 +3568,25 @@ test('E2E observations distinguish interaction, old failures, missing and confli
   assert.throws(()=>run(['invalid']));
   assert.throws(()=>pairMatrix(rows.join('\n'),client,client));
 });
+
+test('length witnesses are inside the first range and outside the second', () => {
+  const { compareLengths } = makeContext();
+  for (let i=0;i<=6;i++) for (let j=i;j<=6;j++) {
+    for (let k=0;k<=6;k++) for (let l=k;l<=6;l++) {
+      const out = compareLengths({min:i,max:j},{min:k,max:l});
+      const all = Array.from({length:j-i+1},(_,n)=>i+n).filter(x=>x<k||x>l);
+      assert.equal(out.length===0,all.length===0);
+      assert.ok(out.every(x=>all.includes(x)));
+      if (i<k&&j>l) assert.deepEqual([...out],[k-1,l+1]);
+    }
+  }
+});
+
+test('length differences distinguish existing, deployment order and combined changes', () => {
+  const { lengthSummary } = makeContext();
+  const a = {min:2,max:7}, b = {min:3,max:7};
+  assert.equal(lengthSummary([a,b,a,b]),'Check these combinations · server first · client first');
+  assert.equal(lengthSummary([a,b,b,b]),'Check these combinations · baseline already differs · server first');
+  assert.equal(lengthSummary([a,a,a,b]),'Check these combinations · server first · both updated');
+  assert.equal(lengthSummary([a,a,a,a]),'Same limits across all four pairs');
+});

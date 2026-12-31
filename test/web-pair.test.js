@@ -5,13 +5,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { tmpDir } = require('./helpers');
 process.env.ARW_RUNS_DIR = tmpDir('arw-pair-');
-const { sha256Value } = require('../src/lib/util');
+const { sha256Value, sha256 } = require('../src/lib/util');
 const { packetHashes, validationDigest } = require('../src/lib/artifacts');
 const { prDetail } = require('../src/web/data');
 
 test('pair pins require the original run, complete validation and unchanged packets', () => {
   const id = 'team__app__42', dir = path.join(process.env.ARW_RUNS_DIR,'prs',id);
-  const source = {base_sha:'a'.repeat(40), head_sha:'b'.repeat(40)};
+  const patch = ['diff --git a/a.ts b/a.ts','--- a/a.ts','+++ b/a.ts','@@ -0,0 +1,2 @@',
+    '+minLength(path.zip, 3);','+maxLength(path.zip, 5);',''].join('\n');
+  const source = {patch_sha256:sha256(patch),base_sha:'a'.repeat(40), head_sha:'b'.repeat(40)};
   const digest = sha256Value({source});
   const pointer = {context_id:digest.slice(0,16),context_digest:digest};
   const rev = path.join(dir,'review','revisions',pointer.context_id);
@@ -32,7 +34,12 @@ test('pair pins require the original run, complete validation and unchanged pack
   const read = () => prDetail(id,'pair-pin');
   bind();
   assert.deepEqual(read(),{id,repo:identity.repo,base:source.base_sha,head:source.head_sha,
-    context:digest,validation:validationDigest(validation)});
+    context:digest,validation:validationDigest(validation),lengths:[]});
+  const file = path.join(rev,'review.patch');
+  fs.writeFileSync(file,patch);
+  assert.deepEqual(read().lengths,[{side:'head',file:'a.ts',line:1,end:2,field:'zip',min:3,max:5}]);
+  fs.writeFileSync(file,patch.replace('5','9'));
+  assert.deepEqual(read().lengths,[]);
   for (const mode of ['branch','range']) {
     bind(validation, {...run,identity:{...identity,local:{mode}}});
     assert.equal(read().head,source.head_sha);
