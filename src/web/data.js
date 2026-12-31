@@ -701,7 +701,10 @@ function prDetail(id, view = null) {
   const showSpec = validation.items?.length && (!view || view === 'spec' || out.phases.ticket?.status === 'AWAITING_INTENT');
   const showAnswers = showSpec && validation.items.some(item => item.verdicts?.length);
   const showCost = view === 'cost' && !strict;
-  const proof = showAnswers || showCost ? verifiedPacketBytes(dir, validation, run) : null;
+  // The decision panel follows the reviewer across tabs. Reuse the same
+  // verified bytes as Coverage and Cost instead of reopening model output.
+  const showNotes = view !== 'workspace' && validation.jobs.some(j => j.status === 'EXECUTED_PASS');
+  const proof = showAnswers || showCost || showNotes ? verifiedPacketBytes(dir, validation, run) : null;
   // Older history has no binding. Match its original bytes to receipts for
   // accounting only. A broken binding must never fall back to this path.
   const costHashes = showCost && (proof || (!run.validation_sha256 && !validation.artifacts))
@@ -726,10 +729,21 @@ function prDetail(id, view = null) {
     } catch (err) {
       // A damaged packet cannot supply citations. Keep the recorded notes
       // visible in Coverage, with the verification warning below.
-      if (!showAnswers || proof) throw err;
+      if ((!showAnswers && !showNotes) || proof) throw err;
     }
     if (packet) packets.push({ unit_id: job.unit_id, role: job.role, packet });
     if (packet) for (const f of packet.findings || []) full.set(f.id, f);
+  }
+  if (showNotes) {
+    const accepted = validation.jobs.filter(j => j.status === 'EXECUTED_PASS');
+    const bound = proof && validation.context_digest && packets.length === accepted.length &&
+      packets.every(({ unit_id, role, packet }) => packet.unit_id === unit_id &&
+        packet.role === role && packet.context_digest === validation.context_digest);
+    out.investigations = bound ? packets
+      .filter(({ packet }) => packet.recommendation === 'needs_investigation')
+      .map(({ unit_id, role, packet }) => ({ unit_id, role,
+        summary: typeof packet.summary === 'string' && packet.summary.trim() ? packet.summary : 'Summary unavailable.' }))
+      : null;
   }
   if (!view || view === 'viewpoints') {
     // The shared checklist, then the repository's own PRJ viewpoints.

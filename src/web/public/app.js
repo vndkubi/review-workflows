@@ -1233,6 +1233,14 @@ function prSummary(d, selectView, progress) {
       h('span', { class: 'status-pair' }, h('span', { class: 'small muted' }, 'Execution'), statusBadge(v.status, flagged),
         !v.complete ? h('span', { class: 'badge warn' }, 'incomplete') : pending ? h('span', { class: 'small muted' }, 'execution complete') : null),
       h('span', { class: 'status-pair' }, h('span', { class: 'small muted' }, 'Verification'), verificationBadge(verification))),
+    d.investigations === null ? h('p', { class:'small muted' },
+      'Investigation notes unavailable. The saved review could not be verified.')
+      : d.investigations?.length ? h('details', { class:'notice investigation-notes' },
+        h('summary', {}, 'Investigation requested · ' + d.investigations.length +
+          (d.investigations.length === 1 ? ' model note' : ' model notes')),
+        h('p', { class:'small' }, 'Check these questions against the code before deciding. Notes do not count as findings.'),
+        d.investigations.map(n => h('div', {},
+          h('strong', {}, n.unit_id + ' · ' + n.role), h('p', { dir:'auto' }, n.summary)))) : null,
     failedBatchOutcomes(v, progress),
     h('p', { class: 'decision-hint' }, v.drift?.length ? 'The reviewed inputs changed. Refresh before deciding.'
       : otherRevision ? 'Progress belongs to a different review. Refresh before deciding.'

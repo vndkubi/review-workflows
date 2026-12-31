@@ -1697,6 +1697,19 @@ test('PR actions can inspect a matching cost snapshot before refresh without sta
 });
 
 
+test('investigation requests preserve the recommendation and render model text literally', () => {
+  const app = makeContext();
+  const validation = {status:'EXECUTED_PASS',complete:true,counts:{},recommendation:'no_blocking_findings',gaps:[],warnings:[]};
+  const show = investigations => app.__prSummary({validation,investigations});
+  const panel = show([{unit_id:'V0',role:'technical',summary:'Inspect <img> input'}]);
+  assert.match(panel.textContent,/No blocking findings/);
+  assert.match(panel.textContent,/V0 · technical/);
+  assert.match(panel.textContent,/Inspect <img> input/);
+  assert.equal(elements(panel).some(el => el.tagName === 'IMG'),false);
+  assert.doesNotMatch(show([]).textContent,/Investigation request/);
+  assert.match(show(null).textContent,/Investigation notes unavailable/);
+});
+
 test('prSummary separates execution complete from verification pending', () => {
   const app = makeContext();
   const summary = app.__prSummary({

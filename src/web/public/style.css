@@ -979,3 +979,6 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 .job-cost-list .row > * { min-width:0; }
 .job-cost-list .small { margin-top:4px; white-space:pre-wrap; }
 .job-cost-list + .row:not(:empty) { margin-top:10px; }
+
+.investigation-notes { overflow-wrap: anywhere; }
+.investigation-notes p { white-space: pre-wrap; }

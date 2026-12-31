@@ -66,6 +66,10 @@ See [Repository review](docs/repository-review.md) for limits and continuation.
 
 1. Check the head commit and the report status. A partial review can contain
    useful findings and still leave entire files unchecked.
+   If **Investigation requested** appears under the recommendation, expand it
+   to see which review unit raised a question and why. Check the code even
+   when there are no blocking findings. These model notes do not change the
+   recommendation, finding counts or your decision.
 2. Open a finding or choose **Read code first**. Follow the cited lines to the
    caller and check what could contradict the claim. The [dashboard guide](docs/review.md#read-a-finding)
    explains how to resume at the same line and draft a question for the author.

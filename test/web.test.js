@@ -104,6 +104,22 @@ test('SPEC citations stay with the exact recorded answer and its accepted packet
     assert.deepEqual(details().validation.items[0].verdicts,notes);
     for (const view of ['summary','findings','common']) assert.deepEqual(details(view).items[0].verdicts, notes);
     const file = 'packets/business/B1.json';
+    const request = {...packets[0],recommendation:'needs_investigation',summary:'Check the fallback.'};
+    write(file,request);
+    bind();
+    assert.deepEqual(details('summary').investigations, [{unit_id:'B1',role:'business',summary:request.summary}]);
+    for (const change of [{role:'technical'},{unit_id:'B2'},{context_digest:'other'}]) {
+      write(file,{...request,...change});
+      bind();
+      assert.equal(details('summary').investigations,null);
+    }
+    write(file,request);
+    bind();
+    write(file,{...request,summary:'Untrusted'});
+    assert.equal(details('summary').investigations,null);
+    write(file,packets[0]);
+    bind();
+    assert.deepEqual(details('summary').investigations,[]);
     write(file,{...packets[0],item_verdicts:packets[1].item_verdicts});
     assert.deepEqual(read(),notes);
     assert.ok(details().reviewSpec.citationsUnavailable);
