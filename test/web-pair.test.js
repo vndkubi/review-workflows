@@ -58,3 +58,41 @@ test('pair pins require the original run, complete validation and unchanged pack
   save('packets/technical/V0.json',{});
   assert.throws(read,/unavailable/);
 });
+
+test('E2E SPEC is opt-in and bound to review inputs, independent of the live ticket', () => {
+  const id = 'team__shop__43', dir = path.join(process.env.ARW_RUNS_DIR,'prs',id);
+  const source = {base_sha:'a'.repeat(40),head_sha:'b'.repeat(40)};
+  const ac = {id:'AC1',given:'a',when:'b',then:'c',kind:'inferred',evidence:'private'};
+  const item = {id:'I1',kind:'ac',acs:['AC1'],expected:'c'};
+  const content = {requirements:JSON.stringify({items:[ac]}),'review-items':JSON.stringify([item])};
+  const inputs = Object.entries(content).map(([id,text])=>({id,kind:'requirement-unapproved',
+    snapshot:'inputs/'+id+'.txt',sha256:sha256(text)}));
+  const digest = sha256Value({source,inputs});
+  const pointer = {context_id:digest.slice(0,16),context_digest:digest};
+  const rev = path.join(dir,'review','revisions',pointer.context_id);
+  fs.mkdirSync(path.join(rev,'inputs'),{recursive:true});
+  fs.mkdirSync(path.join(rev,'packets','technical'),{recursive:true});
+  const save = (f, data) => fs.writeFileSync(path.join(rev,f),JSON.stringify(data));
+  save('../../context.json',pointer);
+  save('context.json',{...pointer,source,inputs});
+  const job = {unit_id:'V0',role:'technical',status:'EXECUTED_PASS'};
+  save('packets/technical/V0.json',{...job,context_digest:digest});
+  const validation = {...pointer,status:'EXECUTED_PASS',complete:true,jobs:[job],gaps:[],drift:[],
+    items:[{id:'I1',kind:'ac',result:'unknown'}],artifacts:{packets:packetHashes(dir,pointer.context_id,[job])}};
+  save('validation.json',validation);
+  save('../../../run.json',{kind:'pr-review',identity:{repo:'team/shop',pr:43,...source},
+    phases:{batch:{status:'EXECUTED_PASS'}},validation_sha256:validationDigest(validation)});
+  const read = () => prDetail(id,'pair-spec').basis;
+  assert.equal(prDetail(id,'pair-pin').basis,undefined);
+  assert.equal(read().state,'Unknown');
+  for (const e of inputs) fs.writeFileSync(path.join(rev,e.snapshot),content[e.id]);
+  assert.equal(read().state,'Unapproved at review time');
+  assert.equal(read().criteria[0].kind,'inferred');
+  assert.equal(read().criteria[0].evidence,undefined);
+  assert.deepEqual(read().criteria[0].checks,[{id:'I1',result:'unknown'}]);
+  for (const e of inputs) {
+    fs.writeFileSync(path.join(rev,e.snapshot),content[e.id]+' ');
+    assert.equal(read().state,'Unknown');
+    fs.writeFileSync(path.join(rev,e.snapshot),content[e.id]);
+  }
+});

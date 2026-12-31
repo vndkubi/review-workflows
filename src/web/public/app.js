@@ -7590,12 +7590,79 @@ function pairMatrix(raw, client, server) {
   });
 }
 
+// A shared reference is optional. Compare wording, not business equivalence.
+function pairCriteriaValid(rows) {
+  return Array.isArray(rows) && rows.length > 0 && rows.length <= 1000 &&
+    rows.every(r => [r?.id,r?.given,r?.when,r?.then].every(v=>typeof v === 'string' && v.trim())) &&
+    new Set(rows.map(r=>r.id)).size === rows.length;
+}
+
+function pairCriterion(ac,rows) {
+  if (!pairCriteriaValid(rows) || !pairCriteriaValid([ac])) return {state:'Unknown'};
+  const same = rows.filter(r=>r.given === ac.given && r.when === ac.when && r.then === ac.then);
+  if (same.length > 1) return {state:'Ambiguous'};
+  if (same.length === 1) return {state:'Same wording',ac:same[0]};
+  const reused = rows.find(r=>r.id === ac.id);
+  return reused ? {state:'Different wording',ac:reused} : {state:'No exact match'};
+}
+
+function pairReference(ticket) {
+  const formal = ticket.spec;
+  const version = formal ? ticket.spec_version : ticket.requirements_version;
+  const criteria = formal ? formal.requirement_items : ticket.requirements?.items;
+  if ((!formal && ticket.state !== 'LIGHTWEIGHT_READY') ||
+      (formal?.requirements_sha256 && formal.requirements_sha256 !== ticket.requirements_version) ||
+      !/^[a-f0-9]{64}$/.test(version || '') || !pairCriteriaValid(criteria)) {
+    throw Error('Cannot verify this reference. Check the saved criteria or choose Source only.');
+  }
+  return {key:ticket.key,version,criteria,mode:formal ? 'Formal SPEC' : 'Lightweight requirements'};
+}
+
+function pairSpecView(ref,pair) {
+  const panel = h('div', {});
+  const select = h('select', {'aria-label':'Reference criterion'},ref.criteria.map((ac,i)=>
+    h('option',{value:String(i)},ac.id+' · '+ac.then.slice(0,100))));
+  const statement = ac => h('div',{},
+    ac.kind === 'inferred' ? h('strong',{},'Inferred · confirm with the owner') : null,
+    ['given','when','then'].map(key=>h('p',{},h('b',{},key[0].toUpperCase()+key.slice(1)+' '),ac[key])));
+  function update() {
+    const ac = ref.criteria[select.selectedIndex];
+    put(panel,statement(ac),h('div',{class:'pair-cells'},pair.map(({basis,repo},i)=>{
+      const match = pairCriterion(ac,basis.criteria);
+      const found = match.ac;
+      return h('section',{class:'panel'},
+        h('strong',{},(i ? 'Server' : 'Client')+' · '+repo),
+        h('p',{},basis.state),
+        h('h3',{},match.state+(found ? ' · '+found.id : '')),
+        found ? statement(found) : null,
+        match.state === 'Different wording' ? h('p',{},'The same ID refers to different text. Check which version applies.') : null,
+        match.state === 'Same wording' && found.checks.length ?
+          h('div',{},'Recorded review items',h('ul',{},found.checks.map(c=>h('li',{},c.id+' · '+c.result)))) :
+          h('p',{},'No unique check linked to the reference. Inspect this review separately.'),
+        h('a',{href:'#/pr/'+encodeURIComponent(pair[i].id),target:'_blank',rel:'noopener'},'Inspect '+(i ? 'server' : 'client')+' review'));
+    })));
+  }
+  select.addEventListener('change',update);
+  update();
+  return h('section',{class:'pair-spec'},
+    h('h2',{},'Expected behavior · '+ref.key),
+    h('p',{},ref.mode+' · Reference only. Check its current decision before relying on it.'),
+    h('a',{href:'#/ticket/'+encodeURIComponent(ref.key),target:'_blank',rel:'noopener'},'Open saved SPEC in new tab'),
+    h('details',{},h('summary',{},'Reference version'),h('code',{},ref.version)),
+    h('label',{},'Criterion',select),panel,
+    h('p',{class:'small'},'Only Given, When and Then text is compared. The same wording does not prove the same source, execution or coverage. Test observations below are separate.'));
+}
+
+
 function renderPairReview(signal) {
   const available = state.runs.prs.filter(r => !r.id.includes('~') && r.complete && r.status === 'EXECUTED_PASS');
   const select = name => h('select', {'aria-label':name},
     h('option', {value:''}, 'Select review…'),
     available.map(r => h('option', {value:r.id}, r.repo + ' #' + r.pr + ' · ' + (r.title || r.id))));
   const client = select('Client review'), server = select('Server review');
+  const reference = h('select',{'aria-label':'Shared SPEC'},
+    h('option',{value:''},'Source only'),
+    state.runs.tickets.map(t=>h('option',{value:t.key},t.key+' · '+t.state)));
   const status = h('p', {role:'status'}), pins = h('div', {}), output = h('div', {});
   const input = h('textarea', {rows:5, spellcheck:'false', 'aria-label':'Test observations', autocomplete:'off'});
   const names = ['Base client × base server', 'Base client × new server',
@@ -7608,7 +7675,7 @@ function renderPairReview(signal) {
   }
   function reset() { clear(); put(pins); }
   input.addEventListener('input', clear);
-  for (const el of [client, server]) el.addEventListener('change', reset);
+  for (const el of [client, server, reference]) el.addEventListener('change', reset);
 
   function show(groups) {
     const choose = h('select', {'aria-label':'Scenario'}, groups.map((g,i) =>
@@ -7634,19 +7701,28 @@ function renderPairReview(signal) {
   async function load(compare, previous) {
     clear();
     const token = generation;
+    let checked = false;
     try {
       if (!client.value || !server.value) throw Error('Select a client and a server review.');
       put(status, 'Checking saved reviews…');
-      const pair = await Promise.all([client, server].map(el =>
-        api('GET', '/api/prs/' + encodeURIComponent(el.value) + '?view=pair-pin', undefined, signal)));
+      const key = reference.value;
+      const view = key ? 'pair-spec' : 'pair-pin';
+      const [pair,ticket] = await Promise.all([
+        Promise.all([client,server].map(el=>api('GET','/api/prs/'+encodeURIComponent(el.value)+'?view='+view,undefined,signal))),
+        key ? api('GET','/api/tickets/'+encodeURIComponent(key),undefined,signal) : null,
+      ]);
       if (token !== generation || signal.aborted) return;
       const [a,b] = pair;
       if (a.repo.toLowerCase() === b.repo.toLowerCase()) throw Error('Choose two different repositories.');
-      if (compare && JSON.stringify(pair) !== JSON.stringify(previous)) {
+      if (key && ticket?.key !== key) throw Error('Reference unavailable. Reload revisions.');
+      const ref = key ? pairReference(ticket) : null;
+      const snapshot = JSON.stringify([pair,ref?.version,ref?.key,ref?.mode]);
+      if (compare && snapshot !== previous) {
         put(pins);
-        throw Error('Review changed. Reload revisions and check your test data.');
+        throw Error(key ? 'Review or SPEC changed. Reload revisions and check your test data.' : 'Review changed. Reload revisions and check your test data.');
       }
       if (compare) {
+        checked = true;
         const groups = pairMatrix(input.value, a, b);
         show(groups);
         put(status, groups.length + ' scenario(s) · Exact text comparison of supplied results. Test provenance is unverified.');
@@ -7658,15 +7734,17 @@ function renderPairReview(signal) {
         h('section', {class:'panel'}, h('strong', {}, (i ? 'Server' : 'Client') + ' · ' + pin.repo),
           h('p', {}, 'Base ', h('code', {}, pin.base)), h('p', {}, 'New ', h('code', {}, pin.head)),
           h('a', {href:'#/pr/' + encodeURIComponent(pin.id),target:'_blank',rel:'noopener'}, 'Open review in new tab')))),
+        ref ? pairSpecView(ref,pair) : null,
         pairLengths(a,b,names),
         h('h2', {}, 'Compare test results'),
         h('p', {}, 'Copy the four rows into a spreadsheet. Set the same PBI and scenario on each row. Fill the last five columns. Omit untested pairs. Repeat for each scenario.'),
         h('button', {class:'btn',onclick:()=>copyText(template)}, 'Copy four rows'),
         h('p', {class:'small'}, 'PBI · Scenario · Client repo · Client SHA · Server repo · Server SHA · Request · Response · Expected · Observed · Evidence ID'),
-        input, h('button', {class:'btn primary',onclick:()=>load(true,pair)}, 'Compare outcomes'));
+        input, h('button', {class:'btn primary',onclick:()=>load(true,snapshot)}, 'Compare outcomes'));
       put(status, 'Saved review revisions checked. Paste tab-separated rows without a header. Data stays in this tab.');
     } catch (err) {
       if (signal.aborted || token !== generation) return;
+      if (compare && !checked) put(pins);
       put(status, err.message);
     }
   }
@@ -7674,6 +7752,9 @@ function renderPairReview(signal) {
     h('a', {href:'#/'}, '← Review inbox'), h('h1', {}, 'E2E review'),
     h('p', {}, 'Compare one feature across two completed PR, local branch or commit range reviews. No tests run here. Results do not change findings or approvals.'),
     h('div', {class:'pair-cells'}, h('label', {}, 'Client ', client), h('label', {}, 'Server ', server)),
+    h('label',{},'Shared SPEC (optional)',reference),
+    h('a',{href:'#/new-ticket',target:'_blank',rel:'noopener'},'Create standalone SPEC'),
+    h('p',{class:'small'},'Choose a saved reference to compare its criteria with each review. Reload the page after creating a SPEC.'),
     h('button', {class:'btn primary my10',onclick:()=>{reset();load(false);}}, 'Load revisions'),
     available.length < 2 ? h('p', {class:'notice'}, 'Complete reviews in two repositories first.') : null,
     status, pins, output));

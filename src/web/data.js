@@ -637,7 +637,57 @@ function patchLengths(dir,ctx) {
   } catch { return []; }
 }
 
-function pairPin(id) {
+// Read only the frozen criteria, never the current ticket or arbitrary input paths.
+function pairBasis(dir, ctx, v) {
+  const unknown = {state:'Unknown',criteria:[]};
+  try {
+    const ids = ['requirements','review-items','spec'];
+    const inputs = ctx.inputs.filter(e => ids.includes(e.id));
+    if (!inputs.length) return v.items?.length ? unknown : {state:'No SPEC inputs',criteria:[]};
+    if (new Set(inputs.map(e=>e.id)).size !== inputs.length ||
+        inputs.some(e=>e.kind !== inputs[0].kind || e.snapshot !== 'inputs/'+e.id+'.txt')) return unknown;
+    const rev = revisionDir(dir,ctx.context_id);
+    const bytes = new Map();
+    for (const entry of inputs) {
+      const file = path.join(rev,entry.snapshot);
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.size > 4*1024*1024) return unknown;
+      const data = fs.readFileSync(file);
+      if (sha256(data) !== entry.sha256) return unknown;
+      bytes.set(entry.id,data);
+    }
+    const raw = bytes.get('review-items');
+    const items = JSON.parse(raw.toString('utf8'));
+    if (!reviewItemsEntry(ctx,v,raw,items)) return unknown;
+    const rows = JSON.parse(bytes.get('requirements').toString('utf8')).items;
+    if (!Array.isArray(rows) || !rows.length || rows.length > 1000 ||
+        rows.some(r => typeof r?.id !== 'string' || !r.id.trim() ||
+          ![r.given,r.when,r.then].every(t=>typeof t === 'string' && t.trim()))) return unknown;
+    const byId = new Map(rows.map(r=>[r.id,{id:r.id,given:r.given,when:r.when,then:r.then,
+      ...(r.kind === 'inferred' ? {kind:'inferred'} : {}),checks:[]}]));
+    if (byId.size !== rows.length) return unknown;
+    const lookup = new Map(items.map(i=>[i.id,i]));
+    const seen = new Set();
+    for (const row of v.items) {
+      const item = lookup.get(row.id), acs = item.acs ?? [];
+      if (seen.has(row.id) || typeof row.id !== 'string' || typeof row.result !== 'string' ||
+          !Array.isArray(acs) || new Set(acs).size !== acs.length ||
+          (row.kind === 'ac' && (acs.length !== 1 || byId.get(acs[0])?.then !== item.expected))) return unknown;
+      seen.add(row.id);
+      for (const ac of acs) {
+        if (!byId.has(ac)) return unknown;
+        byId.get(ac).checks.push({id:row.id,result:row.result});
+      }
+    }
+    const kind = inputs[0].kind;
+    if (!['requirement','requirement-unapproved'].includes(kind)) return unknown;
+    return {state:kind === 'requirement' ? 'Approved at review time' : 'Unapproved at review time',
+      criteria:[...byId.values()]};
+  } catch { return unknown; }
+}
+
+
+function pairPin(id, includeSpec) {
   const { dir, repo, pr, attempt } = prDirFromId(id);
   const unavailable = () => httpError(409, 'Review unavailable. Choose a completed, verified PR or committed range and reload.');
   if (attempt || require('../lib/payment-data').restricted()) throw unavailable();
@@ -655,12 +705,13 @@ function pairPin(id) {
         v.context_id !== ctx.context_id || v.context_digest !== ctx.context_digest ||
         v.status !== 'EXECUTED_PASS' || v.complete !== true || v.drift.length || v.gaps.length) throw unavailable();
     require('../lib/artifacts').verifyArtifacts(dir, v, run);
-    return { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256, lengths:patchLengths(dir,ctx) };
+    return { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256,
+      lengths:patchLengths(dir,ctx), ...(includeSpec ? {basis:pairBasis(dir,ctx,v)} : {}) };
   } catch { throw unavailable(); }
 }
 
 function prDetail(id, view = null) {
-  if (view === 'pair-pin') return pairPin(id);
+  if (view === 'pair-pin' || view === 'pair-spec') return pairPin(id,view === 'pair-spec');
   const { dir: versionDir } = prDirFromId(id);
   const { reviewVersion } = require('../lib/runs');
   const strict = id.includes('~');

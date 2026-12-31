@@ -75,6 +75,16 @@ the saved review bindings and shows the base and new commit on each side.
 The base may be a merge base. Confirm it is the version you want to test.
 A branch moving later does not update a saved review.
 
+Leave **Shared SPEC** on **Source only** or choose a saved SPEC or lightweight
+requirements before loading revisions. To write one separately, open
+**Create standalone SPEC** and reload the inbox after saving it. Pick a criterion
+to compare its Given, When and Then with the inputs frozen for each review.
+Exact wording can connect different IDs. Reused IDs alone never establish a match.
+Check inferred criteria and review-time approval separately. A shared reference
+does not regrade either PR or assign test results to a requirement. Reload after
+changes. Unknown means the input could not be verified, including missing or
+duplicate criteria, over 1,000 criteria or a frozen input larger than 4 MiB.
+
 **Field length changes** compares literal min/max declarations in saved patches
 (up to 4 MiB, 50,000 lines and 200 declarations each). It looks for single-line named HTML
 text or tel inputs, adjacent Angular minLength/maxLength rules and simple

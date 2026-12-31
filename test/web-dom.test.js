@@ -3590,3 +3590,32 @@ test('length differences distinguish existing, deployment order and combined cha
   assert.equal(lengthSummary([a,a,a,b]),'Check these combinations · server first · both updated');
   assert.equal(lengthSummary([a,a,a,a]),'Same limits across all four pairs');
 });
+
+test('E2E criteria compare all three statements and keep inferred status separate', () => {
+  const { pairCriterion } = makeContext();
+  const ac = {id:'AC1',given:'a',when:'b',then:'c'};
+  const match = (...criteria)=>pairCriterion(ac,criteria);
+  assert.equal(match({...ac,id:'AC2',kind:'inferred'}).ac.kind,'inferred');
+  for (const key of ['given','when','then']) {
+    assert.equal(match({...ac,[key]:'other'}).state,'Different wording');
+    assert.equal(match({...ac,[key]:' '}).state,'Unknown');
+  }
+  assert.equal(match({...ac,id:'AC2',then:'other'}).state,'No exact match');
+  assert.equal(match({...ac,id:'AC2'},ac).state,'Ambiguous');
+  assert.equal(match({...ac,then:'x'},ac).state,'Unknown');
+  assert.equal(match().state,'Unknown');
+  assert.equal(match(...Array.from({length:1000},(_,i)=>({...ac,id:'AC'+(i+1),then:i?'d':'c'}))).state,'Same wording');
+});
+
+test('standalone criteria require a version and keep lightweight inputs distinct', () => {
+  const { pairReference } = makeContext();
+  const a = {id:'AC1',given:'a',when:'b',then:'c'};
+  const light = {key:'ABC',state:'LIGHTWEIGHT_READY',requirements:{items:[a]},requirements_version:'b'.repeat(64)};
+  assert.equal(pairReference(light).version,light.requirements_version);
+  assert.throws(()=>pairReference({...light,state:'IN_PROGRESS'}));
+  assert.throws(()=>pairReference({...light,spec:{requirement_items:[a]}}));
+  assert.throws(()=>pairReference({...light,spec:{requirement_items:[a,a]},spec_version:'a'.repeat(64)}));
+  const formal = {...light,spec:{requirement_items:[a]},spec_version:'a'.repeat(64)};
+  assert.equal(pairReference(formal).version,formal.spec_version);
+  assert.throws(()=>pairReference({...formal,spec:{...formal.spec,requirements_sha256:'c'.repeat(64)}}));
+});
