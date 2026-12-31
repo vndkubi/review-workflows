@@ -89,6 +89,13 @@ length, digits and whitespace checks with their source lines. Other
 statements need manual review. Missing links do not imply unrestricted
 input. These rules do not establish API enforcement or product intent.
 
+**Paired length limits** shows same-name form and JSON request fields
+with explicit minimum and maximum lengths on both sides. Choose
+**Different length limits** to focus on disagreements. Expand a field
+for ASCII boundary cases and the source lines behind each limit. Verify
+the serialized value and actual response separately. Other constraints,
+transformations and fields without paired limits remain unchecked.
+
 Install the optional parsers in ARW with
 `npm ci --ignore-scripts --prefix tools/route-parsers`. Use JDK 11+ for the
 Java steps. You can also run the job directly, for example

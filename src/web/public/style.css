@@ -1005,3 +1005,7 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 .flow-discovery .panel { margin-bottom: 10px; min-width: 0; }
 .flow-discovery pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .flow-discovery ol { padding-left: 24px; }
+.flow-discovery .length-pair { padding: 8px 0; border-top: 1px solid var(--border); }
+.flow-discovery .length-pair table { display: table; table-layout: fixed; margin-bottom: 10px; }
+.flow-discovery .length-pair caption { text-align: left; color: var(--muted); }
+.flow-discovery .length-pair .different-limit { font-weight: bold; border-left: 3px solid currentColor; }

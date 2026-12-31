@@ -5158,6 +5158,33 @@ function discoveryResult(report) {
   const missing = flows.filter(incomplete).length;
   const paired = flows.filter(r=>r.branches).length;
   const withRules = flows.filter(r=>r.form?.rules.length).length;
+  const changed = r=>r.lengthPairs?.some(pair=>pair.differs);
+  const compared = flows.filter(r=>r.lengthPairs?.length).length;
+  const differences = flows.filter(changed).length;
+  function boundaries(row) {
+    if (!row.lengthPairs) return null;
+    if (!row.lengthPairs.length) return h('p',{class:'muted'},'No paired length limits in this write.');
+    const display = ([low,high])=>low === high ? 'exactly '+low : low+'–'+high;
+    const result = within=>within ? 'Within' : 'Outside';
+    const pairs = [...row.lengthPairs].sort((a,b)=>Number(b.differs)-Number(a.differs));
+    return h('section',{},h('h3',{},'Which lengths should I test?'),
+      h('p',{},'Only same-name fields with both limits are compared. Use ASCII and check the actual request. Other rules and server behavior remain unverified.'),
+      pairs.map(pair=>{
+        const ruleRefs = row.form.rules.filter(r=>r.field === pair.field && r.bound).flatMap(r=>r.refs);
+        return h('details',{class:'length-pair'},
+          h('summary',{},h('b',{},pair.field),' · Form '+display(pair.client)+' · API '+display(pair.api),
+            pair.differs ? h('span',{class:'chip'},'Different limits') : null),
+          h('p',{},'Try each length in the form and directly against the API. Compare observed results with the declared ranges.'),
+          h('table',{},h('caption',{},pair.field+' · length limits only'),
+            h('thead',{},h('tr',{},['Length','Form','API'].map(k=>h('th',{scope:'col'},k)))),
+            h('tbody',{},pair.cases.map(c=>h('tr',{class:c.client !== c.api ? 'different-limit' : ''},h('th',{scope:'row'},String(c.n)),
+              h('td',{},result(c.client)),h('td',{},result(c.api)))))),
+          h('details',{},h('summary',{},'Inspect limit sources'),
+            [ruleRefs,pair.refs].map((list,i)=>list.map(ref=>h('div',{},
+              h('div',{class:'small muted'},args[i*2]+' · '+ref.file+':'+ref.line),
+              h('pre',{class:'code'},ref.quote))))));
+      }));
+  }
   function inputs(form) {
     if (!form) return h('p',{class:'muted'},'Input rules unknown. No supported form linked in this report.');
     const fields = new Map();
@@ -5189,6 +5216,8 @@ function discoveryResult(report) {
   }
   const filter = h('select',{'aria-label':'Flow filter'},
     h('option',{value:'all'},'All writes ('+flows.length+')'),
+    h('option',{value:'bounds'},'Paired length limits ('+compared+')'),
+    h('option',{value:'different'},'Different length limits ('+differences+')'),
     h('option',{value:'rules'},'With input rules ('+withRules+')'),
     h('option',{value:'unknown'},'Unknown client response handling ('+(flows.length-paired)+')'),
     h('option',{value:'gap'},'Missing steps ('+missing+')'),
@@ -5197,6 +5226,8 @@ function discoveryResult(report) {
   const names = ['Component','Client request','OpenAPI','Controller to service','Service to repository'];
   function draw() {
     const selected = flows.filter(r=>filter.value === 'all' || filter.value === r.verb ||
+      (filter.value === 'bounds' && r.lengthPairs?.length) ||
+      (filter.value === 'different' && changed(r)) ||
       (filter.value === 'rules' && r.form?.rules.length) ||
       (filter.value === 'unknown' && !r.branches) || (filter.value === 'gap' && incomplete(r)));
     count.textContent = selected.length ? selected.length+' matching writes' : 'No writes in this group. Try another filter.';
@@ -5204,12 +5235,13 @@ function discoveryResult(report) {
       const checks = h('div',{}), steps = h('ol',{}), response = h('div',{});
       const row = h('details',{class:'panel',ontoggle:()=>{
         if (!row.open || steps.children.length) return;
-        put(checks,inputs(r.form));
+        put(checks,boundaries(r),inputs(r.form));
         put(response,followUp(r.branches));
         put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},names[i]+' · '),
           step ? [step.label,h('div',{class:'small muted'},(i<2 ? args[0] : args[2])+' · '+step.file+':'+step.line),
             h('pre',{class:'code'},step.quote)] : h('span',{},'No unique supported link'))));
       }},h('summary',{},h('strong',{},r.summary || r.method),
+        changed(r) ? h('span',{class:'chip'},'Check length limits') : null,
         h('span',{class:'chip'},incomplete(r) ? 'Missing steps' : '5 source references'),
         h('code',{},r.verb.toUpperCase()+' '+(r.route || 'Unknown path'))),checks,steps,response);
       return row;
@@ -5220,6 +5252,7 @@ function discoveryResult(report) {
   return h('section',{class:'flow-discovery'},h('h2',{},'Business flows'),
     h('p',{},(flows.length-missing)+' of '+flows.length+' detected writes have all five source references.'),
     h('p',{},paired+' of '+flows.length+' writes show both client response paths.'),
+    flows.some(r=>r.lengthPairs) ? h('p',{},compared+' of '+flows.length+' writes have paired length limits. '+differences+' show differences.') : null,
     h('p',{},'Static candidates only. API summaries come from OpenAPI. Matching names do not prove routing, permissions, a database commit or a successful user journey. Reads and background jobs are outside this view.'),
     gaps.map(g=>h('p',{class:'notice'},g)),
     h('details',{},h('summary',{},'Pinned revisions'),h('p',{},args[0]+' · '+args[1]),h('p',{},args[2]+' · '+args[3])),

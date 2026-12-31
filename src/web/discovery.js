@@ -82,6 +82,31 @@ function java(files) {
   }
 }
 
+// Only compare declarations. A matching name does not prove the request
+// carries this field unchanged. Generate lengths, never allocate test strings.
+function compareLengths(form,op,cite) {
+  const body = op?.body;
+  if (!form?.rules || !body?.ref) return [];
+  const pairs = [];
+  for (const field of body.fields) {
+    const {key,min,max,low,high} = field;
+    if (!low || !high || !only(body.fields.filter(f=>f.key === key))) continue;
+    const limit = name=>only(form.rules.filter(r=>r.field === key && r.bound === name))?.limit;
+    const from = limit('minLength'), to = limit('maxLength');
+    const endpoints = [from,to,min,max];
+    if (!endpoints.every(n=>Number.isSafeInteger(n) && n >= 0 && n < Number.MAX_SAFE_INTEGER) ||
+        from > to || min > max) continue;
+    const refs = [body.ref,low,high].map(r=>cite({file:op.file,line:r.line},body.schema));
+    if (!refs.every(Boolean)) continue;
+    const lengths = new Set(endpoints.flatMap(n=>[n-1,n,n+1]));
+    const cases = [...lengths].filter(n=>n >= 0).sort((a,b)=>a-b).map(n=>({
+      n,client:n >= from && n <= to,api:n >= min && n <= max
+    }));
+    pairs.push({field:key,client:[from,to],api:[min,max],differs:from !== min || to !== max,refs,cases});
+  }
+  return pairs;
+}
+
 function discover(args) {
   const [a,b] = resolve(args);
   let angular, openapi, callers;
@@ -128,7 +153,7 @@ function discover(args) {
     if (!info) return null;
     const refs = rows=>rows.filter(Boolean).map(row=>cite(row,'Client form'));
     const links = refs([info.form,info.argument,info.schema]);
-    const rules = info.rules.map(r=>({field:r.field,label:r.label,refs:refs([r.binding,r,r.helper])}));
+    const rules = info.rules.map(r=>({field:r.field,label:r.label,bound:r.bound,limit:r.limit,refs:refs([r.binding,r,r.helper])}));
     const unknown = refs(info.unknown);
     if (![...links,...rules.flatMap(r=>r.refs),...unknown].every(Boolean)) return null;
     return {links,rules,unknown};
@@ -145,7 +170,9 @@ function discover(args) {
       const pair = {kind,next:refs(next),error:refs(error)};
       if ([...pair.next,...pair.error].every(Boolean)) branches = pair;
     }
-    return {form:formEvidence(ui?.form),branches,method:call.method,verb:call.verb,route:op?.route || call.path || null,
+    const form = formEvidence(ui?.form);
+    const lengthPairs = steps.slice(0,3).every(Boolean) ? compareLengths(form,op,cite) : [];
+    return {form,lengthPairs,branches,method:call.method,verb:call.verb,route:op?.route || call.path || null,
       summary:op?.summary || '',steps};
   });
   return {args,gaps,flows};
@@ -181,4 +208,4 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
-module.exports = {revision,job,connect,discover,readReport};
+module.exports = {revision,job,connect,compareLengths,discover,readReport};

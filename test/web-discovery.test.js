@@ -58,3 +58,39 @@ test('discovery rejects changed reports, incomplete jobs, altered pins and restr
   fs.appendFileSync(file,' ');
   assert.throws(()=>readReport(job));
 });
+
+function exampleBounds() {
+  const form = {rules:[{field:'phone',bound:'minLength',limit:10},{field:'phone',bound:'maxLength',limit:10}]};
+  const field = {key:'phone',min:1,max:20,low:{line:2},high:{line:3}};
+  const op = {file:'api.yml',body:{ref:{line:1},fields:[field]}};
+  const cite = ref=>ref;
+  return {form,op,field,cite};
+}
+
+test('length comparisons include both directions and safe adjacent ASCII lengths',()=>{
+  const { compareLengths } = require('../src/web/discovery');
+  const {form,op,field,cite} = exampleBounds();
+  const [phone] = compareLengths(form,op,cite);
+  assert.deepEqual(phone.cases.map(c=>c.n),[0,1,2,9,10,11,19,20,21]);
+  assert.deepEqual(phone.cases.slice(3,6),[
+    {n:9,client:false,api:true},{n:10,client:true,api:true},{n:11,client:false,api:true}]);
+  assert.equal(phone.differs,true);
+  field.min = field.max = 10;
+  assert.equal(compareLengths(form,op,cite)[0].differs,false);
+  field.min = 11;
+  field.max = 100;
+  assert.deepEqual(compareLengths(form,op,cite)[0].cases.find(c=>c.n === 10),{n:10,client:true,api:false});
+});
+
+test('ambiguous fields, incomplete ranges or missing references yield no length comparison',()=>{
+  const { compareLengths } = require('../src/web/discovery');
+  const {form,op,field,cite} = exampleBounds();
+  for (const other of [null,{}, {rules:form.rules.slice(1)}, {rules:[...form.rules,...form.rules]},
+    {rules:form.rules.map(r=>({...r,field:'Phone'}))}]) assert.deepEqual(compareLengths(other,op,cite),[]);
+  for (const fields of [[field,field],[{...field,min:-1}],[{...field,max:Number.MAX_SAFE_INTEGER}],
+    [{...field,min:21}],[{...field,min:null}],[{...field,low:null}]]) {
+    assert.deepEqual(compareLengths(form,{...op,body:{...op.body,fields}},cite),[]);
+  }
+  assert.deepEqual(compareLengths(form,op,()=>null),[]);
+  assert.deepEqual(compareLengths(form,null,cite),[]);
+});

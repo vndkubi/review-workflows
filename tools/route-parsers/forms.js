@@ -86,7 +86,8 @@ function inspect(f,name,load) {
       if (helper) label = 'No whitespace-only value';
     }
     if (!label) return false;
-    for (const key of fields) rules.push({...ref(st),field:key,label,binding:loop?.binding,helper});
+    const bound = op === 'minLength' || op === 'maxLength' ? {bound:op,limit:Number(value.text)} : {};
+    for (const key of fields) rules.push({...ref(st),field:key,label,...bound,binding:loop?.binding,helper});
     return true;
   }
   for (const st of fn.body.statements) {
