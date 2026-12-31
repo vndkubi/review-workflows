@@ -5707,6 +5707,129 @@ function fieldSummary(row,name,labels) {
   return h('span',{},h('b',{},name),' · Form · '+labels.join(', ')+' · API length '+length);
 }
 
+const flowStepNames = ['Component','Client request','OpenAPI','Controller to service','Service to repository'];
+
+// Locations in a saved report describe the head only. A hit means the
+// cited line is in an added range, even when the same code moved.
+function flowLineMatches(report,diff) {
+  const {args,flows}=report;
+  const sha=s=>typeof s==='string' && /^[a-f0-9]{40}$/.test(s);
+  const digest=s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
+  const repo=s=>typeof s==='string' && /^[\w.-]+\/[\w.-]+$/.test(s);
+  if (!Array.isArray(args) || args.length!==4 || !repo(args[0]) || !repo(args[2]) || args[0]===args[2] ||
+      !sha(args[1]) || !sha(args[3]) || !Array.isArray(flows) || !flows.length ||
+      typeof diff.id!=='string' || !diff.id || !sha(diff.base) || diff.base===diff.head ||
+      !digest(diff.context) || !digest(diff.validation) || !Array.isArray(diff.files)) throw Error();
+  const side=[0,2].find(i=>args[i]===diff.repo && args[i+1]===diff.head);
+  if (side===undefined) throw Error();
+  const files=new Map(), matches=[];
+  let unavailable=0;
+  for (const {path,added} of diff.files) {
+    if (typeof path!=='string' || !path || files.has(path)) throw Error();
+    files.set(path,added);
+    if (added===null) { unavailable++; continue; }
+    if (!Array.isArray(added)) throw Error();
+    let end=0;
+    for (const range of added) {
+      if (!Array.isArray(range) || range.length!==2 || !range.every(Number.isSafeInteger) ||
+          range[0]<=end || range[1]<range[0]) throw Error();
+      end=range[1];
+    }
+  }
+  flows.forEach((row,index)=>{
+    if (!Array.isArray(row.steps) || row.steps.length!==5) throw Error();
+    const candidates=side===0 ? [
+      ...row.steps.slice(0,2), ...row.form?.links || [], ...row.form?.unknown || [],
+      ...(row.form?.rules || []).flatMap(r=>r.refs), ...row.branches?.next || [],
+      ...row.branches?.error || [], ...row.dateCheck?.refs || []
+    ] : [...row.steps.slice(2), ...(row.lengthPairs || []).flatMap(p=>p.refs), ...row.readback?.refs || []];
+    const unique=new Map();
+    for (const ref of candidates) {
+      if (ref===null) continue;
+      const {file,line,quote}=ref;
+      if (typeof file!=='string' || !file || !Number.isSafeInteger(line) || line<1 ||
+          typeof quote!=='string' || !quote.trim()) throw Error();
+      const ranges=files.get(file);
+      if (!ranges?.length) continue;
+      let lo=0,hi=ranges.length;
+      while (lo<hi) {
+        const mid=Math.floor((lo+hi)/2);
+        if (ranges[mid][1]<line) lo=mid+1;
+        else hi=mid;
+      }
+      if (lo===ranges.length || ranges[lo][0]>line) continue;
+      const key=file+':'+line;
+      if (unique.has(key) && unique.get(key).quote!==quote) throw Error();
+      unique.set(key,{file,line,quote});
+    }
+    if (unique.size) matches.push({index,refs:[...unique.values()].sort((a,b)=>a.file.localeCompare(b.file) || a.line-b.line)});
+  });
+  return {matches,unavailable,total:files.size,side};
+}
+
+function reviewedDiffPanel(job,report,signal) {
+  const available=state.runs.prs.filter(r=>r.complete && r.status==='EXECUTED_PASS' && !r.id.includes('~') &&
+    (r.repo===report.args[0] || r.repo===report.args[2]));
+  if (!available.length) return null;
+  const status=h('p',{role:'status'}), output=h('div',{});
+  const pick=h('select',{'aria-label':'Reviewed diff'},
+    h('option',{value:''},'Choose a completed review…'),
+    available.map(r=>h('option',{value:r.id},r.repo+' #'+r.pr+' · '+(r.title || r.id))));
+  let version=0;
+  function clear() {
+    version++;
+    put(status);
+    put(output);
+    compare.disabled=!pick.value;
+  }
+  const compare=h('button',{class:'btn',type:'button',disabled:true,onclick:async()=>{
+    clear();
+    const review=available.find(r=>r.id===pick.value);
+    if (!review) return;
+    const token=version;
+    const stale=()=>signal?.aborted || token!==version || pick.value!==review.id;
+    compare.disabled=true;
+    put(status,'Checking the review and saved report…');
+    try {
+      const diff=await api('GET','/api/prs/'+encodeURIComponent(review.id)+'?view=flow-lines',undefined,signal);
+      if (stale()) return;
+      if (diff.id!==review.id || diff.repo!==review.repo) throw Error();
+      const current=await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
+      if (stale()) return;
+      if (JSON.stringify(current)!==JSON.stringify(report) || JSON.stringify(job.args)!==JSON.stringify(report.args)) throw Error();
+      const {matches,unavailable,total,side}=flowLineMatches(report,diff);
+      const count=report.flows.length;
+      const cards=matches.map(({index,refs})=>{
+        const row=report.flows[index];
+        return h('details',{class:'flow-hit panel','data-method':row.method},
+          h('summary',{},h('strong',{},row.summary || row.method),
+            h('span',{class:'chip'},refs.length+(refs.length===1?' cited line':' cited lines')),
+            h('code',{},row.verb.toUpperCase()+' '+(row.route || 'Unknown path'))),
+          h('p',{},'Cited in the '+(side===0?'client':'API')+' diff'),
+          refs.map(ref=>h('div',{'data-file':ref.file,'data-line':ref.line},
+            ref.file+':'+ref.line,h('pre',{class:'code'},ref.quote))),
+          h('ol',{},row.steps.map((step,i)=>h('li',{},h('b',{},flowStepNames[i]+' · '),step?.label || 'Unknown step'))),
+          flowBrief(report,row));
+      });
+      put(status,matches.length+' of '+count+' '+(count===1?'write cites':'writes cite')+' added lines. '+
+        (unavailable ? unavailable+' of '+total+' reviewable files lack a line index.' :
+          total+' reviewable '+(total===1?'file':'files')+' indexed.'));
+      put(output,h('p',{class:'small muted'},diff.repo+' · '+diff.base+' → '+diff.head),
+        unavailable ? h('p',{class:'notice'},'Inspect files without an index separately.') : null,
+        h('p',{},'Only cited lines on the reviewed head are compared. A match can be moved code. '+
+          'Changes elsewhere, including deletions, can still affect these writes. Check the full diff.'),cards);
+    } catch {
+      if (!stale()) put(status,'Comparison unavailable. Check the repository and exact head, then reload the report or choose another review.');
+    } finally { if (!stale()) compare.disabled=false; }
+  }},'Compare added lines');
+  pick.addEventListener('change',clear);
+  const panel=h('details',{ontoggle:()=>{ if (!panel.open) clear(); }},
+    h('summary',{},'Check a reviewed diff'),
+    h('p',{},'Find writes that cite added lines in a saved PR or committed range. Choose the same repository and head as a pinned revision. This checks all writes regardless of filters.'),
+    pick,compare,status,output);
+  return panel;
+}
+
 function discoveryResult(report,job,signal) {
   const {args,flows,gaps} = report;
   const incomplete = r=>r.steps.some(s=>!s);
@@ -5795,7 +5918,6 @@ function discoveryResult(report,job,signal) {
     filter.focus();
   }},'Show all writes');
   const results = h('div',{}), count = h('p',{role:'status'});
-  const names = ['Component','Client request','OpenAPI','Controller to service','Service to repository'];
   function draw() {
     const key = field.value;
     const selected = writes.filter(({row:r,fields})=>(!key || fields.has(key)) && (
@@ -5817,7 +5939,7 @@ function discoveryResult(report,job,signal) {
         if (!row.open || steps.children.length) return;
         put(checks,flowBrief(report,r),dateEvidence(r.dateCheck),readbackHint(report,r),fieldCheck(row),boundaries(r),inputs(r.form));
         put(response,followUp(r.branches));
-        put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},names[i]+' · '),
+        put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},flowStepNames[i]+' · '),
           step ? [step.label,h('div',{class:'small muted'},(i<2 ? args[0] : args[2])+' · '+step.file+':'+step.line),
             h('pre',{class:'code'},step.quote)] : h('span',{},'No unique supported link'))));
       }},h('summary',{},h('strong',{},r.summary || r.method),
@@ -5840,6 +5962,7 @@ function discoveryResult(report,job,signal) {
     h('p',{},'Static candidates only. API summaries come from OpenAPI. Matching names do not prove routing, permissions, a database commit or a successful user journey. Suggested GET checks are manual. Read flows and background jobs are not traced.'),
     gaps.map(g=>h('p',{class:'notice'},g)),
     h('details',{},h('summary',{},'Pinned revisions'),h('p',{},args[0]+' · '+args[1]),h('p',{},args[2]+' · '+args[3])),
+    reviewedDiffPanel(job,report,signal),
     flowComparison(job,report,signal),
     h('label',{},'Show',filter),
     counts.size ? [h('label',{},'Form field',field),

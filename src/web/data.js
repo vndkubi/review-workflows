@@ -778,10 +778,22 @@ function pairPin(id, view) {
         base !== identity.base_sha || head !== identity.head_sha || ctx.context_id !== ctx.context_digest.slice(0,16) ||
         v.context_id !== ctx.context_id || v.context_digest !== ctx.context_digest ||
         v.status !== 'EXECUTED_PASS' || v.complete !== true || v.drift.length || v.gaps.length) throw unavailable();
+    // Cross-report joins need an explicit project and a standard execution.
+    // Some older runs recorded the restriction only in the frozen manifest.
+    if (view === 'flow-lines' && (ctx.project !== repo || ctx.execution?.payment_data !== 'auto' ||
+        run.reviewer || (run.payment_data != null && run.payment_data !== 'auto'))) throw unavailable();
     const bytes = view === 'pair-evidence' ? new Map() : undefined;
     require('../lib/artifacts').verifyArtifacts(dir, v, run, bytes);
-    const pin = { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256,
-      lengths:patchLengths(dir,ctx) };
+    const pin = { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256 };
+    if (view === 'flow-lines') {
+      const plan = require('./file-plan').filePlan(ctx,run,v);
+      const patch = path.join(revisionDir(dir,ctx.context_id),'review.patch');
+      if (!plan?.bound || !fs.lstatSync(patch).isFile() ||
+          !plan.files.every(file=>typeof file === 'string' && file) ||
+          v.artifacts.packets.some(packet=>!packet.sha256)) throw unavailable();
+      return {pin,dir,plan,patch,hash:ctx.source.patch_sha256};
+    }
+    pin.lengths = patchLengths(dir,ctx);
     if (view === 'pair-writes' || view === 'pair-api') {
       pin.routes = require('./route-inventory').inventory(ctx.source,view === 'pair-writes');
       return pin;
@@ -792,7 +804,26 @@ function pairPin(id, view) {
   } catch { throw unavailable(); }
 }
 
+async function flowLines(id) {
+  try {
+    const {pin,dir,plan,patch,hash} = pairPin(id,'flow-lines');
+    const rows = await require('./repeated-edits').readEdits(dir,plan.context);
+    // The patch reader yields on large diffs. Recheck the binding and the
+    // patch itself before returning coordinates from the original plan.
+    const current = pairPin(id,'flow-lines').pin;
+    if (current.context !== pin.context || current.validation !== pin.validation ||
+        require('../lib/util').sha256File(patch) !== hash) throw Error();
+    const files = plan.files.map((path,i)=>({
+      path, added:rows[i] ? rows[i].blocks.filter(b=>b.added).map(b=>b.added) : null
+    }));
+    return {...pin,files};
+  } catch {
+    throw httpError(409,'Cannot verify this diff. Choose a completed standard review and reload.');
+  }
+}
+
 function prDetail(id, view = null) {
+  if (view === 'flow-lines') return flowLines(id);
   if (['pair-pin','pair-spec','pair-evidence','pair-writes','pair-api'].includes(view)) return pairPin(id,view);
   const { dir: versionDir } = prDirFromId(id);
   const { reviewVersion } = require('../lib/runs');

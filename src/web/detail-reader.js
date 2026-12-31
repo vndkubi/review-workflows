@@ -5,9 +5,9 @@ const { Worker, parentPort, workerData, SHARE_ENV } = require('node:worker_threa
 const { prDetail, listRuns, httpError } = require('./data');
 
 if (workerData?.arwDetailReader) {
-  parentPort.on('message', ({ id, view }) => {
+  parentPort.on('message', async ({ id, view }) => {
     try {
-      const result = id === undefined ? listRuns() : prDetail(id, view);
+      const result = id === undefined ? listRuns() : await prDetail(id, view);
       const bytes = new TextEncoder().encode(JSON.stringify(result));
       parentPort.postMessage({ bytes }, [bytes.buffer]);
     } catch (err) {

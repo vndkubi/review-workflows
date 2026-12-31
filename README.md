@@ -101,6 +101,20 @@ for each. For example, enter `master` on both sides. ARW pins local commits
 before queuing. It does not fetch, build the projects or include uncommitted
 changes. No PR, saved review, SPEC or model is required.
 
+Open **Check a reviewed diff** on a saved report to find writes that cite
+lines added in a completed review. Choose a review and click **Compare
+added lines**. The panel appears when the inbox lists a completed review
+for either repository. The repository name and full head commit must match
+the saved client or server. A local branch or range needs the same configured
+repository name. Staged changes, restricted reviews, Reviewer attempts and
+older records without enough identity information are unavailable.
+
+Expand a match to see the exact file and line, the static path and the flow
+brief. For example, two edits to a shared OpenAPI field can appear in both
+create and update operations. Check the full diff too. Moved code can match,
+and deletions, files without an index and changes outside cited lines can
+still matter. The comparison reads saved data and does not start a review.
+
 Expand a write and choose **Read or copy the flow brief** to prepare a
 plain-text draft from the saved report. It separates source observations,
 unexecuted manual tests and questions for the product owner. Check source

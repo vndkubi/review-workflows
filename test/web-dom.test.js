@@ -3987,6 +3987,67 @@ function orderDiscovery() {
       lengthPairs:[{field:'code',client:[1,20],api:[1,20],refs:[ref]}]}]};
 }
 
+function reviewedOrder() {
+  const report=orderDiscovery(), [row]=report.flows, [ref]=row.steps;
+  row.form.links=[ref];
+  row.form.unknown=[];
+  row.lengthPairs[0].cases=[];
+  row.steps=[ref,ref,{...ref,line:6},null,null];
+  row.branches={kind:'await',next:[{...ref,line:9}],error:[{...ref,line:11}]};
+  row.readback={operation:'getOrder',refs:[{...ref,line:12}]};
+  const diff={id:'shop__web__2',repo:'shop/web',base:'c'.repeat(40),head:report.args[1],
+    context:'e'.repeat(64),validation:'f'.repeat(64),
+    files:[{path:'orders.ts',added:[[5,6],[10,12]]},{path:'other.ts',added:null}]};
+  return {report,diff};
+}
+
+test('reviewed diff locates a cited line once per write, keeping the two repositories separate',()=>{
+  const {flowLineMatches}=makeContext(), {diff,report}=reviewedOrder();
+  report.flows.push({...report.flows[0],method:'change',verb:'put'});
+  const lines=pin=>JSON.parse(JSON.stringify(flowLineMatches(report,pin).matches.map(m=>m.refs.map(r=>r.line))));
+  assert.deepEqual(lines(diff),[[5,11],[5,11]]);
+  assert.deepEqual(lines({...diff,repo:'shop/api',head:report.args[3]}),[[5,6,12],[5,6,12]]);
+  assert.deepEqual(lines({...diff,files:[{path:'orders.ts',added:[[7,8]]}]}),[]);
+  assert.equal(flowLineMatches(report,diff).unavailable,1);
+  for (const change of [{repo:'x/web'},{head:report.args[3]},{head:diff.head.slice(0,12)},
+    {validation:null},{base:diff.head},{files:diff.files.concat(diff.files)},
+    {files:[{path:'orders.ts',added:[[2,1]]}]}]) assert.throws(()=>flowLineMatches(report,{...diff,...change}));
+});
+
+test('reviewed diff rechecks the saved job, escapes excerpts and drops late or stale responses',async()=>{
+  const ctx=makeContext(),{diff,report}=reviewedOrder();
+  vm.runInContext("state.runs.prs=[{id:'shop__web__2',repo:'shop/web',pr:2,complete:true,status:'EXECUTED_PASS'}]",ctx);
+  const calls=[], job={id:'active',args:report.args};
+  const panel=ctx.reviewedDiffPanel(job,report);
+  const nodes=n=>[n,...(n.children||[]).flatMap(nodes)];
+  const pick=nodes(panel).find(n=>n.tagName==='select'), button=nodes(panel).find(n=>n.tagName==='button');
+  function select(value){ pick.value=value; pick.listeners.change(); }
+  select(diff.id);
+  assert.equal(calls.length,0);
+  let current=report;
+  ctx.api=async(method,url)=>{calls.push([method,url]);return url.includes('/api/jobs/')?current:diff;};
+  await button.listeners.click();
+  assert.deepEqual(calls,[['GET','/api/prs/shop__web__2?view=flow-lines'],['GET','/api/jobs/active/flows']]);
+  assert.match(panel.textContent,/1 of 1 writes?/);
+  assert.match(panel.textContent,/orders\.ts:11/);
+  for (const label of ['Component','Client request','OpenAPI','Controller to service','Service to repository'])
+    assert.ok(panel.textContent.includes(label),label);
+  assert.match(panel.textContent,/1 of 2 reviewable files/);
+  assert.ok(panel.textContent.includes('<input>'));
+  assert.ok(!nodes(panel).some(n=>n.tagName==='input'));
+  current={...report,gaps:['changed']};
+  await button.listeners.click();
+  assert.doesNotMatch(panel.textContent,/orders\.ts:11/);
+  assert.match(panel.textContent,/unavailable|changed/i);
+  let finish;
+  ctx.api=()=>new Promise(resolve=>{finish=resolve;});
+  const pending=button.listeners.click();
+  select('');
+  finish(diff);
+  await pending;
+  assert.doesNotMatch(panel.textContent,/orders\.ts:11|loading/i);
+});
+
 test('form field lookup keeps separate writes, their own limits and gaps, and resets both filters',()=>{
   const {discoveryResult}=makeContext(), report=orderDiscovery(), [first]=report.flows;
   const rule=(field,label='Required')=>({field,label,refs:[first.steps[0]]});
