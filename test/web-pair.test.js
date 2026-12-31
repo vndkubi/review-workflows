@@ -1,0 +1,53 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { tmpDir } = require('./helpers');
+process.env.ARW_RUNS_DIR = tmpDir('arw-pair-');
+const { sha256Value } = require('../src/lib/util');
+const { packetHashes, validationDigest } = require('../src/lib/artifacts');
+const { prDetail } = require('../src/web/data');
+
+test('pair pins require the original run, complete validation and unchanged packets', () => {
+  const id = 'team__app__42', dir = path.join(process.env.ARW_RUNS_DIR,'prs',id);
+  const source = {base_sha:'a'.repeat(40), head_sha:'b'.repeat(40)};
+  const digest = sha256Value({source});
+  const pointer = {context_id:digest.slice(0,16),context_digest:digest};
+  const rev = path.join(dir,'review','revisions',pointer.context_id);
+  fs.mkdirSync(path.join(rev,'packets','technical'),{recursive:true});
+  const save = (f, data) => fs.writeFileSync(path.join(rev,f),JSON.stringify(data));
+  const job = {unit_id:'V0',role:'technical',status:'EXECUTED_PASS'};
+  save('../../context.json',pointer);
+  save('context.json',{...pointer,source});
+  save('packets/technical/V0.json',{...job,context_digest:digest});
+  const validation = {...pointer,status:'EXECUTED_PASS',complete:true,jobs:[job],gaps:[],drift:[],
+    artifacts:{packets:packetHashes(dir,pointer.context_id,[job])}};
+  const identity = {repo:'team/app',pr:42,...source};
+  const run = {kind:'pr-review',identity,phases:{batch:{status:'EXECUTED_PASS'}}};
+  function bind(v = validation, r = run) {
+    save('validation.json',v);
+    save('../../../run.json',{validation_sha256:validationDigest(v),...r});
+  }
+  const read = () => prDetail(id,'pair-pin');
+  bind();
+  assert.deepEqual(read(),{id,repo:identity.repo,base:source.base_sha,head:source.head_sha,
+    context:digest,validation:validationDigest(validation)});
+  for (const mode of ['branch','range']) {
+    bind(validation, {...run,identity:{...identity,local:{mode}}});
+    assert.equal(read().head,source.head_sha);
+  }
+  for (const change of [{gaps:['gap']},{drift:['change']},{complete:false},{context_digest:'stale'}]) {
+    bind({...validation,...change});
+    assert.throws(read,/unavailable/);
+  }
+  for (const change of [{identity:{...identity,head_sha:source.base_sha}},
+    {payment_data:'restricted'},{identity:{...identity,local:{mode:'staged'}}},
+    {identity:{...identity,repo:'other/app'}},{validation_sha256:null}]) {
+    bind(validation,{...run,...change});
+    assert.throws(read,/unavailable/);
+  }
+  bind();
+  save('packets/technical/V0.json',{});
+  assert.throws(read,/unavailable/);
+});

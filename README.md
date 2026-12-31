@@ -67,6 +67,33 @@ share of input served from cache and the uncached token count. Both use
 recorded review calls including repairs. Planning and calls still in flight
 are excluded. Missing input or cache counts make both values unknown.
 
+### Compare a client and server before release
+
+In **Review inbox → E2E review**, choose two completed reviews from different
+repositories (PR, local branch or commit range). **Load revisions** checks
+the saved review bindings and shows the base and new commit on each side.
+The base may be a merge base. Confirm it is the version you want to test.
+A branch moving later does not update a saved review.
+
+Use **Copy four rows** to prepare a spreadsheet for one scenario. Keep the
+repository IDs and full SHAs. Paste tab-separated rows without a header,
+one PBI per comparison, up to 1,000 rows and 1 million characters.
+
+| Columns | Values |
+| --- | --- |
+| 1–2 | PBI and scenario ID. Use a separate scenario for each test case. |
+| 3–6 | Client repo, client SHA, server repo, server SHA. |
+| 7–8 | Request and response summaries, e.g. POST /orders and 202 PENDING. |
+| 9–11 | Expected user-visible result, observed result and test evidence ID. |
+
+**Compare outcomes** uses exact text equality for the last two results.
+Enter only sanitized summaries. Omit missing combinations. Duplicate and
+conflicting records stay unresolved. Check both mixed versions during a
+rolling deployment. A mismatch on both base and new pairs may have different
+causes. The comparison stays in this tab. ARW checks review artifacts but
+cannot authenticate pasted test results, run the application or approve
+a release from this screen.
+
 ### Read the result
 
 1. Check the head commit and the report status. A partial review can contain

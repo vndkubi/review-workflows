@@ -3546,3 +3546,25 @@ test('review items show only explicit finding references with their status and c
   assert.match(fold.textContent, /V0-business-F1/);
   assert.doesNotMatch(view.textContent, /Other finding/);
 });
+
+test('E2E observations distinguish interaction, old failures, missing and conflicting results', () => {
+  const { pairMatrix } = makeContext();
+  const client = {repo:'org/app',base:'a'.repeat(40),head:'b'.repeat(40)};
+  const server = {repo:'org/api',base:'c'.repeat(40),head:'d'.repeat(40)};
+  const rows = ['ac','ad','bc','bd'].map(([c,s]) =>
+    ['PBI-42','Create',client.repo,c.repeat(40),server.repo,s.repeat(40),'POST /orders','202','Pending',
+      c+s==='bd'?'Failed':'Pending','ci/42'].join('\t'));
+  const run = lines => pairMatrix(lines.join('\n'),client,server)[0];
+  assert.equal(run(rows).result,'Only the new pair differs');
+  assert.equal(run(rows.slice(1)).result,'Incomplete');
+  assert.equal(run([...rows,rows[0]]).result,'Duplicate observations');
+  assert.equal(run([...rows,rows[3].replace('Failed','Pending')]).result,'Conflicting observations');
+  assert.equal(run(rows.map(r=>r.replace('Pending','Other'))).result,'Also differs at baseline');
+  assert.equal(run(rows.map(r=>r.replace('Failed','Pending'))).result,'All reported outcomes match');
+  assert.equal(run(rows.map((r,i)=>i===1?r.replace(/Pending\tci/,'Broken\tci'):r)).result,'Mixed versions differ');
+  for (const bad of ['org/api','PBI-42',client.base]) {
+    assert.throws(()=>run([...rows,rows[0].replace(bad,'stale')]));
+  }
+  assert.throws(()=>run(['invalid']));
+  assert.throws(()=>pairMatrix(rows.join('\n'),client,client));
+});

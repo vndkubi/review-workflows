@@ -628,7 +628,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/prs\/([^/]+)$/, async (m, q, body, res) => {
       const view = q.get('view');
       if (!view && !m[1].includes('~')) return data.prDetail(m[1]);
-      if (view && !['summary', 'findings', 'common', 'spec', 'flows', 'impact', 'overview', 'plan', 'cost', 'workspace', 'viewpoints', 'behavior'].includes(view)) {
+      if (view && !['summary', 'findings', 'common', 'spec', 'flows', 'impact', 'overview', 'plan', 'cost', 'workspace', 'viewpoints', 'behavior', 'pair-pin'].includes(view)) {
         throw data.httpError(400, 'Unknown PR detail view');
       }
       const controller = new AbortController();

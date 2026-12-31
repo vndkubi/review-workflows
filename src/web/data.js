@@ -625,7 +625,31 @@ function attachItemFindings(validation, packets, items) {
   }
 }
 
+// A pair uses saved revisions only. Never trust a branch name or inbox cache as a pin.
+function pairPin(id) {
+  const { dir, repo, pr, attempt } = prDirFromId(id);
+  const unavailable = () => httpError(409, 'Review unavailable. Choose a completed, verified PR or committed range and reload.');
+  if (attempt || require('../lib/payment-data').restricted()) throw unavailable();
+  try {
+    const run = readJsonIfExists(path.join(dir, 'run.json'));
+    const identity = run.identity;
+    if (run.kind !== 'pr-review' || !/^[a-z0-9_.][a-z0-9_.-]*\/[a-z0-9_.-]+$/i.test(repo) || run.payment_data === 'restricted' || identity.reviewer ||
+        identity.repo !== repo || identity.pr !== pr || (identity.local && !['branch','range'].includes(identity.local.mode)) ||
+        run.phases?.batch?.status !== 'EXECUTED_PASS') throw unavailable();
+    const ctx = require('../lib/freeze').loadContext(dir);
+    const v = currentValidation(dir);
+    const { base_sha:base, head_sha:head } = ctx.source;
+    if (![base, head].every(x => typeof x === 'string' && /^[a-f0-9]{40}$/.test(x)) || base === head ||
+        base !== identity.base_sha || head !== identity.head_sha || ctx.context_id !== ctx.context_digest.slice(0,16) ||
+        v.context_id !== ctx.context_id || v.context_digest !== ctx.context_digest ||
+        v.status !== 'EXECUTED_PASS' || v.complete !== true || v.drift.length || v.gaps.length) throw unavailable();
+    require('../lib/artifacts').verifyArtifacts(dir, v, run);
+    return { id, repo, base, head, context:ctx.context_digest, validation:run.validation_sha256 };
+  } catch { throw unavailable(); }
+}
+
 function prDetail(id, view = null) {
+  if (view === 'pair-pin') return pairPin(id);
   const { dir: versionDir } = prDirFromId(id);
   const { reviewVersion } = require('../lib/runs');
   const strict = id.includes('~');

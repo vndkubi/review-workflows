@@ -386,14 +386,15 @@ async function render(options) {
   try {
     if (changedRoute || !state.hasRuns) {
       const sidebar = refreshSidebar();
-      if (['', 'tickets', 'explore'].includes(view)) {
+      if (['', 'tickets', 'explore', 'e2e'].includes(view)) {
         if (!view && !state.hasRuns) put($main, h('p', { role: 'status' }, 'Loading reviews…'));
         await sidebar;
         if (signal.aborted || (location.hash || '#/') !== hash) return;
         if (!state.hasRuns) throw new Error('Review list unavailable.');
       }
     }
-    if(view==='tickets') renderTickets();
+    if (view === 'e2e' && !isDemoMode()) renderPairReview(signal);
+    else if(view==='tickets') renderTickets();
     else if(view==='workspace')await renderWorkspace(arg, signal);
     else if(view==='kb') put($main,h('p',{},'Knowledge Bank has been retired. ',h('a',{href:'#/'},'Back to reviews')));
     else if (view === 'explore') renderExplorer(decodeURIComponent(arg.split('?')[0]||''),new URLSearchParams(arg.split('?')[1]));
@@ -478,7 +479,7 @@ function renderHome() {
   acceptance.append(feedback);
   put($main,
     h('div', { class: 'row' }, h('h1', {}, 'Review inbox'), totals, h('span', { class: 'spacer' }),
-      summary),
+      summary, isDemoMode() ? null : h('a', {class:'btn',href:'#/e2e'}, 'E2E review')),
     h('details', { class: 'fold small my10' }, h('summary', {}, 'Tickets, repositories & tools'),
       h('div', { class: 'row mt8' }, h('a', { class: 'btn', href: '#/new-ticket' }, '+ New ticket'),
         isDemoMode() ? null : h('a', { class: 'btn', href: '#/repository' }, 'Repository reviews'),
@@ -7550,3 +7551,129 @@ window.addEventListener('hashchange', () => {
   pollVisible(refreshJobs, 2000);
   pollVisible(refreshSidebar, 10000);
 })();
+
+// Test evidence stays in the browser. A matching string is never a review gate.
+function pairMatrix(raw, client, server) {
+  if (client.repo.toLowerCase() === server.repo.toLowerCase()) throw Error('Choose two different repositories.');
+  if (raw.length > 1000000) throw Error('Use at most 1 million characters per comparison.');
+  const lines = raw.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
+  if (lines.length > 1000) throw Error('Use at most 1,000 rows per comparison.');
+  const groups = new Map();
+  let feature;
+  for (const [i, line] of lines.entries()) {
+    const fields = line.split('\t');
+    const [pbi, scenario, web, c, apiRepo, s, request, response, expected, observed, evidence] = fields;
+    if (fields.length !== 11 || fields.some(v => !v.trim() || /[\r\0]/.test(v))) {
+      throw Error('Row ' + (i+1) + ' needs all 11 tab-separated values. Omit untested rows.');
+    }
+    feature ??= pbi;
+    if (feature !== pbi || web !== client.repo || apiRepo !== server.repo ||
+        ![client.base, client.head].includes(c) || ![server.base, server.head].includes(s)) {
+      throw Error('Row ' + (i+1) + ' does not match this PBI, repository pair or full commit IDs.');
+    }
+    if (!groups.has(scenario)) groups.set(scenario, {pbi, scenario, cells:[[], [], [], []]});
+    const index = (c === client.head ? 2 : 0) + (s === server.head ? 1 : 0);
+    groups.get(scenario).cells[index].push({request, response, expected, observed, evidence});
+  }
+  return [...groups.values()].map(group => {
+    const cells = group.cells;
+    const differs = rows => rows[0].expected !== rows[0].observed;
+    const conflict = rows => new Set(rows.map(({request,response,expected,observed}) =>
+      JSON.stringify([request,response,expected,observed]))).size > 1;
+    const result = cells.some(conflict) ? 'Conflicting observations'
+      : cells.some(rows => rows.length > 1) ? 'Duplicate observations'
+      : cells.some(rows => !rows.length) ? 'Incomplete'
+      : differs(cells[0]) ? (differs(cells[3]) ? 'Also differs at baseline' : 'Baseline differs')
+      : differs(cells[1]) || differs(cells[2]) ? 'Mixed versions differ'
+      : differs(cells[3]) ? 'Only the new pair differs' : 'All reported outcomes match';
+    return {...group, result};
+  });
+}
+
+function renderPairReview(signal) {
+  const available = state.runs.prs.filter(r => !r.id.includes('~') && r.complete && r.status === 'EXECUTED_PASS');
+  const select = name => h('select', {'aria-label':name},
+    h('option', {value:''}, 'Select review…'),
+    available.map(r => h('option', {value:r.id}, r.repo + ' #' + r.pr + ' · ' + (r.title || r.id))));
+  const client = select('Client review'), server = select('Server review');
+  const status = h('p', {role:'status'}), pins = h('div', {}), output = h('div', {});
+  const input = h('textarea', {rows:5, spellcheck:'false', 'aria-label':'Test observations', autocomplete:'off'});
+  const names = ['Base client × base server', 'Base client × new server',
+    'New client × base server', 'New client × new server'];
+  let generation = 0;
+  function clear() {
+    generation++;
+    put(status);
+    put(output);
+  }
+  function reset() { clear(); put(pins); }
+  input.addEventListener('input', clear);
+  for (const el of [client, server]) el.addEventListener('change', reset);
+
+  function show(groups) {
+    const choose = h('select', {'aria-label':'Scenario'}, groups.map((g,i) =>
+      h('option', {value:String(i)}, g.scenario + ' · ' + g.result)));
+    const panel = h('div', {});
+    function update() {
+      const g = groups[choose.selectedIndex];
+      put(panel, h('h3', {}, g.result), h('div', {class:'pair-cells'}, g.cells.map((rows,i) =>
+        h('section', {class:'panel'}, h('strong', {}, names[i]),
+          !rows.length ? h('p', {}, 'Not checked') :
+          rows.length > 1 ? h('p', {class:'notice'}, 'Multiple records · unresolved') : null,
+          rows.map(row => h('div', {class:'pair-observation'},
+            rows.length === 1 ? h('b', {}, row.expected === row.observed ? 'Matches' : 'Mismatch') : null,
+            h('div', {}, 'Request · ', row.request), h('div', {}, 'Response · ', row.response),
+            h('div', {}, 'Expected · ', row.expected), h('div', {}, 'Observed · ', row.observed),
+            h('small', {}, 'Evidence · ', row.evidence)))))));
+    }
+    choose.addEventListener('change', update);
+    put(output, h('h2', {}, groups[0].pbi), h('label', {}, 'Scenario ', choose), panel);
+    update();
+  }
+
+  async function load(compare, previous) {
+    clear();
+    const token = generation;
+    try {
+      if (!client.value || !server.value) throw Error('Select a client and a server review.');
+      put(status, 'Checking saved reviews…');
+      const pair = await Promise.all([client, server].map(el =>
+        api('GET', '/api/prs/' + encodeURIComponent(el.value) + '?view=pair-pin', undefined, signal)));
+      if (token !== generation || signal.aborted) return;
+      const [a,b] = pair;
+      if (a.repo.toLowerCase() === b.repo.toLowerCase()) throw Error('Choose two different repositories.');
+      if (compare && JSON.stringify(pair) !== JSON.stringify(previous)) {
+        put(pins);
+        throw Error('Review changed. Reload revisions and check your test data.');
+      }
+      if (compare) {
+        const groups = pairMatrix(input.value, a, b);
+        show(groups);
+        put(status, groups.length + ' scenario(s) · Exact text comparison of supplied results. Test provenance is unverified.');
+        return;
+      }
+      const template = [a.base,a.head].flatMap(c => [b.base,b.head].map(s =>
+        ['PBI','Scenario',a.repo,c,b.repo,s,'','','','',''].join('\t'))).join('\n');
+      put(pins, h('div', {class:'pair-cells'}, pair.map((pin,i) =>
+        h('section', {class:'panel'}, h('strong', {}, (i ? 'Server' : 'Client') + ' · ' + pin.repo),
+          h('p', {}, 'Base ', h('code', {}, pin.base)), h('p', {}, 'New ', h('code', {}, pin.head)),
+          h('a', {href:'#/pr/' + encodeURIComponent(pin.id),target:'_blank',rel:'noopener'}, 'Open review in new tab')))),
+        h('h2', {}, 'Compare test results'),
+        h('p', {}, 'Copy the four rows into a spreadsheet. Set the same PBI and scenario on each row. Fill the last five columns. Omit untested pairs. Repeat for each scenario.'),
+        h('button', {class:'btn',onclick:()=>copyText(template)}, 'Copy four rows'),
+        h('p', {class:'small'}, 'PBI · Scenario · Client repo · Client SHA · Server repo · Server SHA · Request · Response · Expected · Observed · Evidence ID'),
+        input, h('button', {class:'btn primary',onclick:()=>load(true,pair)}, 'Compare outcomes'));
+      put(status, 'Saved review revisions checked. Paste tab-separated rows without a header. Data stays in this tab.');
+    } catch (err) {
+      if (signal.aborted || token !== generation) return;
+      put(status, err.message);
+    }
+  }
+  put($main, h('div', {class:'pair-review'},
+    h('a', {href:'#/'}, '← Review inbox'), h('h1', {}, 'E2E review'),
+    h('p', {}, 'Compare one feature across two completed PR, local branch or commit range reviews. No tests run here. Results do not change findings or approvals.'),
+    h('div', {class:'pair-cells'}, h('label', {}, 'Client ', client), h('label', {}, 'Server ', server)),
+    h('button', {class:'btn primary my10',onclick:()=>{reset();load(false);}}, 'Load revisions'),
+    available.length < 2 ? h('p', {class:'notice'}, 'Complete reviews in two repositories first.') : null,
+    status, pins, output));
+}
