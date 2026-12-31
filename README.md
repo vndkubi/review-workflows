@@ -81,7 +81,7 @@ requirements before loading revisions. To write one separately, open
 to compare its Given, When and Then with the inputs frozen for each review.
 Exact wording can connect different IDs. Reused IDs alone never establish a match.
 Check inferred criteria and review-time approval separately. A shared reference
-does not regrade either PR or assign test results to a requirement. Reload after
+does not regrade either PR or automatically assign test results to a requirement. Reload after
 changes. Unknown means the input could not be verified, including missing or
 duplicate criteria, over 1,000 criteria or a frozen input larger than 4 MiB.
 
@@ -104,6 +104,17 @@ one PBI per comparison, up to 1,000 rows and 1 million characters.
 | 3–6 | Client repo, client SHA, server repo, server SHA. |
 | 7–8 | Request and response summaries, e.g. POST /orders and 202 PENDING. |
 | 9–11 | Expected user-visible result, observed result and test evidence ID. |
+
+With a shared SPEC, **Compare outcomes** lets you manually link one criterion
+per unique observation. Different version pairs may need different outcomes.
+Only criteria whose Then text exactly equals Expected are offered. Verify
+Given and When yourself. Missing or duplicate observations cannot be linked.
+Use **Copy linked observations** before editing, reloading or comparing again.
+The JSON includes all supplied rows, including unlinked ones. Keep it private.
+Paste it into Test observations with the original SPEC and reviews to restore
+the links. A checksum detects changes to the rows, links, SPEC version or
+review snapshots. Anyone can recompute it. It provides no proof of execution.
+Plain tab-separated input always starts unlinked.
 
 **Compare outcomes** uses exact text equality for the last two results.
 Enter only sanitized summaries. Omit missing combinations. Duplicate and

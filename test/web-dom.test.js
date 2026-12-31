@@ -3619,3 +3619,56 @@ test('standalone criteria require a version and keep lightweight inputs distinct
   assert.equal(pairReference(formal).version,formal.spec_version);
   assert.throws(()=>pairReference({...formal,spec:{...formal.spec,requirements_sha256:'c'.repeat(64)}}));
 });
+
+function observationFixture() {
+  const page = makeContext();
+  page.crypto = require('node:crypto').webcrypto;
+  page.TextEncoder = TextEncoder;
+  const pair = ['web','api'].map((repo,i)=>({id:repo,repo,base:'base'+i,head:'head'+i,
+    context:'ctx'+i,validation:'proof'+i}));
+  const ref = {key:'PBI',version:'a'.repeat(64),mode:'Formal SPEC',
+    criteria:['Created','Pending'].map((then,i)=>({id:'AC'+i,given:'user',when:'submit',then}))};
+  const rows = [0,1,2,3].map(i=>['PBI','order','web',i<2?'base0':'head0','api',i%2?'head1':'base1',
+    'send','200',i===3?'Pending':'Created','Created','trace'+i].join('\t'));
+  return {page,pair,ref,rows};
+}
+
+test('manual E2E links survive a round trip and never follow a moved observation', async () => {
+  const {page,pair,ref,rows} = observationFixture();
+  const raw = rows.join('\n');
+  const plain = await page.readPairObservations(raw,pair,ref);
+  assert.equal(plain.links.size,0);
+  const links = new Map([[0,'AC0'],[3,'AC1']]);
+  const saved = await page.savePairObservations(raw,pair,ref,links);
+  const read = text=>page.readPairObservations(text,pair,ref);
+  assert.deepEqual(Array.from((await read(saved)).links,entry=>[...entry]), [...links]);
+  for (const [from,to] of [['base0','head0'],['trace3','other'],['Pending','Created'],['AC1','AC0']]) {
+    assert.notEqual(saved.replace(from,to),saved);
+    await assert.rejects(read(saved.replace(from,to)));
+  }
+  for (const key of ['version','mode','key']) await assert.rejects(page.readPairObservations(saved,pair,{...ref,[key]:'other'}));
+  for (const key of ['validation','context','head','base','repo','id']) {
+    await assert.rejects(page.readPairObservations(saved,[{...pair[0],[key]:'other'},pair[1]],ref));
+  }
+  await assert.rejects(page.readPairObservations(saved,pair,null));
+  assert.equal((await page.readPairObservations(raw,pair,null)).links.size,0);
+});
+
+test('E2E links require a unique cell and the exact selected expectation', async () => {
+  const {page,pair,ref,rows} = observationFixture();
+  const save = (lines,entries)=>page.savePairObservations(lines.join('\n'),pair,ref,new Map(entries));
+  for (const entries of [[[0,'AC1']],[[4,'AC0']],[[0,'other']],[[0,'']],[[1.5,'AC0']],[]]) {
+    await assert.rejects(save(rows,entries));
+  }
+  await assert.rejects(save([rows[0]],[[1,'AC0']]));
+  await assert.rejects(save([rows[0],rows[0]],[[0,'AC0']]));
+  const single = await save([rows[0]],[[0,'AC0']]);
+  const swapped = JSON.parse(single);
+  swapped.raw = swapped.raw.replace('base1','head1');
+  swapped.entries[0][0] = 1;
+  await assert.rejects(page.readPairObservations(JSON.stringify(swapped),pair,ref),/changed/);
+  const many = Array.from({length:1000},(_,i)=>rows[0].replace('order','case'+i));
+  const json = await save(many,[[3996,'AC0']]);
+  assert.equal((await page.readPairObservations(json,pair,ref)).links.get(3996),'AC0');
+  await assert.rejects(save([...many,rows[0]],[[0,'AC0']]));
+});

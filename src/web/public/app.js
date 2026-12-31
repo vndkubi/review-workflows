@@ -7654,6 +7654,85 @@ function pairSpecView(ref,pair) {
 }
 
 
+// A checksum detects stale or edited copies. It cannot authenticate supplied tests.
+async function pairLinkDigest(raw,pair,ref,entries) {
+  if (!ref) throw Error('Select the shared SPEC used for these observations.');
+  const pins = pair.map(p=>[p.id,p.repo,p.base,p.head,p.context,p.validation]);
+  const data = JSON.stringify(['arw-e2e-v1',pins,ref.key,ref.mode,ref.version,raw,entries]);
+  const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data));
+  return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+function checkedPairLinks(groups,ref,entries) {
+  if (!ref || !Array.isArray(entries) || !entries.length || entries.length > 1000 ||
+      !pairCriteriaValid(ref.criteria)) throw Error('Select at least one criterion in a verified reference.');
+  const criteria = new Map(ref.criteria.map(ac=>[ac.id,ac]));
+  const links = new Map();
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length !== 2) throw Error('Invalid criterion link.');
+    const [index,id] = entry;
+    const rows = groups[Math.floor(index/4)]?.cells[index%4];
+    if (!Number.isSafeInteger(index) || index < 0 || links.has(index) || rows?.length !== 1 ||
+        criteria.get(id)?.then !== rows[0].expected) {
+      throw Error('A link needs one observation and a criterion with exactly the expected text.');
+    }
+    links.set(index,id);
+  }
+  return links;
+}
+
+async function savePairObservations(raw,pair,ref,links) {
+  const entries = [...links];
+  checkedPairLinks(pairMatrix(raw,...pair),ref,entries);
+  const checksum = await pairLinkDigest(raw,pair,ref,entries);
+  const text = JSON.stringify({format:'arw-e2e-v1',spec:ref.key,version:ref.version,raw,entries,checksum});
+  if (text.length > 8000000) throw Error('Copy fewer observations at a time.');
+  return text;
+}
+
+async function readPairObservations(text,pair,ref) {
+  if (text.length > 8000000) throw Error('Use a smaller comparison.');
+  if (text.includes('\t') || !text.trimStart().startsWith('{')) {
+    return {raw:text,groups:pairMatrix(text,...pair),links:new Map()};
+  }
+  let saved;
+  try { saved = JSON.parse(text); } catch { throw Error('Paste the complete copied JSON or the original tab-separated rows.'); }
+  if (!ref || saved.format !== 'arw-e2e-v1' || saved.spec !== ref.key || saved.version !== ref.version ||
+      typeof saved.raw !== 'string') throw Error('Use the original shared SPEC and version for this copy.');
+  const {raw,entries} = saved;
+  const groups = pairMatrix(raw,...pair);
+  const links = checkedPairLinks(groups,ref,entries);
+  if (await pairLinkDigest(raw,pair,ref,entries) !== saved.checksum) {
+    throw Error('Review or observation changed. Check the original rows and link them again.');
+  }
+  return {raw,groups,links};
+}
+
+function pairLinkEditor(ref,row,name,index,links,onChange) {
+  const choices = ref.criteria.filter(ac=>ac.then === row.expected);
+  if (!choices.length) return h('p',{class:'small'},'Unlinked · No Then text equals this expected result.');
+  const detail = h('div',{class:'small'});
+  const picker = h('select',{'aria-label':name+' criterion'},
+    h('option',{value:''},'Unlinked'),
+    choices.map(ac=>h('option',{value:ac.id},ac.id+' · '+ac.when.slice(0,90))));
+  picker.value = links.get(index) || '';
+  function update() {
+    const ac = choices.find(item=>item.id === picker.value);
+    put(detail,ac ? h('div',{},
+      h('b',{},ac.kind === 'inferred' ? 'Inferred · confirm this rule' : 'Manual link'),
+      h('div',{},'Given · ',ac.given),h('div',{},'When · ',ac.when),h('div',{},'Then · ',ac.then)) : null);
+  }
+  picker.addEventListener('change',()=>{
+    if (picker.value) links.set(index,picker.value);
+    else links.delete(index);
+    update();
+    onChange();
+  });
+  update();
+  return h('div',{},h('label',{},'SPEC criterion',picker),detail);
+}
+
+
 function renderPairReview(signal) {
   const available = state.runs.prs.filter(r => !r.id.includes('~') && r.complete && r.status === 'EXECUTED_PASS');
   const select = name => h('select', {'aria-label':name},
@@ -7677,7 +7756,29 @@ function renderPairReview(signal) {
   input.addEventListener('input', clear);
   for (const el of [client, server, reference]) el.addEventListener('change', reset);
 
-  function show(groups) {
+  function show({groups,raw,links},pair,ref) {
+    const count = h('span',{role:'status'});
+    const total = groups.reduce((sum,g)=>sum+g.cells.filter(rows=>rows.length === 1).length,0);
+    const copy = h('button',{class:'btn',onclick:async()=>{
+      const token = generation;
+      try {
+        const json = await savePairObservations(raw,pair,ref,links);
+        if (token === generation && !signal.aborted) await copyText(json,'Copied observations and SPEC links');
+      } catch (err) {
+        if (token === generation && !signal.aborted) put(count,err.message);
+      }
+    }},'Copy linked observations');
+    function refresh() {
+      generation++;
+      copy.disabled = !links.size;
+      put(count,links.size+' of '+total+' unique observations linked');
+    }
+    refresh();
+    const actions = ref ? h('section',{class:'panel'},
+      h('strong',{},'Manual links · '+ref.key),
+      h('p',{},'Choose a criterion per version pair. Only identical Then text is listed. Verify Given and When yourself.'),
+      h('div',{class:'row'},copy,count),
+      h('p',{class:'small'},'Copy before editing or comparing again. Paste this JSON into Test observations to restore. Links do not verify test provenance or coverage.')) : null;
     const choose = h('select', {'aria-label':'Scenario'}, groups.map((g,i) =>
       h('option', {value:String(i)}, g.scenario + ' · ' + g.result)));
     const panel = h('div', {});
@@ -7691,10 +7792,11 @@ function renderPairReview(signal) {
             rows.length === 1 ? h('b', {}, row.expected === row.observed ? 'Matches' : 'Mismatch') : null,
             h('div', {}, 'Request · ', row.request), h('div', {}, 'Response · ', row.response),
             h('div', {}, 'Expected · ', row.expected), h('div', {}, 'Observed · ', row.observed),
-            h('small', {}, 'Evidence · ', row.evidence)))))));
+            h('small', {}, 'Evidence · ', row.evidence),
+            ref && rows.length === 1 ? pairLinkEditor(ref,row,names[i],4*choose.selectedIndex+i,links,refresh) : null))))));
     }
     choose.addEventListener('change', update);
-    put(output, h('h2', {}, groups[0].pbi), h('label', {}, 'Scenario ', choose), panel);
+    put(output, h('h2', {}, groups[0].pbi), actions, h('label', {}, 'Scenario ', choose), panel);
     update();
   }
 
@@ -7723,9 +7825,10 @@ function renderPairReview(signal) {
       }
       if (compare) {
         checked = true;
-        const groups = pairMatrix(input.value, a, b);
-        show(groups);
-        put(status, groups.length + ' scenario(s) · Exact text comparison of supplied results. Test provenance is unverified.');
+        const data = await readPairObservations(input.value,pair,ref);
+        if (token !== generation || signal.aborted) return;
+        show(data,pair,ref);
+        put(status, data.groups.length + ' scenario(s) · Exact text comparison of supplied results. Test provenance is unverified.');
         return;
       }
       const template = [a.base,a.head].flatMap(c => [b.base,b.head].map(s =>
@@ -7740,6 +7843,7 @@ function renderPairReview(signal) {
         h('p', {}, 'Copy the four rows into a spreadsheet. Set the same PBI and scenario on each row. Fill the last five columns. Omit untested pairs. Repeat for each scenario.'),
         h('button', {class:'btn',onclick:()=>copyText(template)}, 'Copy four rows'),
         h('p', {class:'small'}, 'PBI · Scenario · Client repo · Client SHA · Server repo · Server SHA · Request · Response · Expected · Observed · Evidence ID'),
+        ref ? h('p',{},'You can also paste linked JSON saved with this SPEC and review pair.') : null,
         input, h('button', {class:'btn primary',onclick:()=>load(true,snapshot)}, 'Compare outcomes'));
       put(status, 'Saved review revisions checked. Paste tab-separated rows without a header. Data stays in this tab.');
     } catch (err) {
