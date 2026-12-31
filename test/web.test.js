@@ -127,6 +127,36 @@ test('SPEC citations stay with the exact recorded answer and its accepted packet
     }
     write(file,packets[0]);
     bind();
+    const finding = { id:'B1-business-F1', severity:'P3', title:'Price', items:['I1'], evidence:[] };
+    Object.assign(validation, { complete:true, drift:[], findings:[{
+      id:finding.id, severity:finding.severity, title:finding.title, unit_id:'B1', role:'business',
+    }] });
+    const linked = () => details().items[0].findingIds;
+    const saveFinding = (f, change = {}) => {
+      write(file, { ...packets[0], findings:[f], ...change });
+      bind();
+    };
+    saveFinding(finding);
+    assert.deepEqual(linked(), [finding.id]);
+    assert.equal(details('summary').items[0].findingIds, undefined);
+    write(file, packets[0]);
+    assert.equal(linked(), undefined);
+    saveFinding({ ...finding, items:[], authority:{kind:'requirement',id:'I1'} });
+    assert.deepEqual(linked(), [finding.id]);
+    for (const change of [{role:'technical'}, {unit_id:'B2'}, {context_digest:'other'},
+      {findings:[finding,finding]}, {item_verdicts:[]}, {findings:[{...finding,items:['I2']}]},
+      {findings:[{...finding,id:'B1-business-F2'}]}, {findings:[{...finding,severity:'P1'}]}]) {
+      saveFinding(finding, change);
+      assert.equal(linked(), undefined);
+    }
+    saveFinding(finding);
+    validation.items[0].findingIds = [finding.id];
+    validation.complete = false;
+    bind();
+    assert.equal(linked(), undefined);
+    delete validation.items[0].findingIds;
+    validation.complete = true;
+    bind();
     write('inputs/review-items.txt',items.replace('price','total'));
     assert.deepEqual(read(),notes);
     assert.ok(details().reviewSpec.citationsUnavailable);

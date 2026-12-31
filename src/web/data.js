@@ -593,6 +593,38 @@ function verifiedPacketBytes(dir, validation, run) {
   }
 }
 
+// Only a verified packet can connect a recorded answer to its own findings.
+// IDs and titles can recur in other contexts, roles or units.
+function attachItemFindings(validation, packets, items) {
+  if (validation.complete !== true || validation.status !== 'EXECUTED_PASS' || validation.drift?.length || validation.gaps?.length) return;
+  const index = new Map();
+  for (const { unit_id, role, packet } of packets) {
+    if (packet.unit_id !== unit_id || packet.role !== role || packet.context_digest !== validation.context_digest) return;
+    for (const finding of packet.findings || []) {
+      index.set(finding.id, index.has(finding.id) ? null : { finding, unit_id, role });
+    }
+  }
+  const byId = new Map(items.map(item => [item.id, item]));
+  const seen = new Set();
+  for (const meta of validation.findings) {
+    if (seen.has(meta.id)) return;
+    seen.add(meta.id);
+  }
+  for (const meta of validation.findings) {
+    const source = index.get(meta.id);
+    if (!source || source.unit_id !== meta.unit_id || source.role !== meta.role) continue;
+    const f = source.finding;
+    if (f.title !== meta.title || f.severity !== meta.severity || !Array.isArray(f.items)) continue;
+    const ids = new Set(f.items);
+    if (f.authority?.kind === 'requirement') ids.add(f.authority.id);
+    for (const id of ids) {
+      const item = byId.get(id);
+      if (!item?.verdicts?.some(n => n.unit_id === meta.unit_id && n.role === meta.role && Array.isArray(n.evidence))) continue;
+      (item.findingIds ??= []).push(meta.id);
+    }
+  }
+}
+
 function prDetail(id, view = null) {
   const { dir: versionDir } = prDirFromId(id);
   const { reviewVersion } = require('../lib/runs');
@@ -800,10 +832,12 @@ function prDetail(id, view = null) {
   const itemText = new Map(frozenItems.map(i => [i.id, i]));
   out.items = (validation.items || []).map(r => {
     const item = out.reviewSpec?.unavailable === 'items' ? null : itemText.get(r.id);
-    return { ...r, text: item?.text || '', expected: item?.expected || '', label: item?.label || '',
+    const { findingIds: ignored, ...recorded } = r; // Links are derived only from verified packets.
+    return { ...recorded, text: item?.text || '', expected: item?.expected || '', label: item?.label || '',
       ...(out.reviewSpec ? { acs: item?.acs || [] } : {}),
       ...(answer && r.verdicts?.length ? { verdicts: r.verdicts.map(n => answer(r.id, n)) } : {}) };
   });
+  if (answer && !out.reviewSpec.unavailable) attachItemFindings(validation, packets, out.items);
   // The brief the report opens with, as data for the Brief tab.
   try {
     out.brief = require('../lib/brief').loadBrief(dir, validation, run.identity,

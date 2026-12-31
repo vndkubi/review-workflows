@@ -112,6 +112,13 @@ matched but a test failed, check the test setup and inputs against the path
 described in the note. A related rule may cover several criteria. These
 links do not change review results or establish why a test failed.
 
+In **Coverage → Items** or in the test comparison, expand a linked finding
+to read its scenario, impact and citations without leaving the report.
+Check its review state and cluster before counting separate issues.
+ARW requires a complete review, verified artifacts and an explicit link
+from the same unit and role that answered the item. An absent link does
+not mean the code is defect-free. Check **Findings** for the full list.
+
 ### Check for missing tests against a CI plan
 
 Two modules may test the same requirement. A passing API test can leave the

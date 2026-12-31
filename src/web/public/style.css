@@ -231,6 +231,10 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .check-status { display: flex; flex-direction: column; gap: 4px; }
 .check-status .bad { color: var(--bad); }
 .check-status .warn { color: var(--warn); }
+.item-finding { border-left: 3px solid var(--border); padding-left: .75rem; margin: .5rem 0; overflow-wrap: anywhere; }
+.item-finding ul { list-style: none; padding: 0; }
+.item-finding button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.item-finding pre { max-width: 100%; overflow: auto; }
 .check-copy { min-width: 0; max-width: 78ch; font-size: 15px; line-height: 1.5; }
 .check-copy .check-evidence { margin: 0 0 12px; }
 .check-copy .check-evidence > summary { color: var(--accent); padding: 3px 0; }

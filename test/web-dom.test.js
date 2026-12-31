@@ -3510,3 +3510,20 @@ test('test comparisons distinguish mixed answers, related rules and missing outc
   assert.match(details.textContent, /Mixed answers/);
   assert.match(details.textContent, /R1.*Related rule/);
 });
+
+test('review items show only explicit finding references with their status and cluster', () => {
+  const app = makeContext(), d = qaReviewFixture();
+  const meta = { id:'V0-technical-F1', title:'Refund twice', severity:'P2', cluster_id:'C1',
+    state:'withdrawn', duplicate_of:'V0-business-F1', detail:{ items:['I1'], evidence:[], impact:'Two payouts' } };
+  d.findings = [meta, { ...meta, id:'V0-technical-F2', title:'Other finding' }];
+  assert.doesNotMatch(app.itemsView(d).textContent, /Refund twice/);
+  d.items[0].findingIds = [meta.id];
+  const view = app.itemsView(d);
+  const fold = elements(view).find(e => e.className === 'item-finding');
+  assert.ok(fold);
+  assert.match(fold.textContent, /Refund twice/);
+  assert.match(fold.textContent, /withdrawn/i);
+  assert.match(fold.textContent, /C1/);
+  assert.match(fold.textContent, /V0-business-F1/);
+  assert.doesNotMatch(view.textContent, /Other finding/);
+});

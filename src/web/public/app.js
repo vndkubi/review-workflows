@@ -2995,6 +2995,28 @@ function surefirePicker(display, reset) {
   } };
 }
 
+function itemFindings(d, item) {
+  if (!item.findingIds?.length) return null;
+  const ids = new Set(item.findingIds);
+  return d.findings.filter(meta => ids.has(meta.id) && meta.detail).map(meta => {
+    const f = meta.detail;
+    const body = h('div', {});
+    const fold = h('details', { class: 'item-finding', ontoggle: () => {
+      if (!fold.open || body.children.length) return;
+      add(body,
+        h('p', { class: 'small muted' }, 'Linked to ', item.id, ' by ', meta.id,
+          '. This link does not establish the cause of a test failure.'),
+        FindingReader.scenario(f),
+        f.evidence?.length ? h('ul', {}, f.evidence.map(ev => FindingReader.citation(d, ev, { compact: true }))) : null);
+    } }, h('summary', {}, meta.severity, ' · ', meta.title, ' · ', STATE_TEXT[meta.state] || meta.state,
+      meta.cluster_id ? ' · Cluster ' + meta.cluster_id : '',
+      meta.duplicate_of ? ' · Duplicate of ' + meta.duplicate_of : '',
+      meta.pre_existing ? ' · Pre-existing' : '', meta.rejected ? ' · Previously rejected' : '',
+      ' · ', meta.id), body);
+    return fold;
+  });
+}
+
 // A shared criterion is a reason to compare the two observations. It does
 // not establish that a particular test exercised the path in a review note.
 function testReview(d, { ac, links }, results) {
@@ -3014,6 +3036,7 @@ function testReview(d, { ac, links }, results) {
             ' · ', ITEM_RESULT[item.result] || 'Unknown', mixedAnswers(item) ? ' · Mixed answers' : '',
             item.label === 'INFERRED' ? ' · Inferred' : ''),
           item.kind !== 'ac' && item.text ? h('p', {}, item.text) : null,
+          itemFindings(d, item),
           notes.length ? notes.map(note => h('div', {},
             h('p', {}, h('strong', {}, note.role, ' · ', note.unit_id, ' · ', ITEM_RESULT[note.verdict] || note.verdict),
               h('span', { class: 'check-original' }, note.note)),
@@ -3139,6 +3162,7 @@ function itemsView(d, jump) {
         h('span', {class:'muted'}, r.id)),
       h('div', {class:'check-copy'},
         itemBehavior(r, linked),
+        itemFindings(d, r),
         reason ? note(reason) : null,
         h('details', {}, h('summary', {'aria-label':'Source and review notes for ' + r.id}, 'Source and review notes'),
           linked.length ? linked.map(ac => h('blockquote', {},
