@@ -3303,3 +3303,52 @@ test('scenario filters distinguish rule, linked criteria and unresolved source c
     assert.doesNotMatch(panel.textContent, /Drafts \(|Copy UAT/);
   }
 });
+
+function qaReviewFixture() {
+  return { identity: { head_sha: 'a'.repeat(40) }, legacyUnbound: false,
+    validation: { complete: true, status: 'EXECUTED_PASS', context_id: 'b'.repeat(16), drift: [] },
+    reviewSpec: { kind: 'requirement-unapproved', requirements: [
+      { id: 'AC1', then: 'Refund once' }, { id: 'AC2', then: 'Keep receipt', kind: 'inferred' },
+    ] }, items: [{ id: 'I1', kind: 'ac', acs: ['AC1'], expected: 'Refund once', result: 'pass' }] };
+}
+
+test('QA comparison keeps every matching test separate from review and flags other revisions', () => {
+  const app = makeContext(), d = qaReviewFixture(), before = JSON.stringify(d);
+  const panel = app.itemsView(d);
+  const box = elements(panel).find(e => e.tagName === 'textarea');
+  assert.ok(box);
+  const row = 'AC1\tIT-1\tfailed\t' + d.identity.head_sha + '\t' + d.validation.context_id;
+  box.value = [row, row.replace('IT-1\tfailed', 'UAT-2\tpassed'), row.replace(/a{40}/, 'c'.repeat(40)),
+    row.replace(/b{16}/, 'd'.repeat(16))].join('\r\n');
+  const compare = elements(panel).find(e => e.tagName === 'button' && e.textContent === 'Compare results');
+  compare.listeners.click();
+  assert.match(panel.textContent, /1 of 2 criteria.*1 failed result/);
+  assert.match(panel.textContent, /IT-1.*failed.*UAT-2.*passed/s);
+  assert.match(panel.textContent, /AC2.*Inferred.*No matching result/s);
+  assert.match(panel.textContent, /Different commit.*Different review/s);
+  assert.equal(JSON.stringify(d), before);
+  box.listeners.input();
+  assert.doesNotMatch(panel.textContent, /1 of 2 criteria/);
+  for (const bad of [row + '\n' + row, row.replace('AC1','AC9'), row.replace('failed','ok'),
+    row.replace('IT-1','<img>'), row + '\textra', row.replace(/a{40}/,'aaa'), '', 'x'.repeat(200001)]) {
+    box.value = bad;
+    compare.listeners.click();
+    assert.doesNotMatch(panel.textContent, /of 2 criteria|<img>/);
+  }
+});
+
+test('QA comparison requires a complete bound review and unambiguous saved criteria', () => {
+  const app = makeContext();
+  const visible = d => elements(app.itemsView(d)).some(e => e.tagName === 'textarea');
+  assert.ok(visible(qaReviewFixture()));
+  for (const change of [
+    d => { d.legacyUnbound = true; }, d => { d.validation.complete = false; },
+    d => { d.validation.drift.push('changed'); }, d => { d.validation.context_id = 'bad'; },
+    d => { d.identity.head_sha = ''; }, d => { d.reviewSpec.unavailable = 'items'; },
+    d => { d.reviewSpec.citationsUnavailable = true; }, d => { d.reviewSpec.requirements.push(d.reviewSpec.requirements[0]); },
+  ]) {
+    const d = qaReviewFixture();
+    change(d);
+    assert.equal(visible(d), false);
+  }
+});

@@ -2691,6 +2691,83 @@ function reviewItemList(issues, other, byId) {
   ];
 }
 
+// A pasted report is an observation from the reader, never a review verdict.
+// Require a revision and context on every row so mixed exports stay visible.
+function compareTestRows(raw, criteria, head, context) {
+  if (!raw || raw.length > 200000) return 'Paste a report of up to 200,000 characters.';
+  const lines = raw.replace(/\r?\n$/, '').split(/\r?\n/);
+  if (lines.length > 1000) return 'Compare at most 1,000 rows at a time.';
+  const seen = new Set(), matches = new Map(), excluded = [];
+  for (const [i, line] of lines.entries()) {
+    const fields = line.split('\t');
+    const [ac, test, result, sha, review] = fields;
+    const row = 'Row ' + (i + 1);
+    if (fields.length !== 5 || !/^AC[1-9]\d*$/.test(ac) || !/^[\w][\w.:-]{0,127}$/.test(test) ||
+        !['passed', 'failed', 'blocked', 'skipped'].includes(result) ||
+        !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) || !/^[0-9a-f]{16}$/.test(review)) {
+      return row + ' · Check the five tab-separated values and use full IDs.';
+    }
+    const key = [ac, test, sha, review].join('\t');
+    if (seen.has(key)) return row + ' · Duplicate test for this criterion and revision. Resolve the duplicate first.';
+    seen.add(key);
+    const reasons = [sha !== head && 'Different commit', review !== context && 'Different review'].filter(Boolean);
+    if (reasons.length) {
+      excluded.push(row + ' · ' + test + ' · ' + reasons.join(' · '));
+      continue;
+    }
+    if (!criteria.has(ac)) return row + ' · Unknown criterion. Check the report against this review.';
+    if (!matches.has(ac)) matches.set(ac, []);
+    matches.get(ac).push({ test, result });
+  }
+  return { matches, excluded };
+}
+
+function testComparison(d, criteria) {
+  const v = d.validation, head = d.identity?.head_sha, context = v?.context_id;
+  if (!criteria || d.legacyUnbound !== false || d.reviewSpec?.citationsUnavailable ||
+      v?.complete !== true || v.status !== 'EXECUTED_PASS' || !Array.isArray(v.drift) || v.drift.length ||
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) || !/^[0-9a-f]{16}$/.test(context)) return null;
+  const output = h('div', { 'aria-live': 'polite' });
+  const input = h('textarea', { 'aria-label': 'Test results', autocomplete: 'off', spellcheck: 'false',
+    placeholder: 'Criterion ID    Test ID    Result    Commit SHA    Review ID', oninput: () => put(output) });
+  function compare() {
+    const data = compareTestRows(input.value, criteria, head, context);
+    if (typeof data === 'string') return put(output, h('p', { class: 'notice' }, data));
+    const { matches, excluded } = data;
+    const failures = Array.from(matches.values()).flat().filter(row => row.result === 'failed').length;
+    put(output,
+      h('h4', {}, matches.size, ' of ', criteria.size, ' criteria have matching reports',
+        failures ? h('span', { class: 'err' }, ' · ', failures, failures === 1 ? ' failed result' : ' failed results') : null),
+      h('p', { class: 'muted' }, 'Reported results only. A match does not verify execution or change review coverage.'),
+      excluded.length ? h('details', { open: true }, h('summary', {}, excluded.length, ' excluded'),
+        h('ul', {}, excluded.map(line => h('li', {}, line)))) : null,
+      Array.from(criteria, ([id, { ac }]) => h('div', { class: 'qa-result' },
+        h('strong', {}, id, ac.kind === 'inferred' ? ' · Inferred' : ''), ' · ', ac.then,
+        matches.has(id) ? h('ul', {}, matches.get(id).map(({ test, result }) =>
+          h('li', {}, test, ' · ', h('strong', { class: result === 'failed' ? 'err' : '' }, result)))) :
+          h('div', { class: 'muted' }, 'No matching result'))));
+  }
+  const request = () => copyText([
+    'Test request · ' + (d.reviewSpec.kind === 'requirement' ? 'Approved at review time' : 'Confirm requirements before testing'),
+    'Target commit · ' + head, 'Review ID · ' + context,
+    ...Array.from(criteria, ([id, { ac }]) => id + (ac.kind === 'inferred' ? ' (inferred)' : '') + ' · ' + JSON.stringify(ac.then)),
+    'Return tab-separated rows without a header. Use the actual tested commit and review ID.',
+    'Criterion ID / Test ID / passed, failed, blocked or skipped / Full commit SHA / Review ID',
+  ].join('\n'), 'Test request copied');
+  return h('details', { class: 'qa-compare' },
+    h('summary', {}, 'Compare test results with these criteria'),
+    h('button', { type: 'button', class: 'btn', onclick: request }, 'Copy test request'),
+    h('p', {}, 'Paste five columns from a spreadsheet, separated by tabs, without a header. Use the IDs recorded by the tester.'),
+    h('strong', {}, 'Criterion ID · Test ID · Result · Full commit SHA · Review ID'),
+    h('p', { class: 'small' }, 'Use passed, failed, blocked or skipped. Use short test IDs like IT-01. Exclude private data. Nothing is saved when leaving this view.'),
+    h('div', { class: 'small mono' }, 'Reviewed commit · ', head, h('br'), 'Review ID · ', context),
+    input,
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn', onclick: compare }, 'Compare results'),
+      h('button', { type: 'button', class: 'btn', onclick: () => { input.value = ''; put(output); input.focus(); } }, 'Clear results')),
+    output);
+}
+
 function itemsView(d, jump) {
   if (!d.items?.length) return h('p', {class:'muted'}, 'No review items were recorded.');
   const basis = d.reviewSpec || {};
@@ -2760,6 +2837,7 @@ function itemsView(d, jump) {
       ? 'The original review items could not be verified. Only recorded results and notes are available.'
       : 'The requirement source could not be verified. Check the original ticket before relying on these items.') : null,
     basis.citationsUnavailable ? h('p', {class:'notice'}, 'Citations unavailable. The saved answers could not be linked to verified review files.') : null,
+    testComparison(d, byId),
     testPlan(byId, source, true),
     reviewItemList([...mismatches, ...concerns], other, byId));
 }

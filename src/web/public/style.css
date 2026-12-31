@@ -197,6 +197,12 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .brief-requirements .check-note > strong { text-transform: capitalize; font-size: 14px; }
 .brief-requirements > details > summary { cursor: pointer; color: var(--accent); padding: 10px 0; }
 .main .tabs:has(+ #review-panel .review-spec) { scroll-margin-top: 52px; }
+.qa-compare { margin: 1rem 0; overflow-wrap: anywhere; }
+.qa-compare summary { cursor: pointer; font-weight: 600; }
+.qa-compare textarea { display: block; width: 100%; margin: .75rem 0; min-height: 6rem; resize: vertical; }
+.review-spec .qa-compare h4 { margin-top: 1rem; }
+.qa-result { margin: .75rem 0; }
+.qa-result ul { margin: .25rem 0; }
 .check-context { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; margin: 6px 0; }
 .check-context dt { color: var(--muted); }
 .check-context dd { margin: 0; }
