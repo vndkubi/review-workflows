@@ -5241,20 +5241,21 @@ function flowBrief({args,gaps},row) {
       h(items === tests ? 'ol' : 'ul',{},items.map(t=>h('li',{},clean(t)))))));
 }
 
+// A duplicate is unresolved even if its first occurrence looks like a match.
+function flowIndex(rows,key) {
+  const map=new Map();
+  for (const row of rows) {
+    const id=key(row);
+    if (id) map.set(id,map.has(id) ? null : row);
+  }
+  return map;
+}
+function flowKey(r) { return r.route && r.steps[2]?.label && JSON.stringify([r.verb,r.route,r.method,r.steps[2].label]); }
+function flowLabel(r) { return r.method+' · '+r.verb.toUpperCase()+' '+(r.route || 'unknown route'); }
+
 function flowDelta(base,current) {
   if ([0,2].some(i=>base.args[i] !== current.args[i])) throw Error('Choose the same repositories in the same roles.');
-  // A duplicate is unresolved even if its first occurrence looks like a match.
-  function index(rows,key) {
-    const map=new Map();
-    for (const row of rows) {
-      const id=key(row);
-      if (id) map.set(id,map.has(id) ? null : row);
-    }
-    return map;
-  }
-  const key=r=>r.route && r.steps[2]?.label && JSON.stringify([r.verb,r.route,r.method,r.steps[2].label]);
-  const label=r=>r.method+' · '+r.verb.toUpperCase()+' '+(r.route || 'unknown route');
-  const left=index(base.flows,key), right=index(current.flows,key);
+  const left=flowIndex(base.flows,flowKey), right=flowIndex(current.flows,flowKey);
   const changes=[], gaps=[];
   let fields=0, writes=0;
   function bounds(row,pair) {
@@ -5265,15 +5266,15 @@ function flowDelta(base,current) {
     return {client:range(pair.client,rules.flatMap(r=>r.refs)),api:range(pair.api,pair.refs)};
   }
   for (const row of base.flows) {
-    if (!left.get(key(row)) || !right.get(key(row))) gaps.push('Baseline · '+label(row)+' · no unique match');
+    if (!left.get(flowKey(row)) || !right.get(flowKey(row))) gaps.push('Baseline · '+flowLabel(row)+' · no unique match');
   }
   for (const row of current.flows) {
-    const old=left.get(key(row)), name=label(row);
-    if (!old || !right.get(key(row))) {
+    const old=left.get(flowKey(row)), name=flowLabel(row);
+    if (!old || !right.get(flowKey(row))) {
       gaps.push('Current · '+name+' · no unique match');
       continue;
     }
-    const [a,b]=[old,row].map(r=>index(r.lengthPairs || [],p=>p.field));
+    const [a,b]=[old,row].map(r=>flowIndex(r.lengthPairs || [],p=>p.field));
     const names=new Set([...a.keys(),...b.keys()]);
     if (!names.size) gaps.push(name+' · no paired length limits');
     const start=fields;
@@ -5295,6 +5296,110 @@ function flowDelta(base,current) {
   }
   return {changes,gaps,fields,writes};
 }
+
+// A cross-version pairing is evidence only when that exact report exists.
+// Never splice form and API values from different runs.
+async function releaseReports(base,current,jobs,signal) {
+  const [client,c,server,s]=current.args;
+  async function read(label,args) {
+    const matches=jobs.filter(j=>j.kind==='discovery' && j.status==='succeeded' &&
+      JSON.stringify(j.args)===JSON.stringify(args));
+    if (!matches.length) return {label,args,gap:'No saved report. Run discovery for these commits.'};
+    if (matches.length>1 && (!matches[0].flowDigest || matches.some(j=>j.flowDigest!==matches[0].flowDigest))) {
+      return {label,args,gap:'Multiple reports. Inspect the jobs before comparing.'};
+    }
+    try {
+      const report=await api('GET','/api/jobs/'+encodeURIComponent(matches[0].id)+'/flows',undefined,signal);
+      if (JSON.stringify(report.args)===JSON.stringify(args)) return {label,args,report};
+    } catch { /* Keep the other combinations visible. */ }
+    return {label,args,gap:'Report unavailable or changed. Run discovery again.'};
+  }
+  return [
+    {label:'Current pair',args:current.args,report:current},
+    ...await Promise.all([
+      read('Baseline client + current API',[client,base.args[1],server,s]),
+      read('Current client + baseline API',[client,c,server,base.args[3]])
+    ]),
+    {label:'Baseline pair',args:base.args,report:base}
+  ];
+}
+
+function releaseFields(pairs) {
+  const rows=new Map();
+  const evidence=refs=>refs?.length && refs.every(r=>r?.file && r.quote && Number.isSafeInteger(r.line) && r.line>0);
+  const valid=r=>Array.isArray(r) && r.length===2 && r.every(v=>Number.isSafeInteger(v) && v>=0) && r[0]<=r[1];
+  pairs.forEach(({report},i)=>{
+    if (!report) return;
+    const writes=flowIndex(report.flows,flowKey);
+    for (const row of report.flows) {
+      const key=flowKey(row);
+      if (!key) continue;
+      const fields=flowIndex(row.lengthPairs || [],p=>p.field);
+      for (const [field,p] of fields) {
+        const id=JSON.stringify([key,field]);
+        if (!rows.has(id)) rows.set(id,{field,name:flowLabel(row),cells:Array(pairs.length).fill(null)});
+        if (!writes.get(key) || !p || !valid(p.client) || !valid(p.api) || p.refs?.length!==3 || !evidence(p.refs)) continue;
+        const rules=row.form?.rules?.filter(r=>r.field===field && r.bound);
+        if (rules?.length!==2 || !['minLength','maxLength'].every((bound,k)=>
+          rules.some(r=>r.bound===bound && r.limit===p.client[k] && evidence(r.refs)))) continue;
+        rows.get(id).cells[i]={client:p.client,api:p.api,formRefs:rules.flatMap(r=>r.refs),apiRefs:p.refs,
+          different:p.client.some((v,k)=>v!==p.api[k])};
+      }
+    }
+  });
+  const rank=r=>r.cells.some(c=>c?.different) ? 0 : r.cells.includes(null) ? 1 : 2;
+  return [...rows.values()].sort((a,b)=>rank(a)-rank(b));
+}
+
+function releasePanel(base,current,signal) {
+  if ([1,3].some(i=>base.args[i]===current.args[i])) return null;
+  const result=h('div',{}), status=h('p',{role:'status'});
+  const range=([a,b])=>a===b ? 'exactly '+a : a+'–'+b;
+  function show(pairs) {
+    const fields=releaseFields(pairs);
+    const pick=h('select',{'aria-label':'Write and field'},fields.map((r,i)=>
+      h('option',{value:String(i)},r.field+' · '+r.name)));
+    const grid=h('div',{class:'release-grid'}), selected=h('p',{});
+    function display(i) {
+      const row=fields[i];
+      put(selected,row ? row.field+' · '+row.name : '');
+      put(grid,pairs.map(({label,args,report,gap},j)=>{
+        const cell=row?.cells[j];
+        const refs=(title,offset,items)=>h('div',{},h('strong',{},title+' · '+args[offset]),
+          items.map(r=>h('div',{},r.file+':'+r.line,h('pre',{class:'code'},r.quote))));
+        return h('section',{class:'panel'},h('h4',{},label),
+          h('div',{class:'small muted'},'Client '+args[1].slice(0,10)+' · API '+args[3].slice(0,10)),
+          cell ? [
+            h('p',{},h('strong',{class:cell.different ? 'notice' : ''},cell.different ? 'Different length limits' : 'Same length limits')),
+            h('p',{},'Form '+range(cell.client)+' · API '+range(cell.api))
+          ] : h('p',{class:'notice'},gap || 'Unknown · no unique write and field with both sources.'),
+          (report?.gaps || []).map(g=>h('p',{class:'notice'},g)),
+          h('details',{},h('summary',{},cell ? 'Inspect sources' : 'Check revisions'),
+            h('div',{},args[0]+' · '+args[1]),h('div',{},args[2]+' · '+args[3]),
+            cell ? [refs('Form',0,cell.formRefs),refs('API',2,cell.apiRefs)] : null));
+      }));
+    }
+    pick.addEventListener('change',()=>display(Number(pick.value)));
+    display(0);
+    put(status,pairs.filter(p=>p.report).length+' of 4 reports available. '+
+      (fields.length ? fields.filter(r=>r.cells.some(c=>c?.different)).length+' of '+fields.length+' fields differ in at least one pair.' : 'No paired fields to compare.'));
+    put(result,fields.length ? h('label',{},'Write and field',pick) : null,selected,grid,
+      h('p',{class:'muted'},'Compare declared lengths only. Test the form and API separately before relying on runtime behavior.'));
+  }
+  const button=h('button',{class:'btn',type:'button',onclick:async()=>{
+    button.disabled=true;
+    put(status,'Reading saved reports…');
+    put(result);
+    try {
+      const pairs=await releaseReports(base,current,state.jobs,signal);
+      if (!signal?.aborted && button.isConnected) show(pairs);
+    } catch { put(status,'Cannot compare these reports. Check the saved jobs.'); }
+    finally { button.disabled=false; }
+  }},'Compare all four pairs');
+  return h('section',{class:'flow-brief'},h('h3',{},'Mixed client and API versions'),
+    h('p',{},'Compare declared lengths if one side ships first. Uses saved reports only.'),button,status,result);
+}
+
 
 function flowComparison(job,current,signal) {
   const options=state.jobs.filter(j=>j.kind === 'discovery' && j.status === 'succeeded' && j.id !== job.id &&
@@ -5322,7 +5427,7 @@ function flowComparison(job,current,signal) {
             refs.map(r=>h('div',{},r.file+':'+r.line,h('pre',{class:'code'},r.quote))));
         })));
     });
-    put(output,h('details',{},h('summary',{},'Compared revisions'),versions),
+    put(output,releasePanel(base,current,signal),h('details',{},h('summary',{},'Compared revisions'),versions),
       base.gaps.map(g=>h('p',{class:'notice'},'Baseline · '+g)),
       current.gaps.map(g=>h('p',{class:'notice'},'Current · '+g)),
       cards.length ? h('p',{},'Try the sample lengths in ASCII through the form and directly through the API. Check what was sent, the response and the saved value after reloading.') : null,

@@ -3958,3 +3958,58 @@ test('a manual field check forgets values and confirmations on close',()=>{
   }
   assert.doesNotMatch(panel.textContent,/Same/);
 });
+
+function releasePair(client,server) {
+  const r=orderDiscovery();
+  r.args[1]=client.repeat(40);
+  r.args[3]=server.repeat(40);
+  const f=r.flows[0], p=f.lengthPairs[0];
+  p.client=[10,10];
+  p.api=server==='b' ? [1,20] : [10,10];
+  p.refs=[...p.refs,...p.refs,...p.refs];
+  f.form.rules.forEach(rule=>{rule.limit=10;});
+  return r;
+}
+
+test('mixed versions use saved pairs only, with full pins and roles',async()=>{
+  const app=makeContext();
+  const base=releasePair('a','b'), current=releasePair('c','d');
+  const cross=releasePair('a','d'), other=releasePair('c','b');
+  const job={kind:'discovery',status:'succeeded',id:'cross',args:cross.args};
+  const prefix=structuredClone(job);
+  prefix.args[1]='a'.repeat(39)+'e';
+  const rows=[prefix,{...job,status:'failed'},{...job,args:['x',...cross.args.slice(1)]}];
+  const reads=[];
+  app.api=async(method,url)=>{reads.push([method,url]);return cross;};
+  const pairs=await app.releaseReports(base,current,[...rows,job]);
+  assert.deepEqual(reads,[['GET','/api/jobs/cross/flows']]);
+  assert.equal(pairs[1].report,cross);
+  assert.equal(pairs[2].report,undefined);
+  assert.match(pairs[2].gap,/No saved/);
+  const wrong=await app.releaseReports(base,current,[{...job,args:other.args}]);
+  assert.match(wrong[2].gap,/unavailable/i);
+  const duplicate=await app.releaseReports(base,current,[job,{...job,id:'again'}]);
+  assert.match(duplicate[1].gap,/Multiple/);
+  app.api=async()=>{throw Error('changed');};
+  assert.match((await app.releaseReports(base,current,[job]))[1].gap,/unavailable/i);
+});
+
+test('release comparison distinguishes missing evidence from equal or different limits',()=>{
+  const {releaseFields}=makeContext();
+  const reports=[releasePair('c','d'),releasePair('a','d'),releasePair('c','b'),releasePair('a','b')];
+  const fields=rs=>releaseFields(rs.map(report=>({report})));
+  const [field]=fields(reports);
+  assert.deepEqual(Array.from(field.cells,c=>c.different),[false,false,true,true]);
+  for(const breakLink of [
+    (r,f)=>r.flows.push(f),(r,f)=>f.lengthPairs.push(f.lengthPairs[0]),
+    (r,f)=>f.steps[2]=null,(r,f)=>f.form.rules.pop(),(r,f)=>f.form.rules[0].refs=[],
+    (r,f)=>f.form.rules[0].limit=9,(r,f)=>f.lengthPairs[0].refs.pop(),
+    (r,f)=>f.lengthPairs[0].api=[12,3],(r,f)=>delete f.lengthPairs
+  ]) {
+    const rs=structuredClone(reports);
+    breakLink(rs[1],rs[1].flows[0]);
+    assert.equal(fields(rs)[0].cells[1],null);
+  }
+  reports[0].flows=[];
+  assert.equal(fields(reports)[0].cells[0],null);
+});

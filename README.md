@@ -126,6 +126,13 @@ and try the suggested lengths. **Not compared** lists ambiguous or missing
 matches. A changed limit alone cannot tell you whether a write succeeds.
 Check the outgoing request and read the saved value back after reloading.
 
+When both revisions differ, choose **Compare all four pairs** to see
+the baseline, the current pair and both mixed versions. Choose a write
+and field to inspect the form and API sources. If a mixed report is
+missing, run discovery for the exact commits under **Check revisions**.
+The comparison only reads saved reports. Matching lengths alone do
+not establish release compatibility.
+
 Install the optional parsers in ARW with
 `npm ci --ignore-scripts --prefix tools/route-parsers`. Use JDK 11+ for the
 Java steps. You can also run the job directly, for example

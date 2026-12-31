@@ -1006,6 +1006,7 @@ progress.prog-bar { appearance: none; border: 0; accent-color: var(--accent); }
 .flow-discovery pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .flow-discovery ol { padding-left: 24px; }
 .flow-brief { margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.release-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,340px),1fr)); gap: 12px; margin-top: 12px; }
 .flow-brief > summary { font-weight: 600; }
 .flow-brief li { margin: 4px 0; }
 .flow-brief ul { padding-left: 20px; }
