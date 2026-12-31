@@ -65,6 +65,35 @@ function connect(call,ops,views,events,types) {
   return {ui,op,action,save};
 }
 
+// Use only the program from this discovery job. Line coordinates alone
+// cannot disambiguate adjacent declarations sharing a line or a nested body.
+function javaRanges(graph,files) {
+  const program = graph.analysis?.program;
+  if (!Array.isArray(program)) return ()=>null;
+  const byFile = new Map();
+  for (const {file,text} of files) {
+    if (/\r(?!\n)|\\u+[0-9a-fA-F]{4}/.test(text)) continue;
+    byFile.set(file,{length:text.split('\n').length,methods:[]});
+  }
+  for (const m of program) byFile.get(m.file)?.methods.push(m);
+  return event=>{
+    const source = byFile.get(event.file);
+    if (!source || !Number.isSafeInteger(event.line)) return null;
+    const m = only(source.methods.filter(n=>n.line <= event.line && event.line <= n.end));
+    if (m?.kind !== 'METHOD' || m.resolution !== 'RESOLVED' || !m.body ||
+        !Number.isSafeInteger(m.line) || m.line < 1 || !Number.isSafeInteger(m.end) || m.end > source.length ||
+        !m.method?.includes('#'+event.in+'(') || !event.owner ||
+        source.methods.some(n=>n !== m && n.line <= m.end && m.line <= n.end)) return null;
+    let matches = 0, nested = false;
+    require('../lib/behavior/ir').walk(m.body,node=>{
+      if (node.anonymous || node.op === 'LAMBDA_EXPRESSION') nested = true;
+      if (node.op === 'METHOD_INVOCATION' && node.line === event.line && node.target &&
+          node.owner === event.owner && node.name === event.name && node.args?.length === event.params) matches++;
+    });
+    return !nested && matches === 1 ? {start:m.line,end:m.end} : null;
+  };
+}
+
 function java(files) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'arw-flow-'));
   try {
@@ -82,7 +111,7 @@ function java(files) {
       const [file,line] = key.split(':');
       for (const event of list) events.push({...event,file,line:Number(line)});
     }
-    return {types:[...graph.types.values()],events};
+    return {types:[...graph.types.values()],events,range:javaRanges(graph,files)};
   } finally {
     fs.rmSync(dir,{recursive:true,force:true,maxRetries:3});
   }
@@ -170,6 +199,10 @@ function discover(args) {
     const steps = [cite(ui,ui && path.basename(ui.file,'.component.ts')),cite(call,call.method),
       cite(op,op?.operation),cite(action,action && action.in+' → '+action.name),
       cite(save,save && save.owner.split('.').pop()+'.'+save.name)];
+    for (const [step,event] of [[steps[3],action],[steps[4],save]]) {
+      const range = step && graph.range(event);
+      if (range) step.javaRange = range;
+    }
     let branches = null;
     if (ui?.branches) {
       const refs = rows=>rows.map(line=>cite({file:ui.file,line},call.method));
@@ -232,4 +265,4 @@ async function main() {
   }
 }
 if (require.main === module) main();
-module.exports = {revision,job,connect,compareLengths,discover,readReport};
+module.exports = {revision,job,connect,javaRanges,compareLengths,discover,readReport};

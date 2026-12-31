@@ -4014,6 +4014,28 @@ test('reviewed diff locates a cited line once per write, keeping the two reposit
     {files:[{path:'orders.ts',added:[[2,1]]}]}]) assert.throws(()=>flowLineMatches(report,{...diff,...change}));
 });
 
+test('reviewed diff separates other writes in a Java declaration from cited lines',()=>{
+  const {flowLineMatches}=makeContext(), {diff,report}=reviewedOrder();
+  const file='Orders.java',ref={file,line:12,quote:'save(order);',javaRange:{start:9,end:17}};
+  const row=report.flows[0];
+  row.steps[3]=ref;
+  const match=(added,api=true)=>flowLineMatches(report,{...diff,files:[{path:file,added}],
+    ...(api?{repo:'shop/api',head:report.args[3]}:{})});
+  const result=match([[2,9],[10,11],[14,9999999]]);
+  assert.equal(result.matches.length,0);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.methods)),[{index:0,refs:[[9,9],[10,11],[14,17]]
+    .map(([start,end])=>({step:3,file,line:12,quote:ref.quote,start,end}))}]);
+  assert.equal(match([[2,30]]).matches.length,1);
+  assert.equal(match([[2,30]]).methods.length,0);
+  assert.equal(match([[10,11]],false).methods.length,0);
+  for (const added of [null,[],[[1,8],[18,19]]]) assert.equal(match(added).methods.length,0);
+  for (const javaRange of [null,undefined,{start:13,end:17},{start:9,end:11},{start:0,end:15},{start:1,end:12.5}]) {
+    row.steps[3]={...ref,javaRange};
+    assert.equal(match([[10,11]]).methods.length,0);
+    assert.equal(match([[12,12]]).matches.length,1);
+  }
+});
+
 test('reviewed diff rechecks the saved job, escapes excerpts and drops late or stale responses',async()=>{
   const ctx=makeContext(),{diff,report}=reviewedOrder();
   vm.runInContext("state.runs.prs=[{id:'shop__web__2',repo:'shop/web',pr:2,complete:true,status:'EXECUTED_PASS'}]",ctx);

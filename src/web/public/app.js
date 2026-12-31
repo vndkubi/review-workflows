@@ -5722,8 +5722,8 @@ function flowLineMatches(report,diff) {
       !digest(diff.context) || !digest(diff.validation) || !Array.isArray(diff.files)) throw Error();
   const side=[0,2].find(i=>args[i]===diff.repo && args[i+1]===diff.head);
   if (side===undefined) throw Error();
-  const files=new Map(), matches=[];
-  let unavailable=0;
+  const files=new Map(), matches=[], methods=[];
+  let unavailable=0, missingRanges=0;
   for (const {path,added} of diff.files) {
     if (typeof path!=='string' || !path || files.has(path)) throw Error();
     files.set(path,added);
@@ -5735,6 +5735,15 @@ function flowLineMatches(report,diff) {
           range[0]<=end || range[1]<range[0]) throw Error();
       end=range[1];
     }
+  }
+  function firstRange(ranges,line) {
+    let lo=0,hi=ranges.length;
+    while (lo<hi) {
+      const mid=Math.floor((lo+hi)/2);
+      if (ranges[mid][1]<line) lo=mid+1;
+      else hi=mid;
+    }
+    return lo;
   }
   flows.forEach((row,index)=>{
     if (!Array.isArray(row.steps) || row.steps.length!==5) throw Error();
@@ -5751,20 +5760,32 @@ function flowLineMatches(report,diff) {
           typeof quote!=='string' || !quote.trim()) throw Error();
       const ranges=files.get(file);
       if (!ranges?.length) continue;
-      let lo=0,hi=ranges.length;
-      while (lo<hi) {
-        const mid=Math.floor((lo+hi)/2);
-        if (ranges[mid][1]<line) lo=mid+1;
-        else hi=mid;
-      }
+      const lo=firstRange(ranges,line);
       if (lo===ranges.length || ranges[lo][0]>line) continue;
       const key=file+':'+line;
       if (unique.has(key) && unique.get(key).quote!==quote) throw Error();
       unique.set(key,{file,line,quote});
     }
     if (unique.size) matches.push({index,refs:[...unique.values()].sort((a,b)=>a.file.localeCompare(b.file) || a.line-b.line)});
+    if (side!==2 || unique.size) return;
+    // Only additional writes. Keep line intervals compact even for large hunks.
+    const refs=[];
+    for (const step of [3,4]) {
+      const ref=row.steps[step], span=ref?.javaRange;
+      if (!span || !ref.file.endsWith('.java') || !Number.isSafeInteger(span.start) ||
+          !Number.isSafeInteger(span.end) || span.start<1 || span.start>ref.line || span.end<ref.line) {
+        missingRanges++;
+        continue;
+      }
+      const {file,line,quote}=ref, ranges=files.get(file);
+      if (!ranges?.length) continue;
+      for (let i=firstRange(ranges,span.start); i<ranges.length && ranges[i][0]<=span.end; i++) {
+        refs.push({step,file,line,quote,start:Math.max(span.start,ranges[i][0]),end:Math.min(span.end,ranges[i][1])});
+      }
+    }
+    if (refs.length) methods.push({index,refs});
   });
-  return {matches,unavailable,total:files.size,side};
+  return {matches,methods,missingRanges,unavailable,total:files.size,side};
 }
 
 function reviewedDiffPanel(job,report,signal) {
@@ -5797,7 +5818,7 @@ function reviewedDiffPanel(job,report,signal) {
       const current=await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
       if (stale()) return;
       if (JSON.stringify(current)!==JSON.stringify(report) || JSON.stringify(job.args)!==JSON.stringify(report.args)) throw Error();
-      const {matches,unavailable,total,side}=flowLineMatches(report,diff);
+      const {matches,methods,missingRanges,unavailable,total,side}=flowLineMatches(report,diff);
       const count=report.flows.length;
       const cards=matches.map(({index,refs})=>{
         const row=report.flows[index];
@@ -5811,13 +5832,35 @@ function reviewedDiffPanel(job,report,signal) {
           h('ol',{},row.steps.map((step,i)=>h('li',{},h('b',{},flowStepNames[i]+' · '),step?.label || 'Unknown step'))),
           flowBrief(report,row));
       });
+      const nearby=methods.map(({index,refs})=>{
+        const row=report.flows[index];
+        return h('details',{class:'flow-method panel','data-method':row.method},
+          h('summary',{},h('strong',{},row.summary || row.method),
+            h('code',{},row.verb.toUpperCase()+' '+(row.route || 'Unknown path'))),
+          [3,4].map(step=>{
+            const parts=refs.filter(r=>r.step===step);
+            if (!parts.length) return null;
+            const {file,line,quote}=parts[0], {start,end}=row.steps[step].javaRange;
+            return h('div',{},h('b',{},flowStepNames[step]+' · '+row.steps[step].label),
+              h('p',{},file+' · declaration '+start+'–'+end),
+              h('p',{},'Added lines ',parts.map((part,i)=>h('span',{'data-file':file,
+                'data-start':part.start,'data-end':part.end},(i?', ':'')+part.start+(part.start===part.end?'':'–'+part.end)))),
+              h('p',{},'Cited call at line '+line),h('pre',{class:'code'},quote));
+          }),flowBrief(report,row));
+      });
       put(status,matches.length+' of '+count+' '+(count===1?'write cites':'writes cite')+' added lines. '+
+        (methods.length ? methods.length+' more in the same Java method. ' : '')+
         (unavailable ? unavailable+' of '+total+' reviewable files lack a line index.' :
           total+' reviewable '+(total===1?'file':'files')+' indexed.'));
       put(output,h('p',{class:'small muted'},diff.repo+' · '+diff.base+' → '+diff.head),
         unavailable ? h('p',{class:'notice'},'Inspect files without an index separately.') : null,
-        h('p',{},'Only cited lines on the reviewed head are compared. A match can be moved code. '+
-          'Changes elsewhere, including deletions, can still affect these writes. Check the full diff.'),cards);
+        h('p',{},'A match can be moved code. Changes elsewhere, including deletions, can still affect these writes. Check the full diff.'),
+        cards,
+        nearby.length ? h('section',{},h('h4',{},'Other writes with additions in the same Java method'),
+          h('p',{},'The cited call is outside the added lines. Check the method for behavior changes. '+
+            'An addition may be an annotation, a signature or a comment.'),nearby) : null,
+        missingRanges ? h('p',{class:'small muted'},'Missing Java method ranges for '+missingRanges+
+          (missingRanges===1?' step.':' steps.')+' Older reports and ambiguous methods can still match cited lines.') : null);
     } catch {
       if (!stale()) put(status,'Comparison unavailable. Check the repository and exact head, then reload the report or choose another review.');
     } finally { if (!stale()) compare.disabled=false; }
@@ -5825,7 +5868,7 @@ function reviewedDiffPanel(job,report,signal) {
   pick.addEventListener('change',clear);
   const panel=h('details',{ontoggle:()=>{ if (!panel.open) clear(); }},
     h('summary',{},'Check a reviewed diff'),
-    h('p',{},'Find writes that cite added lines in a saved PR or committed range. Choose the same repository and head as a pinned revision. This checks all writes regardless of filters.'),
+    h('p',{},'Find writes that cite added lines in a saved PR or committed range. For the API, also check the surrounding Java methods when available. Choose the same repository and head as a pinned revision. This checks all writes regardless of filters.'),
     pick,compare,status,output);
   return panel;
 }

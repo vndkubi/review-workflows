@@ -115,6 +115,16 @@ create and update operations. Check the full diff too. Moved code can match,
 and deletions, files without an index and changes outside cited lines can
 still matter. The comparison reads saved data and does not start a review.
 
+For an API review, **Other writes with additions in the same Java method**
+shows additional operations when the cited call itself is outside the added
+lines. Compare the added lines with the call in the controller or service.
+The declaration can include annotations, the signature and comments. This
+is a navigation aid, not evidence that behavior changed. New discovery
+reports reuse the Java index at the default analysis level. Older reports,
+unresolved calls and overlapping or nested methods may lack ranges. Exact
+line matches remain available. Running discovery again creates a separate
+report. Reports with different digests still conflict in automatic comparisons.
+
 Expand a write and choose **Read or copy the flow brief** to prepare a
 plain-text draft from the saved report. It separates source observations,
 unexecuted manual tests and questions for the product owner. Check source

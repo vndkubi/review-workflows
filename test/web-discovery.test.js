@@ -32,6 +32,29 @@ test('discovery keeps ambiguous implementations and controller calls unresolved'
   assert.equal(link([{...action,in:'other'},save]).save,null);
 });
 
+test('Java ranges require an isolated declaration and a uniquely identified invocation',()=>{
+  const {javaRanges}=require('../src/web/discovery');
+  const file='src/main/java/OrderController.java', text='@Override\r\nvoid send() {\r\n  store.save(order);\r\n}\r\n';
+  const event={file,in:'send',line:3,name:'save',owner:'OrderService',params:1};
+  const call={op:'METHOD_INVOCATION',name:'save',owner:event.owner,line:3,target:'OrderService#save(Order)',args:[{}]};
+  const method={file,kind:'METHOD',method:'Orders#send()',line:1,end:4,resolution:'RESOLVED',
+    body:{op:'BLOCK',line:2,args:[call]}};
+  const lookup=(program,source=text)=>javaRanges({analysis:{program}},[{file,text:source}]);
+  const range=lookup([method,{...method,file:'Other.java'}]);
+  assert.deepEqual(range(event),{start:1,end:4});
+  for (const patch of [{line:2},{in:'other'},{owner:'OtherService'},{name:'store'},{params:2}])
+    assert.equal(range({...event,...patch}),null);
+  for (const patch of [{file:'Other.java'},{kind:'CONSTRUCTOR'},{resolution:'UNKNOWN'},{end:20},{body:null}])
+    assert.equal(lookup([{...method,...patch}])(event),null);
+  for (const args of [[call,call],[{...call,op:'MEMBER_REFERENCE'}],[call,{op:'LAMBDA_EXPRESSION'}],
+    [call,{op:'NEW_CLASS',anonymous:true}],[{...call,target:null}]])
+    assert.equal(lookup([{...method,body:{...method.body,args}}])(event),null);
+  for (const line of [1,3,4]) assert.equal(lookup([method,{...method,line,end:line}])(event),null);
+  assert.equal(lookup(undefined)(event),null);
+  assert.equal(lookup([method],text.replace('\r\n','\r'))(event),null);
+  assert.equal(lookup([method],text.replace('void','\\u000avoid'))(event),null);
+});
+
 test('discovery rejects changed reports, incomplete jobs, altered pins and restricted access',t=>{
   const fs = require('node:fs'), path = require('node:path');
   const {readReport} = require('../src/web/discovery');
