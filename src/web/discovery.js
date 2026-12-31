@@ -102,7 +102,10 @@ function discover(args) {
     calls = angular(read(a),rootId);
     if (!calls.length || calls.length > 500) throw Error();
   } catch { throw Error('Cannot read supported Angular writes. Check environment.ts, service paths and limits.'); }
-  try { views = callers(read(a,'components')); }
+  let forms = [];
+  try { forms = read(a,'forms'); }
+  catch { gaps.push('Form sources unavailable or outside supported paths.'); }
+  try { views = callers(read(a,'components'),forms); }
   catch { gaps.push('Component sources unavailable or unsupported.'); }
   console.log('Reading OpenAPI at '+b.sha);
   try {
@@ -121,6 +124,15 @@ function discover(args) {
     if (!quote || quote.length > 512 || label.length > 200) return null;
     return {label,file:row.file,line:row.line,quote};
   }
+  function formEvidence(info) {
+    if (!info) return null;
+    const refs = rows=>rows.filter(Boolean).map(row=>cite(row,'Client form'));
+    const links = refs([info.form,info.argument,info.schema]);
+    const rules = info.rules.map(r=>({field:r.field,label:r.label,refs:refs([r.binding,r,r.helper])}));
+    const unknown = refs(info.unknown);
+    if (![...links,...rules.flatMap(r=>r.refs),...unknown].every(Boolean)) return null;
+    return {links,rules,unknown};
+  }
   const flows = calls.map(call=>{
     const {ui,op,action,save} = connect(call,ops,views,graph.events,graph.types);
     const steps = [cite(ui,ui && path.basename(ui.file,'.component.ts')),cite(call,call.method),
@@ -133,7 +145,7 @@ function discover(args) {
       const pair = {kind,next:refs(next),error:refs(error)};
       if ([...pair.next,...pair.error].every(Boolean)) branches = pair;
     }
-    return {branches,method:call.method,verb:call.verb,route:op?.route || call.path || null,
+    return {form:formEvidence(ui?.form),branches,method:call.method,verb:call.verb,route:op?.route || call.path || null,
       summary:op?.summary || '',steps};
   });
   return {args,gaps,flows};

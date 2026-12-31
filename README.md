@@ -82,6 +82,13 @@ a later exception, and a stream can recover before the component sees an
 error. Filter for unknown response handling to find unsupported patterns
 or older reports without this evidence.
 
+Choose **With input rules** to inspect Angular signal form declarations
+for a write. ARW follows a direct submission action to a named schema in
+a relative `*-form.ts` or `*.form.ts` file. It lists supported required,
+length, digits and whitespace checks with their source lines. Other
+statements need manual review. Missing links do not imply unrestricted
+input. These rules do not establish API enforcement or product intent.
+
 Install the optional parsers in ARW with
 `npm ci --ignore-scripts --prefix tools/route-parsers`. Use JDK 11+ for the
 Java steps. You can also run the job directly, for example

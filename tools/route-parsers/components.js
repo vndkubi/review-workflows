@@ -2,6 +2,7 @@
 // Trace a direct component call through its injected receiver and relative
 // service import. A matching method name by itself is not a binding.
 const ts = require('./node_modules/typescript');
+const {formLookup,namedImports} = require('./forms');
 const path = require('node:path').posix;
 
 // The call node is the anchor. Only describe straight-line source statements,
@@ -67,21 +68,13 @@ function continuations(call,cls,imports,f) {
   return new Set(all).size === all.length ? result : null;
 }
 
-module.exports = function callers(files) {
+module.exports = function callers(files,forms = []) {
+  const lookup = formLookup(forms);
   const edges = [];
   for (const {file,text} of files) {
     const f = ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);
     if (f.parseDiagnostics.length) throw Error();
-    const imports = new Map();
-    for (const n of f.statements.filter(ts.isImportDeclaration)) {
-      const bindings = n.importClause?.namedBindings;
-      if (!bindings || n.importClause.isTypeOnly || !ts.isNamedImports(bindings)) continue;
-      for (const el of bindings.elements) {
-        if (el.isTypeOnly || el.propertyName) continue;
-        const name = el.name.text;
-        imports.set(name,imports.has(name) ? null : n.moduleSpecifier.text);
-      }
-    }
+    const imports = namedImports(f);
     if (imports.get('inject') !== '@angular/core') continue;
     for (const cls of f.statements.filter(ts.isClassDeclaration)) {
       const fields = new Map(), calls = [], changed = new Set();
@@ -101,7 +94,8 @@ module.exports = function callers(files) {
           const receiver = n.expression.expression;
           if (ts.isPropertyAccessExpression(receiver) && receiver.expression.kind === ts.SyntaxKind.ThisKeyword &&
               ts.findAncestor(n,ts.isClassDeclaration) === cls) {
-            calls.push({branches:fields.has(receiver.name.text) ? continuations(n,cls,imports,f) : null,
+            calls.push({form:fields.has(receiver.name.text) ? lookup(n,imports) : null,
+              branches:fields.has(receiver.name.text) ? continuations(n,cls,imports,f) : null,
               receiver:receiver.getText(),...fields.get(receiver.name.text),file,
               method:n.expression.name.text,line:f.getLineAndCharacterOfPosition(n.expression.name.getStart()).line+1});
           }

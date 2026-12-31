@@ -163,3 +163,60 @@ test('subscribe requires both explicit callbacks on the same call',()=>{
   }
   assert.equal(branches(code.replace('.subscribe','.pipe(other).subscribe')),null);
 });
+
+function formResult(options={}) {
+  const callers = require('./components');
+  const file = 'src/app/cart/add.component.ts';
+  const text = `import {inject} from '@angular/core';
+import {form} from '@angular/forms/signals';
+import {saveSchema} from './save-form';
+import {Orders} from './orders.service';
+class Add {
+  api=inject(Orders);
+  editor=form(this.data,saveSchema,{submission:{action:()=>this.api.create()}});
+}`;
+  const schema = `import {schema,required,minLength,maxLength,pattern} from '@angular/forms/signals';
+export const saveSchema = schema(p=>{
+  required(p.phone);
+  minLength(p.phone,10);
+  maxLength(p.phone,10);
+  pattern(p.phone,/^[0-9]*$/);
+  for (const field of [p.first,p.last]) {
+    required(field);
+  }
+  custom(p.extra);
+});`;
+  const change = (s,args)=>args ? s.replace(...args) : s;
+  return callers([{file,text:change(text,options.edit)}],
+    [{file:'src/app/cart/save-form.ts',text:change(schema,options.schema)}])[0].form;
+}
+
+test('client fields are scoped to a submission and backed by source lines',()=>{
+  const result = formResult();
+  assert.deepEqual(result.rules.map(r=>[r.field,r.label,r.line]),[
+    ['phone','Required',3],['phone','Minimum length 10',4],['phone','Maximum length 10',5],
+    ['phone','Digits 0–9 only',6],['first','Required',8],['last','Required',8]]);
+  assert.deepEqual(result.unknown.map(r=>r.line),[10]);
+  assert.equal(result.rules[4].binding.line,7);
+  for (const edit of [['submission','something'],['action','onClick'],['this.data,saveSchema','this.data,other'],
+    ["'./save-form'","'./missing-form'"],['action:()=>','action:()=>()=>'],['{submission:','{...config,submission:']]) {
+    assert.equal(formResult({edit}),null);
+  }
+});
+
+test('unsupported or conditional validators remain unresolved without evaluating the project',()=>{
+  const result = formResult({schema:['required(p.phone);','if (enabled) required(p.phone);']});
+  assert.deepEqual(result.unknown.map(r=>r.line),[3,10]);
+  for (const replacement of ['required(p.phone,{when:enabled});','notBlank(p.phone);','pattern(p.phone,/evil/);']) {
+    assert.equal(formResult({schema:['required(p.phone);',replacement]}).unknown[0].line,3);
+  }
+  assert.equal(formResult({schema:['export const','const']}),null);
+  assert.equal(formResult({schema:['@angular/forms/signals','somewhere']}),null);
+});
+
+test('shadowed rules, early exits and missing files cannot imply client enforcement',()=>{
+  assert.equal(formResult({schema:['required(p.phone);','const required = other; required(p.phone);']}),null);
+  assert.equal(formResult({schema:['required(p.phone);','return;']}),null);
+  assert.equal(formResult({schema:['schema(p=>','schema(async p=>']}),null);
+  assert.equal(formResult({schema:['minLength(p.phone,10);','minLength(p.phone,limit);']}).unknown[0].line,4);
+});

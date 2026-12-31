@@ -5157,6 +5157,25 @@ function discoveryResult(report) {
   const incomplete = r=>r.steps.some(s=>!s);
   const missing = flows.filter(incomplete).length;
   const paired = flows.filter(r=>r.branches).length;
+  const withRules = flows.filter(r=>r.form?.rules.length).length;
+  function inputs(form) {
+    if (!form) return h('p',{class:'muted'},'Input rules unknown. No supported form linked in this report.');
+    const fields = new Map();
+    for (const rule of form.rules) {
+      if (!fields.has(rule.field)) fields.set(rule.field,[]);
+      fields.get(rule.field).push(rule.label);
+    }
+    const refs = [...form.links,...form.rules.flatMap(r=>r.refs),...form.unknown];
+    const evidence = new Map(refs.map(r=>[r.file+':'+r.line,r.quote]));
+    return h('section',{},h('h3',{},'What does the form check?'),
+      h('p',{},'Client declarations only. Server enforcement and runtime behavior are unverified.'),
+      h('ul',{},[...fields].map(([name,labels])=>h('li',{},h('b',{},name+' · '),labels.join(' · ')))),
+      form.unknown.length ? h('p',{class:'notice'},'Needs manual review at ',
+        form.unknown.map(r=>r.file+':'+r.line).join(', ')) : null,
+      h('details',{},h('summary',{},'Inspect form sources'),
+        [...evidence].map(([key,quote])=>h('div',{},h('div',{class:'small muted'},args[0]+' · '+key),
+          h('pre',{class:'code'},quote)))));
+  }
   function followUp(pair) {
     if (!pair) return h('p',{class:'muted'},'Client response handling unknown. No supported pair in this report.');
     function group(title,items) {
@@ -5170,6 +5189,7 @@ function discoveryResult(report) {
   }
   const filter = h('select',{'aria-label':'Flow filter'},
     h('option',{value:'all'},'All writes ('+flows.length+')'),
+    h('option',{value:'rules'},'With input rules ('+withRules+')'),
     h('option',{value:'unknown'},'Unknown client response handling ('+(flows.length-paired)+')'),
     h('option',{value:'gap'},'Missing steps ('+missing+')'),
     ...['post','put','patch','delete'].map(v=>h('option',{value:v},v.toUpperCase())));
@@ -5177,19 +5197,21 @@ function discoveryResult(report) {
   const names = ['Component','Client request','OpenAPI','Controller to service','Service to repository'];
   function draw() {
     const selected = flows.filter(r=>filter.value === 'all' || filter.value === r.verb ||
+      (filter.value === 'rules' && r.form?.rules.length) ||
       (filter.value === 'unknown' && !r.branches) || (filter.value === 'gap' && incomplete(r)));
     count.textContent = selected.length ? selected.length+' matching writes' : 'No writes in this group. Try another filter.';
     put(results,selected.map(r=>{
-      const steps = h('ol',{}), response = h('div',{});
+      const checks = h('div',{}), steps = h('ol',{}), response = h('div',{});
       const row = h('details',{class:'panel',ontoggle:()=>{
         if (!row.open || steps.children.length) return;
+        put(checks,inputs(r.form));
         put(response,followUp(r.branches));
         put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},names[i]+' · '),
           step ? [step.label,h('div',{class:'small muted'},(i<2 ? args[0] : args[2])+' · '+step.file+':'+step.line),
             h('pre',{class:'code'},step.quote)] : h('span',{},'No unique supported link'))));
       }},h('summary',{},h('strong',{},r.summary || r.method),
         h('span',{class:'chip'},incomplete(r) ? 'Missing steps' : '5 source references'),
-        h('code',{},r.verb.toUpperCase()+' '+(r.route || 'Unknown path'))),steps,response);
+        h('code',{},r.verb.toUpperCase()+' '+(r.route || 'Unknown path'))),checks,steps,response);
       return row;
     }));
   }

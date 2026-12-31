@@ -23,6 +23,8 @@ function sources(cwd, sha, client, scope) {
     const file = entry.slice(entry.indexOf('\t')+1);
     if (scope === 'java') {
       if (!file.endsWith('.java')) continue;
+    } else if (scope === 'forms') {
+      if (!/(?:[-.]form|form-utils)\.ts$/.test(file)) continue;
     } else if (scope === 'components') {
       if (!file.endsWith('.component.ts')) continue;
     } else if (client ? !(file.endsWith('.service.ts') || file === 'src/environments/environment.ts') :
