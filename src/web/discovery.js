@@ -126,7 +126,14 @@ function discover(args) {
     const steps = [cite(ui,ui && path.basename(ui.file,'.component.ts')),cite(call,call.method),
       cite(op,op?.operation),cite(action,action && action.in+' → '+action.name),
       cite(save,save && save.owner.split('.').pop()+'.'+save.name)];
-    return {method:call.method,verb:call.verb,route:op?.route || call.path || null,
+    let branches = null;
+    if (ui?.branches) {
+      const refs = rows=>rows.map(line=>cite({file:ui.file,line},call.method));
+      const {kind,next,error} = ui.branches;
+      const pair = {kind,next:refs(next),error:refs(error)};
+      if ([...pair.next,...pair.error].every(Boolean)) branches = pair;
+    }
+    return {branches,method:call.method,verb:call.verb,route:op?.route || call.path || null,
       summary:op?.summary || '',steps};
   });
   return {args,gaps,flows};

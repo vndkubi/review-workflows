@@ -5156,26 +5156,40 @@ function discoveryResult(report) {
   const {args,flows,gaps} = report;
   const incomplete = r=>r.steps.some(s=>!s);
   const missing = flows.filter(incomplete).length;
+  const paired = flows.filter(r=>r.branches).length;
+  function followUp(pair) {
+    if (!pair) return h('p',{class:'muted'},'Client response handling unknown. No supported pair in this report.');
+    function group(title,items) {
+      return h('section',{},h('h4',{},title),items.map(item=>h('div',{},
+        h('div',{class:'small muted'},args[0]+' · '+item.file+':'+item.line),h('pre',{class:'code'},item.quote))));
+    }
+    return h('section',{},h('h3',{},'What happens in the client?'),
+      h('p',{},'These are possible code paths. They do not confirm the HTTP result or what the user saw.'),
+      group(pair.kind === 'await' ? 'After await resolves' : 'On next value',pair.next),
+      group(pair.kind === 'await' ? 'If the try block throws' : 'On stream error',pair.error));
+  }
   const filter = h('select',{'aria-label':'Flow filter'},
     h('option',{value:'all'},'All writes ('+flows.length+')'),
+    h('option',{value:'unknown'},'Unknown client response handling ('+(flows.length-paired)+')'),
     h('option',{value:'gap'},'Missing steps ('+missing+')'),
     ...['post','put','patch','delete'].map(v=>h('option',{value:v},v.toUpperCase())));
   const results = h('div',{}), count = h('p',{role:'status'});
   const names = ['Component','Client request','OpenAPI','Controller to service','Service to repository'];
   function draw() {
     const selected = flows.filter(r=>filter.value === 'all' || filter.value === r.verb ||
-      (filter.value === 'gap' && incomplete(r)));
+      (filter.value === 'unknown' && !r.branches) || (filter.value === 'gap' && incomplete(r)));
     count.textContent = selected.length ? selected.length+' matching writes' : 'No writes in this group. Try another filter.';
     put(results,selected.map(r=>{
-      const steps = h('ol',{});
+      const steps = h('ol',{}), response = h('div',{});
       const row = h('details',{class:'panel',ontoggle:()=>{
         if (!row.open || steps.children.length) return;
+        put(response,followUp(r.branches));
         put(steps,r.steps.map((step,i)=>h('li',{},h('b',{},names[i]+' · '),
           step ? [step.label,h('div',{class:'small muted'},(i<2 ? args[0] : args[2])+' · '+step.file+':'+step.line),
             h('pre',{class:'code'},step.quote)] : h('span',{},'No unique supported link'))));
       }},h('summary',{},h('strong',{},r.summary || r.method),
         h('span',{class:'chip'},incomplete(r) ? 'Missing steps' : '5 source references'),
-        h('code',{},r.verb.toUpperCase()+' '+(r.route || 'Unknown path'))),steps);
+        h('code',{},r.verb.toUpperCase()+' '+(r.route || 'Unknown path'))),steps,response);
       return row;
     }));
   }
@@ -5183,6 +5197,7 @@ function discoveryResult(report) {
   draw();
   return h('section',{class:'flow-discovery'},h('h2',{},'Business flows'),
     h('p',{},(flows.length-missing)+' of '+flows.length+' detected writes have all five source references.'),
+    h('p',{},paired+' of '+flows.length+' writes show both client response paths.'),
     h('p',{},'Static candidates only. API summaries come from OpenAPI. Matching names do not prove routing, permissions, a database commit or a successful user journey. Reads and background jobs are outside this view.'),
     gaps.map(g=>h('p',{class:'notice'},g)),
     h('details',{},h('summary',{},'Pinned revisions'),h('p',{},args[0]+' · '+args[1]),h('p',{},args[2]+' · '+args[3])),

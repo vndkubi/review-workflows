@@ -75,6 +75,13 @@ for each. For example, enter `master` on both sides. ARW pins local commits
 before queuing. It does not fetch, build the projects or include uncommitted
 changes. No PR, saved review, SPEC or model is required.
 
+Expand a write to inspect the component after an awaited request or in
+paired RxJS next/error callbacks. Direct navigation helpers may appear
+alongside their call sites. These are static paths. A catch can also handle
+a later exception, and a stream can recover before the component sees an
+error. Filter for unknown response handling to find unsupported patterns
+or older reports without this evidence.
+
 Install the optional parsers in ARW with
 `npm ci --ignore-scripts --prefix tools/route-parsers`. Use JDK 11+ for the
 Java steps. You can also run the job directly, for example

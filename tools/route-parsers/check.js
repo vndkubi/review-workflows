@@ -127,3 +127,39 @@ test('component import and receiver identify a service; assignments revoke that 
   assert.equal(hit.method,'create');
   assert.deepEqual(callers([{file,text:text.replace('this.api.create','this.api = other; this.api.create')}]),[]);
 });
+
+function branches(body) {
+  const file = 'src/app/orders/add.component.ts';
+  const text = [
+    "import {inject} from '@angular/core'; import {Orders} from './orders.service';",
+    "import {firstValueFrom} from 'rxjs';",
+    'class Add { api=inject(Orders); async run(){',body,'}',
+    "back(){ this.router.navigate(['/orders']); } }"
+  ].join('\n');
+  return require('./components')([{file,text}])[0].branches;
+}
+
+test('awaited service calls expose both continuations and one direct navigation',()=>{
+  const code = 'try { const x = await firstValueFrom(this.api.create());\nthis.saved.set(x);\nthis.back();\n} catch(e){\nthis.error.set(e);\n}';
+  const result = branches(code);
+  assert.deepEqual(result.next,[5,6,11]);
+  assert.deepEqual(result.error,[8]);
+  for (const replacement of ['firstValueFrom','await wrapper']) {
+    assert.equal(branches(code.replace('await firstValueFrom',replacement)),null);
+  }
+  for (const replacement of ['if(x) this.back();','return;']) {
+    assert.equal(branches(code.replace('this.back();',replacement)),null);
+  }
+  assert.equal(branches(code+' finally { this.clear(); }'),null);
+});
+
+test('subscribe requires both explicit callbacks on the same call',()=>{
+  const code = 'this.api.create().subscribe({\nnext: () => this.done(),\nerror: e => {\nthis.fail(e);\n}\n});';
+  const result = branches(code);
+  assert.deepEqual(result.next,[5]);
+  assert.deepEqual(result.error,[7]);
+  for (const other of ['complete:', 'next:', '...opts, error:']) {
+    assert.equal(branches(code.replace('error:',other)),null);
+  }
+  assert.equal(branches(code.replace('.subscribe','.pipe(other).subscribe')),null);
+});
