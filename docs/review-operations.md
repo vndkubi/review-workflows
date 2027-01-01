@@ -2,6 +2,19 @@
 
 For a manually chosen PR, [start a single review](review.md#review-a-github-pr) and leave Watch off. For ongoing operations, choose [notifications](#watch-repositories-and-send-notifications), [submitted feedback](#learn-from-submitted-reviews) or [cost analysis](#tokens-per-completed-review).
 
+## Find web and mobile clients for an API
+
+In **Business discovery**, open **Find web and mobile clients for an API** to plan which clients to retest. Install optional parsers once from the ARW checkout with `npm ci --ignore-scripts --prefix tools/route-parsers`. The dashboard reads Git objects locally without running the selected projects or calling a model. Unavailable in restricted mode.
+
+1. Pick the repository and branch or commit for each role. A monorepo can supply all three. Uncommitted changes are excluded. Each ref is resolved when the job is queued.
+2. Enter paths relative to the corresponding Git root. For example, select a TypeScript file that imports named SDK functions from `@shop/client` and a Dart file that imports `package:shop/api.dart`. Copy the exact module names without quotes. If applicable, also enter the module exporting `asMutation`.
+3. Select a NestJS controller and an OpenAPI 3 JSON file from the server revision. Enter a path group such as `/orders`. For a controller using `RouteKey`, include the exported enum file and the literal module name used to import it.
+4. Open an operation to see line numbers. Compare the requests and responses at those sites. Check the pinned revisions before acting. Jobs retain selections and source locations locally.
+
+The report lists POST, PUT, PATCH and DELETE operations, including queries using POST. It looks for a unique operation ID, direct SDK calls or mutation wrappers, a matching Dart tag with a constructor-initialized private final API field, and a matching method name, verb and path on the server. These are static candidates. Verify SDK versions, actual routing, UI behavior and persistence separately. Missing links can reflect aliases, other files, syntax errors or unsupported wrappers. A gap does not rule out impact.
+
+Use regular UTF-8 files up to 512 KiB each (4 MiB for the JSON file), at most 200 operations in the path group and 100 matching sites per client per operation. Parsing stops after 20 seconds. If the job fails, check paths, optional packages, duplicate JSON keys and unsupported path references.
+
 ## Watch repositories and send notifications
 
 Automatic intake is opt-in. It can start billable model work on new commits.

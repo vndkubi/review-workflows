@@ -3,7 +3,9 @@
   "private": true,
   "dependencies": {
     "saxes": "6.0.0",
+    "tree-sitter-dart-orchard": "0.7.1",
     "typescript": "5.9.3",
+    "web-tree-sitter": "0.27.3",
     "yaml": "2.8.3"
   }
 }

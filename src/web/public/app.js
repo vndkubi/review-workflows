@@ -5440,6 +5440,96 @@ function renderJobs() {
 }
 
 // The log streams over Server-Sent Events as the job writes it.
+function clientOperationForm(side) {
+  const form=h('form',{}), status=h('p',{role:'status'});
+  const inputs={};
+  function field(key,label,example,optional=false) {
+    const input=h('input',{type:'text',required:!optional,maxlength:240,placeholder:example});
+    inputs[key]=input;
+    return h('label',{},label,input);
+  }
+  const web=side('TypeScript web'), mobile=side('Dart mobile'), server=side('NestJS server');
+  web.box.append(field('web','Client file','src/queries/orders.ts'),
+    field('sdk','SDK import','@shop/client'),field('helper','asMutation import (optional)','#lib/client.ts',true));
+  mobile.box.append(field('mobile','Client file','lib/orders.dart'),
+    field('dart','API import','package:shop/api.dart'));
+  server.box.append(field('server','Controller file','src/orders.controller.ts'),
+    field('api','OpenAPI 3 JSON file','openapi.json'),field('prefix','Path group','/orders'),
+    h('p',{class:'muted'},'If the controller uses a RouteKey enum, provide both fields below.'),
+    field('enums','RouteKey file (optional)','src/enum.ts',true),
+    field('enumModule','RouteKey import (optional)','src/enum.js',true));
+  const start=h('button',{type:'submit',class:'btn primary'},'Find client references');
+  const sides={web,mobile,server};
+  for (const s of Object.values(sides)) {
+    s.repo.required=true;
+    s.ref.required=true;
+  }
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();
+    if (start.disabled) return;
+    const body={mode:'client-operations',files:{}};
+    for (const [key,input] of Object.entries(inputs)) body.files[key]=input.value.trim();
+    for (const [key,s] of Object.entries(sides)) body[key]={repo:s.repo.value,ref:s.ref.value.trim()};
+    if (Boolean(body.files.enums)!==Boolean(body.files.enumModule)) {
+      status.textContent='Fill both RouteKey fields or leave both empty.';
+      return;
+    }
+    start.disabled=true;
+    status.textContent='Resolving local revisions…';
+    try {
+      const job=await api('POST','/api/discovery',body);
+      await refreshJobs();
+      if (form.isConnected) location.hash='#/job/'+job.id;
+    } catch (err) { status.textContent=err.message; }
+    finally { start.disabled=false; }
+  });
+  return h('details',{class:'panel'},h('summary',{},h('strong',{},'Find web and mobile clients for an API')),
+    h('p',{},'Choose one file per role. Repositories may be shared. Use paths from each repository root and copy import names without quotes.'),
+    h('p',{},'Checks POST, PUT, PATCH and DELETE under one path group. Requires optional route parsers. No build or model call. Jobs save paths, imports and line numbers locally.'),
+    put(form,h('div',{class:'pair-cells'},web.box,mobile.box),server.box,start,status));
+}
+
+function clientOperationResult({args,operations}) {
+  const [,w,ws,m,ms,s,ss,web,mobile,server,apiFile,prefix,sdk,dart,helper,enums,enumModule]=args;
+  function gaps(r) {
+    return [!r.web.length && 'web',!r.mobile.length && 'mobile',!r.server && 'server'].filter(Boolean);
+  }
+  const linked=operations.filter(r=>!gaps(r).length).length;
+  const search=h('input',{type:'search',placeholder:'Operation name or route'});
+  const results=h('div',{}),count=h('p',{role:'status'});
+  function draw() {
+    const q=search.value.trim().toLowerCase();
+    const rows=operations.filter(r=>[r.id,r.route,r.verb].some(v=>v?.toLowerCase().includes(q)));
+    count.textContent=rows.length+' of '+operations.length+' operations shown';
+    put(results,rows.map(r=>{
+      const missing=gaps(r);
+      const site=(name,file,lines)=>h('li',{},h('b',{},name+' · '),file,
+        lines.length?' · lines '+lines.join(', '):' · no unique supported link');
+      return h('details',{class:'panel'},h('summary',{},h('strong',{},r.id||'Unknown operation ID'),
+        h('span',{class:'chip'},missing.length?'Missing '+missing.join(', '):'Both clients and server'),
+        h('code',{},r.verb.toUpperCase()+' '+r.route)),
+        !r.unique?h('p',{class:'notice'},'Missing, unsupported or duplicate operation ID. Links withheld.'):null,
+        h('ul',{},site('OpenAPI',apiFile,[r.api]),site('Web',web,r.web),site('Mobile',mobile,r.mobile),
+          site('Server decorator and method',server,r.server?[r.decorator,r.server]:[]),
+          r.enumLine?site('RouteKey',enums,[r.enumLine]):null),
+        h('p',{},missing.length?'Check missing links manually before excluding a client from testing.':
+          'Retest both clients against the selected server. Verify requests and responses at these sites.'));
+    }));
+  }
+  search.addEventListener('input',draw);
+  draw();
+  return h('section',{class:'flow-discovery'},h('h2',{},'Client references for '+prefix),
+    h('p',{},operations.length?linked+' of '+operations.length+' operations have references in both clients and the server.':
+      'No POST, PUT, PATCH or DELETE operations found. Check the path group in your OpenAPI file.'),
+    h('p',{},'Static matches in the selected files only. A name match cannot prove a request ran or changed data. Other clients and indirect calls may be missing.'),
+    h('details',{},h('summary',{},'Pinned revisions and imports'),
+      h('p',{},'Web · '+w+' · '+ws+' · '+sdk+(helper?' · '+helper:'')),
+      h('p',{},'Mobile · '+m+' · '+ms+' · '+dart),
+      h('p',{},'Server · '+s+' · '+ss+(enumModule?' · '+enumModule:''))),
+    operations.length?h('label',{},'Find an operation',search):null,count,results,
+    h('a',{href:'#/discovery'},'Back to business discovery'));
+}
+
 function renderDiscovery() {
   const repos = state.config.repos;
   const status = h('p',{role:'status'});
@@ -5484,8 +5574,10 @@ function renderDiscovery() {
   }},'Discover flows');
   put($main,h('div',{class:'flow-discovery'},
     h('a',{href:'#/'},'← Review inbox'),h('h1',{},'Business discovery'),
-    h('p',{},'Trace writes from Angular components through OpenAPI to Java services and repositories. No PR, SPEC or model required.'),
+    h('p',{},'Inspect local source without a PR, SPEC or model.'),
     h('p',{},'Use HEAD, a local branch such as master, a remote-tracking ref such as refs/remotes/origin/main, or a full commit ID. No fetch. Uncommitted edits are excluded.'),
+    clientOperationForm(side),
+    h('h2',{},'Trace Angular writes through OpenAPI to Java services and repositories'),
     repos.length < 2 ? h('p',{class:'notice'},'For flow tracing, add two local checkouts in ',h('a',{href:'#/settings/workspace'},'Workspace settings'),'.') : null,
     h('div',{class:'pair-cells'},client.box,server.box),
     h('p',{},'Requires the optional route parsers. Java tracing needs JDK 11+. Jobs keep local source excerpts.'),
@@ -6449,7 +6541,8 @@ async function loadDiscovery(job,progress,signal) {
   if (job.kind !== 'discovery' || job.status !== 'succeeded') return;
   try {
     const result = await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
-    if (!signal?.aborted) put(progress,result.scope ? javaScopeResult(result) : discoveryResult(result,job,signal));
+    if (!signal?.aborted) put(progress,result.operations ? clientOperationResult(result) :
+      result.scope ? javaScopeResult(result) : discoveryResult(result,job,signal));
   } catch (err) {
     if (!signal?.aborted) put(progress,h('p',{class:'notice'},err.message));
   }

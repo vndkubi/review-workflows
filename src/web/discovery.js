@@ -42,6 +42,7 @@ function resolve([client,clientRef,server,serverRef]) {
 }
 
 function job(body) {
+  if (body.mode === 'client-operations') return require('./client-operations').job(body,pin);
   if (body.mode === 'java-scope') {
     const {repo,sha} = pin(body.server,body.serverRef);
     const extra = body.maven === true ? ['maven'] : [];
@@ -240,7 +241,10 @@ function readReport(job,finishing = false) {
   if (!finishing && digest !== job.flowDigest) throw Error();
   const report = JSON.parse(bytes);
   if (JSON.stringify(report.args) !== JSON.stringify(job.args)) throw Error();
-  if (job.args[0] === 'java-scope') {
+  if (job.args[0] === 'client-operations') {
+    require('./client-operations').validate(job.args);
+    if (!Array.isArray(report.operations) || report.operations.length > 200) throw Error();
+  } else if (job.args[0] === 'java-scope') {
     const maven = job.args.length === 4 && job.args[3] === 'maven';
     if ((!maven && job.args.length !== 3) || Boolean(report.scope?.maven) !== maven ||
         !full.test(job.args[2]) || !Array.isArray(report.scope?.roots)) throw Error();
@@ -251,11 +255,13 @@ function readReport(job,finishing = false) {
 async function main() {
   try {
     const args = process.argv.slice(2);
-    const result = args[0] === 'java-scope'
+    const result = args[0] === 'client-operations' ? await require('./client-operations').inspect(args,pin)
+      : args[0] === 'java-scope'
       ? {args,scope:await require('./source-scope').inspectScope(pin(args[1],args[2]),args[3] === 'maven')}
       : discover(args);
     if (process.env.ARW_DISCOVERY_JOB) {
       fs.writeFileSync(location(process.env.ARW_DISCOVERY_JOB),JSON.stringify(result),{flag:'wx'});
+      if (result.operations) return console.log(result.operations.length+' operations in scope. Check client links and gaps.');
       console.log(result.scope ? 'Java source inventory complete. Inspect excluded paths in the result.' : result.flows.length+' write candidates. Inspect gaps in the result.');
     } else console.log(JSON.stringify(result,null,2));
   } catch (err) {
