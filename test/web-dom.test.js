@@ -184,6 +184,40 @@ function makeContext() {
   return context;
 }
 
+test('input evidence keeps body rules separate from declarations and refuses ambiguous matches',()=>{
+  const {fieldGroups,peerFields}=vm.runInContext('({fieldGroups,peerFields})',makeContext());
+  const pins=['a/b','a'.repeat(40),'b'.repeat(40)];
+  const api={args:['request-fields',...pins,'api.json'],requests:{compared:1,gaps:[],changes:[
+    {key:'PUT /orders/{id}',id:'save',fields:[],before:{body:false},after:{body:true}}
+  ]}};
+  const dto={args:['dto-fields',...pins,'server/src'],dtos:{compared:1,gaps:[],changes:[
+    {key:'PUT /orders/:id',method:'save',added:[{name:'note',line:5}],removed:[]}
+  ]}};
+  assert.equal(fieldGroups([api]).length,1);
+  assert.equal(fieldGroups([dto])[0][0].names[0],'note');
+  assert.equal(fieldGroups([api,dto]).length,1);
+  assert.equal(fieldGroups([dto,api])[0].length,2);
+  for(const [i,value] of [[0,'request-fields'],[1,'a/c'],[2,pins[2]],[3,'c'.repeat(40)]]) {
+    const args=dto.args.slice();
+    args[i]=value;
+    assert.equal(peerFields(api.args,args),false);
+    assert.throws(()=>fieldGroups([api,{...dto,args}]));
+  }
+  assert.throws(()=>fieldGroups([{...api,dtos:dto.dtos}]));
+  for(const change of [
+    r=>r.gaps.push({key:'PUT /orders/:id'}),
+    r=>r.gaps.push({key:'PUT /orders/:other'}),
+    r=>r.changes.push({...r.changes[0],method:'other'}),
+    r=>r.changes[0].method='other',
+    r=>r.changes[0].key='PUT /orders/:key',
+    r=>r.changes[0].key='POST /orders/:id',
+  ]){
+    const other=structuredClone(dto);
+    change(other.dtos);
+    assert.ok(fieldGroups([api,other]).every(g=>g.length===1));
+  }
+});
+
 test('Plan groups Java paths exactly and counts a file needing attention once across units',()=>{
   const files=['src/test/java/R.java','api/src/main/java/A.java','api/src/test/java/T.java',
     'api2/src/main/java/B.java','API/src/main/java/B.java','api/src/main/java/a.xml','src/x/src/main/java/A.java'];

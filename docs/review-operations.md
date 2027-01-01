@@ -2,6 +2,25 @@
 
 For a manually chosen PR, [start a single review](review.md#review-a-github-pr) and leave Watch off. For ongoing operations, choose [notifications](#watch-repositories-and-send-notifications), [submitted feedback](#learn-from-submitted-reviews) or [cost analysis](#tokens-per-completed-review).
 
+## Read API requirements and source declarations together
+
+Each comparison below works independently. If you ran both for the same configured
+repository and the same baseline and current commits, open either completed job.
+Use **Also show saved** to choose the other report by file or source folder and time.
+ARW rechecks the saved reports. Selecting **This report only** restores the original view.
+No new review or discovery job is needed.
+
+Search by field, route or handler. **Both sources** groups changes with the same
+HTTP verb, path and handler or operation ID when unambiguous in the displayed data.
+Named parameters such as `:id` and `{id}` can match. Confirm the API version,
+prefix and source folder before relying on the association. Unchanged operations
+are outside this comparison. A single-source row does not prove the other source
+is missing or out of date.
+
+Keep the counts separate. OpenAPI reports describe explicit requirements.
+NestJS reports describe declared names. Neither proves what an older client
+will experience at runtime.
+
 ## Compare NestJS inputs without OpenAPI
 
 In **Business discovery → Compare NestJS inputs without OpenAPI**, choose one configured

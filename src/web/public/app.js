@@ -5472,74 +5472,144 @@ function requestFieldForm(repos,nest=false) {
     h('p',{class:'muted'},'Use the same path in both revisions. Requires optional route parsers. Jobs keep local field names and line numbers.'),form);
 }
 
-function dtoFieldResult({args,dtos}) {
-  const [,repo,base,head,root]=args;
-  const {compared,changes,gaps}=dtos;
+function peerFields(a,b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length===5 && b.length===5 &&
+    ((a[0]==='request-fields' && b[0]==='dto-fields') || (a[0]==='dto-fields' && b[0]==='request-fields')) &&
+    typeof a[1]==='string' && a[1].length>0 && a[2]!==a[3] && [2,3].every(i=>/^[a-f0-9]{40}$/.test(a[i])) &&
+    [1,2,3].every(i=>a[i]===b[i]);
+}
+
+// Index only what the reports actually show. Matching labels are navigation hints,
+// never proof that the published schema describes the running handler.
+function fieldGroups(reports) {
+  if (reports.length===2 && !peerFields(reports[0].args,reports[1].args)) throw Error();
+  const index=reports.map(({args,requests,dtos})=>{
+    const api=args[0]==='request-fields';
+    if (api ? !requests || dtos : args[0]!=='dto-fields' || !dtos || requests) throw Error();
+    const {changes,gaps}=requests||dtos;
+    const counts=new Map();
+    const route=key=>api?key:key.replace(/\/:([a-zA-Z_]\w*)(?=\/|$)/g,'/{$1}');
+    const shape=key=>route(key).replace(/\/\{[^/{}]+\}(?=\/|$)/g,'/{}');
+    for (const {key} of [...changes,...gaps]) {
+      const k=shape(key);
+      counts.set(k,(counts.get(k)||0)+1);
+    }
+    const rows=changes.map(row=>({
+      api,row,handler:api?row.id:row.method,key:route(row.key),
+      names:(api?row.fields:row.added.concat(row.removed)).map(f=>f.name),
+      unique:counts.get(shape(row.key))===1
+    }));
+    return rows;
+  });
+  const [first,second=[]]=index;
+  const candidates=new Map(second.filter(x=>x.unique).map(x=>[x.key,x]));
+  const used=new Set();
+  const groups=first.map(x=>{
+    const other=x.unique && candidates.get(x.key);
+    if (!other || !x.handler || other.handler!==x.handler) return [x];
+    used.add(other);
+    return [x,other];
+  });
+  return groups.concat(second.filter(x=>!used.has(x)).map(x=>[x]));
+}
+
+function fieldEvidence(report,job,signal) {
+  const [,repo,base,head]=report.args;
+  const peers=state.jobs.filter(j=>j.id!==job.id && j.kind==='discovery' && j.status==='succeeded' &&
+    peerFields(report.args,j.args));
+  const counterpart=report.requests?'NestJS':'OpenAPI';
+  const pick=h('select',{},h('option',{value:''},'This report only'),peers.map(j=>
+    h('option',{value:j.id},j.args[4]+' · '+fmtTime(j.finished_at)+' · '+j.id)));
+  const status=h('p',{role:'status'}),output=h('div',{});
+  let version=0;
+  pick.addEventListener('change',async()=>{
+    const request=++version;
+    put(output,fieldView([report]));
+    status.textContent='';
+    if (!pick.value) return;
+    const other=peers.find(j=>j.id===pick.value);
+    status.textContent='Checking both saved reports…';
+    try {
+      const [current,peer]=await Promise.all([job,other].map(j=>
+        api('GET','/api/jobs/'+encodeURIComponent(j.id)+'/flows',undefined,signal)));
+      if (signal?.aborted || version!==request) return;
+      if (JSON.stringify(current)!==JSON.stringify(report) || JSON.stringify(peer.args)!==JSON.stringify(other.args)) throw Error();
+      put(output,fieldView([current,peer]));
+      status.textContent='Showing both reports. Matching names and routes are clues only. Verify the runtime mapping.';
+    } catch {
+      if (!signal?.aborted && version===request) {
+        pick.value='';
+        status.textContent='Could not verify both reports. Showing the original snapshot only. Reopen the jobs to check their status.';
+      }
+    }
+  });
+  put(output,fieldView([report]));
+  return h('section',{class:'flow-discovery'},h('h2',{},report.requests?'Request field changes':'NestJS input changes'),
+    h('p',{},repo),h('details',{},h('summary',{},'Pinned revisions'),h('p',{},'Baseline · '+base),h('p',{},'Current · '+head)),
+    peers.length?h('label',{},'Also show saved '+counterpart+' evidence',pick):
+      h('p',{class:'muted'},'To see both sources together, run '+counterpart+' discovery for this repository and the same two commits.'),
+    status,output,h('a',{href:'#/discovery'},'Back to business discovery'));
+}
+
+function fieldView(reports) {
+  const groups=fieldGroups(reports);
   const search=h('input',{type:'search',placeholder:'Route, handler or field'});
   const list=h('div',{}),count=h('p',{role:'status'});
+  function draw() {
+    const query=search.value.trim().toLowerCase();
+    const rows=groups.filter(group=>group.some(x=>[x.row.key,x.handler,...x.names].some(s=>s.toLowerCase().includes(query))));
+    count.textContent=rows.length+' of '+groups.length+' change groups shown';
+    put(list,rows.map(group=>h('details',{class:'panel'},
+      h('summary',{},h('strong',{},group[0].handler),h('code',{},group[0].row.key),
+        h('span',{class:'chip'},group.length===2?'Both sources':group[0].api?'OpenAPI':'NestJS'),
+        group.map(x=>fieldBadge(x))),
+      group.map(x=>h('div',{},h('h3',{},(x.api?'OpenAPI required lists':'NestJS declarations')+' · '+x.row.key),
+        x.api?requestEvidence(x.row):dtoEvidence(x.row))),
+      h('p',{},'Check callers and replay an older request in a test environment before changing clients.'))));
+  }
+  search.addEventListener('input',draw);
+  draw();
+  return h('div',{},reports.map(({args,requests,dtos})=>{
+    const {compared,changes,gaps}=requests||dtos;
+    return h('div',{},h('strong',{},(requests?'OpenAPI · ':'NestJS · ')+args[4]),
+      h('p',{},compared?changes.length+' changed · '+compared+(requests?' operations compared · '+gaps.length+' not compared':' handlers compared'):
+        requests?'No comparable request schemas. Check the selected file and coverage gaps.':'No comparable handlers. Check the folder and route declarations.'),
+      h('p',{},requests?'Checks explicit top-level required lists and body flags only.':
+        'Checks direct field names only. '+gaps.length+' unpaired or unsupported declarations across both revisions. Custom decorators may go undetected.'),
+      coverageGaps(gaps));
+  }),h('p',{},'Validation, runtime routing and client compatibility remain unverified.'),
+    groups.length?[h('label',{},'Find a field change',search),count,list]:null);
+}
+
+function fieldBadge({api,row:r}) {
+  const chip=s=>h('span',{class:'chip'},s);
+  if (!api) return chip('Declarations · '+r.added.length+' added · '+r.removed.length+' removed');
+  const added=r.fields.filter(f=>f.after==='required').length;
+  return [added?chip(added+' added to required list'):null,
+    r.fields.length>added?chip((r.fields.length-added)+' off required list'):null,
+    r.before.body!==r.after.body?chip('Body rule changed'):null];
+}
+
+function dtoEvidence(r) {
   const cite=(label,r)=>h('div',{},h('strong',{},label),h('p',{},r.file+' · line '+r.line),
     h('p',{},r.type+' · '+r.dto+' · line '+r.dtoLine));
   const fields=(label,values)=>values.length?h('div',{},h('strong',{},label),
     values.map(f=>h('p',{},h('bdi',{},f.name),' · line '+f.line))):null;
-  function draw() {
-    const q=search.value.trim().toLowerCase();
-    const rows=changes.filter(r=>[r.key,r.method,...r.added.concat(r.removed).map(f=>f.name)].some(s=>s.toLowerCase().includes(q)));
-    count.textContent=rows.length+' of '+changes.length+' changed handlers shown';
-    put(list,rows.map(r=>h('details',{class:'panel'},h('summary',{},h('strong',{},r.method),h('code',{},r.key),
-      h('span',{class:'chip'},r.added.length+' added · '+r.removed.length+' removed')),
-      fields('New declarations in current DTO',r.added),fields('Only in baseline DTO',r.removed),
-      h('div',{class:'pair-cells'},cite('Baseline',r.before),cite('Current',r.after)),
-      h('p',{},'Check callers and replay an older payload in a test environment before changing clients.'))));
-  }
-  search.addEventListener('input',draw);
-  draw();
-  return h('section',{class:'flow-discovery'},h('h2',{},'NestJS input changes'),h('p',{},repo+' · '+root),
-    h('p',{},compared?changes.length+' changed · '+compared+' handlers compared':'No comparable handlers. Check the folder and route declarations.'),
-    h('p',{},'Compares directly declared field names for matching write handlers. Required fields, runtime routing, validation and client compatibility remain unverified.'),
-    h('details',{},h('summary',{},'Pinned revisions'),h('p',{},'Baseline · '+base),h('p',{},'Current · '+head)),
-    changes.length?[h('label',{},'Find a field change',search),count,list]:null,
-    h('p',{},gaps.length+' unpaired or unsupported declarations across both revisions. Custom decorators may go undetected.'),
-    coverageGaps(gaps),h('a',{href:'#/discovery'},'Back to business discovery'));
+  return [fields('New declarations in current DTO',r.added),fields('Only in baseline DTO',r.removed),
+    h('div',{class:'pair-cells'},cite('Baseline',r.before),cite('Current',r.after))];
 }
 
-function requestFieldResult({args,requests}) {
-  const [,repo,base,head,file]=args;
-  const {compared,changes,gaps}=requests;
-  const search=h('input',{type:'search',placeholder:'Route, operation ID or field'});
-  const list=h('div',{}),count=h('p',{role:'status'});
+function requestEvidence(r) {
   const labels={required:'Listed as required',unlisted:'Declared, not listed as required',undeclared:'Not directly declared'};
   const field=(f,k)=>labels[f[k]]+(f[k+'Line']?' · line '+f[k+'Line']:'');
   const cite=(name,r)=>h('div',{},h('strong',{},name),h('p',{},'Operation · line '+r.operation),
     h('p',{},r.schema+' · line '+r.line),h('p',{},r.required?'Required list · line '+r.required:'No required list'),
     h('p',{},r.body?'Body required':'Body optional'));
-  function draw() {
-    const query=search.value.trim().toLowerCase();
-    const rows=changes.filter(r=>[r.key,r.id,...r.fields.map(f=>f.name)].some(s=>s.toLowerCase().includes(query)));
-    count.textContent=rows.length+' of '+changes.length+' changed operations shown';
-    put(list,rows.map(r=>{
-      const added=r.fields.filter(f=>f.after==='required').length;
-      return h('details',{class:'panel'},h('summary',{},h('strong',{},r.id),
-        added?h('span',{class:'chip'},added+' added to required list'):null,
-        r.fields.length>added?h('span',{class:'chip'},(r.fields.length-added)+' off required list'):null,
-        r.before.body!==r.after.body?h('span',{class:'chip'},'Body rule changed'):null,h('code',{},r.key)),
-        r.before.body!==r.after.body?h('p',{},r.after.body?'Request body now required':'Request body now optional'):null,
-        r.fields.map(f=>h('div',{class:'length-pair'},h('bdi',{},h('strong',{},f.name)),
-          h('div',{class:'pair-cells'},h('div',{},'Baseline · '+field(f,'before')),h('div',{},'Current · '+field(f,'after'))))),
-        h('div',{class:'pair-cells'},cite('Baseline',r.before),cite('Current',r.after)),
-        h('p',{},'Replay an older request in a test environment. Check validation and the saved result before changing clients.'));
-    }));
-  }
-  search.addEventListener('input',draw);
-  draw();
-  return h('section',{class:'flow-discovery'},h('h2',{},'Request field changes'),
-    h('p',{},repo+' · '+file),
-    h('p',{},compared?changes.length+' changed · '+compared+' operations compared · '+gaps.length+' not compared':
-      'No comparable request schemas. Check the selected file and coverage gaps.'),
-    h('p',{},'Checks explicit top-level required lists and body flags for POST, PUT, PATCH and DELETE. Other constraints, nested fields and runtime behavior are unverified.'),
-    h('details',{},h('summary',{},'Pinned revisions'),h('p',{},'Baseline · '+base),h('p',{},'Current · '+head)),
-    changes.length?[h('label',{},'Find a change',search),count,list]:null,
-    coverageGaps(gaps),
-    h('a',{href:'#/discovery'},'Back to business discovery'));
+  return [
+    r.before.body!==r.after.body?h('p',{},r.after.body?'Request body now required':'Request body now optional'):null,
+    r.fields.map(f=>h('div',{class:'length-pair'},h('bdi',{},h('strong',{},f.name)),
+      h('div',{class:'pair-cells'},h('div',{},'Baseline · '+field(f,'before')),h('div',{},'Current · '+field(f,'after'))))),
+    h('div',{class:'pair-cells'},cite('Baseline',r.before),cite('Current',r.after))];
 }
 
 function coverageGaps(gaps) {
@@ -6771,7 +6841,7 @@ async function loadDiscovery(job,progress,signal,baseline) {
   if (job.kind !== 'discovery' || job.status !== 'succeeded') return;
   try {
     const result = await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
-    if (!signal?.aborted) put(progress,result.dtos ? dtoFieldResult(result) : result.requests ? requestFieldResult(result) :
+    if (!signal?.aborted) put(progress,result.dtos || result.requests ? fieldEvidence(result,job,signal) :
       result.operations ? clientOperationResult(result,job,signal,baseline) :
       result.scope ? javaScopeResult(result) : discoveryResult(result,job,signal));
   } catch (err) {
