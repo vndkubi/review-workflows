@@ -37,6 +37,25 @@ to 50,000 changed paths. Each revision allows a 32 MiB Git tree listing,
 and 4 MiB total for POM reads in batches of up to 256. A POM over 512 KiB
 is unsupported. These limits apply only to the preview.
 
+Select **Find Maven references to changed modules** to check where else a
+changed module is named. Expand **Maven references** and try **Only unchanged
+directories**. Each result identifies the referencing POM and opening line
+of the dependency at the branch tip. Compare the named module's changes with
+the caller before deciding what to test. An unchanged directory has the same
+Git tree at the fork and tip. Changes outside it can still affect its build.
+
+Lookup follows literal, unconditional module paths from the root POM. It
+matches unique group and artifact names among those modules. It checks direct
+JAR dependencies with default, compile or runtime scope and no classifier.
+Profiles, plugins, dependency management and transitive references are outside
+this check. A missing version or property expression remains unresolved.
+Different literal versions are excluded. Even identical written versions do
+not prove runtime impact. No matches cannot establish safety.
+
+This optional read has its own five-second budget, a 32 MiB recursive listing
+per tree and a 4 MiB POM batch budget. If it fails, the module summary remains
+available.
+
 Suppose you have staged `fees.js`, edited a tracked `orders.js` without
 staging it, and created an untracked `scratch.txt`. Choose **one** snapshot.
 

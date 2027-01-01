@@ -4941,6 +4941,46 @@ function renderNewReview() {
     h('label', { class: 'field' }, 'Ticket', ticket));
   const branchResult = h('div', { role:'status' });
   const groupMaven = h('input', { type:'checkbox' });
+  const findReferences = h('input', { type:'checkbox' });
+  const referenceOption = h('label', {class:'row',hidden:true}, findReferences,
+    'Find Maven references to changed modules');
+  function referenceSummary(data) {
+    if (!data) return null;
+    if (data.gap) return h('p', {class:'notice'}, data.gap);
+    const scope = h('small', {}, 'Direct compile and runtime declarations at the branch tip. ',
+      'Matches use group and artifact names. Resolved versions and runtime impact are unverified.');
+    if (!data.rows.length) return h('div', {class:'stack'}, 'No matching declarations in the supported scope.', scope);
+    const unchanged = data.rows.filter(r=>r.unchanged);
+    const only = h('input', {type:'checkbox'});
+    const query = h('input', {type:'search',placeholder:'Module or artifact', 'aria-label':'Filter Maven references'});
+    const list = h('ol', {});
+    const count = h('span', {class:'small'});
+    const more = h('button', {type:'button',class:'btn'}, 'Show more references');
+    const versions = {omitted:'Version omitted',expression:'Version uses a property','same literal':'Same written version'};
+    let limit = 20;
+    function renderRows() {
+      const needle = query.value.trim().toLowerCase();
+      const matches = (only.checked ? unchanged : data.rows).filter(r=>
+        [r.consumer,r.producer,r.ga].some(x=>x.toLowerCase().includes(needle)));
+      const slice = matches.slice(0,limit);
+      put(count, matches.length ? 'Showing '+slice.length+' of '+matches.length : 'No matches. Clear the filters to see all references.');
+      put(list, slice.map(r=>h('li', {}, h('strong', {}, r.consumer+':'+r.line),
+        ' declares ', h('code', {}, r.ga), ' · '+versions[r.version],
+        h('div', {class:'small'}, 'Changed module: '+r.producer,
+          r.unchanged ? ' · Referencing directory unchanged' : ''))));
+      more.hidden = matches.length<=limit;
+    }
+    const reset = ()=>{limit=20;renderRows();};
+    only.addEventListener('change',reset);
+    query.addEventListener('input',reset);
+    // This filter lives in the review form. Searching must never start a job.
+    query.addEventListener('keydown',e=>{ if (e.key==='Enter') e.preventDefault(); });
+    more.addEventListener('click',()=>{limit+=20;renderRows();});
+    renderRows();
+    return h('details', {}, h('summary', {}, 'Maven references · '+data.rows.length+' matches · '+
+      unchanged.length+' from unchanged directories'),
+      h('div', {class:'stack'}, scope, query, h('label', {class:'row'}, only, 'Only unchanged directories'), count, list, more));
+  }
   function mavenSummary(m) {
     if (!m) return null;
     if (m.gap) return h('p', {class:'notice'}, m.gap);
@@ -4953,20 +4993,24 @@ function renderNewReview() {
       h('span', {}, fmtNum(m.direct)+' files in declared modules · '+fmtNum(m.conditional)+' depend on profiles'),
       h('span', {}, fmtNum(m.root)+' near the root POM · '+fmtNum(m.unknown)+' unassigned'),
       h('small', {}, 'Profiles and builds were not run. Deleted files use the POM at the fork. Other files use the branch tip.'),
+      referenceSummary(m.references),
       rows.length ? h('details', {}, h('summary', {}, 'Changed modules by file count'), h('ol', {}, rows)) : null);
   }
   const branchButton = h('button', { class:'btn', type:'button' }, 'Check branch size');
   const branchPanel = h('div', { class:'stack', hidden:true },
     h('label', {class:'row'}, groupMaven, 'Group by Maven module (optional)'),
+    referenceOption,
     h('div', { class:'row' }, branchButton, h('small', {}, 'Committed changes only · Local Git · No model calls')), branchResult);
   let branchRequest = 0;
   function clearBranch() {
     branchRequest++;
+    referenceOption.hidden = !groupMaven.checked;
+    if (referenceOption.hidden) findReferences.checked = false;
     branchPanel.hidden = source.value !== 'local' || mode.value !== 'branch' || isDemoMode();
     branchButton.disabled = !dir.value.trim();
     put(branchResult);
   }
-  for (const input of [dir,base,mode,groupMaven]) {
+  for (const input of [dir,base,mode,groupMaven,findReferences]) {
     input.addEventListener('input', clearBranch);
     input.addEventListener('change', clearBranch);
   }
@@ -4975,7 +5019,8 @@ function renderNewReview() {
     branchButton.disabled = true;
     put(branchResult, 'Reading committed changes…');
     try {
-      const s = await api('POST','/api/reviews/local/scope',{dir:dir.value,base:base.value,mode:mode.value,maven:groupMaven.checked});
+      const s = await api('POST','/api/reviews/local/scope',{dir:dir.value,base:base.value,mode:mode.value,
+        maven:groupMaven.checked,references:groupMaven.checked && findReferences.checked});
       if (request !== branchRequest) return;
       const n = x => x.toLocaleString('en-US');
       const folders = s.groups.slice(0,10).map(g => h('li', {},

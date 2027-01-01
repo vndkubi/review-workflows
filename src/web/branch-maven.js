@@ -42,16 +42,20 @@ function classify(files,poms) {
   });
 }
 
-// Only read regular ancestor blobs from the pinned tree. Never read a checkout POM.
-function inspect(dir,sha,files,deadline) {
-  if (!files.length) return [];
-  function git(args,input,maxBuffer) {
+// Share one deadline across the tree and all batches of regular blobs.
+function pinnedGit(dir,deadline) {
+  return (args,input,maxBuffer)=>{
     const timeout = deadline-Date.now();
     if (timeout<=0) throw Error();
     return execFileSync('git',['--no-lazy-fetch','--no-replace-objects','--no-optional-locks',...args],
       {cwd:dir,input,timeout,maxBuffer,windowsHide:true,stdio:['pipe','pipe','ignore'],
         env:{...process.env,GIT_TERMINAL_PROMPT:'0'}});
-  }
+  };
+}
+
+function inspect(dir,sha,files,deadline) {
+  if (!files.length) return [];
+  const git = pinnedGit(dir,deadline);
   const wanted = new Set(['pom.xml']);
   for (const file of files) {
     const parts = file.split('/');
@@ -66,16 +70,21 @@ function inspect(dir,sha,files,deadline) {
     }
   }
   const tree = git(['ls-tree','-r','--full-tree','-z',sha],null,32*1024*1024);
+  const poms = readPoms(git,tree,key=>wanted.has(key));
+  return classify(files,poms);
+}
+
+function readPoms(git,tree,wanted,parse) {
   const poms = new Map(), blobs = new Map();
   for (const entry of new TextDecoder('utf-8',{fatal:true}).decode(tree).split('\0')) {
     const tab = entry.indexOf('\t'), key = entry.slice(tab+1);
-    if (!wanted.has(key)) continue;
+    if (!wanted(key)) continue;
     poms.set(key,null);
     const match = /^100(?:644|755) blob ([a-f0-9]{40})$/.exec(entry.slice(0,tab));
     if (match) blobs.set(key,match[1]);
   }
-  if (!blobs.has('pom.xml')) return files.map(()=>null);
-  const parse = require('../../tools/route-parsers/modules');
+  if (!blobs.has('pom.xml')) return poms;
+  if (!parse) parse = require('../../tools/route-parsers/modules');
   const entries = [...blobs];
   // Many small modules can share the same byte budget. Never publish a prefix.
   let remaining = 4*1024*1024;
@@ -97,7 +106,35 @@ function inspect(dir,sha,files,deadline) {
     }
     if (pos!==data.length) throw Error();
   }
-  return classify(files,poms);
+  return poms;
+}
+
+function directories(tree) {
+  const result = new Map();
+  for (const entry of tree.toString('utf8').split('\0')) {
+    const match = /^040000 tree ([a-f0-9]{40})\t/.exec(entry);
+    if (match) result.set(entry.slice(match[0].length),match[1]);
+  }
+  return result;
+}
+
+function sameDirectory(pom,base,tip) {
+  const dir = pom.slice(0,-'/pom.xml'.length);
+  return !!dir && tip.has(dir) && tip.get(dir)===base.get(dir);
+}
+
+function lookup({dir,head,merge,targets,deadline}) {
+  const git = pinnedGit(dir,deadline);
+  const tree = sha=>git(['ls-tree','-rt','--full-tree','-z',sha],null,32*1024*1024);
+  const {descriptor,references} = require('../../tools/route-parsers/references');
+  const snapshot = tree(head);
+  const poms = readPoms(git,snapshot,key=>/(^|\/)pom\.xml$/.test(key),descriptor);
+  const rows = references(poms,new Set(targets));
+  if (!rows.length) return {rows};
+  const base = directories(tree(merge)), tip = directories(snapshot);
+  for (const row of rows) row.unchanged = sameDirectory(row.consumer,base,tip);
+  rows.sort((a,b)=>Number(b.unchanged)-Number(a.unchanged));
+  return {rows};
 }
 
 function summarize({dir,head,merge,changed,removed,deadline}) {
@@ -118,14 +155,26 @@ function summarize({dir,head,merge,changed,removed,deadline}) {
 }
 
 // Bound the optional CPU and Git work independently of the folder preview.
-async function preview(dir,pin,rows,deadline) {
+async function preview(dir,pin,rows,deadline,withReferences=false) {
   const gap = {gap:'Maven grouping unavailable. Check the optional route parsers and repository size.'};
-  const timeout = Math.min(5000,deadline-Date.now()-1000);
-  if (timeout<=0 || rows.length>50000) return gap;
+  if (rows.length>50000) return gap;
   const changed = [], removed = [];
   for (const {file,status} of rows) (status==='D'?removed:changed).push(file);
+  const totals = await bounded({dir,...pin,changed,removed},deadline,gap);
+  if (withReferences && totals.groups) {
+    const targets = totals.groups.filter(g=>g.side==='head' && g.kind==='direct').map(g=>g.pom);
+    totals.references = targets.length ? await bounded({dir,...pin,targets},deadline,
+      {gap:'Could not verify references within the read limits or from the declared module tree.'}) :
+      {gap:'No changed, directly declared modules at the branch tip to look up.'};
+  }
+  return totals;
+}
+
+async function bounded(input,deadline,gap) {
+  const timeout = Math.min(5000,deadline-Date.now()-1000);
+  if (timeout<=0) return gap;
   try {
-    const worker = new Worker(__filename,{workerData:{dir,...pin,changed,removed,deadline:Date.now()+timeout},
+    const worker = new Worker(__filename,{workerData:{...input,deadline:Date.now()+timeout},
       resourceLimits:{maxOldGenerationSizeMb:192}});
     return await new Promise(resolve=>{
       const timer = setTimeout(()=>{worker.terminate();resolve(gap);},timeout);
@@ -136,5 +185,5 @@ async function preview(dir,pin,rows,deadline) {
   } catch { return gap; }
 }
 
-if (require.main===module && parentPort) parentPort.postMessage(summarize(workerData));
-module.exports = {classify,preview};
+if (require.main===module && parentPort) parentPort.postMessage(workerData.targets?lookup(workerData):summarize(workerData));
+module.exports = {classify,preview,sameDirectory};
