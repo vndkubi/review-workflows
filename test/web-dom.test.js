@@ -1826,6 +1826,76 @@ test('Cost compares observed totals locally only for matching completed scope an
   assert.match(compare(JSON.stringify({...old, totalTokens:130, reportedTokens:130, reportedInput:110})), /-10 tokens/);
 });
 
+test('PR size sends bodyless GET requests from both single and batch buttons', async () => {
+  const app = makeContext();
+  await new Promise(resolve=>setImmediate(resolve));
+  app.AbortController = AbortController;
+  const sent = [];
+  app.fetch = async (url, options) => {
+    sent.push([url,options.method,options.body]);
+    const number = Number(new URL(url,'http://localhost').searchParams.get('pr'));
+    return {ok:true,json:async()=>({number,repo:'a/b',state:'OPEN',headRefOid:'c'.repeat(40),
+      changedFiles:1,additions:1,deletions:0,large:false,limits:{files:10,lines:10}})};
+  };
+  const preview = app.prSizePreview();
+  for (const ids of [[12],[12,13]]) {
+    preview.select('a/b',ids);
+    await elements(preview.panel).find(n=>n.tagName==='button').listeners.click();
+    assert.match(preview.panel.textContent,/a\/b#12/);
+  }
+  assert.deepEqual(sent,[12,12,13].map(n=>['/api/github/pr-size?repo=a%2Fb&pr='+n,'GET',undefined]));
+});
+
+test('PR size targets match the selected standard batch without coercing invalid IDs', () => {
+  const app = makeContext();
+  const ids = (raw,opts={}) => [...app.prSizeTargets(raw,opts)];
+  const twenty = Array.from({length:20},(_,i)=>i+1);
+  assert.deepEqual(ids('15, 12 15'),[15,12]);
+  assert.deepEqual(ids(twenty.join(',')),twenty);
+  for (const bad of ['', '0,2','01,3','1e2,3','1.2', '2,-3', '1,9007199254740992', [...twenty,21].join(',')])
+    assert.deepEqual(ids(bad),[]);
+  for (const opts of [{demo:true},{local:true},{reviewer:true}]) assert.deepEqual(ids('1,2',opts),[]);
+  assert.deepEqual(ids('12',{reviewer:true}),[12]);
+});
+
+test('batch PR size distinguishes incomplete totals and retries only missing rows in selection order', async () => {
+  const app = makeContext();
+  const numbers = [7,4,9], repo = 'sample/repo', rows = new Map(), log = [];
+  const controller = new AbortController();
+  const data = number => ({repo,number,state:'OPEN',headRefOid:'a'.repeat(40),changedFiles:number,
+    additions:2,deletions:3,large:number>8,limits:{files:8,lines:50}});
+  const fetchRow = async n => {
+    log.push(n);
+    if (n===4) throw Error('<failed>');
+    return {...data(n),previous:{id:'other__repo__7',input:88}};
+  };
+  const view = () => app.prSizeSummary(numbers,rows);
+  assert.doesNotMatch(view(),/0 files/);
+  await app.loadPrSizes(repo,numbers,rows,controller.signal,fetchRow,()=>{});
+  assert.deepEqual(log,numbers);
+  assert.equal(rows.get(7).previous,undefined);
+  assert.equal(rows.get(4).error,'<failed>');
+  assert.match(view(),/2 of 3.*1 large.*16 files.*10 changed lines/);
+  await app.loadPrSizes(repo,numbers,rows,controller.signal,async n=>{log.push(n);return data(n);},()=>{});
+  assert.deepEqual(log,[7,4,9,4]);
+  assert.match(view(),/3 of 3.*20 files.*15 changed lines/);
+  rows.clear();
+  await app.loadPrSizes(repo,numbers,rows,controller.signal,async n=>{
+    if (n===4) controller.abort();
+    return data(n+1);
+  },()=>{});
+  assert.deepEqual([...rows.keys()],[7]);
+  assert.ok(rows.get(7).error);
+  const max = Number.MAX_SAFE_INTEGER;
+  rows.set(4,{...data(4),changedFiles:max,large:true});
+  rows.set(9,data(9));
+  assert.match(view(),/2 of 3.*Totals unavailable/);
+  const pending = new Map();
+  await app.loadPrSizes(repo,[7,4],pending,new AbortController().signal,
+    async n=>n===7 ? {...data(n),repo:'other/repo'} : {...data(n),large:true},()=>{});
+  assert.ok(pending.get(7).error && pending.get(4).error);
+});
+
 test('PR size history compares full heads and separates a previous review from a rerun estimate', () => {
   const app = makeContext();
   const head = 'a'.repeat(40);

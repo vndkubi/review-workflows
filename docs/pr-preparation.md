@@ -4,8 +4,15 @@
 
 ## Before starting a large PR
 
-Enter one PR number in **New review** and choose **Check PR size**. Alongside
-GitHub's file and line counts, look for a saved standard review. It shows
+For one PR in **New review**, choose **Check PR size**. For a standard batch,
+enter up to 20 distinct PR numbers and choose **Check sizes for … PRs**.
+ARW reads one PR at a time in selection order without calling a model.
+**Stop checking** keeps completed rows. **Retry missing sizes** checks only
+failed or unfinished rows. Changing the selection clears the snapshots.
+Totals include successful rows only and count overlapping files and lines
+again for each PR. A failed size check leaves the selection unchanged.
+
+Look for a saved standard review alongside GitHub's file and line counts. It shows
 past planning and review calls, input tokens, cache share and uncached input.
 Open the saved review in a new tab and choose **Diagnostics → Cost** for details.
 

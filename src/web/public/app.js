@@ -416,7 +416,7 @@ async function render(options) {
     }
     else if (view === 'publish') await openPublish(await api('GET', `/api/prs/${encodeURIComponent(decodeURIComponent(arg))}?view=common`, undefined, signal));
     else if (view === 'benchmark') renderTaskBenchmark();
-    else if (view === 'new-review') renderNewReview();
+    else if (view === 'new-review') renderNewReview(signal);
     else if (view === 'repository' && !isDemoMode()) await renderRepository(arg,signal);
     else if (view === 'new-ticket') renderNewTicket();
     else if (view === 'insights') await renderInsights();
@@ -4846,7 +4846,133 @@ function savedPrCostPanel(previous, head) {
       ' in a new tab → Diagnostics → Cost'));
 }
 
-function renderNewReview() {
+function prSizeTargets(raw, {local, demo, reviewer}) {
+  if (local || demo || !/^[1-9]\d*(?:[ ,]+[1-9]\d*)*$/.test(raw.trim())) return [];
+  const {numbers, batch} = reviewScope(raw, false);
+  return numbers.length <= 20 && !(reviewer && batch) && numbers.every(Number.isSafeInteger) ? numbers : [];
+}
+
+async function loadPrSizes(repo, numbers, rows, signal, fetchRow, progress) {
+  // One metadata request at a time. On retry keep successful snapshots.
+  for (const n of numbers) {
+    if (signal.aborted) return;
+    if (rows.has(n) && !rows.get(n).error) continue;
+    let row;
+    try {
+      const s = await fetchRow(n);
+      const count = v => Number.isSafeInteger(v) && v >= 0;
+      if (s?.repo !== repo || s.number !== n || !['OPEN','MERGED','CLOSED'].includes(s.state) ||
+          typeof s.headRefOid !== 'string' || !/^[a-f0-9]{40}$/.test(s.headRefOid) ||
+          ![s.changedFiles,s.additions,s.deletions,s.additions+s.deletions,s.limits?.files,s.limits?.lines].every(count) ||
+          s.large !== (s.changedFiles > s.limits.files || s.additions+s.deletions > s.limits.lines))
+        throw Error('Incomplete or mismatched PR size data.');
+      const previous = s.previous?.id === repo.replace('/','__')+'__'+n ? s.previous : undefined;
+      row = {...s,previous};
+    } catch (err) {
+      row = {error:err?.message || 'Could not check PR size.'};
+    }
+    if (signal.aborted) return;
+    rows.set(n,row);
+    progress(n);
+  }
+}
+
+function prSizeSummary(numbers, rows) {
+  const known = numbers.map(n=>rows.get(n)).filter(s=>s && !s.error);
+  const label = known.length+' of '+numbers.length+' checked';
+  if (!known.length) return label+' · Sizes unknown';
+  const files = known.reduce((sum,s)=>sum+s.changedFiles,0);
+  const lines = known.reduce((sum,s)=>sum+s.additions+s.deletions,0);
+  const total = Number.isSafeInteger(files) && Number.isSafeInteger(lines)
+    ? costCount(files,'file')+' · '+costCount(lines,'changed line') : 'Totals unavailable';
+  return label+' · '+known.filter(s=>s.large).length+' large · '+total+' across checked PRs. Overlaps count again.';
+}
+
+function prSizePreview(signal) {
+  const status = h('div', {role:'status'}), list = h('div', {class:'stack'});
+  const check = h('button', {type:'button',class:'btn',onclick:()=>run(false)});
+  const retry = h('button', {type:'button',class:'btn',hidden:true,onclick:()=>run(true)},'Retry missing sizes');
+  const stop = h('button', {type:'button',class:'btn',hidden:true,onclick:()=>active?.abort()},'Stop checking');
+  const panel = h('div', {class:'stack',hidden:true},
+    h('div',{class:'row'}, check, retry, stop, h('small',{},'GitHub metadata and local history · No model calls')), status, list);
+  const rows = new Map(), slots = new Map();
+  let repo, numbers = [], active;
+  signal?.addEventListener('abort',()=>active?.abort(),{once:true});
+
+  function select(name, targets) {
+    if (name === repo && targets.join() === numbers.join()) return;
+    active?.abort();
+    active = null;
+    repo = name;
+    numbers = targets;
+    rows.clear();
+    slots.clear();
+    put(list);
+    put(status);
+    put(check, numbers.length > 1 ? 'Check sizes for '+numbers.length+' PRs' : 'Check PR size');
+    stop.hidden = retry.hidden = true;
+    check.disabled = false;
+    panel.hidden = !repo || !numbers.length;
+  }
+
+  function card(s, multiple) {
+    return [h('div', {class:s.large ? 'notice' : 'small'},
+      h('strong', {}, s.repo+'#'+s.number+' · '+s.state+' · '+s.headRefOid.slice(0,12)),
+      h('div', {}, costCount(s.changedFiles,'file')+' · '+costCount(s.additions+s.deletions,'changed line')+
+        ' (+'+fmtNum(s.additions)+' / −'+fmtNum(s.deletions)+')'),
+      s.large ? h('p', {}, 'Large diff. GitHub totals exceed '+fmtNum(s.limits.files)+' files or '+
+        fmtNum(s.limits.lines)+' changed lines. '+(s.state === 'OPEN' && !multiple
+          ? 'Check call, time and input limits in Reviewer mode before starting.' : 'Check the scope before starting.')) : null,
+      multiple ? null : h('small', {}, 'Snapshot only. The revision and reviewable paths may change. Token cost is unknown.')),
+      savedPrCostPanel(s.previous, s.headRefOid)];
+  }
+
+  async function run(missingOnly) {
+    if (panel.hidden || active || signal?.aborted) return;
+    const read = active = new AbortController();
+    const multiple = numbers.length > 1;
+    check.disabled = retry.hidden = true;
+    stop.hidden = !multiple;
+    if (!missingOnly) {
+      rows.clear();
+      slots.clear();
+      put(list);
+      if (multiple) for (const n of numbers) {
+        const slot = h('section', {class:'panel'}, '#'+n+' · Waiting');
+        slots.set(n,slot);
+        add(list,slot);
+      }
+    }
+    const summary = () => put(status, read.signal.aborted ? 'Stopped. ' : '',
+      prSizeSummary(numbers,rows), h('div',{class:'small'},'Snapshots only. Token cost is unknown.'));
+    if (multiple) summary();
+    else put(status, 'Checking PR size…');
+    try {
+      await loadPrSizes(repo,numbers,rows,read.signal,
+        n=>api('GET','/api/github/pr-size?repo='+encodeURIComponent(repo)+'&pr='+n,undefined,read.signal),
+        n=>{
+          const s = rows.get(n);
+          put(multiple ? slots.get(n) : status, s.error
+            ? h('p',{role:'alert'},'#'+n+' · '+s.error+' Try checking again.') : card(s,multiple));
+          if (multiple) summary();
+        });
+    } finally {
+      if (active === read && !signal?.aborted) {
+        if (multiple) {
+          for (const n of numbers) if (!rows.has(n)) put(slots.get(n),'#'+n+' · Not checked');
+          summary();
+        }
+        retry.hidden = !multiple || numbers.every(n=>rows.has(n) && !rows.get(n).error);
+        check.disabled = false;
+        stop.hidden = true;
+        active = null;
+      }
+    }
+  }
+  return {panel,select};
+}
+
+function renderNewReview(signal) {
   const repo = repoSelect(false);
   // One PR, or several to queue ("12, 15, 20"): one review job each, run one after another.
   const pr = h('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9][0-9, ]*', placeholder: 'PR number, or several to queue: 12, 15, 20', required: true });
@@ -4962,41 +5088,14 @@ function renderNewReview() {
       h('label', { class: 'field' }, 'Minutes including finalization', minutes),
       h('label', { class: 'field' }, 'Input token budget', inputBudget)),
     h('small', {}, 'Optional soft limit. New calls count reported input including cache and estimates for pending calls. Running calls can exceed the budget.'));
-  const sizeResult = h('div', { role: 'status' });
-  const sizeButton = h('button', { type: 'button', class: 'btn', onclick: checkSize }, 'Check PR size');
-  const sizePanel = h('div', { class: 'stack', hidden: true },
-    h('div', { class: 'row' }, sizeButton, h('small', {}, 'GitHub metadata and local history · No model calls')), sizeResult);
-  let sizeTarget = '', sizeRequest = 0;
-  async function checkSize() {
-    if (!sizeTarget || sizeButton.disabled) return;
-    const request = ++sizeRequest;
-    sizeButton.disabled = true;
-    put(sizeResult, 'Checking PR size…');
-    try {
-      const s = await api('GET', '/api/github/pr-size?' + sizeTarget);
-      if (request !== sizeRequest) return;
-      put(sizeResult, h('div', { class: s.large ? 'notice' : 'small' },
-        h('strong', {}, s.repo+'#'+s.number+' · '+s.state+' · '+s.headRefOid.slice(0,12)),
-        h('div', {}, fmtNum(s.changedFiles)+' files · '+fmtNum(s.additions+s.deletions)+' changed lines (+'
-          +fmtNum(s.additions)+' / −'+fmtNum(s.deletions)+')'),
-        s.large ? h('p', {}, 'Large diff. GitHub totals exceed '+fmtNum(s.limits.files)+' files or '
-          +fmtNum(s.limits.lines)+' changed lines. '+(s.state === 'OPEN'
-            ? 'Check call, time and input limits in Reviewer mode before starting.' : 'Check the scope before starting.')) : null,
-        h('small', {}, 'Snapshot only. The revision and reviewable paths may change. Token cost is unknown.')),
-        savedPrCostPanel(s.previous, s.headRefOid));
-    } catch (err) {
-      if (request === sizeRequest) put(sizeResult, h('p', { role: 'alert' }, err.message+' Try checking again.'));
-    } finally {
-      if (request === sizeRequest) sizeButton.disabled = false;
-    }
-  }
+  const sizes = prSizePreview(signal);
   const prPart = h('div', { class: 'stack' },
     h('label', { class: 'row' }, reviewer, ' Reviewer mode (pilot)'),
     limits,
     h('label', { class: 'field' }, 'Repository', repo),
     prList,
     h('label', { class: 'field' }, 'Pull request(s)', pr),
-    sizePanel,
+    sizes.panel,
     batchHelp,
     h('label', { class: 'field' }, 'Ticket', ticket));
   const branchResult = h('div', { role:'status' });
@@ -5170,15 +5269,7 @@ function renderNewReview() {
   function updateScope() {
     const local = source.value === 'local';
     const {numbers, batch} = reviewScope(pr.value,local);
-    const single = !local && !isDemoMode() && repo.value && /^[1-9]\d*$/.test(pr.value.trim()) && Number.isSafeInteger(numbers[0]);
-    const targetQuery = single ? 'repo='+encodeURIComponent(repo.value)+'&pr='+numbers[0] : '';
-    if (targetQuery !== sizeTarget) {
-      sizeTarget = targetQuery;
-      sizeRequest++;
-      sizePanel.hidden = !single;
-      sizeButton.disabled = false;
-      put(sizeResult);
-    }
+    sizes.select(repo.value,prSizeTargets(pr.value,{local,demo:isDemoMode(),reviewer:reviewer.checked}));
     const guarded = !local && reviewer.checked;
     limits.hidden = !guarded;
     batchHelp.hidden = guarded || local;
