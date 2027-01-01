@@ -447,7 +447,9 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['POST', /^\/api\/discovery$/, (m,q,body) => {
       let job;
       try { job = require('./discovery').job(body); }
-      catch { throw data.httpError(400,body?.mode === 'client-operations' ?
+      catch { throw data.httpError(400,body?.mode === 'request-fields' ?
+        'Choose a configured repository, two different local commits and a JSON path. Unavailable in restricted mode.' :
+        body?.mode === 'client-operations' ?
         'Check local repositories, revisions, paths and module names. Discovery is unavailable in restricted mode.' :
         body?.mode === 'java-scope' ?
         'Choose a configured server with a local revision. Source inspection is unavailable in restricted mode.' :

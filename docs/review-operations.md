@@ -2,6 +2,16 @@
 
 For a manually chosen PR, [start a single review](review.md#review-a-github-pr) and leave Watch off. For ongoing operations, choose [notifications](#watch-repositories-and-send-notifications), [submitted feedback](#learn-from-submitted-reviews) or [cost analysis](#tokens-per-completed-review).
 
+## Compare required request fields without client code
+
+In **Business discovery**, expand **Compare required JSON fields across revisions**. Choose a configured local repository, the same OpenAPI 3.0 or 3.1 JSON path at both commits, and a baseline and current ref. Install the optional route parsers with `npm ci --ignore-scripts --prefix tools/route-parsers`. The job reads Git locally and stores field names, locations and gaps. Restricted mode disables discovery.
+
+Search for a field or operation. Expand a result to distinguish a newly required property, one still declared outside the required list, and one no longer directly declared. The request body itself can become optional while fields remain required if a body is supplied. Check both commits and test an old request against the new server before drawing compatibility conclusions.
+
+The comparison matches identical HTTP methods, paths and unique operation IDs on POST, PUT, PATCH and DELETE. It reads top-level required lists on direct JSON objects and single local schema references. Check **Not compared** for unmatched routes, missing bodies, unsupported references and composed schemas. Read-only semantics, nested validation, other media types and actual server behavior remain outside scope. Duplicate JSON keys, path references or input limits can stop the job. Limits are 4 MiB and 2,000 selected operations per file, 10,000 changed fields and 20 seconds of parsing.
+
+Without an OpenAPI file, use PR or local review and inspect client calls, handlers, DTOs and tests directly. This comparison requires the two JSON snapshots.
+
 ## Find web and mobile clients for an API
 
 In **Business discovery**, open **Find web and mobile clients for an API** to plan which clients to retest. Install optional parsers once from the ARW checkout with `npm ci --ignore-scripts --prefix tools/route-parsers`. The dashboard reads Git objects locally without running the selected projects or calling a model. Unavailable in restricted mode.

@@ -194,26 +194,7 @@ function mobile(parser, s, moduleName) {
 
 // Locate the actual property in paths, never a lookalike in an example or description.
 function contract(s, prefix) {
-  const doc = JSON.parse(s);
-  if (!/^3\./.test(doc?.openapi) || !doc.paths) throw Error();
-  const ast = ts.parseJsonText('api.json', s);
-  if (ast.parseDiagnostics.length) throw Error();
-  const props = new Map();
-  function visit(n) {
-    if (ts.isObjectLiteralExpression(n)) {
-      const fields = new Map();
-      for (const prop of n.properties) {
-        if (!ts.isPropertyAssignment(prop) || !ts.isStringLiteral(prop.name) || fields.has(prop.name.text))
-          throw Error();
-        fields.set(prop.name.text, prop.initializer);
-      }
-      props.set(n, fields);
-    }
-    ts.forEachChild(n, visit);
-  }
-  visit(ast);
-  const root = ast.statements[0].expression;
-  const paths = props.get(props.get(root).get('paths'));
+  const {doc, ast, props, paths} = require('./openapi-json').parse(s);
   const rows = [],
     counts = new Map();
   for (const [route, item] of paths) {

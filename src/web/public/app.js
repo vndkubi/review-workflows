@@ -5440,6 +5440,85 @@ function renderJobs() {
 }
 
 // The log streams over Server-Sent Events as the job writes it.
+function requestFieldForm(repos) {
+  const repo=h('select',{required:true},h('option',{value:''},'Choose repository'),
+    repos.map(value=>h('option',{value},value)));
+  const base=h('input',{type:'text',required:true,maxlength:180,placeholder:'main'});
+  const head=h('input',{type:'text',required:true,maxlength:180,value:'HEAD'});
+  const file=h('input',{type:'text',required:true,maxlength:240,placeholder:'api/openapi.json'});
+  const status=h('p',{role:'status'}),start=h('button',{type:'submit',class:'btn primary'},'Compare request fields');
+  const form=h('form',{onsubmit:async e=>{
+    e.preventDefault();
+    if (start.disabled) return;
+    const body={mode:'request-fields',repo:repo.value,base:base.value.trim(),head:head.value.trim(),file:file.value.trim()};
+    if (body.base===body.head) { status.textContent='Choose different revisions.'; return; }
+    start.disabled=true;
+    status.textContent='Resolving both local revisions…';
+    try {
+      const job=await api('POST','/api/discovery',body);
+      await refreshJobs();
+      if (form.isConnected) location.hash='#/job/'+job.id;
+    } catch (err) { status.textContent=err.message; }
+    finally { start.disabled=false; }
+  }},h('label',{},'API repository',repo),
+    h('label',{},'OpenAPI JSON path from repository root',file),
+    h('div',{class:'pair-cells'},h('label',{},'Baseline revision',base),h('label',{},'Current revision',head)),
+    start,status);
+  return h('details',{class:'panel'},h('summary',{},h('strong',{},'Compare required JSON fields across revisions')),
+    h('p',{},'Find changes to request bodies in one OpenAPI 3.0 or 3.1 JSON file. No client checkout needed.'),
+    h('p',{class:'muted'},'Use the same path in both revisions. Requires optional route parsers. Jobs keep local field names and line numbers.'),form);
+}
+
+function requestFieldResult({args,requests}) {
+  const [,repo,base,head,file]=args;
+  const {compared,changes,gaps}=requests;
+  const search=h('input',{type:'search',placeholder:'Route, operation ID or field'});
+  const list=h('div',{}),count=h('p',{role:'status'});
+  const labels={required:'Listed as required',unlisted:'Declared, not listed as required',undeclared:'Not directly declared'};
+  const field=(f,k)=>labels[f[k]]+(f[k+'Line']?' · line '+f[k+'Line']:'');
+  const cite=(name,r)=>h('div',{},h('strong',{},name),h('p',{},'Operation · line '+r.operation),
+    h('p',{},r.schema+' · line '+r.line),h('p',{},r.required?'Required list · line '+r.required:'No required list'),
+    h('p',{},r.body?'Body required':'Body optional'));
+  function draw() {
+    const query=search.value.trim().toLowerCase();
+    const rows=changes.filter(r=>[r.key,r.id,...r.fields.map(f=>f.name)].some(s=>s.toLowerCase().includes(query)));
+    count.textContent=rows.length+' of '+changes.length+' changed operations shown';
+    put(list,rows.map(r=>{
+      const added=r.fields.filter(f=>f.after==='required').length;
+      return h('details',{class:'panel'},h('summary',{},h('strong',{},r.id),
+        added?h('span',{class:'chip'},added+' added to required list'):null,
+        r.fields.length>added?h('span',{class:'chip'},(r.fields.length-added)+' off required list'):null,
+        r.before.body!==r.after.body?h('span',{class:'chip'},'Body rule changed'):null,h('code',{},r.key)),
+        r.before.body!==r.after.body?h('p',{},r.after.body?'Request body now required':'Request body now optional'):null,
+        r.fields.map(f=>h('div',{class:'length-pair'},h('bdi',{},h('strong',{},f.name)),
+          h('div',{class:'pair-cells'},h('div',{},'Baseline · '+field(f,'before')),h('div',{},'Current · '+field(f,'after'))))),
+        h('div',{class:'pair-cells'},cite('Baseline',r.before),cite('Current',r.after)),
+        h('p',{},'Replay an older request in a test environment. Check validation and the saved result before changing clients.'));
+    }));
+  }
+  search.addEventListener('input',draw);
+  draw();
+  const missing=h('div',{});
+  let offset=0;
+  function more() {
+    const chunk=gaps.slice(offset,offset+50);
+    offset+=chunk.length;
+    missing.append(...chunk.map(g=>h('p',{},h('strong',{},g.key),' · '+g.reason)));
+    next.hidden=offset>=gaps.length;
+  }
+  const next=h('button',{type:'button',class:'btn',onclick:more},'Show more gaps');
+  more();
+  return h('section',{class:'flow-discovery'},h('h2',{},'Request field changes'),
+    h('p',{},repo+' · '+file),
+    h('p',{},compared?changes.length+' changed · '+compared+' operations compared · '+gaps.length+' not compared':
+      'No comparable request schemas. Check the selected file and coverage gaps.'),
+    h('p',{},'Checks explicit top-level required lists and body flags for POST, PUT, PATCH and DELETE. Other constraints, nested fields and runtime behavior are unverified.'),
+    h('details',{},h('summary',{},'Pinned revisions'),h('p',{},'Baseline · '+base),h('p',{},'Current · '+head)),
+    changes.length?[h('label',{},'Find a change',search),count,list]:null,
+    gaps.length?h('details',{class:'panel'},h('summary',{},'Not compared ('+gaps.length+')'),missing,next):null,
+    h('a',{href:'#/discovery'},'Back to business discovery'));
+}
+
 function clientOperationForm(side) {
   const form=h('form',{}), status=h('p',{role:'status'});
   const inputs={};
@@ -5686,6 +5765,7 @@ function renderDiscovery() {
     h('a',{href:'#/'},'← Review inbox'),h('h1',{},'Business discovery'),
     h('p',{},'Inspect local source without a PR, SPEC or model.'),
     h('p',{},'Use HEAD, a local branch such as master, a remote-tracking ref such as refs/remotes/origin/main, or a full commit ID. No fetch. Uncommitted edits are excluded.'),
+    requestFieldForm(repos),
     clientOperationForm(side),
     h('h2',{},'Trace Angular writes through OpenAPI to Java services and repositories'),
     repos.length < 2 ? h('p',{class:'notice'},'For flow tracing, add two local checkouts in ',h('a',{href:'#/settings/workspace'},'Workspace settings'),'.') : null,
@@ -6651,7 +6731,8 @@ async function loadDiscovery(job,progress,signal,baseline) {
   if (job.kind !== 'discovery' || job.status !== 'succeeded') return;
   try {
     const result = await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
-    if (!signal?.aborted) put(progress,result.operations ? clientOperationResult(result,job,signal,baseline) :
+    if (!signal?.aborted) put(progress,result.requests ? requestFieldResult(result) :
+      result.operations ? clientOperationResult(result,job,signal,baseline) :
       result.scope ? javaScopeResult(result) : discoveryResult(result,job,signal));
   } catch (err) {
     if (!signal?.aborted) put(progress,h('p',{class:'notice'},err.message));

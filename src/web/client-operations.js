@@ -3,10 +3,10 @@ const {execFileSync} = require('node:child_process');
 const {Worker, isMainThread, parentPort, workerData} = require('node:worker_threads');
 
 const fields=['web','mobile','server','api','prefix','sdk','dart','helper','enums','enumModule'];
+const file=(s,ext)=>/^[\w.-]+(?:\/[\w.-]+)*$/.test(s) && !s.split('/').some(x=>/^\.+$/.test(x)) && s.endsWith(ext);
 function options(values) {
   if (values.length !== fields.length || values.some(x=>typeof x !== 'string' || x.length>240)) throw Error();
   const o=Object.fromEntries(fields.map((k,i)=>[k,values[i]]));
-  const file=(s,ext)=>/^[\w.-]+(?:\/[\w.-]+)*$/.test(s) && !s.split('/').some(x=>/^\.+$/.test(x)) && s.endsWith(ext);
   const moduleName=s=>/^[\w@#./-]+$/.test(s);
   if (!file(o.web,'.ts') || !file(o.mobile,'.dart') || !file(o.server,'.ts') || !file(o.api,'.json') ||
       !/^\/[\w.-]+(?:\/[\w.-]+)*$/.test(o.prefix) || !moduleName(o.sdk) ||
@@ -17,6 +17,12 @@ function options(values) {
 }
 
 function job(body,pin) {
+  if (body.mode==='request-fields') {
+    const base=pin(body.repo,body.base),head=pin(body.repo,body.head);
+    const args=[body.mode,base.repo,base.sha,head.sha,body.file];
+    validate(args);
+    return {kind:'discovery',title:'Request fields · '+base.repo,args};
+  }
   const args=['client-operations'];
   for (const k of ['web','mobile','server']) {
     const {repo,sha}=pin(body[k].repo,body[k].ref);
@@ -28,6 +34,11 @@ function job(body,pin) {
 }
 
 function validate(args) {
+  if (args[0]==='request-fields') {
+    if (args.length!==5 || args[2]===args[3] || ![2,3].every(i=>/^[a-f0-9]{40}$/.test(args[i])) ||
+        typeof args[4]!=='string' || args[4].length>240 || !file(args[4],'.json')) throw Error();
+    return {api:args[4]};
+  }
   if (args[0]!=='client-operations' || ![2,4,6].every(i=>/^[a-f0-9]{40}$/.test(args[i]))) throw Error();
   return options(args.slice(7));
 }
@@ -47,6 +58,15 @@ function source({cwd,sha},file,limit) {
 
 async function inspect(args,pin) {
   const o=validate(args);
+  if (args[0]==='request-fields') {
+    const files={};
+    for (const [key,i] of [['baseline',2],['current',3]]) {
+      const repo=pin(args[1],args[i]);
+      try { files[key]=source(repo,o.api,4194304); }
+      catch { throw Error('Cannot read supported '+key+' JSON file. Check path, size, UTF-8 and revision.'); }
+    }
+    return analyze(args,{files,requests:true});
+  }
   const [web,mobile,server]=[1,3,5].map(i=>pin(args[i],args[i+1]));
   const files={};
   for (const [key,repo] of Object.entries({web,mobile,server,api:server,enums:server})) {
@@ -54,15 +74,20 @@ async function inspect(args,pin) {
     try { files[key]=source(repo,o[key],key==='api'?4194304:524288); }
     catch { throw Error('Cannot read supported '+key+' file. Check Git path, size, UTF-8 and revision.'); }
   }
+  return analyze(args,{files,o});
+}
+
+function analyze(args,workerData) {
   return new Promise((resolve,reject)=>{
-    const worker=new Worker(__filename,{workerData:{files,o},resourceLimits:{maxOldGenerationSizeMb:256}});
+    const worker=new Worker(__filename,{workerData,resourceLimits:{maxOldGenerationSizeMb:256}});
     const timer=setTimeout(()=>{worker.terminate();reject(Error('Cannot read supported files within 20 seconds.'));},20000);
     worker.once('error',()=>reject(Error()));
     worker.once('exit',()=>{clearTimeout(timer);reject(Error());});
     worker.once('message',({rows,missing})=>{
       clearTimeout(timer);
-      if (rows) resolve({args,operations:rows});
+      if (rows) resolve(workerData.requests?{args,requests:rows}:{args,operations:rows});
       else reject(Error(missing?'Install parsers with npm ci --ignore-scripts --prefix tools/route-parsers.':
+        workerData.requests?'Cannot read supported OpenAPI 3.0 or 3.1 JSON. Check duplicate keys, path references and size limits.':
         'Cannot read supported source. Check TypeScript and OpenAPI 3 JSON for errors, duplicate keys or unsupported paths.'));
     });
   });
@@ -71,6 +96,11 @@ async function inspect(args,pin) {
 if (!isMainThread && require.main===module) {
   (async()=>{
     try {
+      if (workerData.requests) {
+        const {baseline,current}=workerData.files;
+        const {compare}=require('../../tools/route-parsers/request-fields');
+        return parentPort.postMessage({rows:compare(baseline,current)});
+      }
       const {analyze}=require('../../tools/route-parsers/client-operations');
       parentPort.postMessage({rows:await analyze(workerData.files,workerData.o)});
     } catch (err) { parentPort.postMessage({missing:err.code==='MODULE_NOT_FOUND'||err.code==='ENOENT'}); }
