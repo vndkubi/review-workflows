@@ -21,6 +21,22 @@ The remaining count only subtracts path exclusions and other deleted files.
 It cannot predict review units, tokens or cost. The preview does not fetch
 remote updates or pin a later review. Recheck after moving either branch.
 
+For Maven projects, select **Group by Maven module** before checking size.
+Expand **Changed modules by file count** to see which modules share a folder.
+ARW reads literal module declarations from the root `pom.xml` down. A module
+that needs a profile anywhere on that path is marked conditional. The same
+module can appear twice. Deletions use the fork, other changes use the tip.
+Root files and unassigned files count separately. Missing, ambiguous and
+unsupported POMs leave paths unassigned. No build runs and no active profile,
+runtime impact or review coverage is inferred.
+
+Grouping uses the optional parser installed by
+`npm ci --ignore-scripts --prefix tools/route-parsers`. The folder preview
+still works without it. Grouping has a five-second budget and inspects up
+to 50,000 changed paths. Each revision allows a 32 MiB Git tree listing,
+and 4 MiB total for POM reads in batches of up to 256. A POM over 512 KiB
+is unsupported. These limits apply only to the preview.
+
 Suppose you have staged `fees.js`, edited a tracked `orders.js` without
 staging it, and created an untracked `scratch.txt`. Choose **one** snapshot.
 

@@ -620,7 +620,7 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       const dir = String(body.dir || '').trim(), base = String(body.base || 'main').trim();
       if (body.mode!=='branch' || !path.isAbsolute(dir) || !/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(base))
         throw data.httpError(400,'Choose a local repository and a base branch.');
-      try { return await require('./branch-scope').branchScope(dir,base); }
+      try { return await require('./branch-scope').branchScope(dir,base,null,body.maven===true); }
       catch { throw data.httpError(409,'Cannot verify this comparison. Check the repository, branch and base, then retry.'); }
     }],
     ['POST', /^\/api\/reviews\/local$/, async (m, q, body) => {

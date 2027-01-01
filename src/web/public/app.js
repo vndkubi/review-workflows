@@ -4940,8 +4940,24 @@ function renderNewReview() {
     batchHelp,
     h('label', { class: 'field' }, 'Ticket', ticket));
   const branchResult = h('div', { role:'status' });
+  const groupMaven = h('input', { type:'checkbox' });
+  function mavenSummary(m) {
+    if (!m) return null;
+    if (m.gap) return h('p', {class:'notice'}, m.gap);
+    const rows = m.groups.map(g=>h('li', {},
+      h('strong', {}, g.pom.slice(0,-8)), ' · '+fmtNum(g.files)+' files',
+      g.kind==='conditional' ? ' · Depends on profile' : ' · Direct declaration',
+      g.side==='deleted' ? ' · Deleted since fork' : ' · Branch tip'));
+    return h('div', {class:'stack'},
+      h('strong', {}, 'Maven declarations · '+fmtNum(m.groups.length)+' groups'),
+      h('span', {}, fmtNum(m.direct)+' files in declared modules · '+fmtNum(m.conditional)+' depend on profiles'),
+      h('span', {}, fmtNum(m.root)+' near the root POM · '+fmtNum(m.unknown)+' unassigned'),
+      h('small', {}, 'Profiles and builds were not run. Deleted files use the POM at the fork. Other files use the branch tip.'),
+      rows.length ? h('details', {}, h('summary', {}, 'Changed modules by file count'), h('ol', {}, rows)) : null);
+  }
   const branchButton = h('button', { class:'btn', type:'button' }, 'Check branch size');
   const branchPanel = h('div', { class:'stack', hidden:true },
+    h('label', {class:'row'}, groupMaven, 'Group by Maven module (optional)'),
     h('div', { class:'row' }, branchButton, h('small', {}, 'Committed changes only · Local Git · No model calls')), branchResult);
   let branchRequest = 0;
   function clearBranch() {
@@ -4950,7 +4966,7 @@ function renderNewReview() {
     branchButton.disabled = !dir.value.trim();
     put(branchResult);
   }
-  for (const input of [dir,base,mode]) {
+  for (const input of [dir,base,mode,groupMaven]) {
     input.addEventListener('input', clearBranch);
     input.addEventListener('change', clearBranch);
   }
@@ -4959,7 +4975,7 @@ function renderNewReview() {
     branchButton.disabled = true;
     put(branchResult, 'Reading committed changes…');
     try {
-      const s = await api('POST','/api/reviews/local/scope',{dir:dir.value,base:base.value,mode:mode.value});
+      const s = await api('POST','/api/reviews/local/scope',{dir:dir.value,base:base.value,mode:mode.value,maven:groupMaven.checked});
       if (request !== branchRequest) return;
       const n = x => x.toLocaleString('en-US');
       const folders = s.groups.slice(0,10).map(g => h('li', {},
@@ -4972,6 +4988,7 @@ function renderNewReview() {
         h('span', {}, s.branch+' @ '+s.head.slice(0,12)+' compared with '+s.baseRef+' @ '+s.baseTip.slice(0,12)),
         h('span', {}, n(s.remaining)+' files left after excluding '+n(s.skipped)+' by path and '+n(s.removed)+' other deletions.'),
         h('small', {}, 'Totals include excluded files and '+n(s.renamed)+' renames. '+n(s.binary)+' binary files contribute no line counts. Review scope and cost can vary.'),
+        mavenSummary(s.maven),
         folders.length ? h('details', {}, h('summary', {}, 'Largest changes by folder'),
           h('ol', {}, folders), s.groups.length > 10 ? n(s.groups.length-10)+' more groups omitted.' : null) : null,
         h('small', {}, 'Changes since '+s.merge.slice(0,12)+'. Check again if either branch moves. Starting a review reads Git again.')));

@@ -4,10 +4,9 @@ const {isSkipped} = require('../lib/evidence-pack');
 
 // Git emits the raw records first, followed by numstat. Check both lists
 // before assigning a deletion or rename to a directory. Paths may contain tabs.
-function summarize(stdout,stderr) {
+function summarize(stdout,stderr,rows=[]) {
   const cells = stdout.split('\0');
   if (cells.pop()!=='' || stdout.includes('\uFFFD')) throw Error();
-  const rows = [];
   let i = 0;
   while (cells[i]?.startsWith(':')) {
     const match = /^:[0-7]{6} [0-7]{6} [a-f0-9]+ [a-f0-9]+ ([AMDT]|R\d+)$/.exec(cells[i++]);
@@ -46,7 +45,7 @@ function summarize(stdout,stderr) {
     groups:[...groups.values()].sort((a,b)=>b.lines-a.lines || b.files-a.files)};
 }
 
-async function branchScope(dir,base,read) {
+async function branchScope(dir,base,read,maven=false) {
   const deadline = Date.now()+20000;
   const run = read || (args=>exec('git',['--no-optional-locks','--no-lazy-fetch','--no-replace-objects',
     '-c','core.fsmonitor=false',...args],{cwd:dir,windowsHide:true,maxBuffer:32*1024*1024,
@@ -75,7 +74,9 @@ async function branchScope(dir,base,read) {
   const pin = await snapshot();
   const diff = await run(['diff','--no-color','--no-ext-diff','--no-textconv','-M',
     '--raw','--numstat','-z',pin.merge,pin.head,'--']);
-  const totals = summarize(diff.stdout,diff.stderr);
+  const rows = [];
+  const totals = summarize(diff.stdout,diff.stderr,rows);
+  if (maven) totals.maven = await require('./branch-maven').preview(dir,pin,rows,deadline);
   const current = await snapshot();
   if (Object.keys(pin).some(k=>pin[k]!==current[k])) throw Error('Branch changed');
   return {...pin,...totals};
