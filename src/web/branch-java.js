@@ -2,7 +2,7 @@
 const {execFileSync} = require('node:child_process');
 const path = require('node:path');
 
-function select(tree,changed,links,targets) {
+function select(tree,changed,links,targets,base) {
   const files=[], boundaries=new Set();
   const entries=new TextDecoder('utf-8',{fatal:true}).decode(tree).split('\0');
   for (const entry of entries) {
@@ -20,10 +20,12 @@ function select(tree,changed,links,targets) {
     while (parts.length) {
       const dir=parts.join('/')+'/', pom=dir+'pom.xml';
       if (boundaries.has(pom) || links.has(pom) || targets.has(pom)) {
-        if (file.startsWith(dir+'src/main/java/') &&
-            (links.has(pom) || (targets.has(pom) && changed.has(file)))) {
+        const producer=changed.has(file) && targets.has(pom);
+        const consumer=links.has(pom) && (!base || (!changed.has(file) && base.has(file)));
+        if (file.startsWith(dir+'src/main/java/') && (producer || consumer)) {
+          if (base && producer && base.has(file)) throw Error();
           if (files.length>=3000) throw Error();
-          files.push({file,pom,hash:match[1],imports:[],types:[],use:new Map(),dot:new Map()});
+          files.push({file,pom,producer,consumer,hash:match[1],imports:[],types:[],use:new Map(),dot:new Map()});
         }
         break;
       }
@@ -39,7 +41,7 @@ function integer(n) {
   return b;
 }
 
-function parse(git,files,deadline) {
+function parse(git,files,deadline,extended) {
   const data=git(['cat-file','--batch'],files.map(f=>f.hash+'\n').join(''),16*1024*1024);
   const frames=[integer(files.length)];
   let start=0;
@@ -50,7 +52,8 @@ function parse(git,files,deadline) {
     const end=nl+1+Number(len);
     if (data[end]!==10) throw Error();
     const body=data.subarray(nl+1,end);
-    new TextDecoder('utf-8',{fatal:true}).decode(body);
+    const text=new TextDecoder('utf-8',{fatal:true}).decode(body);
+    if (extended && f.consumer) f.lines=text.split('\n');
     frames.push(integer(body.length),body);
     start=end+1;
   }
@@ -77,38 +80,60 @@ function parse(git,files,deadline) {
   if (files.some(f=>!f.seen)) throw Error();
 }
 
-function scan(git,head,changed,refs,deadline) {
+// Restrict the second pass to direct edges with changed Java at the tip.
+// Compare full Git records (mode, object and path), including rename targets.
+function unchangedFiles(git,tree,merge) {
+  const decode=buf=>new TextDecoder('utf-8',{fatal:true}).decode(buf).split('\0');
+  const base=git(['ls-tree','-r','--full-tree','-z',merge],null,32*1024*1024);
+  const old=new Set(decode(base).filter(s=>s.endsWith('.java')));
+  const same=new Set();
+  for (const entry of decode(tree)) {
+    if (old.has(entry)) same.add(entry.slice(entry.indexOf('\t')+1));
+  }
+  return same;
+}
+
+function scan(git,head,changed,refs,deadline,merge) {
   const links=new Map(),targets=new Set(),rows=[];
+  const modules=new Set();
+  if (merge) for (const file of changed) {
+    if (!file.endsWith('.java')) continue;
+    const at=file.lastIndexOf('/src/main/java/');
+    if (at>0) modules.add(file.slice(0,at)+'/pom.xml');
+  }
   for (const r of refs) {
-    if (!r.unchanged) continue;
+    if (merge ? r.unchanged!==false || !modules.has(r.producer) : !r.unchanged) continue;
     if (!links.has(r.consumer)) links.set(r.consumer,new Set());
     links.get(r.consumer).add(r.producer);
     targets.add(r.producer);
   }
   if (!links.size || !changed.length) return {rows,skipped:0};
   const tree=git(['ls-tree','-r','--full-tree','-z',head],null,32*1024*1024);
-  const files=select(tree,new Set(changed),links,targets);
-  if (!files.some(f=>targets.has(f.pom)) || !files.some(f=>links.has(f.pom))) return {rows,skipped:0};
-  parse(git,files,deadline);
+  const base=merge && unchangedFiles(git,tree,merge);
+  const files=select(tree,new Set(changed),links,targets,base);
+  if (!files.some(f=>f.producer) || !files.some(f=>f.consumer)) return {rows,skipped:0};
+  parse(git,files,deadline,merge);
   const types=new Map();
+  let split=0;
   for (const f of files) {
-    if (f.invalid || !targets.has(f.pom)) continue;
+    if (f.invalid || !f.producer) continue;
     for (const t of f.types) types.set(t.value,types.has(t.value)?null:{f,line:t.line});
   }
   for (const f of files) {
-    if (f.invalid || !links.has(f.pom)) continue;
+    if (f.invalid || !f.consumer) continue;
     for (const {value:type,line} of f.imports) {
       const decl=types.get(type);
       if (!decl || !links.get(f.pom).has(decl.f.pom)) continue;
       const id=type.slice(type.lastIndexOf('.')+1);
       const site=f.use.get(id) || f.dot.get(id);
       if (!site) continue;
+      if (merge && !f.use.has(id) && !f.lines[site-1].includes(id+'.')) { split++; continue; }
       if (rows.length>=1000) throw Error();
       rows.push({file:f.file,line,type,source:decl.f.file,sourceLine:decl.line,
         site,kind:f.use.has(id)?'type':'qualifier'});
     }
   }
-  return {rows,skipped:files.filter(f=>f.invalid).length};
+  return {rows,skipped:files.filter(f=>f.invalid).length,...(merge?{split}:{})};
 }
 
 module.exports={scan};

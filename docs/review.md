@@ -60,6 +60,16 @@ worker allows five seconds, a 32 MiB tree listing, 3,000 files, 512 KiB per
 file, a 16 MiB Git batch and 1,000 results. If unavailable, use the Maven
 references. These limits do not change review coverage.
 
+If several modules changed together, select **Also check unchanged Java files
+in changed directories**. For example, a module may have a new POM and an
+untouched file that imports a type from another module's changed source.
+The extra section counts sites, so one file may appear more than once.
+It compares the importing file's path, mode and blob at the fork and tip.
+The rest of its directory can differ. A qualifier needs a dot immediately
+after its name on the same line in this pass. The extra worker has the same
+limits and shares the overall preview deadline. If it cannot finish, inspect
+the original results or retry with a narrower comparison.
+
 Lookup follows literal, unconditional module paths from the root POM. It
 matches unique group and artifact names among those modules. It checks direct
 JAR dependencies with default, compile or runtime scope and no classifier.

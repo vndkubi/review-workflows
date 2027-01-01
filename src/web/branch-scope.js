@@ -45,7 +45,7 @@ function summarize(stdout,stderr,rows=[]) {
     groups:[...groups.values()].sort((a,b)=>b.lines-a.lines || b.files-a.files)};
 }
 
-async function branchScope(dir,base,read,maven=false,references=false,java=false) {
+async function branchScope(dir,base,read,maven=false,references=false,java=false,extended=false) {
   const deadline = Date.now()+20000;
   const run = read || (args=>exec('git',['--no-optional-locks','--no-lazy-fetch','--no-replace-objects',
     '-c','core.fsmonitor=false',...args],{cwd:dir,windowsHide:true,maxBuffer:32*1024*1024,
@@ -76,7 +76,7 @@ async function branchScope(dir,base,read,maven=false,references=false,java=false
     '--raw','--numstat','-z',pin.merge,pin.head,'--']);
   const rows = [];
   const totals = summarize(diff.stdout,diff.stderr,rows);
-  if (maven) totals.maven = await require('./branch-maven').preview(dir,pin,rows,deadline,references,java);
+  if (maven) totals.maven = await require('./branch-maven').preview(dir,pin,rows,deadline,references,java,extended);
   const current = await snapshot();
   if (Object.keys(pin).some(k=>pin[k]!==current[k])) throw Error('Branch changed');
   return {...pin,...totals};

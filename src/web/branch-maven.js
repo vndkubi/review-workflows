@@ -155,7 +155,7 @@ function summarize({dir,head,merge,changed,removed,deadline}) {
 }
 
 // Bound the optional CPU and Git work independently of the folder preview.
-async function preview(dir,pin,rows,deadline,withReferences=false,java=false) {
+async function preview(dir,pin,rows,deadline,withReferences=false,java=false,extended=false) {
   const gap = {gap:'Maven grouping unavailable. Check the optional route parsers and repository size.'};
   if (rows.length>50000) return gap;
   const changed = [], removed = [];
@@ -171,6 +171,13 @@ async function preview(dir,pin,rows,deadline,withReferences=false,java=false) {
       totals.java=refs.length ? await bounded({dir,...pin,changed,refs},deadline,
         {gap:'Java lookup unavailable. Check JDK 11+ and the preview limits. Maven results are still available.'}) :
         {gap:'No unchanged referencing directories to check for Java imports.'};
+      if (extended) {
+        const mixed=totals.references.rows.filter(r=>r.unchanged===false);
+        totals.mixedJava=mixed.length ?
+          await bounded({dir,...pin,changed,refs:mixed,extended},deadline,
+            {gap:'Could not check unchanged files in changed directories. Check the JDK and preview limits.'}) :
+          {gap:'No changed referencing directories to check.'};
+      }
     }
   }
   return totals;
@@ -193,7 +200,8 @@ async function bounded(input,deadline,gap) {
 
 if (require.main===module && parentPort) {
   const {dir,head,changed,refs,deadline}=workerData;
-  parentPort.postMessage(refs ? require('./branch-java').scan(pinnedGit(dir,deadline),head,changed,refs,deadline) :
+  parentPort.postMessage(refs ? require('./branch-java').scan(pinnedGit(dir,deadline),head,changed,refs,deadline,
+    workerData.extended ? workerData.merge : undefined) :
     workerData.targets ? lookup(workerData) : summarize(workerData));
 }
 module.exports = {classify,preview,sameDirectory};

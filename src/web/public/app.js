@@ -4947,15 +4947,22 @@ function renderNewReview() {
   const findJava = h('input', {type:'checkbox'});
   const javaOption = h('label', {class:'row',hidden:true}, findJava,
     'Locate Java imports in unchanged directories (JDK 11+)');
-  function javaSummary(data) {
+  const mixedJava = h('input', {type:'checkbox'});
+  const mixedOption = h('label', {class:'row',hidden:true}, mixedJava,
+    'Also check unchanged Java files in changed directories');
+  function javaSummary(data, mixed=false) {
     if (!data) return null;
     if (data.gap) return h('p',{class:'notice'},data.gap);
-    const scope=h('small',{},'Explicit imports in src/main/java at the branch tip. ',
+    const scope=h('small',{},mixed ? 'The importing file is identical at the fork and tip. Other files in its directory changed. ' : '',
+      'Explicit imports in src/main/java at the branch tip. ',
       'Check the diff and the resolved dependency before deciding what to test. ',
       'A matching name does not prove runtime impact.');
     const gap=data.skipped ? h('p',{class:'notice'},'Could not parse or support '+data.skipped+' Java files.') : null;
-    if (!data.rows.length) return h('div',{class:'stack'},gap,'No matching Java sites in the supported scope.',scope);
-    const search=h('input',{type:'search',placeholder:'Type or path','aria-label':'Filter Java sites'});
+    const split=data.split ? h('small',{},'Skipped '+data.split+' names without an adjacent dot on the same line.') : null;
+    if (!data.rows.length) return h('div',{class:'stack'},gap,split,mixed ?
+      'No matching Java sites in unchanged files within changed directories.' : 'No matching Java sites in the supported scope.',scope);
+    const search=h('input',{type:'search',placeholder:'Type or path',
+      'aria-label':mixed?'Filter sites in changed directories':'Filter Java sites'});
     const list=h('ol',{}), count=h('small',{'aria-live':'polite'});
     const more=h('button',{type:'button',class:'btn'},'Show more Java sites');
     let limit=10;
@@ -4976,8 +4983,9 @@ function renderNewReview() {
     search.addEventListener('input',()=>{limit=10;render();});
     more.addEventListener('click',()=>{limit+=10;render();});
     render();
-    return h('details',{},h('summary',{},'Java sites to inspect · '+data.rows.length),
-      h('div',{class:'stack'},scope,gap,search,count,list,more));
+    const title=mixed?'Unchanged files in changed directories · ':'Java sites to inspect · ';
+    return h('details',{},h('summary',{},title+data.rows.length+(mixed?' sites':'')),
+      h('div',{class:'stack'},scope,gap,split,search,count,list,more));
   }
   function referenceSummary(data) {
     if (!data) return null;
@@ -5029,13 +5037,14 @@ function renderNewReview() {
       h('span', {}, fmtNum(m.root)+' near the root POM · '+fmtNum(m.unknown)+' unassigned'),
       h('small', {}, 'Profiles and builds were not run. Deleted files use the POM at the fork. Other files use the branch tip.'),
       javaSummary(m.java),
+      javaSummary(m.mixedJava,true),
       referenceSummary(m.references),
       rows.length ? h('details', {}, h('summary', {}, 'Changed modules by file count'), h('ol', {}, rows)) : null);
   }
   const branchButton = h('button', { class:'btn', type:'button' }, 'Check branch size');
   const branchPanel = h('div', { class:'stack', hidden:true },
     h('label', {class:'row'}, groupMaven, 'Group by Maven module (optional)'),
-    referenceOption, javaOption,
+    referenceOption, javaOption, mixedOption,
     h('div', { class:'row' }, branchButton, h('small', {}, 'Committed changes only · Local Git · No model calls')), branchResult);
   let branchRequest = 0;
   function clearBranch() {
@@ -5044,11 +5053,13 @@ function renderNewReview() {
     if (referenceOption.hidden) findReferences.checked = false;
     javaOption.hidden = !findReferences.checked;
     if (javaOption.hidden) findJava.checked = false;
+    mixedOption.hidden = !findJava.checked;
+    if (mixedOption.hidden) mixedJava.checked = false;
     branchPanel.hidden = source.value !== 'local' || mode.value !== 'branch' || isDemoMode();
     branchButton.disabled = !dir.value.trim();
     put(branchResult);
   }
-  for (const input of [dir,base,mode,groupMaven,findReferences,findJava]) {
+  for (const input of [dir,base,mode,groupMaven,findReferences,findJava,mixedJava]) {
     input.addEventListener('input', clearBranch);
     input.addEventListener('change', clearBranch);
   }
@@ -5058,7 +5069,8 @@ function renderNewReview() {
     put(branchResult, 'Reading committed changes…');
     try {
       const s = await api('POST','/api/reviews/local/scope',{dir:dir.value,base:base.value,mode:mode.value,
-        maven:groupMaven.checked,references:groupMaven.checked && findReferences.checked,java:findJava.checked});
+        maven:groupMaven.checked,references:groupMaven.checked && findReferences.checked,
+        java:findJava.checked,mixedJava:mixedJava.checked});
       if (request !== branchRequest) return;
       const n = x => x.toLocaleString('en-US');
       const folders = s.groups.slice(0,10).map(g => h('li', {},
