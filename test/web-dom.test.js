@@ -4688,6 +4688,28 @@ test('unmatched writes, duplicate fields, legacy reports and incomplete evidence
   }
 });
 
+test('saved request changes require the exact server snapshot and one supported operation',()=>{
+  const {requestLinks,requestPeer}=makeContext();
+  const sample=()=>({args:['request-fields','app/api','4'.repeat(40),'3'.repeat(40),'api.json'],
+    requests:{changes:[{key:'POST /orders',id:'save',fields:[]}],gaps:[]}});
+  const report=clientSample();
+  assert.equal(requestLinks(report,sample()).get(report.operations[0]).id,'save');
+  for (const i of [0,1,2,3,4]) {
+    const x=sample(); x.args[i]+='x';
+    assert.equal(requestPeer(report.args,x.args),false);
+  }
+  for (const change of [
+    (x,y,z)=>z.unique=false,(x,y,z)=>z.id='edit',(x,y,z)=>z.verb='put',(x,y,z)=>z.route='/cart',
+    (x,y,z)=>z.server=null,(x,y,z)=>x.operations.push(z),
+    (x,y)=>y.requests.gaps.push({key:'POST /orders'}),(x,y)=>y.requests.changes.push(y.requests.changes[0])
+  ]) {
+    const x=clientSample(),y=sample();
+    change(x,y,x.operations[0]);
+    assert.equal(requestLinks(x,y).size,0);
+  }
+  assert.throws(()=>requestLinks(report,{...sample(),dtos:{}}));
+});
+
 function clientSample() {
   const args=['client-operations','app/web','1'.repeat(40),'app/mobile','2'.repeat(40),'app/api','3'.repeat(40),
     'web.ts','mobile.dart','server.ts','api.json','/orders','@orders/sdk','package:orders/api.dart','','',''];

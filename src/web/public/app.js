@@ -5611,6 +5611,10 @@ function peerFields(a,b) {
 
 // Index only what the reports actually show. Matching labels are navigation hints,
 // never proof that the published schema describes the running handler.
+function requestRouteShape(key) {
+  return key.replace(/\/\{[^/{}]+\}(?=\/|$)/g,'/{}');
+}
+
 function fieldGroups(reports) {
   if (reports.length===2 && !peerFields(reports[0].args,reports[1].args)) throw Error();
   const index=reports.map(({args,requests,dtos})=>{
@@ -5619,7 +5623,7 @@ function fieldGroups(reports) {
     const {changes,gaps}=requests||dtos;
     const counts=new Map();
     const route=key=>api?key:key.replace(/\/:([a-zA-Z_]\w*)(?=\/|$)/g,'/{$1}');
-    const shape=key=>route(key).replace(/\/\{[^/{}]+\}(?=\/|$)/g,'/{}');
+    const shape=key=>requestRouteShape(route(key));
     for (const {key} of [...changes,...gaps]) {
       const k=shape(key);
       counts.set(k,(counts.get(k)||0)+1);
@@ -5933,6 +5937,67 @@ function clientComparison(report,job,signal,baseline) {
     matches.length?h('label',{},'Saved baseline',pick):null,output);
 }
 
+function requestPeer(client,args) {
+  return Array.isArray(args) && args.length===5 && args[0]==='request-fields' &&
+    args[1]===client[5] && args[3]===client[6] && args[4]===client[10] &&
+    args.slice(2,4).every(ref=>typeof ref==='string' && /^[a-f0-9]{40}$/.test(ref));
+}
+
+function requestLinks(client,fields) {
+  if (!requestPeer(client.args,fields.args) || fields.operations || client.requests || client.dtos) throw Error();
+  const links=new Map(),index=new Map();
+  for (const r of client.operations) {
+    const key=r.verb.toUpperCase()+' '+r.route;
+    const shape=requestRouteShape(key);
+    index.set(shape,index.has(shape)?null:{key,r});
+  }
+  for (const [{unique,row}] of fieldGroups([fields])) {
+    const match=index.get(requestRouteShape(row.key));
+    if (unique && match?.key===row.key && match.r.unique && match.r.server && row.id && row.id===match.r.id)
+      links.set(match.r,row);
+  }
+  return links;
+}
+
+function clientRequestPicker(report,job,signal,show) {
+  const peers=state.jobs.filter(j=>j.kind==='discovery' && j.status==='succeeded' && requestPeer(report.args,j.args));
+  if (!peers.length) return h('p',{class:'muted'},'To see request changes here, compare the same OpenAPI file with this server commit as current.');
+  const pick=h('select',{},h('option',{value:''},'Client references only'),peers.map(j=>
+    h('option',{value:j.id},'From '+j.args[2].slice(0,10)+' · '+fmtTime(j.finished_at)+' · '+j.id)));
+  const status=h('p',{role:'status'}),info=h('div',{});
+  let version=0;
+  pick.addEventListener('change',async()=>{
+    const request=++version;
+    show(new Map());
+    put(info,[]);
+    status.textContent='';
+    if (!pick.value) return;
+    const other=peers.find(j=>j.id===pick.value);
+    status.textContent='Checking saved reports…';
+    try {
+      const [current,fields]=await Promise.all([job,other].map(j=>
+        api('GET','/api/jobs/'+encodeURIComponent(j.id)+'/flows',undefined,signal)));
+      if (signal?.aborted || version!==request) return;
+      if (JSON.stringify(current)!==JSON.stringify(report) || JSON.stringify(fields.args)!==JSON.stringify(other.args)) throw Error();
+      const links=requestLinks(report,fields);
+      const {changes,gaps}=fields.requests;
+      put(info,h('p',{},'OpenAPI · '+fields.args[4]+' · '+fields.args[2]+' → '+fields.args[3]),
+        h('p',{},'Check the payload at each listed call. Missing links do not rule out impact.'),
+        coverageGaps(gaps));
+      show(links);
+      status.textContent=links.size+' of '+changes.length+' changed API operations matched in this report. '+gaps.length+' API gaps.';
+    } catch {
+      if (!signal?.aborted && version===request) {
+        pick.value='';
+        put(info,[]);
+        show(new Map());
+        status.textContent='Could not verify both reports. Showing client references only. Reopen the jobs and try again.';
+      }
+    }
+  });
+  return h('div',{},h('label',{},'Show saved request changes',pick),status,info);
+}
+
 function clientOperationResult(report,job,signal,baseline) {
   const {args,operations}=report;
   const [,w,ws,m,ms,s,ss,web,mobile,server,apiFile,prefix,sdk,dart,helper,enums,enumModule]=args;
@@ -5941,19 +6006,22 @@ function clientOperationResult(report,job,signal,baseline) {
     return [web && !r.web.length && 'web',mobile && !r.mobile.length && 'mobile',!r.server && 'server'].filter(Boolean);
   }
   const linked=operations.filter(r=>!gaps(r).length).length;
-  const search=h('input',{type:'search',placeholder:'Operation name or route'});
+  let links=new Map();
+  const search=h('input',{type:'search',placeholder:'Operation, route or changed field'});
   const results=h('div',{}),count=h('p',{role:'status'});
   function draw() {
     const q=search.value.trim().toLowerCase();
-    const rows=operations.filter(r=>[r.id,r.route,r.verb].some(v=>v?.toLowerCase().includes(q)));
+    const rows=operations.filter(r=>[r.id,r.route,r.verb,...(links.get(r)?.fields.map(f=>f.name)||[])].some(v=>v?.toLowerCase().includes(q)));
     count.textContent=rows.length+' of '+operations.length+' operations shown';
     put(results,rows.map(r=>{
       const missing=gaps(r);
+      const change=links.get(r);
       const site=(name,file,lines)=>h('li',{},h('b',{},name+' · '),file,
         lines.length?' · lines '+lines.join(', '):' · no unique supported link');
       return h('details',{class:'panel'},h('summary',{},h('strong',{},r.id||'Unknown operation ID'),
         h('span',{class:'chip'},missing.length?'Missing '+missing.join(', '):both?'Both clients and server':client+' and server'),
-        h('code',{},r.verb.toUpperCase()+' '+r.route)),
+        h('code',{},r.verb.toUpperCase()+' '+r.route),change?fieldBadge({api:true,row:change}):null),
+        change?h('div',{},h('h3',{},'Request changes'),requestEvidence(change)):null,
         !r.unique?h('p',{class:'notice'},'Missing, unsupported or duplicate operation ID. Links withheld.'):null,
         h('ul',{},site('OpenAPI',apiFile,[r.api]),web?site('Web',web,r.web):null,mobile?site('Mobile',mobile,r.mobile):null,
           site('Server decorator and method',server,r.server?[r.decorator,r.server]:[]),
@@ -5975,6 +6043,7 @@ function clientOperationResult(report,job,signal,baseline) {
       mobile?h('p',{},'Mobile · '+m+' · '+ms+' · '+dart):null,
       h('p',{},'Server · '+s+' · '+ss+(enumModule?' · '+enumModule:''))),
     clientComparison(report,job,signal,baseline),
+    clientRequestPicker(report,job,signal,value=>{links=value;draw();}),
     operations.length?h('label',{},'Find an operation',search):null,count,results,
     h('a',{href:'#/discovery'},'Back to business discovery'));
 }
