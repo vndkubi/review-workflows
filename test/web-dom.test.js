@@ -4173,6 +4173,134 @@ for (const pending of [false,true]) test('leaving a job clears '+(pending?'pendi
   assert.doesNotMatch(panel.textContent,/orders\.ts:11|Checking both/);
 });
 
+async function javaComparison(paired,added=[[6,7],[10,10]]) {
+  const ctx=makeContext(),{report,diff}=reviewedOrder(),nav=new AbortController();
+  const file='src/Orders$Api.java',pin={id:'shop__api__3',repo:report.args[2],head:report.args[3],
+    base:diff.base,context:'1'.repeat(64),validation:'2'.repeat(64)};
+  const api={...pin,files:[{path:file,added}]};
+  report.flows[0].steps[3]={file,label:'save order',line:9,quote:'save(order);',javaRange:{start:6,end:60}};
+  const runs=[diff,api].map((r,i)=>({id:r.id,repo:r.repo,pr:i+2,complete:true,status:'EXECUTED_PASS'}));
+  vm.runInContext('state.runs.prs='+JSON.stringify(runs),ctx);
+  const panel=ctx.reviewedDiffPanel({args:report.args,id:'saved'},report,nav.signal);
+  const nodes=n=>[n,...(n.children||[]).flatMap(nodes)];
+  const select=nodes(panel).find(n=>n.tagName==='select');
+  select.value=pin.id;
+  select.listeners.change();
+  if (paired) {
+    const second=nodes(panel).find(n=>n.attributes?.['aria-label']==='Other reviewed diff');
+    second.value=diff.id;
+    second.listeners.change();
+  }
+  const lines=['\tif (label) {\r','  show("<input>"); '],calls=[];
+  const data={report,api,diff,excerpt:{...pin,file,start:6,end:7,lines}};
+  ctx.api=async(method,url)=>{
+    calls.push([method,url]);
+    if (url.includes('/flow-excerpt?')) return data.excerpt;
+    if (url.includes('/jobs/')) return data.report;
+    return url.includes(pin.id)?data.api:data.diff;
+  };
+  await nodes(panel).find(n=>n.tagName==='button').listeners.click();
+  assert.equal(calls.length,paired?5:2);
+  assert.ok(!calls.some(([,url])=>url.includes('/flow-excerpt')));
+  const buttons=nodes(panel).filter(n=>n.tagName==='button' && n.textContent==='Show added lines');
+  assert.equal(buttons.length,added.length);
+  const click=(i=0)=>buttons[i].listeners.click();
+  const code=()=>nodes(panel).filter(n=>n.attributes?.['data-added-lines']!==undefined);
+  return {panel,calls,nav,select,data,click,code,buttons,nodes};
+}
+
+for (const paired of [false,true]) test('Java additions are read on demand from the API review '+(paired?'with the client':'alone'),async()=>{
+  const {panel,calls,data,click,buttons,code,nodes}=await javaComparison(paired);
+  const {id,lines,...expected}=data.excerpt;
+  assert.match(panel.textContent,/cited call at line 9/i);
+  assert.match(panel.textContent,/Added lines 6–7/);
+  calls.length=0;
+  await click();
+  const [path,query]=calls[0][1].split('?');
+  assert.equal(path,'/api/prs/'+id+'/flow-excerpt');
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(query)),{...expected,start:'6',end:'7'});
+  assert.equal(calls.filter(([,url])=>url.endsWith('?view=pair-pin')).length,paired?2:0);
+  assert.equal(calls.at(-1)[1],'/api/jobs/saved/flows');
+  assert.ok(calls.every(([method])=>method==='GET'));
+  assert.equal(code().length,1);
+  assert.equal(code()[0].textContent,lines.join('\n'));
+  assert.ok(!nodes(panel).some(n=>n.tagName==='input'));
+  assert.equal(buttons[0].getAttribute('aria-expanded'),'true');
+  await click();
+  assert.equal(code().length,0);
+  assert.match(panel.textContent,/save\(order\)/);
+  assert.equal(buttons[0].getAttribute('aria-expanded'),'false');
+  data.excerpt={...data.excerpt,start:10,end:10,lines:['return order;']};
+  await click(1);
+  assert.equal(code()[0].textContent,'return order;');
+});
+
+test('a Java excerpt must match the selected range, both current reviews and the saved report',async()=>{
+  const {data,click,code,panel}=await javaComparison(true);
+  const original={...data};
+  for (const key of ['id','repo','base','head','context','validation','file','start','end','lines']) {
+    data.excerpt={...original.excerpt,[key]:null};
+    await click();
+    assert.equal(code().length,0,key);
+    assert.match(panel.textContent,/unavailable/i);
+  }
+  for (const lines of [['too short'],['unexpected',3],['hidden\nline','after'],['\u20ac'.repeat(6000),'overflow']]) {
+    data.excerpt={...original.excerpt,lines};
+    await click();
+    assert.equal(code().length,0);
+  }
+  data.excerpt=Promise.reject(Error('private error details'));
+  await click();
+  assert.doesNotMatch(panel.textContent,/private error details/);
+  assert.equal(code().length,0);
+  data.excerpt=original.excerpt;
+  for (const key of ['api','diff','report']) {
+    data[key]={...original[key],context:'new revision'};
+    await click();
+    assert.equal(code().length,0,key);
+    data[key]=original[key];
+  }
+  await click();
+  assert.equal(code().length,1);
+});
+
+test('hiding, changing selection or leaving the page discards late Java excerpt responses',async()=>{
+  for (const action of ['hide','select','abort']) {
+    const {data,click,calls,nav,select,code}=await javaComparison(true);
+    const old=data.excerpt;
+    let finish;
+    data.excerpt=new Promise(resolve=>{finish=resolve;});
+    const loading=click();
+    const before=calls.length;
+    if (action==='hide') {
+      await click();
+      assert.equal(code().length,0);
+      data.excerpt={...old,lines:['new','selection']};
+      await click();
+    }
+    if (action==='select') select.listeners.change();
+    if (action==='abort') nav.abort();
+    const checkpoint=calls.length;
+    finish(old);
+    await loading;
+    assert.equal(calls.length,checkpoint,action);
+    if (action==='hide') assert.equal(code()[0].textContent,'new\nselection');
+    else {
+      assert.equal(calls.length,before,action);
+      assert.equal(code().length,0,action);
+    }
+  }
+});
+
+test('long Java additions keep their coordinates and explain why the preview is unavailable',async()=>{
+  const {panel,click,calls,code}=await javaComparison(false,[[11,51]]);
+  await click();
+  assert.equal(calls.length,2);
+  assert.equal(code().length,0);
+  assert.match(panel.textContent,/11–51/);
+  assert.match(panel.textContent,/40 lines/);
+});
+
 test('form field lookup keeps separate writes, their own limits and gaps, and resets both filters',()=>{
   const {discoveryResult}=makeContext(), report=orderDiscovery(), [first]=report.flows;
   const rule=(field,label='Required')=>({field,label,refs:[first.steps[0]]});

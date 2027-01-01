@@ -822,7 +822,25 @@ async function flowLines(id) {
   }
 }
 
+async function flowExcerpt(id,query) {
+  try {
+    const {pin,plan,patch,hash} = pairPin(id,'flow-lines');
+    const {file,start,end} = query;
+    if (Object.keys(pin).some(k=>k!=='id' && pin[k]!==query[k]) || !plan.files.includes(file)) throw Error();
+    const raw = await fs.promises.readFile(patch);
+    if (sha256(raw)!==hash) throw Error();
+    const lines = require('./flow-excerpt').addedLines(raw,file,start,end);
+    const current = pairPin(id,'flow-lines');
+    if (Object.keys(pin).some(k=>pin[k]!==current.pin[k]) || current.patch!==patch ||
+        current.hash!==hash || require('../lib/util').sha256File(patch)!==hash) throw Error();
+    return {...pin,file,start,end,lines};
+  } catch {
+    throw httpError(409,'Cannot verify these added lines. Reload the review and compare again.');
+  }
+}
+
 function prDetail(id, view = null) {
+  if (view?.kind==='flow-excerpt') return flowExcerpt(id,view);
   if (view === 'flow-lines') return flowLines(id);
   if (['pair-pin','pair-spec','pair-evidence','pair-writes','pair-api'].includes(view)) return pairPin(id,view);
   const { dir: versionDir } = prDirFromId(id);

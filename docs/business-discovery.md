@@ -104,6 +104,17 @@ unresolved calls and overlapping or nested methods may lack ranges. Exact
 line matches remain available. Running discovery again creates a separate
 report. Reports with different digests still conflict in automatic comparisons.
 
+Choose **Show added lines** beside a Java range to see the change alongside
+the cited call, in a single review or a pair. For example, the call might
+save a pet while the new line sets the response's Location header. The
+dashboard reads that range from the saved patch, even after checkout cleanup.
+It checks the review and report again before showing the code.
+
+The preview supports ordinary unquoted Java paths and up to 40 lines with
+16 KiB of encoded line data. If the range is too large, ambiguous or
+unavailable, use the file and line numbers in the pinned diff. If the review
+has changed, reload and compare again.
+
 To inspect a client and API change together, select the first review, then
 use **Include the other repository (optional)** and **Compare added lines**.
 Each review must match its own repository and the corresponding commit in

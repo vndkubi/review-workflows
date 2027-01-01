@@ -5804,7 +5804,7 @@ function flowPairMatches(report,client,server,pins) {
   return {client:sides[0],server:sides[1],rows};
 }
 
-function showFlowPair(report,diffs,pins,status,output) {
+function showFlowPair(report,diffs,pins,status,output,excerpt) {
   const {client,server,rows}=flowPairMatches(report,...diffs,pins);
   const shared=[],nearby=[],single=[];
   for (const row of rows) {
@@ -5829,9 +5829,9 @@ function showFlowPair(report,diffs,pins,status,output) {
       quotes(client,'client'),quotes(api,'api'),
       method.map(ref=>h('div',{'data-file':ref.file,'data-start':ref.start,'data-end':ref.end},
         h('b',{},'API · '+flowStepNames[ref.step]),
-        h('p',{},ref.file+' · added '+ref.start+(ref.start===ref.end?'':'–'+ref.end)+
-          ' in the method containing the call at line '+ref.line),
-        h('pre',{class:'code'},ref.quote))),
+        h('p',{},ref.file+' · cited call at line '+ref.line),
+        h('pre',{class:'code'},ref.quote),
+        'Added lines '+ref.start+(ref.start===ref.end?'':'–'+ref.end)+' ',excerpt(ref))),
       flowBrief(report,row));
   }
   function group(title,list) {
@@ -5848,6 +5848,41 @@ function showFlowPair(report,diffs,pins,status,output) {
     server.missingRanges ? h('p',{class:'small muted'},'Java method ranges unavailable for '+server.missingRanges+' steps.') : null,
     group('Cited lines in both diffs',shared),group('Client line and surrounding Java method',nearby),
     group('Match on one side',single));
+}
+
+function addedLinesToggle({file,start,end},load,stale) {
+  const result=h('div',{'aria-live':'polite'});
+  let request=0;
+  function expand(open) {
+    button.setAttribute('aria-expanded',String(open));
+    button.textContent=open?'Hide added lines':'Show added lines';
+  }
+  const button=h('button',{type:'button',class:'linkbtn small','aria-expanded':'false',
+    'aria-description':file+' · '+start+(start===end?'':'–'+end),onclick:async()=>{
+      if (stale()) return;
+      const token=++request;
+      if (button.getAttribute('aria-expanded')==='true') {
+        expand(false);
+        put(result);
+        return;
+      }
+      if (end-start>=40) {
+        put(result,'Preview limited to 40 lines. Check this range in the full diff.');
+        return;
+      }
+      expand(true);
+      put(result,'Checking the saved diff…');
+      const closed=()=>token!==request || stale();
+      try {
+        const lines=await load({file,start,end},closed);
+        if (!closed()) put(result,h('pre',{class:'code','data-added-lines':''},lines.join('\n')));
+      } catch {
+        if (closed()) return;
+        expand(false);
+        put(result,'Added lines unavailable. Reload the comparison or check the full diff. Previews are limited to 16 KiB.');
+      }
+    }},'Show added lines');
+  return [button,result];
 }
 
 function reviewedDiffPanel(job,report,signal) {
@@ -5888,10 +5923,35 @@ function reviewedDiffPanel(job,report,signal) {
       // after the slower read, then confirm the discovery report is unchanged.
       const pins=second ? await read('pair-pin') : null;
       if (stale()) return;
-      const current=await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
+      async function checkReport() {
+        const current=await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
+        if (JSON.stringify(current)!==JSON.stringify(report) || JSON.stringify(job.args)!==JSON.stringify(report.args)) throw Error();
+      }
+      await checkReport();
       if (stale()) return;
-      if (JSON.stringify(current)!==JSON.stringify(report) || JSON.stringify(job.args)!==JSON.stringify(report.args)) throw Error();
-      if (second) return showFlowPair(report,diffs,pins,status,output);
+      // Only method matches get a preview. In a pair the API is always last,
+      // even if the reviewer picked it first. Never request the whole patch.
+      async function loadAdded(range,closed) {
+        const keys=['id','repo','base','head','context','validation'];
+        const matches=(pin,d)=>keys.every(k=>pin[k]===d[k]);
+        const {id,repo,base,head,context,validation}=diffs.at(-1);
+        const query=new URLSearchParams({repo,base,head,context,validation,...range});
+        const reply=await api('GET','/api/prs/'+encodeURIComponent(id)+'/flow-excerpt?'+query,undefined,signal);
+        if (closed()) return;
+        const {lines}=reply;
+        if (!matches(reply,diffs.at(-1)) || Object.keys(range).some(k=>reply[k]!==range[k]) ||
+            !Array.isArray(lines) || lines.length!==range.end-range.start+1 ||
+            lines.some(s=>typeof s!=='string' || s.includes('\n')) || new Blob([JSON.stringify(lines)]).size>16384) throw Error();
+        if (second) {
+          const current=await read('pair-pin');
+          if (closed()) return;
+          if (!current.every((pin,i)=>matches(pin,diffs[i]))) throw Error();
+        }
+        await checkReport();
+        return lines;
+      }
+      const excerpt=ref=>addedLinesToggle(ref,loadAdded,stale);
+      if (second) return showFlowPair(report,diffs,pins,status,output,excerpt);
       const [diff]=diffs;
       const {matches,methods,missingRanges,unavailable,total,side}=flowLineMatches(report,diff);
       const count=report.flows.length;
@@ -5918,9 +5978,9 @@ function reviewedDiffPanel(job,report,signal) {
             const {file,line,quote}=parts[0], {start,end}=row.steps[step].javaRange;
             return h('div',{},h('b',{},flowStepNames[step]+' · '+row.steps[step].label),
               h('p',{},file+' · declaration '+start+'–'+end),
-              h('p',{},'Added lines ',parts.map((part,i)=>h('span',{'data-file':file,
-                'data-start':part.start,'data-end':part.end},(i?', ':'')+part.start+(part.start===part.end?'':'–'+part.end)))),
-              h('p',{},'Cited call at line '+line),h('pre',{class:'code'},quote));
+              h('p',{},'Cited call at line '+line),h('pre',{class:'code'},quote),
+              parts.map(part=>h('div',{},h('span',{'data-file':file,'data-start':part.start,'data-end':part.end},
+                'Added lines '+part.start+(part.start===part.end?'':'–'+part.end)),' ',excerpt(part))));
           }),flowBrief(report,row));
       });
       put(status,matches.length+' of '+count+' '+(count===1?'write cites':'writes cite')+' added lines. '+

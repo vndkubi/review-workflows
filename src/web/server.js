@@ -638,11 +638,21 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
       const job = { kind: 'review', title: `local ${path.basename(dir)} (${mode})`, args, target: { type: 'pr', id } };
       return checkReviewOwner(job) || queue.enqueue(job);
     }],
-    ['GET', /^\/api\/prs\/([^/]+)$/, async (m, q, body, res) => {
-      const view = q.get('view');
-      if (!view && !m[1].includes('~')) return data.prDetail(m[1]);
-      if (view && !['summary', 'findings', 'common', 'spec', 'flows', 'impact', 'overview', 'plan', 'cost', 'workspace', 'viewpoints', 'behavior', 'pair-pin', 'pair-spec', 'pair-evidence', 'pair-writes', 'pair-api', 'flow-lines'].includes(view)) {
-        throw data.httpError(400, 'Unknown PR detail view');
+    ['GET', /^\/api\/prs\/([^/]+)(?:\/(flow-excerpt))?$/, async (m, q, body, res) => {
+      let view = q.get('view');
+      if (m[2]) {
+        const fields = ['repo','base','head','context','validation','file','start','end'];
+        if (q.size!==fields.length || !fields.every(k=>q.get(k)) ||
+            !['start','end'].every(k=>/^[1-9]\d*$/.test(q.get(k)))) {
+          throw data.httpError(409,'Invalid excerpt request. Compare again.');
+        }
+        // A distinct worker request per range prevents coalescing adjacent reads.
+        view = {kind:'flow-excerpt',...Object.fromEntries(q),start:Number(q.get('start')),end:Number(q.get('end'))};
+      } else {
+        if (!view && !m[1].includes('~')) return data.prDetail(m[1]);
+        if (view && !['summary', 'findings', 'common', 'spec', 'flows', 'impact', 'overview', 'plan', 'cost', 'workspace', 'viewpoints', 'behavior', 'pair-pin', 'pair-spec', 'pair-evidence', 'pair-writes', 'pair-api', 'flow-lines'].includes(view)) {
+          throw data.httpError(400, 'Unknown PR detail view');
+        }
       }
       const controller = new AbortController();
       const cancel = () => controller.abort();
