@@ -2185,6 +2185,41 @@ test('impact distinguishes source reuse from Java analysis and model tokens', as
   assert.doesNotMatch(view(null),/Source index/);
 });
 
+test('graph limits keep retained direct checks distinct from omitted edges and missing answers', async () => {
+  const app = makeContext();
+  await new Promise(resolve=>setImmediate(resolve));
+  const {impactView} = require('../src/web/data');
+  const edge = {level:1,confidence:'resolved',from:{path:'ext.js',symbol:'use',line:7},to:{path:'api.js',symbol:'api'}};
+  const impact = {scanned:3,truncated:true,max_edges:40,dropped_edges:12,dropped_resolved:3,
+    changed:[{...edge.to,lines:[3,4]}],extra_callers:[edge]};
+  const cells = ['compatible','cannot_determine','not_answered'].map((verdict,i)=>({
+    ...edge,unit_id:'T'+i,caller:'C1',role:i===2?null:'technical',verdict,note:'note-'+i}));
+  const packets = cells.slice(0,2).map(c=>({unit_id:c.unit_id,role:c.role,packet:{
+    impact_verdicts:[{caller:c.caller,evidence:[{kind:'code',path:'ext.js',start_line:7,end_line:7,quote:c.note}]}]}}));
+  const model = (changes={},rows=cells) => impactView({...impact,...changes},rows,packets);
+  const view = m => app.h('div',{},app.impactView({impact:m})).textContent;
+  const m = model();
+  assert.doesNotMatch(view(m),/were not checked|No call sites found/);
+  for (const part of ['12 edges beyond','40 per level','3 resolved','Additional direct records: 1',
+    'Assigned checks: 3','Answered: 2','Inconclusive: 1','No valid answer: 1','ext.js:7','note-2'])
+    assert.ok(view(m).includes(part),part);
+  assert.equal(m.unlinkedChecks.length,0);
+  assert.deepEqual(m.retainedChecks.map(c=>c.evidence[0]?.quote),['note-0','note-1',undefined]);
+  for (const changes of [{extra_callers:[edge,edge]},{edges:[edge]}]) {
+    const collision = model(changes);
+    assert.equal(collision.unlinkedChecks.length,3);
+    assert.equal(collision.retainedChecks.length,0);
+    assert.match(view(collision),/without a unique match/);
+  }
+  assert.match(view(model({},null)),/Assignment and answer counts unavailable/);
+  assert.match(view(model({},[])),/Assigned checks: 0/);
+  assert.match(view(model({truncated:false})),/Additional direct records: 1/);
+  assert.match(view(model({dropped_edges:1,dropped_resolved:1})),/1 edge beyond.*1 resolved match\./);
+  assert.doesNotMatch(view(model({coverage:{gaps:[{reason:'EDGE_LIMIT',dropped:3}]}})),/12 edges beyond/);
+  for (const patch of [{dropped_edges:0},{max_edges:null},{dropped_resolved:13},{dropped_edges:'12'}])
+    assert.doesNotMatch(view(model(patch)),/edges beyond|were not checked/);
+});
+
 test('impact explains skipped source files without claiming caller coverage', async () => {
   const app = makeContext();
   await new Promise(resolve=>setImmediate(resolve));

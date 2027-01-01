@@ -11,6 +11,16 @@ repository. The snapshot counts files by group and does not identify each file.
 Older or inconsistent snapshots may lack a breakdown. An absent warning does
 not establish full caller coverage. Check depth and binding gaps separately.
 
+### Distinguish graph limits from review answers
+
+An edge beyond the per-level limit is absent from graph traversal. A large review
+can retain direct callers separately, including when the declaration search was
+limited. Expand the retained checks or the checks without a unique match to see
+unit answers and evidence. Assigned checks come from the saved validation matrix.
+An inconclusive answer counts as answered but leaves the question open. A caller
+may have multiple checks. Subtracting checks from omitted edges cannot tell you
+how many distinct callers went unreviewed.
+
 ## Read API requirements and source declarations together
 
 Each comparison below works independently. If you ran both for the same configured

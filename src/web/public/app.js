@@ -3418,6 +3418,28 @@ function indexNotice(m) {
     s.more ? h('span', {}, s.more, ' more groups omitted') : null);
 }
 
+function callerScope(m) {
+  if (!m.truncated && !m.retainedCount) return null;
+  const g = m.edgeLimit;
+  const answered = ['compatible','broken','not_affected','cannot_determine']
+    .reduce((sum, k) => sum + (m.tally[k] || 0), 0);
+  const missing = m.tally.not_answered || 0;
+  const assigned = Object.values(m.tally).reduce((sum, n) => sum + n, 0);
+  return h('section', {class:'notice'},
+    h('strong', {}, 'Graph scope and review checks'),
+    m.truncated ? h('p', {}, g
+      ? g.dropped + (g.dropped === 1 ? ' edge' : ' edges') + ' beyond the graph limit of ' +
+        g.limit + ' per level, including ' + g.resolved + (g.resolved === 1 ? ' resolved match.' : ' resolved matches.')
+      : 'Graph traversal reached its per-level limit. Exact counts unavailable.') : null,
+    m.retainedCount ? h('p', {}, 'Additional direct records: ', m.retainedCount,
+      ' retained separately from the graph. Check assignments may differ.') : null,
+    h('p', {}, m.checked && answered + missing === assigned
+      ? ['Assigned checks: ', assigned, ' · Answered: ', answered, ' (Inconclusive: ',
+        m.tally.cannot_determine || 0, ') · No valid answer: ', missing]
+      : 'Assignment and answer counts unavailable.'),
+    'Counts cover all recorded unit checks. One caller may have several. Inspect the answers below before treating a caller as covered.');
+}
+
 function impactView(d) {
   const m = d.impact;
   const panel = sourceAnalysisPanel(d.sourceAnalysis);
@@ -3471,6 +3493,7 @@ function impactView(d) {
   const out = [
     h('p', { class: 'muted small mt12' }, `Call sites of the declarations this PR changes, from a ${m.engine} index of ${m.scanned} files (comments and strings ignored). Direct callers that resolve to the changed declaration are required checks: a reviewer answers each by reading the caller.`),
     indexNotice(m),
+    callerScope(m),
     panel,
     d.behavior?h('details',{class:'panel'},h('summary',{},'Behavioral impact · ',d.behavior.mode||'unavailable',' · experimental'),
       h('p',{},'Caller and service links are static candidates. First 100 per group.'),
@@ -3492,31 +3515,33 @@ function impactView(d) {
     Object.keys(m.tally).length ? h('div', {},
       h('p', {class:'small muted'}, 'Counts are per unit check. A caller can have several answers. Expand them to compare evidence.'),
       h('div', { class: 'stats' }, order.filter((k) => m.tally[k]).map((k) => stat(m.tally[k], IMP_LABEL[k])))) : null,
-    m.truncated ? h('div', { class: 'notice' }, 'The index stopped at its per-level limit: some call sites are not listed, and were not checked.') : null,
     m.ast_error ? h('div', { class: 'notice' }, `javac call graph unavailable (${m.ast_error}); structural matching only.`) : null,
     ...m.ast_notes.map((n) => h('div', { class: 'notice' }, n)),
   ];
-  if (m.unlinkedChecks?.length) {
+  const checkGroup = (rows, title) => {
+    if (!rows?.length) return;
     const groups = new Map();
-    for (const c of m.unlinkedChecks) {
+    for (const c of rows) {
       const key = JSON.stringify([c.repo, c.caller, c.from, c.to, c.confidence]);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(c);
     }
     out.push(h('details', {class:'notice fold'},
-      h('summary', {}, m.unlinkedChecks.length, ' checks without a unique match in this index'),
+      h('summary', {}, rows.length, title),
       [...groups.values()].map(checks => {
         const c = checks[0];
         return h('section', {class:'mt12'},
           h('strong', {}, c.repo ? c.repo + ' · ' : '', c.from.path, ':', c.from.line, ' → ', c.to.path, ' · ', c.to.symbol),
           checks.length > 1 ? compare(checks) : answer(c));
       })));
-  }
-  if (!m.declarations.length) out.push(h('p', { class: 'muted' }, 'No changed method or function was found in Java or Python sources.'));
+  };
+  checkGroup(m.retainedChecks, ' checks for direct callers retained outside the graph');
+  checkGroup(m.unlinkedChecks, ' checks without a unique match in this index');
+  if (!m.declarations.length) out.push(h('p', { class: 'muted' }, 'No changed declarations listed in this graph.'));
   const testDecls = m.declarations.filter((x) => x.test && !x.callers.length);
   for (const decl of m.declarations.filter((x) => !testDecls.includes(x))) {
     out.push(h('h3', { class: 'mt12' }, h('span', { class: 'mono' }, decl.symbol), h('span', { class: 'muted small' }, ` ${decl.path}:${decl.lines[0]}-${decl.lines[1]} · ${decl.callers.length} direct caller(s)`)));
-    out.push(...(decl.callers.length ? callerBlock(decl.callers) : [h('p', { class: 'muted small' }, 'No call sites found in this repository or the related ones.')]));
+    out.push(...(decl.callers.length ? callerBlock(decl.callers) : [h('p', { class: 'muted small' }, 'No direct call sites listed for this declaration in the graph.')]));
   }
   if (testDecls.length) out.push(h('details', { class: 'small mt12' }, h('summary', {}, `${testDecls.length} changed test method(s) with no callers`), h('ul', {}, testDecls.map((x) => h('li', { class: 'mono' }, `${x.symbol} ${x.path}:${x.lines[0]}-${x.lines[1]}`)))));
   if (m.deeper.length) {

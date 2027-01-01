@@ -488,6 +488,11 @@ function impactView(impact, cells, packets) {
   if (impact.error) return { ...base, error: impact.error, declarations: [], deeper: [], tally: {} };
   const omissions = indexOmissions(impact);
   if (omissions) base.omissions = omissions;
+  const { max_edges: limit, dropped_edges: dropped, dropped_resolved: resolved } = impact;
+  if (base.truncated && [limit, dropped, resolved].every(Number.isSafeInteger) &&
+      limit > 0 && dropped > 0 && resolved >= 0 && resolved <= dropped &&
+      !impact.coverage?.gaps?.some(g => g.reason === 'EDGE_LIMIT' && g.dropped !== dropped))
+    base.edgeLimit = { limit, dropped, resolved };
   const tally = {};
   for (const c of cells || []) tally[c.verdict] = (tally[c.verdict] || 0) + 1;
   // The same caller can be assigned to several units. Keep each answer
@@ -509,11 +514,27 @@ function impactView(impact, cells, packets) {
     const key = siteKey(e);
     sites.set(key, sites.has(key) ? null : e);
   }
+  // The large reviewer can retain direct sites outside graph traversal.
+  // Never assign a verdict by order when graph and retained records collide.
+  const extras = impact.extra_callers;
+  const retained = new Set();
+  if (Array.isArray(extras) && extras.length && extras.every(e =>
+    e?.level === 1 && e.from?.path && Number.isSafeInteger(e.from.line) && e.from.line > 0 &&
+    e.to?.path && e.to.symbol && isAsked(e))) {
+    base.retainedCount = extras.length;
+    base.retainedChecks = [];
+    for (const e of extras) {
+      const key = siteKey(e);
+      sites.set(key, sites.has(key) ? null : e);
+      retained.add(e);
+    }
+  }
   const unlinkedChecks = [];
   for (const c of cells || []) {
     const check = { ...c, evidence: evidence.get(answerKey(c, c.caller)) || [] };
     const edge = sites.get(siteKey(c));
     if (!edge) unlinkedChecks.push(check);
+    else if (retained.has(edge)) base.retainedChecks.push(check);
     else if (!edge.check) edge.check = check;
     else (edge.additionalChecks ??= []).push(check);
   }
