@@ -150,6 +150,10 @@ function buildEvidencePack({ onAnalysis, cwd, base, head, changed, parsed, relat
   const byPath = new Map(parsed.map((f) => [f.path, f]));
   const reviewable = changed.filter((f) => !isSkipped(f.path));
   const skipped = changed.filter((f) => isSkipped(f.path));
+  // Both declaration lookup and renderPack read the head through showFile.
+  // Warm only those paths, leaving misses to the same per-file fallback.
+  const revPaths = reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
+  if (revPaths.length > 1) git.warmBlobs(cwd, head, revPaths);
 
   const symbols = new Map(); // name -> { language, declared_in:Set }
   const addSymbol = (name, language, file) => {
@@ -293,7 +297,6 @@ function buildEvidencePack({ onAnalysis, cwd, base, head, changed, parsed, relat
       flowError = 'FLOW_BUILD_FAILED';
     }
   }
-  const revPaths = reviewable.filter((f) => f.status !== 'D').map((f) => f.path);
   let dbSchema = null;
   try {
     dbSchema = extractDbSchema({ cwd, head, reviewable: revPaths });

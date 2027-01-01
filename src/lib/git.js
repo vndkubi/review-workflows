@@ -16,16 +16,21 @@ function boundedRead(until, fn) {
   deadline = Math.min(prior, until);
   try { return fn(); } finally { deadline = prior; }
 }
+function readOptions() {
+  return {
+    env: GIT_ENV,
+    timeout: Number.isFinite(deadline) ? Math.max(1, Math.min(60000, deadline - Date.now())) : undefined,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  };
+}
 function git(cwd, args, { allowFail = false, input } = {}) {
   try {
     return execFileSync('git', args, {
       cwd,
-      env: GIT_ENV,
-      timeout: Number.isFinite(deadline) ? Math.max(1, Math.min(60000, deadline - Date.now())) : undefined,
+      ...readOptions(),
       encoding: 'utf8',
       maxBuffer: MAX_BUFFER,
       input,
-      stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
   } catch (err) {
@@ -145,7 +150,7 @@ function grepFiles(cwd, rev, word, pathspecs, cap) {
 
 // Read many blobs at `rev` in one `git cat-file --batch` subprocess.
 // Returns Map<path, utf8Text> for existing blobs; missing/non-blob paths are omitted.
-function readBlobs(cwd, rev, paths, maxBuffer = 512 * 1024 * 1024) {
+function readBlobs(cwd, rev, paths, maxBuffer = 512 * 1024 * 1024, { bounded = false } = {}) {
   const out = new Map();
   if (!paths || !paths.length) return out;
   const CHUNK = 2000;
@@ -153,6 +158,7 @@ function readBlobs(cwd, rev, paths, maxBuffer = 512 * 1024 * 1024) {
     const slice = paths.slice(offset, offset + CHUNK);
     const buf = execFileSync('git', ['cat-file', '--batch'], {
       cwd,
+      ...(bounded ? readOptions() : {}),
       input: `${slice.map((p) => `${rev}:${p}`).join('\n')}\n`,
       maxBuffer,
       windowsHide: true,
@@ -220,7 +226,7 @@ function warmBlobs(cwd,rev,paths) {
     !/[\r\n\0]/.test(p) && !blobCache.has(key(p))).slice(0,2000);
   let count=0;
   try {
-    for(const [p,text] of readBlobs(cwd,rev,wanted,32*1024*1024)) {
+    for(const [p,text] of readBlobs(cwd,rev,wanted,32*1024*1024,{ bounded: true })) {
       blobCache.set(key(p),text);
       count++;
     }
