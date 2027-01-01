@@ -10,6 +10,17 @@ where applicable. Run commands from the ARW checkout.
 
 ## Review local changes
 
+In **New review**, choose a local directory, base branch and **Branch**, then
+**Check branch size**. This reads local Git without starting a job or calling a
+model. The totals cover committed changes since the merge base, including
+paths excluded from review. Expand the folder list to see where lines changed
+most. Renames count under their destination. A Git warning can mean some
+moves counted twice. Binary files contribute no lines.
+
+The remaining count only subtracts path exclusions and other deleted files.
+It cannot predict review units, tokens or cost. The preview does not fetch
+remote updates or pin a later review. Recheck after moving either branch.
+
 Suppose you have staged `fees.js`, edited a tracked `orders.js` without
 staging it, and created an untracked `scratch.txt`. Choose **one** snapshot.
 

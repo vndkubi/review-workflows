@@ -4939,10 +4939,53 @@ function renderNewReview() {
     sizePanel,
     batchHelp,
     h('label', { class: 'field' }, 'Ticket', ticket));
+  const branchResult = h('div', { role:'status' });
+  const branchButton = h('button', { class:'btn', type:'button' }, 'Check branch size');
+  const branchPanel = h('div', { class:'stack', hidden:true },
+    h('div', { class:'row' }, branchButton, h('small', {}, 'Committed changes only · Local Git · No model calls')), branchResult);
+  let branchRequest = 0;
+  function clearBranch() {
+    branchRequest++;
+    branchPanel.hidden = source.value !== 'local' || mode.value !== 'branch' || isDemoMode();
+    branchButton.disabled = !dir.value.trim();
+    put(branchResult);
+  }
+  for (const input of [dir,base,mode]) {
+    input.addEventListener('input', clearBranch);
+    input.addEventListener('change', clearBranch);
+  }
+  branchButton.addEventListener('click', async () => {
+    const request = ++branchRequest;
+    branchButton.disabled = true;
+    put(branchResult, 'Reading committed changes…');
+    try {
+      const s = await api('POST','/api/reviews/local/scope',{dir:dir.value,base:base.value,mode:mode.value});
+      if (request !== branchRequest) return;
+      const n = x => x.toLocaleString('en-US');
+      const folders = s.groups.slice(0,10).map(g => h('li', {},
+        (g.name === null ? 'Root files' : g.name+'/')+' · '+n(g.files)+' files · '+n(g.lines)+' lines'));
+      put(branchResult, h('div', { class:'stack explorer' },
+        h('strong', {}, s.files ? n(s.files)+' changed files · +'+n(s.added)+' / −'+n(s.deleted)+' lines' : 'No committed changes since the fork.'),
+        s.warning ? h('div', {class:'notice'}, s.renameLimited
+          ? 'Git limited rename detection. Some moves may count as separate additions and deletions.'
+          : 'Git reported a warning. Check the comparison locally before relying on these counts.') : null,
+        h('span', {}, s.branch+' @ '+s.head.slice(0,12)+' compared with '+s.baseRef+' @ '+s.baseTip.slice(0,12)),
+        h('span', {}, n(s.remaining)+' files left after excluding '+n(s.skipped)+' by path and '+n(s.removed)+' other deletions.'),
+        h('small', {}, 'Totals include excluded files and '+n(s.renamed)+' renames. '+n(s.binary)+' binary files contribute no line counts. Review scope and cost can vary.'),
+        folders.length ? h('details', {}, h('summary', {}, 'Largest changes by folder'),
+          h('ol', {}, folders), s.groups.length > 10 ? n(s.groups.length-10)+' more groups omitted.' : null) : null,
+        h('small', {}, 'Changes since '+s.merge.slice(0,12)+'. Check again if either branch moves. Starting a review reads Git again.')));
+    } catch (err) {
+      if (request === branchRequest) put(branchResult, h('p', {role:'alert'}, err.message));
+    } finally {
+      if (request === branchRequest) branchButton.disabled = false;
+    }
+  });
   const localPart = h('div', { class: 'stack', hidden: true },
     h('label', { class: 'field' }, 'Directory', dir, dirList),
     h('label', { class: 'field' }, 'Base branch', base),
     h('label', { class: 'field' }, 'What to review', mode),
+    branchPanel,
     h('p', { class: 'small muted' }, 'Staged and working-tree reviews use a snapshot commit; your branch, index and files are not changed. The result cannot be published until a PR exists.'));
   function syncPasteDepth() {
     const pasted = Boolean(specList.querySelector('textarea:enabled'));
@@ -5028,6 +5071,7 @@ function renderNewReview() {
     pr.disabled = local;
     base.disabled = dir.disabled = !local;
     dir.required = local;
+    clearBranch();
     updateScope();
     boxes.refresh.closest('label').hidden = local;
   };
