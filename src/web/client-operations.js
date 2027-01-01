@@ -17,11 +17,11 @@ function options(values) {
 }
 
 function job(body,pin) {
-  if (body.mode==='request-fields') {
+  if (['request-fields','dto-fields'].includes(body.mode)) {
     const base=pin(body.repo,body.base),head=pin(body.repo,body.head);
     const args=[body.mode,base.repo,base.sha,head.sha,body.file];
     validate(args);
-    return {kind:'discovery',title:'Request fields · '+base.repo,args};
+    return {kind:'discovery',title:(body.mode==='dto-fields'?'NestJS input fields · ':'Request fields · ')+base.repo,args};
   }
   const args=['client-operations'];
   for (const k of ['web','mobile','server']) {
@@ -34,6 +34,11 @@ function job(body,pin) {
 }
 
 function validate(args) {
+  if (args[0]==='dto-fields') {
+    if (args.length!==5 || args[2]===args[3] || ![2,3].every(i=>/^[a-f0-9]{40}$/.test(args[i])) ||
+        typeof args[4]!=='string' || args[4].length>240 || !/^[\w][\w./-]*$/.test(args[4]) || !file(args[4],'')) throw Error();
+    return {root:args[4]};
+  }
   if (args[0]==='request-fields') {
     if (args.length!==5 || args[2]===args[3] || ![2,3].every(i=>/^[a-f0-9]{40}$/.test(args[i])) ||
         typeof args[4]!=='string' || args[4].length>240 || !file(args[4],'.json')) throw Error();
@@ -58,6 +63,15 @@ function source({cwd,sha},file,limit) {
 
 async function inspect(args,pin) {
   const o=validate(args);
+  if (o.root) {
+    const files={};
+    for (const [key,i] of [['baseline',2],['current',3]]) {
+      const repo=pin(args[1],args[i]);
+      try { files[key]=require('./dto-source').sources(repo,o.root); }
+      catch { throw Error('Cannot read supported '+key+' source. Check controllers/ and dtos/ under the selected root, UTF-8 and size limits.'); }
+    }
+    return analyze(args,{files,root:o.root});
+  }
   if (args[0]==='request-fields') {
     const files={};
     for (const [key,i] of [['baseline',2],['current',3]]) {
@@ -85,8 +99,9 @@ function analyze(args,workerData) {
     worker.once('exit',()=>{clearTimeout(timer);reject(Error());});
     worker.once('message',({rows,missing})=>{
       clearTimeout(timer);
-      if (rows) resolve(workerData.requests?{args,requests:rows}:{args,operations:rows});
+      if (rows) resolve(workerData.root?{args,dtos:rows}:workerData.requests?{args,requests:rows}:{args,operations:rows});
       else reject(Error(missing?'Install parsers with npm ci --ignore-scripts --prefix tools/route-parsers.':
+        workerData.root?'Cannot read supported NestJS source. Check TypeScript syntax and scope limits.':
         workerData.requests?'Cannot read supported OpenAPI 3.0 or 3.1 JSON. Check duplicate keys, path references and size limits.':
         'Cannot read supported source. Check TypeScript and OpenAPI 3 JSON for errors, duplicate keys or unsupported paths.'));
     });
@@ -96,6 +111,10 @@ function analyze(args,workerData) {
 if (!isMainThread && require.main===module) {
   (async()=>{
     try {
+      if (workerData.root) {
+        const {compare}=require('../../tools/route-parsers/dto-fields');
+        return parentPort.postMessage({rows:compare(workerData.files.baseline,workerData.files.current,workerData.root)});
+      }
       if (workerData.requests) {
         const {baseline,current}=workerData.files;
         const {compare}=require('../../tools/route-parsers/request-fields');

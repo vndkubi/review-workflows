@@ -5440,17 +5440,17 @@ function renderJobs() {
 }
 
 // The log streams over Server-Sent Events as the job writes it.
-function requestFieldForm(repos) {
+function requestFieldForm(repos,nest=false) {
   const repo=h('select',{required:true},h('option',{value:''},'Choose repository'),
     repos.map(value=>h('option',{value},value)));
   const base=h('input',{type:'text',required:true,maxlength:180,placeholder:'main'});
   const head=h('input',{type:'text',required:true,maxlength:180,value:'HEAD'});
-  const file=h('input',{type:'text',required:true,maxlength:240,placeholder:'api/openapi.json'});
-  const status=h('p',{role:'status'}),start=h('button',{type:'submit',class:'btn primary'},'Compare request fields');
+  const file=h('input',{type:'text',required:true,maxlength:240,placeholder:nest?'server/src':'api/openapi.json'});
+  const status=h('p',{role:'status'}),start=h('button',{type:'submit',class:'btn primary'},nest?'Compare NestJS fields':'Compare request fields');
   const form=h('form',{onsubmit:async e=>{
     e.preventDefault();
     if (start.disabled) return;
-    const body={mode:'request-fields',repo:repo.value,base:base.value.trim(),head:head.value.trim(),file:file.value.trim()};
+    const body={mode:nest?'dto-fields':'request-fields',repo:repo.value,base:base.value.trim(),head:head.value.trim(),file:file.value.trim()};
     if (body.base===body.head) { status.textContent='Choose different revisions.'; return; }
     start.disabled=true;
     status.textContent='Resolving both local revisions…';
@@ -5461,12 +5461,45 @@ function requestFieldForm(repos) {
     } catch (err) { status.textContent=err.message; }
     finally { start.disabled=false; }
   }},h('label',{},'API repository',repo),
-    h('label',{},'OpenAPI JSON path from repository root',file),
+    h('label',{},nest?'Source folder containing controllers/ and dtos/':'OpenAPI JSON path from repository root',file),
     h('div',{class:'pair-cells'},h('label',{},'Baseline revision',base),h('label',{},'Current revision',head)),
     start,status);
+  if (nest) return h('details',{class:'panel'},h('summary',{},h('strong',{},'Compare NestJS inputs without OpenAPI')),
+    h('p',{},'See which field names appeared or disappeared in request DTOs. Select the same source folder in both revisions.'),
+    h('p',{class:'muted'},'Reads *.controller.ts and *.dto.ts using optional route parsers. Assumes src/ imports point to this folder. Jobs store names and locations locally.'),form);
   return h('details',{class:'panel'},h('summary',{},h('strong',{},'Compare required JSON fields across revisions')),
     h('p',{},'Find changes to request bodies in one OpenAPI 3.0 or 3.1 JSON file. No client checkout needed.'),
     h('p',{class:'muted'},'Use the same path in both revisions. Requires optional route parsers. Jobs keep local field names and line numbers.'),form);
+}
+
+function dtoFieldResult({args,dtos}) {
+  const [,repo,base,head,root]=args;
+  const {compared,changes,gaps}=dtos;
+  const search=h('input',{type:'search',placeholder:'Route, handler or field'});
+  const list=h('div',{}),count=h('p',{role:'status'});
+  const cite=(label,r)=>h('div',{},h('strong',{},label),h('p',{},r.file+' · line '+r.line),
+    h('p',{},r.type+' · '+r.dto+' · line '+r.dtoLine));
+  const fields=(label,values)=>values.length?h('div',{},h('strong',{},label),
+    values.map(f=>h('p',{},h('bdi',{},f.name),' · line '+f.line))):null;
+  function draw() {
+    const q=search.value.trim().toLowerCase();
+    const rows=changes.filter(r=>[r.key,r.method,...r.added.concat(r.removed).map(f=>f.name)].some(s=>s.toLowerCase().includes(q)));
+    count.textContent=rows.length+' of '+changes.length+' changed handlers shown';
+    put(list,rows.map(r=>h('details',{class:'panel'},h('summary',{},h('strong',{},r.method),h('code',{},r.key),
+      h('span',{class:'chip'},r.added.length+' added · '+r.removed.length+' removed')),
+      fields('New declarations in current DTO',r.added),fields('Only in baseline DTO',r.removed),
+      h('div',{class:'pair-cells'},cite('Baseline',r.before),cite('Current',r.after)),
+      h('p',{},'Check callers and replay an older payload in a test environment before changing clients.'))));
+  }
+  search.addEventListener('input',draw);
+  draw();
+  return h('section',{class:'flow-discovery'},h('h2',{},'NestJS input changes'),h('p',{},repo+' · '+root),
+    h('p',{},compared?changes.length+' changed · '+compared+' handlers compared':'No comparable handlers. Check the folder and route declarations.'),
+    h('p',{},'Compares directly declared field names for matching write handlers. Required fields, runtime routing, validation and client compatibility remain unverified.'),
+    h('details',{},h('summary',{},'Pinned revisions'),h('p',{},'Baseline · '+base),h('p',{},'Current · '+head)),
+    changes.length?[h('label',{},'Find a field change',search),count,list]:null,
+    h('p',{},gaps.length+' unpaired or unsupported declarations across both revisions. Custom decorators may go undetected.'),
+    coverageGaps(gaps),h('a',{href:'#/discovery'},'Back to business discovery'));
 }
 
 function requestFieldResult({args,requests}) {
@@ -5498,16 +5531,6 @@ function requestFieldResult({args,requests}) {
   }
   search.addEventListener('input',draw);
   draw();
-  const missing=h('div',{});
-  let offset=0;
-  function more() {
-    const chunk=gaps.slice(offset,offset+50);
-    offset+=chunk.length;
-    missing.append(...chunk.map(g=>h('p',{},h('strong',{},g.key),' · '+g.reason)));
-    next.hidden=offset>=gaps.length;
-  }
-  const next=h('button',{type:'button',class:'btn',onclick:more},'Show more gaps');
-  more();
   return h('section',{class:'flow-discovery'},h('h2',{},'Request field changes'),
     h('p',{},repo+' · '+file),
     h('p',{},compared?changes.length+' changed · '+compared+' operations compared · '+gaps.length+' not compared':
@@ -5515,8 +5538,24 @@ function requestFieldResult({args,requests}) {
     h('p',{},'Checks explicit top-level required lists and body flags for POST, PUT, PATCH and DELETE. Other constraints, nested fields and runtime behavior are unverified.'),
     h('details',{},h('summary',{},'Pinned revisions'),h('p',{},'Baseline · '+base),h('p',{},'Current · '+head)),
     changes.length?[h('label',{},'Find a change',search),count,list]:null,
-    gaps.length?h('details',{class:'panel'},h('summary',{},'Not compared ('+gaps.length+')'),missing,next):null,
+    coverageGaps(gaps),
     h('a',{href:'#/discovery'},'Back to business discovery'));
+}
+
+function coverageGaps(gaps) {
+  if (!gaps.length) return null;
+  const missing=h('div',{});
+  let offset=0;
+  function more() {
+    const chunk=gaps.slice(offset,offset+50);
+    offset+=chunk.length;
+    missing.append(...chunk.map(g=>h('p',{},h('strong',{},g.key),' · '+g.reason,
+      g.side?' · '+g.side+' · '+g.file+' · line '+g.line:null)));
+    next.hidden=offset>=gaps.length;
+  }
+  const next=h('button',{type:'button',class:'btn',onclick:more},'Show more gaps');
+  more();
+  return h('details',{class:'panel'},h('summary',{},'Not compared ('+gaps.length+')'),missing,next);
 }
 
 function clientOperationForm(side) {
@@ -5766,6 +5805,7 @@ function renderDiscovery() {
     h('p',{},'Inspect local source without a PR, SPEC or model.'),
     h('p',{},'Use HEAD, a local branch such as master, a remote-tracking ref such as refs/remotes/origin/main, or a full commit ID. No fetch. Uncommitted edits are excluded.'),
     requestFieldForm(repos),
+    requestFieldForm(repos,true),
     clientOperationForm(side),
     h('h2',{},'Trace Angular writes through OpenAPI to Java services and repositories'),
     repos.length < 2 ? h('p',{class:'notice'},'For flow tracing, add two local checkouts in ',h('a',{href:'#/settings/workspace'},'Workspace settings'),'.') : null,
@@ -6731,7 +6771,7 @@ async function loadDiscovery(job,progress,signal,baseline) {
   if (job.kind !== 'discovery' || job.status !== 'succeeded') return;
   try {
     const result = await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
-    if (!signal?.aborted) put(progress,result.requests ? requestFieldResult(result) :
+    if (!signal?.aborted) put(progress,result.dtos ? dtoFieldResult(result) : result.requests ? requestFieldResult(result) :
       result.operations ? clientOperationResult(result,job,signal,baseline) :
       result.scope ? javaScopeResult(result) : discoveryResult(result,job,signal));
   } catch (err) {

@@ -2,6 +2,32 @@
 
 For a manually chosen PR, [start a single review](review.md#review-a-github-pr) and leave Watch off. For ongoing operations, choose [notifications](#watch-repositories-and-send-notifications), [submitted feedback](#learn-from-submitted-reviews) or [cost analysis](#tokens-per-completed-review).
 
+## Compare NestJS inputs without OpenAPI
+
+In **Business discovery → Compare NestJS inputs without OpenAPI**, choose one configured
+repository, two local commits and a source folder such as `server/src`. Use the same
+folder in both revisions. Install optional parsers with
+`npm ci --ignore-scripts --prefix tools/route-parsers` in ARW. Restricted mode disables discovery.
+
+Open a changed handler to see the new and removed field names with their DTO line numbers.
+Check the controller and DTO at the pinned commits. Try an older payload in a test environment
+before deciding whether a client needs an update. A name change alone cannot establish a
+rename, required field, validation failure or runtime incompatibility.
+
+The job reads committed `controllers/**/*.controller.ts` and `dtos/**/*.dto.ts` files.
+It pairs literal POST, PUT, PATCH and DELETE routes with the same method name and one
+direct `@Body()` parameter. It assumes `src/dtos/` points inside your selected folder.
+Direct relative imports into that DTO directory also work. Supported inputs are named
+class exports with direct properties and literal objects passed to Immich's
+`@immich/nestjs-standard-schema/zod` createZodDto. It never loads the project's packages.
+
+**Not compared** counts individual declarations on each side, including overlapping
+routes, unresolved DTOs and unmatched handlers. Custom decorators, namespace imports,
+other layouts and runtime routing may escape detection. Local job reports retain field
+names and locations. Each revision allows 512 files, 512 KiB each, 8 MiB total and
+1,000 candidate handlers. Parsing has a 20 second limit. Narrow the selected folder
+if necessary. Keep both subdirectories in scope.
+
 ## Compare required request fields without client code
 
 In **Business discovery**, expand **Compare required JSON fields across revisions**. Choose a configured local repository, the same OpenAPI 3.0 or 3.1 JSON path at both commits, and a baseline and current ref. Install the optional route parsers with `npm ci --ignore-scripts --prefix tools/route-parsers`. The job reads Git locally and stores field names, locations and gaps. Restricted mode disables discovery.
