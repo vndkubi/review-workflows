@@ -247,8 +247,11 @@ function readReport(job,finishing = false) {
     if (!Number.isSafeInteger(r?.compared) || !Array.isArray(r.gaps) || !Array.isArray(r.changes) ||
         r.changes.length>r.compared || r.compared+r.gaps.length>4000) throw Error();
   } else if (job.args[0] === 'client-operations') {
-    require('./client-operations').validate(job.args);
+    const {client}=require('./client-operations').validate(job.args);
     if (!Array.isArray(report.operations) || report.operations.length > 200) throw Error();
+    for (const op of report.operations) for (const role of ['web','mobile']) {
+      if (client && role!==client ? op[role]!==null : !Array.isArray(op[role])) throw Error();
+    }
   } else if (job.args[0] === 'java-scope') {
     const maven = job.args.length === 4 && job.args[3] === 'maven';
     if ((!maven && job.args.length !== 3) || Boolean(report.scope?.maven) !== maven ||

@@ -4695,6 +4695,24 @@ function clientSample() {
   return {args,operations:[row]};
 }
 
+test('client reference comparisons preserve the selected role and distinguish omitted from missing',()=>{
+  const app=makeContext();
+  for (const client of ['web','mobile']) {
+    const other=client==='web'?'mobile':'web';
+    const base=clientSample();
+    for (const i of client==='web'?[3,4,8,13]:[1,2,7,12,14]) base.args[i]='';
+    base.args.push(client);
+    base.operations[0][other]=null;
+    const current=structuredClone(base);
+    current.args[client==='web'?2:4]='9'.repeat(40);
+    current.operations[0][client]=[];
+    assert.equal(app.clientChanges(base,current)[0].labels.join(),(client==='web'?'Web':'Mobile')+' 1 → 0');
+    assert.throws(()=>app.clientChanges(base,clientSample()));
+    current.operations[0][other]=[];
+    assert.throws(()=>app.clientChanges(base,current));
+  }
+});
+
 test('client comparison ignores line moves and keeps route changes separate from ID or count changes',()=>{
   const app=makeContext(), before=clientSample(), after=clientSample();
   after.args[4]='4'.repeat(40);

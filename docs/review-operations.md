@@ -80,7 +80,7 @@ Without an OpenAPI file, use PR or local review and inspect client calls, handle
 
 In **Business discovery**, open **Find web and mobile clients for an API** to plan which clients to retest. Install optional parsers once from the ARW checkout with `npm ci --ignore-scripts --prefix tools/route-parsers`. The dashboard reads Git objects locally without running the selected projects or calling a model. Unavailable in restricted mode.
 
-1. Pick the repository and branch or commit for each role. A monorepo can supply all three. Uncommitted changes are excluded. Each ref is resolved when the job is queued.
+1. Under **Clients to check**, keep **Web and mobile** or select **Web only** or **Mobile only**. Choose a repository and revision for the server and each selected client. A monorepo can supply all roles. Uncommitted changes are excluded. Each ref is resolved when the job is queued.
 2. Enter paths relative to the corresponding Git root. For example, select a TypeScript file that imports named SDK functions from `@shop/client` and a Dart file that imports `package:shop/api.dart`. Copy the exact module names without quotes. If applicable, also enter the module exporting `asMutation`.
 3. Select a NestJS controller and an OpenAPI 3 JSON file from the server revision. Enter a path group such as `/orders`. For a controller using `RouteKey`, include the exported enum file and the literal module name used to import it.
 4. Open an operation to see line numbers. Compare the requests and responses at those sites. Check the pinned revisions before acting. Jobs retain selections and source locations locally.
@@ -90,6 +90,8 @@ The report lists POST, PUT, PATCH and DELETE operations, including queries using
 Use regular UTF-8 files up to 512 KiB each (4 MiB for the JSON file), at most 200 operations in the path group and 100 matching sites per client per operation. Parsing stops after 20 seconds. If the job fails, check paths, optional packages, duplicate JSON keys and unsupported path references.
 
 ### Compare client references before a release
+
+A client marked **not checked** was outside the selected scope. ARW did not read a source file for that role. A missing reference on a selected client means the parser could not establish a link in that file. Compare reports with the same client selection. To add another client, start a new discovery.
 
 Open a completed client report and expand **Check other revisions with these files**. Replace only the web, mobile or server revisions you want to test. For example, keep both client commits fixed while checking the next server branch. **Run and compare** queues local discovery and uses the starting report as the baseline. If a file moved, start a new discovery with the correct paths.
 

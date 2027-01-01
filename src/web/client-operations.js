@@ -4,16 +4,18 @@ const {Worker, isMainThread, parentPort, workerData} = require('node:worker_thre
 
 const fields=['web','mobile','server','api','prefix','sdk','dart','helper','enums','enumModule'];
 const file=(s,ext)=>/^[\w.-]+(?:\/[\w.-]+)*$/.test(s) && !s.split('/').some(x=>/^\.+$/.test(x)) && s.endsWith(ext);
-function options(values) {
+function options(values,client) {
   if (values.length !== fields.length || values.some(x=>typeof x !== 'string' || x.length>240)) throw Error();
   const o=Object.fromEntries(fields.map((k,i)=>[k,values[i]]));
   const moduleName=s=>/^[\w@#./-]+$/.test(s);
-  if (!file(o.web,'.ts') || !file(o.mobile,'.dart') || !file(o.server,'.ts') || !file(o.api,'.json') ||
-      !/^\/[\w.-]+(?:\/[\w.-]+)*$/.test(o.prefix) || !moduleName(o.sdk) ||
-      !/^package:\w+\/[\w./-]+\.dart$/.test(o.dart) ||
-      (o.helper && !moduleName(o.helper)) || Boolean(o.enums)!==Boolean(o.enumModule) ||
+  const validWeb=file(o.web,'.ts') && moduleName(o.sdk) && (!o.helper || moduleName(o.helper));
+  const validMobile=file(o.mobile,'.dart') && /^package:\w+\/[\w./-]+\.dart$/.test(o.dart);
+  if ((client==='mobile' ? o.web || o.sdk || o.helper : !validWeb) ||
+      (client==='web' ? o.mobile || o.dart : !validMobile) ||
+      !file(o.server,'.ts') || !file(o.api,'.json') ||
+      !/^\/[\w.-]+(?:\/[\w.-]+)*$/.test(o.prefix) || Boolean(o.enums)!==Boolean(o.enumModule) ||
       (o.enums && (!file(o.enums,'.ts') || !moduleName(o.enumModule)))) throw Error();
-  return o;
+  return client ? {...o,client} : o;
 }
 
 function job(body,pin) {
@@ -24,13 +26,21 @@ function job(body,pin) {
     return {kind:'discovery',title:(body.mode==='dto-fields'?'NestJS input fields · ':'Request fields · ')+base.repo,args};
   }
   const args=['client-operations'];
+  const {client}=body;
+  if (client!==undefined && !['web','mobile'].includes(client)) throw Error();
   for (const k of ['web','mobile','server']) {
+    if (client && k!=='server' && k!==client) {
+      if (body[k]!==undefined) throw Error();
+      args.push('','');
+      continue;
+    }
     const {repo,sha}=pin(body[k].repo,body[k].ref);
     args.push(repo,sha);
   }
-  const values=fields.map(k=>body.files[k]??'');
-  options(values);
-  return {kind:'discovery',title:'Client operations · '+args[5],args:args.concat(values)};
+  args.push(...fields.map(k=>body.files[k]??''));
+  if (client) args.push(client);
+  validate(args);
+  return {kind:'discovery',title:'Client operations · '+args[5],args};
 }
 
 function validate(args) {
@@ -44,8 +54,18 @@ function validate(args) {
         typeof args[4]!=='string' || args[4].length>240 || !file(args[4],'.json')) throw Error();
     return {api:args[4]};
   }
-  if (args[0]!=='client-operations' || ![2,4,6].every(i=>/^[a-f0-9]{40}$/.test(args[i]))) throw Error();
-  return options(args.slice(7));
+  // Legacy 17-field jobs always require both clients. Only a tagged job may omit a pair.
+  const client=args[17];
+  if (args[0]!=='client-operations' || !(args.length===17 ||
+      (args.length===18 && ['web','mobile'].includes(client)))) throw Error();
+  const omitted=client==='web'?3:client==='mobile'?1:null;
+  for (const i of [1,3,5]) {
+    if (i===omitted) {
+      if (args[i]!=='' || args[i+1]!=='') throw Error();
+    } else if (typeof args[i]!=='string' || !args[i] || typeof args[i+1]!=='string' ||
+        !/^[a-f0-9]{40}$/.test(args[i+1])) throw Error();
+  }
+  return options(args.slice(7,17),client);
 }
 
 function source({cwd,sha},file,limit) {
@@ -81,7 +101,7 @@ async function inspect(args,pin) {
     }
     return analyze(args,{files,requests:true});
   }
-  const [web,mobile,server]=[1,3,5].map(i=>pin(args[i],args[i+1]));
+  const [web,mobile,server]=[1,3,5].map(i=>args[i]?pin(args[i],args[i+1]):null);
   const files={};
   for (const [key,repo] of Object.entries({web,mobile,server,api:server,enums:server})) {
     if (!o[key]) continue;

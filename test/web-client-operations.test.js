@@ -13,6 +13,33 @@ const side = repo=>({repo,ref:'HEAD'});
 const input = {web:side('test/web'),mobile:side('test/mobile'),server:side('test/server'),files};
 const fake = repo=>({repo,sha:'a'.repeat(40)});
 
+function single(client) {
+  const body={client,server:input.server,[client]:input[client],files:{...files}};
+  for (const k of client==='web'?['mobile','dart']:['web','sdk','helper']) delete body.files[k];
+  return body;
+}
+
+test('only explicitly selected client sources are pinned and partial scopes fail closed',()=>{
+  assert.equal(job(input,fake).args.length,17);
+  for (const client of ['web','mobile']) {
+    const other=client==='web'?'mobile':'web', seen=[];
+    const {args}=job(single(client),repo=>{seen.push(repo);return fake(repo);});
+    assert.deepEqual(seen,['test/'+client,'test/server']);
+    assert.equal(args.length,18);
+    assert.equal(args[17],client);
+    assert.equal(validate(args)[other],'');
+    assert.throws(()=>validate(args.slice(0,17)));
+    assert.throws(()=>validate([...args.slice(0,17),other]));
+    assert.throws(()=>job({...single(client),[other]:input[other]},fake));
+    assert.throws(()=>job({...single(client),files},fake));
+    for (const i of client==='web'?[3,4,8,13]:[1,2,7,12,14]) {
+      assert.equal(args[i],'');
+      assert.throws(()=>validate(args.map((v,j)=>i===j?'unexpected':v)));
+    }
+  }
+  for (const client of ['none',null,'both','']) assert.throws(()=>job({...single('web'),client},fake));
+});
+
 test('client operations validate every pin, file and import before starting a job',()=>{
   const {args}=job(input,fake);
   assert.equal(validate(args).prefix,'/rooms');
@@ -60,6 +87,16 @@ test('three independent revisions survive branch changes and reject non-regular 
   }
   const {operations:[r]}=await inspect(args,pin);
   assert.deepEqual([r.web,r.mobile,r.server,r.api],[[2],[4],3,2]);
+  for (const client of ['web','mobile']) {
+    const other=client==='web'?'mobile':'web';
+    const request=single(client);
+    if (client==='web') request.web={...request.web,ref:args[2]};
+    const selected=job(request,pin).args;
+    const seen=[];
+    const {operations}=await inspect(selected,(repo,ref)=>{seen.push(repo);return pin(repo,ref);});
+    assert.deepEqual(seen,['test/'+client,'test/server']);
+    assert.deepEqual(operations,[{...r,[other]:null}]);
+  }
 });
 
 test('optional client analysis withholds ambiguous links and rejects duplicate JSON keys', {skip:!installed},async()=>{

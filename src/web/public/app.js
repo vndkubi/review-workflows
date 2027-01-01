@@ -5778,6 +5778,15 @@ function clientOperationForm(side) {
     field('enumModule','RouteKey import (optional)','src/enum.js',true));
   const start=h('button',{type:'submit',class:'btn primary'},'Find client references');
   const sides={web,mobile,server};
+  const scope=h('select',{},h('option',{value:'both'},'Web and mobile'),
+    h('option',{value:'web'},'Web only'),h('option',{value:'mobile'},'Mobile only'));
+  scope.addEventListener('change',()=>{
+    for (const [key,s] of Object.entries({web,mobile})) {
+      s.box.hidden=scope.value!=='both' && scope.value!==key;
+      for (const el of s.box.querySelectorAll('input,select')) el.disabled=s.box.hidden;
+    }
+    status.textContent='';
+  });
   for (const s of Object.values(sides)) {
     s.repo.required=true;
     s.ref.required=true;
@@ -5786,8 +5795,9 @@ function clientOperationForm(side) {
     e.preventDefault();
     if (start.disabled) return;
     const body={mode:'client-operations',files:{}};
-    for (const [key,input] of Object.entries(inputs)) body.files[key]=input.value.trim();
-    for (const [key,s] of Object.entries(sides)) body[key]={repo:s.repo.value,ref:s.ref.value.trim()};
+    if (scope.value!=='both') body.client=scope.value;
+    for (const [key,input] of Object.entries(inputs)) if (!input.disabled) body.files[key]=input.value.trim();
+    for (const [key,s] of Object.entries(sides)) if (!s.box.hidden) body[key]={repo:s.repo.value,ref:s.ref.value.trim()};
     if (Boolean(body.files.enums)!==Boolean(body.files.enumModule)) {
       status.textContent='Fill both RouteKey fields or leave both empty.';
       return;
@@ -5802,15 +5812,18 @@ function clientOperationForm(side) {
     finally { start.disabled=false; }
   });
   return h('details',{class:'panel'},h('summary',{},h('strong',{},'Find web and mobile clients for an API')),
-    h('p',{},'Choose one file per role. Repositories may be shared. Use paths from each repository root and copy import names without quotes.'),
+    h('p',{},'Select one or both clients and a server. Repositories may be shared. Use paths from each repository root and copy import names without quotes.'),
     h('p',{},'Checks POST, PUT, PATCH and DELETE under one path group. Requires optional route parsers. No build or model call. Jobs save paths, imports and line numbers locally.'),
-    put(form,h('div',{class:'pair-cells'},web.box,mobile.box),server.box,start,status));
+    put(form,h('label',{},'Clients to check',scope),h('div',{class:'pair-cells'},web.box,mobile.box),server.box,start,status));
 }
 
 // Job arguments are pinned by discovery.js. Keep all file and module choices fixed.
 function sameClientScope(a,b) {
-  return Array.isArray(a) && Array.isArray(b) && a.length===17 && b.length===17 &&
-    a[0]==='client-operations' && a.every((value,i)=>[2,4,6].includes(i)
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length!==b.length ||
+      !(a.length===17 || (a.length===18 && ['web','mobile'].includes(a[17])))) return false;
+  const omitted=a[17]==='web'?[3,4,8,13]:a[17]==='mobile'?[1,2,7,12,14]:[];
+  return a[0]==='client-operations' && a.every((value,i)=>omitted.includes(i)
+    ? value==='' && b[i]==='' : [2,4,6].includes(i)
       ? [value,b[i]].every(x=>typeof x==='string' && /^[a-f0-9]{40}$/.test(x))
       : typeof value==='string' && value===b[i]);
 }
@@ -5820,6 +5833,9 @@ function clientChanges(base,current) {
   function index(rows) {
     const map=new Map();
     for (const r of rows) {
+      for (const role of ['web','mobile']) {
+        if (base.args[17] && role!==base.args[17] ? r[role]!==null : !Array.isArray(r[role])) throw Error();
+      }
       const key=r.verb.toUpperCase()+' '+r.route;
       if (map.has(key)) throw Error();
       map.set(key,r);
@@ -5836,8 +5852,8 @@ function clientChanges(base,current) {
     else {
       if (before.id!==after.id) labels.push('Operation ID changed');
       if (before.unique!==after.unique) labels.push('ID availability changed');
-      for (const [name,n,m] of [['Web',before.web.length,after.web.length],
-        ['Mobile',before.mobile.length,after.mobile.length],['Server',Number(!!before.server),Number(!!after.server)]]) {
+      for (const [name,n,m] of [['Web',before.web?.length,after.web?.length],
+        ['Mobile',before.mobile?.length,after.mobile?.length],['Server',Number(!!before.server),Number(!!after.server)]]) {
         if (n!==m) labels.push(name+' '+n+' → '+m);
       }
     }
@@ -5848,7 +5864,7 @@ function clientChanges(base,current) {
 
 function clientComparison(report,job,signal,baseline) {
   const {args}=report;
-  const roles=[['Web',2],['Mobile',4],['Server',6]];
+  const roles=[['Web',2],['Mobile',4],['Server',6]].filter(([,i])=>args[i]);
   const refs=roles.map(([,i])=>h('input',{type:'text',required:true,maxlength:180,value:args[i]}));
   const status=h('p',{role:'status'});
   const start=h('button',{type:'submit',class:'btn primary'},'Run and compare');
@@ -5857,6 +5873,8 @@ function clientComparison(report,job,signal,baseline) {
     if (start.disabled) return;
     const fields=['web','mobile','server','api','prefix','sdk','dart','helper','enums','enumModule'];
     const body={mode:'client-operations',files:Object.fromEntries(fields.map((k,i)=>[k,args[i+7]]))};
+    if (args[17]) body.client=args[17];
+    if (args[17]) for (const key of args[17]==='web'?['mobile','dart']:['web','sdk','helper']) delete body.files[key];
     roles.forEach(([role,i],j)=>{body[role.toLowerCase()]={repo:args[i-1],ref:refs[j].value.trim()};});
     if (roles.every(([role,i])=>body[role.toLowerCase()].ref===args[i])) {
       status.textContent='Change at least one revision or choose a saved baseline.';
@@ -5893,7 +5911,7 @@ function clientComparison(report,job,signal,baseline) {
       const changes=clientChanges(base,current);
       const show=(label,r)=>h('div',{},h('b',{},label),!r?h('p',{},'Outside this report'):
         [h('p',{},r.id||'Unknown operation ID',r.unique?'':' · ID unavailable or ambiguous'),
-          h('ul',{},[[args[10],[r.api]],[args[7],r.web],[args[8],r.mobile],[args[9],r.server?[r.server]:[]]].map(
+          h('ul',{},[[args[10],[r.api]],[args[7],r.web],[args[8],r.mobile],[args[9],r.server?[r.server]:[]]].filter(([file])=>file).map(
             ([file,lines])=>h('li',{},file+' · '+(lines.length?'lines '+lines.join(', '):'no supported reference'))))]);
       put(output,h('h3',{},changes.length?changes.length+' operations with different references or IDs':
         'No reference count, operation ID or route differences found.'),
@@ -5918,8 +5936,9 @@ function clientComparison(report,job,signal,baseline) {
 function clientOperationResult(report,job,signal,baseline) {
   const {args,operations}=report;
   const [,w,ws,m,ms,s,ss,web,mobile,server,apiFile,prefix,sdk,dart,helper,enums,enumModule]=args;
+  const both=!args[17], client=args[17]==='web'?'Web':'Mobile';
   function gaps(r) {
-    return [!r.web.length && 'web',!r.mobile.length && 'mobile',!r.server && 'server'].filter(Boolean);
+    return [web && !r.web.length && 'web',mobile && !r.mobile.length && 'mobile',!r.server && 'server'].filter(Boolean);
   }
   const linked=operations.filter(r=>!gaps(r).length).length;
   const search=h('input',{type:'search',placeholder:'Operation name or route'});
@@ -5933,25 +5952,27 @@ function clientOperationResult(report,job,signal,baseline) {
       const site=(name,file,lines)=>h('li',{},h('b',{},name+' · '),file,
         lines.length?' · lines '+lines.join(', '):' · no unique supported link');
       return h('details',{class:'panel'},h('summary',{},h('strong',{},r.id||'Unknown operation ID'),
-        h('span',{class:'chip'},missing.length?'Missing '+missing.join(', '):'Both clients and server'),
+        h('span',{class:'chip'},missing.length?'Missing '+missing.join(', '):both?'Both clients and server':client+' and server'),
         h('code',{},r.verb.toUpperCase()+' '+r.route)),
         !r.unique?h('p',{class:'notice'},'Missing, unsupported or duplicate operation ID. Links withheld.'):null,
-        h('ul',{},site('OpenAPI',apiFile,[r.api]),site('Web',web,r.web),site('Mobile',mobile,r.mobile),
+        h('ul',{},site('OpenAPI',apiFile,[r.api]),web?site('Web',web,r.web):null,mobile?site('Mobile',mobile,r.mobile):null,
           site('Server decorator and method',server,r.server?[r.decorator,r.server]:[]),
           r.enumLine?site('RouteKey',enums,[r.enumLine]):null),
         h('p',{},missing.length?'Check missing links manually before excluding a client from testing.':
-          'Retest both clients against the selected server. Verify requests and responses at these sites.'));
+          'Retest '+(both?'both clients':'the selected client')+' against the selected server. Verify requests and responses at these sites.'));
     }));
   }
   search.addEventListener('input',draw);
   draw();
   return h('section',{class:'flow-discovery'},h('h2',{},'Client references for '+prefix),
-    h('p',{},operations.length?linked+' of '+operations.length+' operations have references in both clients and the server.':
+    both?null:h('p',{},h('strong',{},client+' and server'),web?' · Mobile not checked':' · Web not checked'),
+    h('p',{},operations.length?linked+' of '+operations.length+' operations have references in '+
+      (both?'both clients':'the selected client')+' and the server.':
       'No POST, PUT, PATCH or DELETE operations found. Check the path group in your OpenAPI file.'),
     h('p',{},'Static matches in the selected files only. A name match cannot prove a request ran or changed data. Other clients and indirect calls may be missing.'),
     h('details',{},h('summary',{},'Pinned revisions and imports'),
-      h('p',{},'Web · '+w+' · '+ws+' · '+sdk+(helper?' · '+helper:'')),
-      h('p',{},'Mobile · '+m+' · '+ms+' · '+dart),
+      web?h('p',{},'Web · '+w+' · '+ws+' · '+sdk+(helper?' · '+helper:'')):null,
+      mobile?h('p',{},'Mobile · '+m+' · '+ms+' · '+dart):null,
       h('p',{},'Server · '+s+' · '+ss+(enumModule?' · '+enumModule:''))),
     clientComparison(report,job,signal,baseline),
     operations.length?h('label',{},'Find an operation',search):null,count,results,

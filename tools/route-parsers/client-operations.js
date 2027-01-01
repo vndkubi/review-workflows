@@ -1,7 +1,6 @@
 'use strict';
 // Optional syntax-only analysis. Never load a reviewed package or native Dart bindings.
 const ts = require('./node_modules/typescript');
-const { Parser, Language } = require('./node_modules/web-tree-sitter/web-tree-sitter.cjs');
 const path = require('node:path');
 function parse(s) {
   const f = ts.createSourceFile('file.ts', s, ts.ScriptTarget.Latest, true);
@@ -219,29 +218,32 @@ function contract(s, prefix) {
   return rows.map((row) => ({ ...row, unique: counts.get(row.id) === 1 }));
 }
 
-async function analyze(files, options) {
-  const ops = contract(files.api, options.prefix);
-  const handlers = server(files.server, files.enums ? parse(files.enums) : null, options.enumModule);
-  const clients = web(files.web, options.sdk, options.helper);
+async function dartCalls(files, options) {
+  const { Parser, Language } = require('./node_modules/web-tree-sitter/web-tree-sitter.cjs');
   await Parser.init();
   const language = await Language.load(
     path.join(__dirname, 'node_modules/tree-sitter-dart-orchard/tree-sitter-dart_orchard.wasm'),
   );
   const parser = new Parser();
-  let calls;
   try {
     parser.setLanguage(language);
-    calls = mobile(parser, files.mobile, options.dart);
+    return mobile(parser, files.mobile, options.dart);
   } finally {
     parser.delete();
   }
+}
+async function analyze(files, options) {
+  const ops = contract(files.api, options.prefix);
+  const handlers = server(files.server, files.enums ? parse(files.enums) : null, options.enumModule);
+  const clients = options.client === 'mobile' ? null : web(files.web, options.sdk, options.helper);
+  const calls = options.client === 'web' ? null : await dartCalls(files, options);
   return ops.map(({ id, verb, route, api, unique, tags }) => {
     const handler = only(handlers.filter((v) => v.verb === verb && v.route === route));
     const linked = unique && handler && handler.id === id;
     const sites = (xs) => (unique ? xs.filter((v) => v.id === id).map((v) => v.line) : []);
-    const web = sites(clients),
-      mobile = sites(calls.filter((x) => tags.includes(x.tag)));
-    if (web.length > 100 || mobile.length > 100) throw Error();
+    const web = clients && sites(clients),
+      mobile = calls && sites(calls.filter((x) => tags.includes(x.tag)));
+    if (web?.length > 100 || mobile?.length > 100) throw Error();
     return {
       id,
       verb,
