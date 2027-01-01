@@ -158,6 +158,8 @@ html, body { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
+.main :is(.notice,p) a:not(.btn), .main > a:not(.btn) { text-decoration: underline; text-underline-offset: 2px; }
+.onboard-start label:has(input[type=checkbox]) { display: flex; align-items: center; min-height: 36px; gap: 6px; }
 code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
 h1 { font-size: 20px; margin: 0 0 4px; }
 h2 { font-size: 16px; margin: 20px 0 8px; }
@@ -584,6 +586,17 @@ textarea { min-height: 160px; font-family: var(--mono); font-size: 12.5px; }
 .pref-diff { max-height: 25vh; overflow: auto; }
 .pref-actions .err:not(:empty) { flex-basis: 100%; }
 .workspace-tools .panel { overflow-x: auto; }
+.editor-cell > span { display: none; }
+.editor-table .linkbtn, .editor-table label:has(input[type=checkbox]) { min-height: 32px; display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 1000px) {
+  .main .editor-table { overflow: visible; }
+  .editor-table thead { display: none; }
+  .editor-table tbody, .editor-table tr, .editor-table :is(td,th) { display: block; }
+  .editor-table tr { padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .editor-table :is(td,th) { padding: 4px 0; border: none; }
+  .editor-cell > span { display: block; margin-bottom: 4px; color: var(--muted); }
+  .editor-cell input[type=text] { width: 100%; }
+}
 .setting { display: grid; grid-template-columns: minmax(150px, 35%) minmax(0, 1fr); gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--border); align-items: start; }
 .setting:last-of-type { border-bottom: none; }
 .setting-key { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

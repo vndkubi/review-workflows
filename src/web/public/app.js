@@ -342,10 +342,13 @@ async function queueReviews(body) {
 }
 
 async function startJob(promise, label) {
+  const signal = state.navigationRead?.signal;
   try {
     const job = await promise;
     toast(`${label} queued`);
     await refreshJobs();
+    // The job was accepted, but the user may have moved on while it queued.
+    if (signal?.aborted) return;
     // Land on the page the job works on: its Live panel streams the log.
     const target = job.target ? targetHash(job.target) : `#/job/${job.id}`;
     if (location.hash === target) render();
@@ -420,9 +423,9 @@ async function render(options) {
     else if (view === 'evals') await renderEvals(arg ? decodeURIComponent(arg) : null);
     else if (view === 'jobs') renderJobs();
     else if (view === 'job') renderJob(arg);
-    else if (view === 'settings' || view === 'system') await renderSettings(arg === 'workspace');
-    else if (view === 'setup') await renderSetup();
-    else if (view === 'onboard') await renderOnboard(arg ? decodeURIComponent(arg) : null);
+    else if (view === 'settings' || view === 'system') await renderSettings(arg === 'workspace', signal);
+    else if (view === 'setup') await renderSetup(signal);
+    else if (view === 'onboard') await renderOnboard(arg ? decodeURIComponent(arg) : null, signal);
     else renderHome();
   } catch (err) {
     if (signal.aborted || (location.hash || '#/') !== hash) return;
@@ -461,17 +464,25 @@ function renderHome() {
   const buttons = modes.map(([key]) => h('button', { class: 'filter', onclick: () => { prefs.mode = key; update(); } }));
   function update() {
     const prs = state.runs.prs;
-    const matching = prs.filter(p => reviewMatches(p, prefs.query, prefs.mode));
+    const searched = prefs.query ? prs.filter(p => reviewMatches(p, prefs.query, 'all')) : prs;
+    let matching = searched;
     modes.forEach(([key, label], i) => {
+      const rows = key === 'all' ? searched : searched.filter(p => reviewMatches(p, '', key));
+      if (prefs.mode === key) matching = rows;
       buttons[i].className = 'filter' + (prefs.mode === key ? ' on' : '');
       buttons[i].setAttribute('aria-pressed', String(prefs.mode === key));
-      put(buttons[i], label + ' (' + prs.filter(p => reviewMatches(p, prefs.query, key)).length + ')');
+      put(buttons[i], label + ' (' + rows.length + ')');
     });
     const open = prs.reduce((n, p) => n + (p.counts?.P1 || 0) + (p.counts?.P2 || 0), 0);
     put(summary, open + ' open P1/P2 · ' + state.runs.tickets.length + ' tickets · ',
       h('a', { href: '#/jobs' }, state.jobs.filter(j => ['queued', 'running'].includes(j.status)).length + ' active jobs'));
     put(totals, matching.length + ' of ' + prs.length + ' reviews');
-    put(results, matching.length ? (prefs.recent ? prTable(matching) : inboxGroups(matching))
+    const filter = JSON.stringify([prefs.query, prefs.mode, prefs.recent]);
+    if (prefs.filter !== filter) {
+      prefs.filter = filter;
+      prefs.pages = new Map();
+    }
+    put(results, matching.length ? (prefs.recent ? inboxPage(matching, 'Recent reviews', prefs.pages) : inboxGroups(matching, prefs.pages))
       : h('p', { class: 'panel' }, prs.length ? 'No reviews match these filters.' : 'Start a review with “New review”.'));
   }
   search.addEventListener('input', () => { prefs.query = search.value; update(); });
@@ -544,11 +555,47 @@ function inboxTarget(p) {
   return verificationIssues(p) ? 'Verification' : 'Brief';
 }
 
-function inboxGroups(prs) {
+// Page only the rendered cards. Search, group totals and action priority
+// still cover the complete response, including rows on later pages.
+function inboxPage(rows, label, pages) {
+  const size = 25;
+  const last = Math.ceil(rows.length / size) - 1;
+  let page = Math.min(pages.get(label) || 0, last);
+  if (last <= 0) {
+    pages.delete(label);
+    return prTable(rows);
+  }
+  const list = h('div', {});
+  const status = h('span', { class: 'small', role: 'status' });
+  function draw() {
+    pages.set(label, page);
+    const start = page * size;
+    const end = Math.min(start + size, rows.length);
+    put(status, (start + 1) + '–' + end + ' of ' + rows.length);
+    put(list, prTable(rows.slice(start, end)));
+    first.disabled = prev.disabled = page === 0;
+    next.disabled = final.disabled = page === last;
+  }
+  const control = (name, to) => h('button', { class: 'btn', type: 'button', onclick: () => {
+    page = to();
+    draw();
+    if (page === last) prev.focus?.();
+    if (page === 0) next.focus?.();
+  } }, name);
+  const first = control('First', () => 0);
+  const prev = control('Previous', () => page - 1);
+  const next = control('Next', () => page + 1);
+  const final = control('Last', () => last);
+  draw();
+  return h('div', {}, h('nav', { class: 'row my10', 'aria-label': label + ' pages' },
+    first, prev, status, next, final), list);
+}
+
+function inboxGroups(prs, pages = new Map()) {
   const groups = new Map(Object.keys(INBOX_ACTIONS).map(key => [key, []]));
   for (const p of prs) groups.get(inboxTarget(p)).push(p);
   return h('div', {}, [...groups].map(([key, rows]) => rows.length ? h('section', { class: 'inbox-group' },
-    h('h2', {}, INBOX_ACTIONS[key][0], h('span', { class: 'muted small' }, ' · ' + rows.length)), prTable(rows)) : null));
+    h('h2', {}, INBOX_ACTIONS[key][0], h('span', { class: 'muted small' }, ' · ' + rows.length)), inboxPage(rows, INBOX_ACTIONS[key][0], pages)) : null));
 }
 
 function prTable(prs) {
@@ -5052,9 +5099,18 @@ function renderNewTicket() {
   key.addEventListener('input', describe);
   text.addEventListener('input', describe);
   describe();
-  const submit = (e) => {
+  const extract = h('button', { class: 'btn primary', type: 'submit' }, 'Extract requirements');
+  const submit = async (e) => {
     e.preventDefault();
-    startJob(api('POST', '/api/tickets', { key: key.value.trim(), repo: repo.value || undefined, text: text.value }), 'Ticket');
+    if (extract.disabled) return;
+    extract.disabled = true;
+    extract.textContent = 'Queuing ticket…';
+    try {
+      await startJob(api('POST', '/api/tickets', { key: key.value.trim(), repo: repo.value || undefined, text: text.value }), 'Ticket');
+    } finally {
+      extract.disabled = false;
+      extract.textContent = 'Extract requirements';
+    }
   };
   put($main, 
     h('h1', {}, 'New SPEC or ticket'),
@@ -5065,7 +5121,7 @@ function renderNewTicket() {
       h('label', { class: 'field' }, 'SPEC or ticket text', text),
       specWritingExample(),
       intake,
-      h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Extract requirements'))),
+      h('div', {}, extract)),
   );
 }
 
@@ -7279,13 +7335,17 @@ const MCP_PRESET = {
   tools: {},
 };
 
+function editorCell(label, control) {
+  return h('td', {}, h('label', { class: 'editor-cell' }, h('span', {}, label), control));
+}
+
 function mcpEditor(saved) {
   let cfg = saved ? JSON.parse(JSON.stringify(saved)) : null;
   const holder = h('div', {});
   const result = h('div', {});
   const draw = () => {
     const c = cfg || { transport: 'stdio', command: '', args: [], env: {}, tools: {} };
-    const transport = h('select', {}, ['stdio', 'http'].map((t) => h('option', { value: t, selected: c.transport === t }, t)));
+    const transport = h('select', { 'aria-label': 'Transport' }, ['stdio', 'http'].map((t) => h('option', { value: t, selected: c.transport === t }, t)));
     const command = h('input', { type: 'text', class: 'wide', value: c.command || '', placeholder: 'docker / npx / uvx / path to server' });
     const args = h('textarea', { class: 'wide', placeholder: 'one argument per line' });
     args.value = (c.args || []).join('\n');
@@ -7296,10 +7356,10 @@ function mcpEditor(saved) {
     headers.value = Object.entries(c.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
     const toolRow = (kind, def) => {
       const t = c.tools && kind in c.tools ? c.tools[kind] : undefined;
-      const off = h('input', { type: 'checkbox', checked: t === null });
-      const name = h('input', { type: 'text', value: t && t.name ? t.name : '', placeholder: def });
-      const args2 = h('input', { type: 'text', class: 'wide', value: t && t.args ? JSON.stringify(t.args) : '', placeholder: 'arguments JSON (default for the server)' });
-      return { kind, off, name, args: args2, row: h('tr', {}, h('td', {}, kind), h('td', {}, name), h('td', {}, args2), h('td', {}, kind === 'issue' ? '' : h('label', { class: 'small' }, off, ' off'))) };
+      const off = h('input', { type: 'checkbox', checked: t === null, 'aria-label': 'Turn off ' + kind });
+      const name = h('input', { type: 'text', value: t && t.name ? t.name : '', placeholder: def, 'aria-label': 'Tool name for ' + kind });
+      const args2 = h('input', { type: 'text', class: 'wide', value: t && t.args ? JSON.stringify(t.args) : '', placeholder: 'arguments JSON (default for the server)', 'aria-label': 'Arguments for ' + kind });
+      return { kind, off, name, args: args2, row: h('tr', {}, h('th', {scope:'row'}, kind), editorCell('Tool name', name), editorCell('Arguments', args2), h('td', {}, kind === 'issue' ? '' : h('label', { class: 'small' }, off, ' off'))) };
     };
     // attachments is off unless a tool name is given: the server must write
     // into a directory on this machine (not inside a container).
@@ -7336,7 +7396,7 @@ function mcpEditor(saved) {
         h('button', { type: 'button', class: 'btn', onclick: () => { cfg = JSON.parse(JSON.stringify(MCP_PRESET)); draw(); } }, 'Preset: mcp-atlassian (docker)')),
       stdioBox, httpBox,
       h('div', { class: 'label mt12' }, 'Tool mapping (empty = mcp-atlassian names)'),
-      h('table', {}, h('thead', {}, h('tr', {}, ['Use', 'Tool name', 'Arguments', ''].map((c) => h('th', {}, c)))), h('tbody', {}, tools.map((x) => x.row))),
+      h('table', { class: 'editor-table' }, h('thead', {}, h('tr', {}, ['Use', 'Tool name', 'Arguments', ''].map((c) => h('th', {}, c)))), h('tbody', {}, tools.map((x) => x.row))),
       h('div', { class: 'row mt12' },
         h('button', { class: 'btn', onclick: guard(async () => {
           put(result, h('p', { class: 'small muted' }, 'Connecting…'));
@@ -7361,19 +7421,29 @@ function mcpEditor(saved) {
 }
 
 function reposEditor(repos) {
+  const labels = { name: 'Repository', checkout: 'Local checkout', remote: 'Remote' };
   const rows = Object.entries(repos).map(([name, r]) => ({ name, checkout: r.checkout, remote: r.remote || '', watch: Boolean(r.watch) }));
   const body = h('tbody', {});
   const msg = h('div', {});
   const draw = () => put(body, rows.map((r, i) => h('tr', {},
-    ...['name', 'checkout', 'remote'].map((k) => h('td', {}, h('input', { type: 'text', class: 'wide', value: r[k], placeholder: { name: 'owner/repository', checkout: 'D:/src/repo', remote: 'origin' }[k], oninput: (e) => { r[k] = e.target.value; } }))),
-    h('td', {}, h('input', { type: 'checkbox', checked: r.watch, 'aria-label': `watch ${r.name}`, onchange: (e) => { r.watch = e.target.checked; } })),
-    h('td', {}, h('button', { type: 'button', class: 'linkbtn', onclick: () => { rows.splice(i, 1); draw(); } }, 'remove')))));
+    ...Object.keys(labels).map(k => editorCell(labels[k], h('input', { type: 'text', class: 'wide', 'aria-label': labels[k] + ' ' + (i + 1), value: r[k], placeholder: { name: 'owner/repository', checkout: 'D:/src/repo', remote: 'origin' }[k], oninput: (e) => { r[k] = e.target.value; } }))),
+    editorCell('Watch', h('input', { type: 'checkbox', checked: r.watch, 'aria-label': 'Watch repository ' + (i + 1), onchange: (e) => { r.watch = e.target.checked; } })),
+    h('td', {}, h('button', { type: 'button', class: 'linkbtn', 'aria-label': 'Remove repository ' + (i + 1), onclick: () => {
+      rows.splice(i, 1);
+      draw();
+      (body.rows[Math.min(i, rows.length - 1)]?.querySelector('input') || add).focus();
+    } }, 'remove')))));
+  const add = h('button', { type: 'button', class: 'btn', onclick: () => {
+    rows.push({ name: '', checkout: '', remote: '' });
+    draw();
+    body.lastElementChild.querySelector('input').focus();
+  } }, 'Add repository');
   draw();
   return h('div', {},
-    h('table', {}, h('thead', {}, h('tr', {}, ['Repository', 'Local checkout', 'Remote', 'Watch', ''].map((c) => h('th', {}, c)))), body),
+    h('table', { class: 'editor-table' }, h('thead', {}, h('tr', {}, [...Object.values(labels), 'Watch', ''].map((c) => h('th', {}, c)))), body),
     h('p', { class: 'small muted' }, 'Watch: with ARW_WATCH on (Automation below), new PRs and new pushes are reviewed automatically; drafts and PRs labelled arw:skip are left alone.'),
     h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn', onclick: () => { rows.push({ name: '', checkout: '', remote: '' }); draw(); } }, 'Add repository'),
+      add,
       h('button', { class: 'btn primary', onclick: async () => {
         try {
           await api('PUT', '/api/settings/repos', { repos: rows.filter((r) => r.name || r.checkout) });
@@ -7833,8 +7903,8 @@ async function memoryPanel() {
       : h('p', { class: 'muted small' }, 'Nothing rejected yet.'));
 }
 
-async function renderSettings(workspace) {
-  const s = await api('GET', '/api/settings');
+async function renderSettings(workspace, signal) {
+  const s = await api('GET', '/api/settings', undefined, signal);
   if (isDemoMode() || s.demo_mode) {
     return put($main,
       h('h1', {}, workspace ? 'Repositories & system health' : 'Settings'),
@@ -8015,10 +8085,10 @@ function onboardSessionView(s, actions) {
     h('pre', { class: 'log live-log onboard-log', 'aria-label': 'log' }, lines.length ? lines.map((l) => h('span', { class: 'log-line' }, l.text)) : h('span', { class: 'log-line log-dim' }, 'Nothing yet.')));
 }
 
-async function renderOnboard(id) {
-  if (!id) return renderOnboardStart();
+async function renderOnboard(id, signal) {
+  if (!id) return renderOnboardStart(signal);
   const url = `/api/onboard/${encodeURIComponent(id)}`;
-  let s = await api('GET', url);
+  let s = await api('GET', url, undefined, signal);
   const box = h('div', {});
   put($main, h('h1', {}, 'Onboard repository'), box);
   let last = '';
@@ -8033,7 +8103,7 @@ async function renderOnboard(id) {
     if (log) log.scrollTop = log.scrollHeight;
   };
   const refresh = async () => {
-    s = await api('GET', url);
+    s = await api('GET', url, undefined, signal);
     draw(false);
     // a repository was added: the header chips and the repository list follow
     if (s.result && s.result.status === 'WRITTEN' && !reloaded) {
@@ -8069,8 +8139,9 @@ async function renderOnboard(id) {
   else if (s.result && s.result.status === 'WRITTEN') loadConfig().catch(() => {});
 }
 
-async function renderOnboardStart() {
-  const sessions = await api('GET', '/api/onboard/sessions').catch(() => []);
+async function renderOnboardStart(signal) {
+  const sessions = await api('GET', '/api/onboard/sessions', undefined, signal).catch(() => []);
+  if (signal?.aborted) return;
   const msg = h('div', {});
   const target = h('input', { type: 'text', class: 'wide', placeholder: 'D:/src/payment-api (a git checkout), or a configured owner/name', 'aria-label': 'Repository folder or name' });
   const configured = (state.config && state.config.repos) || [];
@@ -8081,29 +8152,36 @@ async function renderOnboardStart() {
   const skipVerify = h('input', { type: 'checkbox', 'aria-label': 'Skip host build/test verification' });
   const force = h('input', { type: 'checkbox', 'aria-label': 'Overwrite an existing project policy' });
   const start = async () => {
+    if (launch.disabled) return;
+    launch.disabled = true;
+    launch.textContent = 'Starting…';
     put(msg);
     try {
       const body = { target: target.value.trim(), dryRun: dryRun.checked, skipVerify: skipVerify.checked, force: force.checked };
       if (name.value.trim()) body.name = name.value.trim();
       const res = await api('POST', '/api/onboard/start', body);
+      if (signal?.aborted) return toast('Onboarding started. Open Onboard repository to resume.');
       location.hash = `#/onboard/${encodeURIComponent(res.id)}`;
     } catch (err) {
-      put(msg, h('div', { class: 'notice bad' }, err.message));
+      put(msg, h('div', { class: 'notice bad', role: 'alert' }, err.message));
+      launch.disabled = false;
+      launch.textContent = 'Start onboarding';
     }
   };
+  const launch = h('button', { type: 'button', class: 'btn primary', onclick: start }, 'Start onboarding');
   target.addEventListener('keydown', (e) => { if (e.key === 'Enter') start(); });
   put($main,
     h('h1', {}, 'Onboard repository'),
     h('p',{class:'small muted'},'Inspect → Answer questions → Verify commands → Review draft → Approve changes. This workflow uses model calls.'),
     h('p', { class: 'muted' }, 'Reads a repository, asks only what the code cannot say, proves a build and one test on this machine, and drafts its profile and checklist. You decide each command that runs and approve before anything is written.'),
-    h('section', { class: 'panel' },
+    h('section', { class: 'panel onboard-start' },
       h('h2', {}, 'Repository'),
       h('div', { class: 'row' }, target),
       h('div', { class: 'row mt8' }, pick, name),
       h('div', { class: 'row mt12' }, h('label', { class: 'small' }, dryRun, ' Dry run (preview only, do not write config)')),
       h('div', { class: 'row' }, h('label', { class: 'small' }, skipVerify, ' Skip host build/test verification')),
       h('div', { class: 'row' }, h('label', { class: 'small' }, force, ' Overwrite an existing project policy (--force)')),
-      h('div', { class: 'row mt12' }, h('button', { type: 'button', class: 'btn primary', onclick: start }, 'Start onboarding'), h('span', { class: 'small muted' }, 'The same steps as arw project onboard.')),
+      h('div', { class: 'row mt12' }, launch, h('span', { class: 'small muted' }, 'The same steps as arw project onboard.')),
       msg),
     ...section('Recent', sessions.length
       ? table(['Repository', 'Status', 'Stage', 'Started', ''], sessions.map((x) => [x.name || x.target, h('span', { class: `badge ${(ONBOARD_STATUS[x.status] || [0, 'warn'])[1]}` }, (ONBOARD_STATUS[x.status] || [x.status])[0]), x.stage, h('span', { class: 'small muted' }, fmtTime(x.created_at)), h('a', { href: `#/onboard/${encodeURIComponent(x.id)}` }, 'open')]))
@@ -8112,8 +8190,8 @@ async function renderOnboardStart() {
 
 // ---------- setup wizard ----------
 // The same core as `arw setup`: this machine, a preset, a repository, a first review.
-async function renderSetup() {
-  const [s, cfg] = await Promise.all([api('GET', '/api/setup'), api('GET', '/api/settings')]);
+async function renderSetup(signal) {
+  const [s, cfg] = await Promise.all([api('GET', '/api/setup', undefined, signal), api('GET', '/api/settings', undefined, signal)]);
   if (isDemoMode() || s.demo_mode) {
     return put($main,
       h('h1', {}, 'Set up arw'),
@@ -8370,7 +8448,8 @@ async function renderWorkspace(arg, signal){
         const match = revision === cited ? FindingReader.compareQuote(ev, s) : null;
         return h('div', {}, h('strong', {}, revision + ' · ' + s.sha.slice(0, 10), s.diff ? ' · Saved diff · cited lines only' : ''),
           match?.message,
-          s.lines.length ? h('pre', { class: 'code' }, s.lines.map((line, j) => {
+          s.lines.length ? h('pre', { class: 'code', tabindex: 0, role: 'region',
+            'aria-label': revision + ' source · ' + FindingReader.locationOf(ev) }, s.lines.map((line, j) => {
             const n = s.from + j, mark = revision === cited && n >= ev.start_line && n <= ev.end_line;
             return h('span', { class: 'src-line' + (mark ? ' ws-highlight' : '') }, n + '  ', match ? match.line(n, line) : line, '\n');
           })) : h('p', { class: 'notice' }, 'No lines at this position.'));
@@ -8636,6 +8715,7 @@ window.addEventListener('beforeunload', e => {
   }
 });
 window.addEventListener('hashchange', () => {
+  if (!state.config) return;
   if (document.querySelector('.ra-form[data-unsaved]') && !confirm('Discard unsaved review feedback?')) {
     history.replaceState(null, '', state.route);
     const picker=document.querySelector('.ra select[aria-label="Review session"]');
@@ -8648,11 +8728,16 @@ window.addEventListener('hashchange', () => {
   }
   render();
 });
-(async () => {
+async function startDashboard() {
   try {
     await loadConfig();
   } catch (err) {
-    put($main, h('div', { class: 'notice bad' }, `Cannot reach the dashboard server: ${err.message}`));
+    put($main, h('div', { class: 'notice bad', role: 'alert' }, `Cannot reach the dashboard server: ${err.message} `,
+      h('button', { class: 'btn', type: 'button', onclick: e => {
+        e.currentTarget.disabled = true;
+        e.currentTarget.textContent = 'Retrying…';
+        startDashboard();
+      } }, 'Try again')));
     return;
   }
   navigation();
@@ -8660,7 +8745,8 @@ window.addEventListener('hashchange', () => {
   render();
   pollVisible(refreshJobs, 2000);
   pollVisible(refreshSidebar, 10000);
-})();
+}
+startDashboard();
 
 // Match observations by ID, never by response order. Membership in a filtered
 // list says nothing by itself about whether the server committed a write.

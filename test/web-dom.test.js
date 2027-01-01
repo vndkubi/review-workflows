@@ -41,6 +41,7 @@ class Element extends Node {
     this.children = [];
     this.append(...nodes);
   }
+  setCustomValidity(message) { this.validationMessage = message; }
   setAttribute(name, value) {
     this.attributes[name] = String(value);
   }
@@ -411,12 +412,6 @@ test('the paste example separates a successful status read from a successful exp
 
 test('opening a new standalone SPEC offers an example without supplying any input', () => {
   const app = makeContext();
-  const create = app.document.createElement;
-  app.document.createElement = tag => {
-    const node = create(tag);
-    node.setCustomValidity = () => {};
-    return node;
-  };
   vm.runInContext('state.config = {repos:[]}; renderNewTicket()', app);
   const nodes = elements(app.document.getElementById('main'));
   assert.ok(nodes.some(el => el.tagName === 'summary' && el.textContent === 'See a SPEC example'));
@@ -1394,6 +1389,91 @@ const row = {
   gaps: 0,
   updated_at: '2026-11-04T00:00:00.000Z',
 };
+
+test('abandoned setup reads cannot replace the current form', async () => {
+  for (const hash of ['#/settings', '#/settings/workspace', '#/setup', '#/onboard']) {
+    const app = makeContext();
+    await new Promise(resolve => setImmediate(resolve));
+    const main = app.document.getElementById('main');
+    main.contains = () => true;
+    app.window.scrollTo = () => {};
+    app.location = { hash };
+    app.AbortController = AbortController;
+    let reply;
+    const response = new Promise(resolve => { reply = resolve; });
+    app.fetch = async () => ({ok:true, json:() => response});
+    vm.runInContext('state.hasRuns=true; state.sidebarRead=Promise.resolve(); state.config={repos:[]}', app);
+    const render = vm.runInContext('render', app);
+    const pending = render();
+    await new Promise(resolve => setImmediate(resolve));
+    app.location.hash = '#/jobs';
+    vm.runInContext('state.navigationRead.abort()', app);
+    main.replaceChildren(new Text('draft'));
+    reply(hash === '#/onboard' ? [] : {demo_mode:true});
+    await pending;
+    assert.equal(main.textContent, 'draft', hash);
+  }
+});
+
+test('ticket and onboarding submissions ignore repeat clicks and late navigation', async () => {
+  for (const onboarding of [false, true]) {
+    const app = makeContext();
+    await new Promise(resolve => setImmediate(resolve));
+    const main = app.document.getElementById('main');
+    const controller = new AbortController();
+    app.location = {hash:'#/jobs'};
+    app.controller = controller;
+    vm.runInContext('state.config={repos:[]}; state.navigationRead=controller; toast=()=>{}; refreshJobs=async()=>{}; refreshSidebar=()=>{}', app);
+    const posts = [];
+    app.fetch = async (_, opts) => opts.method === 'GET'
+      ? {ok:true, json:async () => []}
+      : new Promise(resolve => posts.push(resolve));
+    if (onboarding) await app.renderOnboardStart(controller.signal);
+    else app.renderNewTicket();
+    const button = elements(main).find(e => e.tagName === 'button');
+    const send = onboarding ? button.listeners.click : elements(main).find(e => e.tagName === 'form').listeners.submit;
+    const event = {preventDefault() {}};
+    const first = send(event);
+    await send(event);
+    assert.equal(posts.length, 1);
+    assert.equal(button.disabled, true);
+    posts[0]({ok:false, json:async () => ({error:'try again'})});
+    await first;
+    assert.equal(button.disabled, false);
+    const retry = send(event);
+    controller.abort();
+    posts[1]({ok:true, json:async () => ({id:'local'})});
+    await retry;
+    assert.equal(app.location.hash, '#/jobs');
+  }
+});
+
+test('inbox bounds live rows while keeping the last review reachable', () => {
+  const app = makeContext();
+  const rows = Array.from({length:61}, (_,i) => ({repo:'a/b',pr:i+1,id:'r'+i,complete:false}));
+  const view = app.inboxGroups(rows);
+  const visible = () => elements(view).filter(e => e.tagName === 'article');
+  assert.equal(visible().length, 25);
+  assert.match(view.textContent, /61/);
+  const last = elements(view).find(e => e.tagName === 'button' && e.textContent === 'Last');
+  last.listeners.click();
+  assert.equal(visible().length, 11);
+  assert.match(view.textContent, /a\/b#61/);
+  assert.doesNotMatch(view.textContent, /a\/b#1\b/);
+});
+
+test('repository and MCP editors label every editable table field', () => {
+  const app = makeContext();
+  const repo = app.reposEditor({'a/b': {checkout:'demo'}});
+  const mcp = app.mcpEditor(null);
+  const controls = [repo, mcp].flatMap(root => elements(root)
+    .filter(e => e.tagName === 'table').flatMap(table => elements(table).filter(e => e.tagName === 'input')));
+  assert.equal(controls.length, 15);
+  const names = controls.map(e => e.getAttribute('aria-label'));
+  assert.ok(names.every(Boolean));
+  assert.equal(new Set(names).size, names.length);
+  assert.equal(elements(mcp).find(e => e.tagName === 'select').getAttribute('aria-label'), 'Transport');
+});
 
 test('review inbox keeps attention separate from execution and searches beyond recent PRs', () => {
   const match = vm.runInContext('reviewMatches', makeContext());
