@@ -1,15 +1,16 @@
 # Contributing to ARW
 
-For a bug report, describe the command or dashboard action, the expected
+Use the [developer guide](docs/development.md) to locate the module, choose a fixture and isolate local data. For a bug report, describe the command or dashboard action, the expected
 result and what happened. Include the ARW commit, operating system and
 Node.js version. A short example with invented data is more useful than
 a screenshot containing a private pull request.
 
 ## Run the project locally
 
-Use Node.js 20 or later and Git. Configure a Git author name and email
-for fixture repositories. ARW has no npm dependencies. From the checkout,
-run the following commands to check the environment and run a small test set.
+Use Git and a [supported Node.js release](docs/setup.md#choose-an-installer)
+from the 22, 24 or 26 lines. Configure a Git author name and email for
+fixture repositories. The core CLI needs no npm install. From the checkout,
+check readiness and run a small test set.
 
 ```bash
 node src/cli/arw.js setup --check
@@ -22,6 +23,9 @@ missing. Report any skipped checks. Keep live model calls separate from
 offline testing.
 
 ## Change one behavior
+
+For a change to a shared file, [check its dependencies](docs/development.md#find-the-owner-of-a-behavior)
+and whether older contexts will need a refresh.
 
 1. Reproduce the problem with a focused test under `test/`. Start with
    [test helpers](test/helpers.js) if you need a temporary Git repository.
@@ -59,5 +63,5 @@ when reproducing a failure.
 
 For model changes, distinguish a passing fixture from a measured change
 in review quality. See [Evaluation](docs/evaluation.md) for paired cases,
-controls and usage reporting. The [working agreement](AGENTS.md) describes
+controls and usage reporting. Keep [research results](docs/studies.md) tied to their original revision. The [working agreement](AGENTS.md) describes
 maintainer conventions and generated files.

@@ -4,6 +4,12 @@ Use this workflow to review existing behavior at one local Git commit. It
 works without a PR, ticket, merge base, build or configured remote. It leaves
 the checkout unchanged. For pending edits, see [Local review](review.md#review-local-changes).
 
+| Goal | Start here | Model use |
+| --- | --- | --- |
+| Inspect a commit and estimate the work | [Preview](#preview-first) | Zero calls |
+| Review the selected files or resume pending work | [Start and continue](#start-and-continue) | Eligible source goes to the provider |
+| Inspect findings, missing evidence and usage | [Read the result](#read-the-result) | Reads saved files |
+
 ## Preview first
 
 In the inbox open **Tickets, repositories & tools → Repository reviews**,
@@ -13,17 +19,27 @@ starts a local job with zero model calls. Inspect the full file inventory,
 withheld files, instruction warnings and call estimate. Update any exclusions
 and preview again before selecting **Start repository review**.
 
-The CLI also accepts the root of an unmapped Git checkout.
+For the CLI, run from ARW. Replace `../shop` with the root of the target
+Git checkout. A local path needs no repository mapping.
+
+For [restricted payment reviews](payment-data.md), set `ARW_PAYMENT_DATA=restricted`
+in the shell before both preview and execution. The CLI preview skips `.env`.
+Changing the mode can change which source ranges are eligible.
 
 ```bash
-node src/cli/arw.js review --all-source --local ../payment-api --dry-run
-node src/cli/arw.js review --all-source --local ../payment-api --dry-run --json
+node src/cli/arw.js review --all-source --local ../shop --dry-run
+node src/cli/arw.js review --all-source --local ../shop --dry-run --json
 ```
 
-The text preview lists exclusions, gaps and warnings. The JSON preview includes
-all paths and states. It includes no file contents. Treat even the file names
+Expect `PLANNED` with the commit SHA, file counts, initial call estimate and
+scope digest. Check the SHA before reading the counts. The text preview
+lists exclusions, gaps and warnings. The JSON preview includes
+all file entries and their states. Protected names can be hidden. It includes
+no file contents. Treat even the file names
 as private. A CLI preview loads no executor and creates no run. The dashboard
 keeps its preview metadata separately in `runs/repository-previews/`.
+In restricted mode, also inspect each file’s `withheld` ranges in JSON.
+An eligible file can still have lines withheld from review.
 
 - Use `--repo owner/name` instead of `--local <root>` for a mapped checkout.
   Only local Git objects are read. Fetch any intended revision separately.
@@ -35,6 +51,10 @@ keeps its preview metadata separately in `runs/repository-previews/`.
 - `minimum_calls` counts the initial review units required for full coverage.
   Each unit with findings needs a separate assessment. Repairs and transport
   retries may add calls. The preview gives no price or duration guarantee.
+
+If the CLI refuses a preview, check the Git root, locally available ref and
+exclusion spelling. Choose exactly one of `--local` and `--repo`. Save worker,
+budget and continuation flags for the live command.
 
 ## Choose how to cite source
 
@@ -60,18 +80,26 @@ codes are in the private receipts.
 ## Start and continue
 
 **Leaving out `--dry-run` starts model work.** Use a provider authorized for
-the entire selected scope. The following PowerShell example passes the digest
+the entire selected scope. Read [Data handling](#data-handling) before starting.
+The following PowerShell example passes the digest
 from the inspected preview back to ARW. Adapt the checkout and remove the
 `vendor/` exclusion if it does not exist.
 
 ```powershell
-$scope = @('--all-source', '--local', '../payment-api', '--head', 'HEAD', '--exclude', 'vendor/')
+$scope = @('--all-source', '--local', '../shop', '--head', 'HEAD', '--exclude', 'vendor/')
 $plan = node src/cli/arw.js review @scope --dry-run --json | ConvertFrom-Json
-$plan.files | Format-Table path, state, reason, warnings
+if ($LASTEXITCODE -ne 0 -or $plan.status -ne 'PLANNED' -or !$plan.scope_digest) {
+    throw 'Preview failed. Check the scope and try again.'
+}
+$plan | Format-List sha, minimum_calls, scope_digest
+$plan.files | Format-Table path, state, reason, warnings, withheld
 $plan.coverage
 ```
 
-After inspecting the preview, start the run from the same PowerShell window.
+Compare `minimum_calls` with your budget. If the preview lists 15 units,
+a 12-call cap cannot finish them in one invocation. Even a smaller plan
+can need more calls for assessments or retries. After checking the files
+and budget, start the run from the same PowerShell window.
 
 ```powershell
 node src/cli/arw.js review @scope --expected-scope $plan.scope_digest --workers 2 --max-calls 12
@@ -80,6 +108,7 @@ node src/cli/arw.js review @scope --expected-scope $plan.scope_digest --workers 
 The dashboard binds each start to the preview automatically. On the CLI,
 `--expected-scope` is optional. It matches the local root, ref, commit,
 exclusions and partition plan. A changed scope stops before dispatch.
+If the scope changed, preview again and inspect the new plan before retrying.
 A moving ref invalidates work in flight. For reproducible runs use the
 same full commit SHA in both commands.
 
@@ -171,8 +200,9 @@ security assessment.
 ## Data handling
 
 - The built-in executor uses Codex with the configured review model, assessment
-  model and effort. Copilot and `CODEX_USE_USER_CONFIG=1` are unsupported for
-  this mode. `ARW_EXECUTOR_MODULE` is a trusted test override with host privileges.
+  model and effort. Copilot is unsupported. Disable `CODEX_USE_USER_CONFIG`
+  for ordinary repository reviews. Restricted payment jobs ignore user
+  profiles. `ARW_EXECUTOR_MODULE` is a trusted test override with host privileges.
 - Workers get scoped text in a fresh session and an empty working directory.
   ARW requests read-only permissions, disables the shell, web, image access
   and user project instructions, and attaches no MCP server. Some CLI builds

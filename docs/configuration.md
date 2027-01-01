@@ -1,12 +1,65 @@
 # Configure review behavior
 
-Use Settings to inspect effective options. The [settings registry](../src/lib/settings.js)
-defines supported keys. Keep local credentials, repository maps and private policies
-out of Git. Start with a [preset](setup.md) and change one setting at a time.
+Start with the decision you need to make. Keep credentials, repository maps
+and project policies out of Git. Review inputs can include private source.
 
-For Codex output schemas, missing fields, JSON recovery and context limits,
-see [Model output and repair](model-settings.md). For session limits,
-see [Reviewer mode](reviewer-implementation.md#start-a-session).
+| I need to… | Start here | Check afterward |
+| --- | --- | --- |
+| Select a CLI and a model | [Provider setup](setup.md#connect-your-tools) or [restricted payment settings](payment-data.md) | Confirm the selected executor and model before sending code. |
+| Limit standard review cost | [Run budgets](#choose-a-run-budget) | Inspect the receipts and any remaining coverage gaps. |
+| Teach ARW a project rule | [Repository policy](#shared-and-repository-specific-policy) or [interactive onboarding](#onboard-a-repository) | Check the policy and read the resulting assignments. |
+| Understand the selected code | [Indexing](#indexing-and-context-selection) and [flow](#prompt-size-flow-and-review-depth) | Compare the plan with the actual diff and callers. |
+| Explain an incomplete review | [Coverage](#validation-and-review-coverage) and [model diagnostics](model-settings.md) | Read the first failed job and its validation errors. |
+| Add an optional service | [Integrations](#integrations-and-optional-analysis) | Check what leaves the machine and which credentials the worker receives. |
+
+## Find the setting that controls a run
+
+The [`ENV_SETTINGS` registry](../src/lib/settings.js) defines the keys,
+types, defaults and allowed values exposed in **Settings**. The
+[example environment file](../.env.example) shows a starter subset.
+To inspect a definition without reading any credentials, run this from the
+ARW checkout. Replace `ARW_WORKERS` with another key as needed.
+
+```bash
+node -e "console.log(require('./src/lib/settings').ENV_SETTINGS.find(s => s.key === 'ARW_WORKERS'))"
+```
+
+The [early CLI paths](workflow-architecture.md#two-checks-that-stop-at-the-cli)
+for offline checks and stage checks bypass `.env`. A CLI repository preview
+also skips it. Pass any required [preview settings](repository-review.md#preview-first)
+in the launching environment.
+
+1. For standard reviews, [ARW loads](../src/lib/util.js) `.env` from the ARW checkout,
+   or the file named by `ARW_ENV_FILE`. Set this path in the launching
+   environment, outside the dashboard registry. Existing process variables win.
+   If Settings shows **environment (overrides .env)**, inspect the launching
+   shell or service before editing the file again.
+2. Apply a [preset](setup.md#set-a-review-budget) before project overrides.
+   The preset name records the last choice. Recheck the actual mode, effort
+   and call limit after subsequent edits.
+3. Change one option and restart ARW after a manual file edit. For an
+   existing run, compare the stored `execution` section in `context.json`
+   with the [execution manifest](../src/lib/freeze.js). If ARW reports
+   drift, refresh the review for the intended revision. Preserve the
+   original run evidence.
+
+## Choose a run budget
+
+These settings apply to standard reviews. [Reviewer sessions](reviewer-implementation.md#start-a-session)
+have their own limits. The defaults below precede any preset.
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `ARW_WORKERS` | `4` | Parallel review workers. Choose 1–8 in Settings. Reducing concurrency can reduce simultaneous requests without limiting total calls. |
+| `ARW_MAX_CALLS` | `0` | Model calls across planning and review. Zero leaves this cap unset. |
+| `ARW_MAX_INPUT_TOKENS` | `0` | Cumulative input across the run. Zero leaves this cap unset. For a single request use the [context guard](model-settings.md#per-request-context-guard). |
+
+For example, if a provider accepts only two simultaneous requests, start
+with `ARW_WORKERS=2` and check whether other runs also use that account.
+The [driver](../src/lib/driver.js) counts calls in progress and reserves
+estimated input before dispatch. With an input cap, missing usage can
+stop further work. A budget stop can leave required work incomplete.
+Neither limit guarantees a price.
 
 ## Shared and repository-specific policy
 
@@ -100,11 +153,12 @@ Every refs entry is resolved to a sha; impact analysis reads the first one.
 - `ARW_TICKET_RESEARCH=auto|on|off` (default `auto`), `ARW_KB_PREFIX_SPACES` (e.g. `PAY:PAYMENTS|BILLING,AUTH:SEC,*:ENG`), `ARW_RESEARCH_MAX_PAGES` (default `6`): prefix-routed MCP knowledge-base research stage between ticket `intake` and `requirements` (also supports multi-MCP `research.sources[]` entries in gitignored `config/mcp.json`). The model proposes keyword queries; the trusted harness queries matching MCP servers, redacts secrets, and saves quotable `evidence/kb-<source>-<id>.md` files.
 - `ARW_PROXY_ROUTES` (e.g. `http://corp-proxy:8080,DIRECT`), `ARW_PROXY_ALLOW_HOSTS`: opt-in loopback (`127.0.0.1`) HTTP `CONNECT` failover relay for LLM worker calls only (TLS end-to-end, strict provider host allowlist).
 - `ARW_SOLUTION_ADVISOR=off|on` (default `off`): opt-in non-blocking post-review lane proposing structured remediation options (`minimal_patch`, `refactor`, `contract_change`, `design_change`), effort/risk trade-offs, plan steps, and follow-up PR guidance per standing defect cluster in `report.md` without altering the verdict.
-- `ARW_RUNTIME_GROUNDER=on|off` (default `on`): 0-token runtime quote grounder and diff-anchor coverage canonicalizer (recovers UTF-8 mojibake/truncated quotes cleanly against `git show` while keeping strict verbatim verification). Reviewed file rows require a citation from the reviewed repository. Explicit diff anchors and verifiable quotes can establish coverage. A missing or invalid citation cannot be replaced by the first hunk or by matching identifiers alone.
+- `ARW_RUNTIME_GROUNDER=on|off` defaults to `on`. ARW can recover some damaged quotes against pinned source without another model call. Reviewed file rows need a citation from the reviewed repository. Explicit diff anchors and verifiable quotes can establish coverage. The first hunk or a matching identifier alone cannot replace an invalid citation. See [how ARW checks quotes](architecture.md#finding-evidence).
 - `ARW_GRAPH_PLANNER=auto|on|off` (default `auto`), `ARW_MAX_COMMUNITIES` (default `6`), `ARW_MAX_COMMUNITY_FILES` (default `14`): 0-token size-bounded graph community planner (caller/flow/local-import/cochange/dir cohesion) replacing the `W0` LLM planner on PRs without a confirmed formal SPEC, capping large PRs to disjoint communities (`0` seams).
-- `ARW_SKIP_SYNTHESIS=on|off` (default `on`): skips the blocking `W4` LLM synthesis job and relies on deterministic runtime `outcome.json`/`report.md` generation (`off` restores coordinator synthesis).
+- `ARW_SKIP_SYNTHESIS=on|off` defaults to `on`. Standard reviews can skip the coordinator model job and use the runtime decision in `validation.json` and `report.md`. Set `off` to allow synthesis where the mode supports it. Single-agent review skips synthesis. Reviewer sessions require it.
 - `ARW_GRAPH_MCP=on|off` (default `on`): attaches the local read-only `arw-graph-mcp` stdio server (`arw_list_files`, `arw_read_lines`, `arw_diff_hunk`, `arw_find_callers`, `arw_find_callees`, `arw_flow_trace`, `arw_schema_facts`, `arw_scoped_grep`) to `codex` workers under `--ignore-user-config` and read-only sandbox with `readOnlyHint: true`.
-- `ARW_BRAIN_BACKEND=auto|sqlite|pack` (default `auto`), `ARW_JAVA_AST_SCOPE=auto|scoped|all` (default `auto`), `ARW_JAVA_AST_SCOPE_MAX` (default `1500`): incremental persistent Repo Brain (`node:sqlite` on Node 22+ or compact pack on Node 20) keyed by `blob_sha` without storing source text, plus PR-scoped content-addressed `javac` AST caching for mega-repos.
+- `ARW_BRAIN_BACKEND=auto|sqlite|pack` defaults to `auto`. The [repository index](../src/lib/repo-brain.js) uses `node:sqlite` when available. Both `auto` and `sqlite` fall back to the compact pack if the runtime cannot load SQLite. Choose `pack` to request it directly. See [supported Node.js releases](setup.md#choose-an-installer).
+- `ARW_JAVA_AST_SCOPE=auto|scoped|all` defaults to `auto`. `ARW_JAVA_AST_SCOPE_MAX` defaults to `1500`. See [Java semantic analysis](java-ast-analysis.md) for compiler requirements and fallbacks.
 - `ARW_SCHEMA_READER=on|off` (default `on`), `ARW_ORACLE_CARDS=on|off` (default `on`): zero-token Liquibase XML / SQL DDL / Prisma constraint reader and asymmetric positive-evidence oracle cards in `W3` blind red-team prompts (absence of static callers never auto-dismisses findings).
 
 [Documentation index](README.md)

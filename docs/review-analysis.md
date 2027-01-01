@@ -2,7 +2,20 @@
 
 Open **Quality → Review analysis**. Select a repository, PR and session
 by its profile, commit and start time. You can open a partial review.
-The page reads saved results and makes no model calls.
+The page reads saved results and makes no model calls. For the decision
+itself, follow the [reviewer handbook](reviewer-handbook.md).
+
+| Question | Where to look |
+| --- | --- |
+| Why did the run stop? | [Overview](#start-with-overview) for the reason and [Gaps](#investigate-the-gaps) for evidence. |
+| Does a finding hold up? | [Feedback](#record-feedback) for original quotes, counterexamples and local labels. |
+| Where did the budget go? | [Quality & cost](#interpret-quality--cost) for tasks, repairs and missing usage. |
+| Why did a finding disappear? | [Compare reviews](#compare-two-sessions) for comparable tasks and revisions. |
+
+If the session is unavailable, check the selected runs directory and the
+original job. A stopped process may have left no verified report. See
+[recovery checks](reviewer-implementation.md#recover-an-interrupted-session)
+before launching another attempt.
 
 ## Start with Overview
 
@@ -19,6 +32,9 @@ the session where you recorded them.
 
 The decision shown here belongs to the saved snapshot. A partial review
 cannot be approved. Check freshness in the live review before deciding.
+If every task passed but the session is partial, check **Result reason**
+and the original session ledger. A stop recorded during verification
+can still prevent completion.
 
 ## Investigate the gaps
 
@@ -30,7 +46,9 @@ needs investigation.
 Open **Gaps** and expand a group. Read the original validation messages
 before acting on the suggested cause. Look at the quoted code and the
 assigned callers. A caller assigned to a task may have no bearing on
-the particular gap.
+the particular gap. For a long list, use **Gap type** to narrow the
+groups. Expanding a saved quote reads local evidence. Opening its GitHub
+link requires access to the repository at the cited commit.
 
 | If you see | What to check |
 | --- | --- |
@@ -54,7 +72,8 @@ In **Feedback**, expand a finding and read **Original evidence**.
 Select a label, explain the trigger or counterexample and choose
 **Save assessment**. Include a file and line range. If a tool helped
 assess a finding, identify it in the note so another reviewer can
-distinguish that assessment from independent verification.
+distinguish that assessment from independent verification. Wait for
+**Saved locally** before leaving the form.
 
 | Label | When to use it |
 | --- | --- |
@@ -64,6 +83,12 @@ distinguish that assessment from independent verification.
 | Duplicate | Another finding covers the same cause. Include its ID. |
 | Pre-existing | The same behavior is present at the merge base. |
 | Needs evidence | A missing dependency, caller or requirement prevents a decision. |
+
+For example, suppose the report says a fee is waived at exactly 100.
+If a caller rejects that amount before the changed comparison, cite its
+guard and check for other callers. Mark the claim **False positive** only
+when the evidence rules out the reported path. If the decisive caller
+is unavailable, choose **Needs evidence**.
 
 Use **Report a missed finding** for an issue absent from the report.
 Give it a title and cite the trigger, location and impact. Use **Clear
@@ -85,6 +110,10 @@ positives. Four confirmed findings and two valid suggestions display
 suggestions, unreported misses or how the reviewer performs on other PRs.
 Without binary labels the dashboard shows **Insufficient data**.
 Use [independent evaluation](review-quality.md) to estimate recall.
+
+In **Usage by task**, filter by the task label and expand the row. Check
+**Missing usage** before comparing totals. An older archive may need a
+fresh export to show individual tasks.
 
 - **Total tokens** includes fresh input, cached input and output. Reasoning
   is part of output. Repair tokens are already in the total. A `≥` prefix

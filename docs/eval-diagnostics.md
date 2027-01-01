@@ -4,11 +4,29 @@ Start with the original scorecard. Use `audit` to check how labels matched
 findings and `diagnose` to trace a missed label through saved artifacts.
 Both commands run offline and leave labels and scores unchanged.
 
+Run from the ARW checkout. Use `eval list` to find the run directory ID.
+Replace `RUN_ID` and `CASE_ID` with saved IDs. The [evaluation guide](evaluation.md)
+covers new runs, which can consume provider quota.
+
 ```sh
-node src/cli/arw.js eval audit <run> --json
-node src/cli/arw.js eval diagnose <run>
-node src/cli/arw.js eval diagnose <run> --case <case-id> --json
+node src/cli/arw.js eval list
+node src/cli/arw.js eval show RUN_ID
+node src/cli/arw.js eval audit RUN_ID --json
+node src/cli/arw.js eval diagnose RUN_ID
+node src/cli/arw.js eval diagnose RUN_ID --case CASE_ID --json
 ```
+
+| Symptom | First inspection |
+| --- | --- |
+| Recall looks unexpectedly high | [Check match overlap](#check-the-denominator) and count eligible labels. |
+| A defect disappeared | [Trace a miss](#trace-a-miss) for the exact case and repeat. |
+| Too many findings lack labels | [Export a blind sample](#calibrate-with-independent-reviewers) for separate assessment. |
+| Several runs disagree | [Audit the corpus](review-quality.md) for differing inputs, costs and exclusions. |
+
+If the archive is missing, check `ARW_EVAL_DIR` and the local
+`runs/RUN_ID/scorecard.json` below that directory. Use `eval show` for
+the saved Markdown scorecard. Keep both scorecard files and the linked
+review artifacts together. A fresh clone does not contain those private runs.
 
 ## Check the denominator
 
@@ -56,9 +74,11 @@ the answer key from the reviewer. The export uses current labels, which may
 differ from the historical scorecard.
 
 ```sh
-node src/cli/arw.js eval blind <run-A> <run-B> --out <fresh-directory>
+node src/cli/arw.js eval blind RUN_A RUN_B --out ../blind-export
 ```
 
+Use a new output path for each export. Keep `key.json` private. The
+[corpus audit](review-quality.md#adjudicate-without-seeing-the-configuration) uses a different file format.
 Read `items.json` against the pinned code and requirements. Enter `tp` or `fp`
 in `labels.json` only with evidence. Leave unresolved entries blank. Audit
 previously matched findings separately. Preserve the original scores and

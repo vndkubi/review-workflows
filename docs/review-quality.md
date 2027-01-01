@@ -3,10 +3,22 @@
 Use this guide to investigate archived evaluations. For a single PR and
 its feedback, see [Review analysis](review-analysis.md).
 
-Run from an ARW checkout with trusted local Git clones and data under
-`evals/cases`, `evals/runs` or `evals/java-study`. Set `ARW_EVAL_REPO_MAP`
-if the clones moved. The script reads the recorded SHAs with lazy fetch
-disabled. It starts no executor.
+The audit preserves source runs, labels and settings. It writes new reports
+and some commands also export private samples. It does not start an executor.
+Use [diagnostics](eval-diagnostics.md) to inspect one scorecard in place.
+
+| Need | Start with | What to verify |
+| --- | --- | --- |
+| Check eligibility | `audit --corpus main` | Read `manifest.json` and `corpus-audit.json` before interpreting scores. |
+| Trace unmatched labels | `misses --runs RUN_ID` | Separate missing execution from a defect that was not reported. |
+| Inspect stage costs | `yield --runs RUN_ID` | Count retries and incomplete usage. |
+| Review the full evidence | `all --corpus main --json` | Protect the output and the separate blind export. |
+
+Run from an ARW checkout with trusted local Git clones. Each selected
+corpus needs both `cases/` and `runs/`. The script reads `evals/` for
+`main` and `evals/java-study/` for `java`, independently of the CLI's
+`ARW_EVAL_DIR`. Set `ARW_EVAL_REPO_MAP` if the clones moved. Git reads use
+the recorded SHAs with lazy fetch disabled. Choose one command at a time.
 
 ```powershell
 node scripts/review-quality.js audit --corpus main
@@ -22,7 +34,9 @@ Replace `RUN_ID` with an existing run ID. Use comma-separated IDs for
 `--runs`. The default output is a fresh directory under `evals/review-quality`.
 An explicit `--out` must name a new directory there or outside the checkout.
 Missing requested runs, unreadable scorecards and checked baseline mismatches
-can stop the command. An excluded repeat appears in the inventory.
+can return exit 1. If only one corpus is present, select it with `--corpus`.
+Read `manifest.json` for missing inputs even when the command produced files.
+An excluded repeat appears in the inventory.
 
 ## Read the report in order
 
@@ -68,8 +82,8 @@ intervals. Summed worker durations count concurrent calls more than once.
 and line range exactly. Unsupported evidence and unavailable source remain
 unverified. A correct quote can still support an incorrect conclusion.
 
-The evidence, report and all commands export private material to a temporary
-directory outside the checkout. Give the reviewer `blind.json` and
+The `evidence`, `quality`, `report` and `all` commands export private material to
+a temporary directory outside the checkout. Use the printed `blind` path. Give the reviewer `blind.json` and
 `labels.json`. Keep `key.json` and `batches.json` separate. The blind file
 can contain source code. Do not commit these files.
 
@@ -92,7 +106,9 @@ the same runs and the directory holding the key and labels. Each ID can
 have one decision. Check the hash, fingerprint and evidence. Only a true
 positive may specify a root and associated labels. The audit leaves the
 case and source runs unchanged. The precision range assigns all undecided
-findings first to false and then to true. It is a sensitivity range.
+findings first to false and then to true. These bounds measure sensitivity
+to missing labels. They do not describe sampling uncertainty. Report the
+number of independent cases, graded findings and unresolved findings.
 
 ## Interpret simulations
 
@@ -131,7 +147,8 @@ The pilot targets all confirmed P1/P2 findings retained, at least 95%
 independently judged precision and at most 5% duplicate causes. These
 are study criteria. Report actual tokens, repairs, time and variation.
 
-Use `quality --runs ID_A,ID_B,ID_C,ID_D` for one matrix. Inspect
+After the live pilot, inspect one saved matrix offline with
+`node scripts/review-quality.js quality --runs ID_A,ID_B,ID_C,ID_D`. Open
 `quality-gates.json`. Missing controls, repeats, independent labels or
 real executor runs prevent a conclusion. Stop on a lost confirmed issue
 or incorrect withdrawal. `REVIEW_HOLDOUT` requires an independent review.

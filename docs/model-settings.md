@@ -1,12 +1,27 @@
 # Model output, repair and context limits
 
-Use this reference when a review stops early, retries a job or reports missing evidence.
-Start with the failed attempt in **Calls** and its `receipts.json` entry. For a first
-review, follow [Setup](setup.md) and keep the defaults.
+Find the first failed attempt in **Calls**. Open its `receipts.json` entry
+in the [matching revision](architecture.md#run-layout). Record the executor,
+model, error and attempt number before changing anything. For a first review,
+follow [provider setup](setup.md#connect-your-tools).
+
+| Symptom | Inspect first | Decision |
+| --- | --- | --- |
+| A Codex worker uses the wrong provider | [Gateway profile](#codex-workers-on-an-internal-gateway) and [effective settings](configuration.md#find-the-setting-that-controls-a-run) | Confirm which configuration the worker may load. Restricted jobs use [payment isolation](payment-data.md). |
+| The answer parses but fields are missing | [Packet completion](#codex-byok-and-missing-packet-fields) and [evidence references](#evidence-references) | Check required rows and quote bindings before changing the output format. |
+| The provider rejects one large request | [Context guard](#per-request-context-guard) and [splitting](#splitting-large-requests) | Verify the actual window and identify an indivisible unit or an oversized seam. |
+| A run exhausts calls or input tokens | [Run budgets](configuration.md#choose-a-run-budget) | Account for planning, retries and repairs before increasing a cap. |
+| A response contains malformed JSON | [Recovery](#json-recovery) | Check the raw attempt and the validation result separately. |
+| Reviewers disagree about a defect | [Rebuttal calibration](#rebuttal-calibration) | Inspect the original code and the disputed condition. |
+
+The [settings registry](../src/lib/settings.js) defines dashboard defaults
+and accepted values. Check the frozen execution settings when investigating
+an older report. Replaying a request can consume additional model calls.
 
 ## Codex workers on an internal gateway
 
-For a third-party provider, set `CODEX_USE_USER_CONFIG=1` and select the
+For an ordinary [Codex BYOK job](../AI-SETUP.md#step-3b-codex-with-your-own-provider-key-byok),
+set `CODEX_USE_USER_CONFIG=1` and select the
 gateway with `model_provider` in the user's `config.toml`. Set `CODEX_MODEL`
 to the gateway model. If the provider is selected by a named profile, set
 `CODEX_PROFILE=corp` and put the selection in `corp.config.toml` in the same
@@ -14,6 +29,9 @@ directory. Leave `CODEX_PROFILE` unset for a base configuration. Fresh and
 resumed jobs check that the selected profile exists and matches the worker
 copy before starting Codex. Restricted payment jobs use the separate
 [payment BYOK configuration](../AI-SETUP.md#payment-byok) and ignore profiles.
+If the provider controls reasoning effort, set `CODEX_EFFORT=managed` after
+applying a preset. For ordinary [Copilot jobs](setup.md#use-github-copilot-cli),
+check the worker credentials and model selection instead of editing Codex profiles.
 
 ARW disables Codex plugins, apps, analytics, startup update checks and web
 search for all Codex model jobs. This avoids plugin synchronization with
@@ -80,7 +98,8 @@ Subtract `ARW_CONTEXT_SAFETY_PERCENT` (20), `ARW_CONTEXT_OUTPUT_RESERVE` and
 `ARW_CONTEXT_OVERHEAD_TOKENS` (both zero by default). An independent
 `ARW_CONTEXT_MAX_INPUT_TOKENS` can tighten this limit. Zero leaves a limit unset.
 Unknown windows produce a warning and allow calls within any explicit cap.
-The estimate uses UTF-8 bytes divided by three, including native schema.
+The [estimator](../src/lib/context-budget.js) adds the prompt and serialized
+schema sizes in UTF-8 bytes, divides by three and rounds up.
 Images, hidden instructions and resumed session history require extra headroom.
 Billed cumulative input is not a measure of peak context. Provider context
 rejections stop identical retries even in observe mode. Inspect Calls and
@@ -91,6 +110,26 @@ and reports context accounting p95/p99. Its 12,000-fact stress case measures
 only the semantic portion of each leaf. It excludes repeated instructions,
 schema, model output and seam costs. Changing guard settings requires
 refreshing frozen reviews.
+
+### Example of a request limit
+
+Suppose the provider supports a 100,000-token window. With a 20% margin,
+an 8,000-token output reserve and 2,000 tokens for overhead, 70,000 tokens
+remain for input. An explicit input cap of 60,000 lowers that ceiling to
+60,000. These numbers illustrate the calculation.
+
+```dotenv
+ARW_CONTEXT_GUARD=observe
+ARW_CONTEXT_WINDOW_TOKENS=100000
+ARW_CONTEXT_SAFETY_PERCENT=20
+ARW_CONTEXT_OUTPUT_RESERVE=8000
+ARW_CONTEXT_OVERHEAD_TOKENS=2000
+ARW_CONTEXT_MAX_INPUT_TOKENS=60000
+```
+
+At an estimated 61,000 input tokens, **observe** records `OVERSIZED`
+and still permits dispatch under this guard. **Enforce** blocks that
+request. Other limits can still stop the job in either mode.
 
 In enforce mode, `ARW_SEMANTIC_DELIVERY=compact` uses a reversible table when
 it saves input. The default `inline` also tries compact delivery on overflow.

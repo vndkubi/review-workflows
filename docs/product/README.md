@@ -4,9 +4,16 @@ Edition 1 · 2026-12-26 · source snapshot `da8bce5dcdbe1e4cd04c70115c47ba342044
 
 ARW helps authors and reviewers decide what a change does, what could go wrong and what still needs proof. Start with review quality, reviewer experience and bounded new review features. One lightweight model is the design baseline. A human owns the review decision.
 
+**Using a newer checkout?** The evidence below belongs to the named revision.
+For available commands, start with [current user workflows](../README.md#choose-a-workflow)
+and [the code map](../development.md#find-the-owner-of-a-behavior). For example,
+[stage checks](../stage-check.md) and [business discovery](../business-discovery.md)
+have their own guides. An omission from this edition cannot establish that a
+capability is unavailable in a later build.
+
 ## Read only what changes your decision
 
-For current studies, counterexamples, archived experiment reconciliation and proposed MVPs, use the [Product Intelligence research index](../research/INDEX.md).
+For studies in this edition, counterexamples, archived experiment reconciliation and proposed MVPs, use the [Product Intelligence research index](../research/INDEX.md).
 
 | Task | Canonical owner | Follow-up |
 | --- | --- | --- |

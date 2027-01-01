@@ -1,0 +1,170 @@
+# Operate standard reviews over time
+
+For a manually chosen PR, [start a single review](review.md#review-a-github-pr) and leave Watch off. For ongoing operations, choose [notifications](#watch-repositories-and-send-notifications), [submitted feedback](#learn-from-submitted-reviews) or [cost analysis](#tokens-per-completed-review).
+
+## Watch repositories and send notifications
+
+Automatic intake is opt-in. It can start billable model work on new commits.
+Tick **Watch** for a repository in Settings (or set `"watch": true` in `config/repos.json`) and turn
+`ARW_WATCH` on. The dashboard polls GitHub every `ARW_WATCH_INTERVAL` seconds (default 300) and queues a
+review for every new PR and every new push (reviews of new pushes are incremental). Drafts (unless
+`"watch_drafts": true`) and PRs labelled `arw:skip` are left alone. `runs/watch/state.json` remembers what was
+queued. Without the dashboard, `arw watch [--once]` does the same in a terminal or from a scheduler (cron,
+Task Scheduler). A person still decides whether to create and submit a GitHub review.
+
+When a review finishes, `ARW_SLACK_WEBHOOK` (Slack incoming webhook) and/or `ARW_NOTIFY_WEBHOOK` (JSON POST)
+receive a summary: recommendation, counts and the top findings' titles, with a link if `ARW_DASHBOARD_URL` is
+set. `ARW_NOTIFY_ON` = `findings` (default), `blocking` (P1/P2 or a failed review) or `all`. Webhooks must be
+HTTPS (HTTP only for localhost). A failed notification is logged and never fails the review. Finding titles
+leave this machine, so point them at a channel where the reviewed code may be discussed.
+
+## Learn from submitted reviews
+
+Run these examples separately. `feedback` reads GitHub and updates local records. `reject` records a rejection. Replace the PR number, finding ID and reason with your own decision.
+
+```bash
+node src/cli/arw.js feedback --repo your-org/payment-api --pr 123     # after you submitted the review on GitHub
+node src/cli/arw.js acceptance                                        # kept / edited / dropped, by severity, label, role
+node src/cli/arw.js reject --repo your-org/payment-api --pr 123 --finding B1-business-F1 --reason "inclusive by design"
+node src/cli/arw.js memory
+```
+
+To remove a specific remembered rejection, review the IDs first and pass `--forget` with that ID to `memory`.
+
+`feedback` reads the submitted review back and finds each published comment by its
+`<!-- arw:finding=... -->` marker: **kept** (unchanged), **edited** (reworded, or rewritten at the same line
+without the marker) or **dropped** (deleted before submitting). Dropped findings, and findings rejected in the
+dashboard or with `arw reject`, go to `runs/memory/rejected.json`. Later findings in the same repository and
+file that look alike are marked in the report and the dashboard. P3/P4
+look-alikes are left out of the published draft and P1/P2 ones are published with a note. The exact finding a
+person rejected is never published. Validation never reads this memory, so verdicts stay a function of the
+frozen context. Local reviews share memory with the configured repository whose `checkout` is that directory.
+
+"Look alike" is judged by meaning, offline and deterministically: the best of word overlap, **concept** overlap
+(stems folded into review vocabulary — threshold/limit/edge → boundary, float/rounding/decimal → precision,
+None/null/missing → missing, …) and the **code anchor**: same file, same enclosing method (from the structural
+index), and either the same code to change (`fix.asis` identifiers) or the same checklist item/requirement.
+The same method alone is not enough, since two different defects often share one. Each match says why
+(`same code`, `same concern`, `same words`).
+
+The conversation after submission is read too: replies in each comment's thread (with a hint when a reply
+disputes the finding — "by design", "won't fix" — or reports it fixed) and, through GraphQL, whether the thread
+was resolved or became outdated. A dispute is shown and counted, not remembered as a rejection: only the
+reviewer's own decision suppresses a finding.
+
+## Retrospectives and checklist mining
+
+Inspect the proposed changes first. Only run `checklist accept` after choosing a specific proposal to add to the policy.
+
+```bash
+node src/cli/arw.js retro --since 30       # where calls and tokens go, what the validator rejects, who finds what
+node src/cli/arw.js checklist propose               # checklist changes mined from kept and rejected findings
+node src/cli/arw.js checklist accept add-1a2b3c4d --text "Money is rounded to the currency unit before it is stored."
+```
+
+Use `retro --since 30 --save` to save a retrospective. The `checklist accept` example writes policy. Review the proposal ID and text before applying it.
+
+`retro` reads run directories for calls, repairs and first-try acceptance per job kind, the most common
+validator rejections (receipts keep a sample of the errors), findings per reviewer with how many people kept or
+dropped, budget stops and executor failures, plus rule-based suggestions that name the evidence they rest on.
+One example of a repair is a shortened input ID (`"evidence"` for
+`"evidence-pack"`), which the runtime now completes itself.
+
+`checklist propose` suggests three kinds of change: **add** (the same kind of defect kept in two or more reviews
+with no checklist item behind it), **avoid** (look-alike findings rejected in two or more reviews become a
+"Do not report" line) and **revise** (an item whose findings are mostly rejected). Accepting writes the line
+under "## Learned from reviews" with the next free `CK-<CAT>-<n>` ID. The new policy hash refreshes later
+reviews. The dashboard's **Insights** page shows both, with one-click accept.
+
+### Tokens per completed review
+
+On **Insights**, choose a period and expand **Tokens per completed review**.
+Open a review in the list to inspect its current **Diagnostics → Cost**.
+The panel reads saved results on demand. **Refresh costs** checks them
+again without starting a job.
+
+Each row uses one current validation and the planning and review receipts
+that agree with its counts. The period follows the latest recorded phase
+or the creation date, so a review can include calls outside that period.
+The retrospective above can include older revisions. Local diffs have a
+separate calculation. Ticket work, separate reviewer sessions and
+repository reviews are outside this panel.
+
+If a completed review used 100 tokens and an unfinished one used 200,
+the pair cost 300 tokens per completion. Cache hits and retries are
+already included. A third review missing usage stays in the reported
+counts, outside both sides of the ratio. With no completed reviews in
+the fully measured group the ratio is unknown. Open **outside the totals**
+to see why a saved row could not be included.
+
+Completion requires a passing execution, complete work and no gaps. It
+does not establish that the code is correct. These counts describe
+saved snapshots across potentially different tools, models and changes.
+They cannot establish a bill, savings, return on investment or a controlled
+comparison between versions.
+
+### How much input came from cache?
+
+Open **Diagnostics → Cost**. Read **Input from cache** for planning
+and review together. Divide cached input by input tokens in the same
+scope. For example, planning with 20 input tokens and no cache hits,
+then review with 60 cached out of 80 input tokens, gives 60% overall
+and 75% for review. Cached input is part of input. Repair tokens are
+also included in the total. A percentage alone cannot tell you what
+you paid.
+
+Check the two stages separately if one receipt file is missing or
+disagrees with the saved counts. A stage with matching receipts can
+still show its own rate. A missing count is unknown. Zero input has no
+rate. **Calls** covers only the recorded calls. Its **Input share**
+column shows how much of that input went to a group.
+
+In **Calls**, start with **Where uncached input went**. Up to three
+labels show the largest shares of uncached tokens across all recorded
+calls. The remaining labels share a subtotal. Each cache rate uses
+the label's own input as the denominator. A high rate can still leave
+a large amount of uncached input. Repairs are included once.
+
+Choose the button on a label to replace the filters and inspect its
+receipts. **Back to input summary** returns to the groups. If a call
+lacks an input or cache count, use **View calls with unknown cache**
+to check the affected receipts. The summary ranks labels only when
+these counts are available for every recorded call.
+
+Choose **See individual calls** to keep your filters. Rank job labels
+by **Uncached input** to explore the whole list. A label can cover
+multiple attempts. Each receipt shows its own input, cached input and
+output, then its cache rate and uncached input when available. Filter
+by **Retries** to inspect extra attempts. Avoid adding their tokens to
+the total again. Narrow screens keep labels beside their values.
+
+In Reviewer mode, the session total includes preflight. The packet
+stages below it cover only part of that work.
+
+### Which jobs used the tokens?
+
+Open **Diagnostics → Cost → Cost by job outcome**. If every job passed
+and the review is still incomplete, choose **Check coverage gaps**.
+A returned result can leave a caller or a required check unresolved.
+If jobs did not pass, expand **Unfinished jobs** to find the most
+expensive one and its first recorded error, then use **See calls** to
+inspect individual attempts. A job with no recorded call may be waiting
+on another job or using an earlier result.
+
+The two job groups, planning and other review work such as synthesis
+share one total. Follow-up tokens are already included. For a job
+with calls costing 100, 20 and 10 tokens, the total is 130. The two
+follow-ups cost 30. The 120 tokens spent before the last call answer
+a different question. None of these amounts predicts savings.
+
+The dashboard separates the final result only when it matches the
+last call alone. A gap in the attempt sequence, unreliable timing or
+a change of execution makes the follow-up cost unknown.
+
+Older reviews can match a receipt to a file without proving the file
+is unchanged since validation. The dashboard flags those reviews.
+If the counts are incomplete, a saved binding fails or the assignments
+cannot be reconciled, the breakdown stays unavailable. The copied
+cost snapshot keeps its original format.
+
+[Documentation index](README.md)

@@ -2,7 +2,9 @@
 
 Edition 1 · research date 2026-12-26 · ARW source `da8bce5dcdbe1e4cd04c70115c47ba342044481e`. Read [Product Foundation](../product/README.md) for product direction. This collection owns research evidence, rejected explanations and open questions. It grants no execution or release authority.
 
-**Decision in brief.** Investigate a reproducible code citation mismatch before spending on new prompts. Test existing navigation with humans before adding coverage UI. Require an independent rule and caller example before retrying business-context enrichment.
+For current operations, use the [user guides](../README.md). To reuse a result, [check its workload and limits](../studies.md) against your checkout before citing it. This edition preserves the research questions and evidence available on the date above.
+
+**Decision in this edition.** Investigate a reproducible code citation mismatch before spending on new prompts. Test existing navigation with humans before adding coverage UI. Require an independent rule and caller example before retrying business-context enrichment.
 
 ## Read one branch first
 

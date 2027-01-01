@@ -1,12 +1,30 @@
 # Evaluate a review configuration
 
-Use the same pinned cases for both configurations. Keep the model, effort and
-worker count fixed when testing a runtime change. Include clean controls to
-measure false alarms. A live evaluation consumes model calls.
+Start with a question and use the least expensive source of evidence
+that can answer it. A fresh clone excludes private cases and scorecards.
 
-For a read-only [offline review quality audit](review-quality.md), run
-`node scripts/review-quality.js all --json` against archived scorecards.
-The audit reports evidence gaps and candidate root causes separately.
+| Question | First step | Cost and writes |
+| --- | --- | --- |
+| What was measured? | `eval list`, then `eval show RUN_ID` | Read saved scores offline |
+| Did one finding receive credit twice? | [Audit and diagnose a run](eval-diagnostics.md) | Read saved evidence offline |
+| Which work could change the result? | [Audit a corpus](review-quality.md) | Write local reports and potentially private review samples offline |
+| Did a change affect review quality? | [Compare paired runs](#prepare-cases-and-compare-runs) | Comparing saved runs is offline. Collecting new runs uses model calls. |
+| How do I exercise the scorer without private cases? | [Build Java controls](#build-the-offline-java-security-controls) | Create isolated local fixtures offline |
+
+Run commands from the ARW root. Replace uppercase placeholders with local
+IDs. The CLI uses `evals/` unless you set `ARW_EVAL_DIR`. Check the selected
+corpus and its health warnings before spending quota.
+
+```bash
+node src/cli/arw.js eval cases
+node src/cli/arw.js eval list
+```
+
+Use the same pinned cases for both configurations. Keep the model, effort
+and worker count fixed when testing a runtime change. Include clean controls
+to measure false alarms. Record the cases, controls, repeats, intended
+comparison and budget before starting. Separate ticket-backed and diff-only
+results. A model call can transmit code and consume provider quota.
 
 ## Build the offline Java security controls
 
@@ -56,12 +74,13 @@ shell and use `node src/cli/arw.js eval cases`.
 ## Measure the Java controls with Luna
 
 Build the offline controls first. Run these commands manually from the ARW root.
-Only the second command starts model jobs and consumes quota.
+Only the second command in this block starts model jobs and consumes quota.
+Replace PILOT_ID with the ID from the live run.
 
 ```bash
 node scripts/security-pilot.js prepare
 node scripts/security-pilot.js run --live
-node scripts/security-pilot.js report --pilot <id>
+node scripts/security-pilot.js report --pilot PILOT_ID
 ```
 
 Preparation checks the M3 manifest, case definitions and pinned Git objects.
@@ -84,7 +103,7 @@ advisory token limits for every remaining case. This can spend substantially
 more tokens. The 12-call ceiling per case, quota and evidence stops still apply.
 
 ```bash
-node scripts/security-pilot.js resume --live --allow-token-overrun --pilot <id>
+node scripts/security-pilot.js resume --live --allow-token-overrun --pilot PILOT_ID
 ```
 
 This creates a separate checkpoint, verifies the earlier scorecards and
@@ -112,12 +131,13 @@ A single pass cannot establish repeatability or security in production.
 
 ## Prepare cases and compare runs
 
-A case (`evals/cases/<id>.json`, git-ignored because it points at your clones) is a commit range plus labels:
+A case combines a commit range with labels. Keep it under `evals/cases/<id>.json`
+and out of Git because it points at your own clone.
 
 ```json
 {
   "id": "discount-boundary",
-  "repo": "D:/src/payment-api",
+  "repo": "/path/to/shop",
   "base": "3f2a91c", "head": "8be04d7",
   "expected": [
     { "id": "E1", "path": "src/main/java/com/acme/OrderService.java", "lines": [8, 12],
@@ -129,58 +149,120 @@ A case (`evals/cases/<id>.json`, git-ignored because it points at your clones) i
 }
 ```
 
+### Collect and score one case
+
+The JSON above illustrates the format. Use an actual clone, its pinned
+commits and independently verified labels. Alternatively, create a case
+from a saved review with recorded feedback or rejections. Check the case
+ID printed by `eval cases`. The following commands write local case data.
+
 ```bash
-node src/cli/arw.js eval add --repo your-org/payment-api --pr 123   # a case from a reviewed PR (after arw feedback / rejections)
-node src/cli/arw.js eval run --label baseline                       # each case: arw review --local <repo> --base --head, own runs dir
-node src/cli/arw.js eval label --run <run> --case <id> --finding T1-technical-F2 --as fp
-node src/cli/arw.js eval rescore <run>
-node src/cli/arw.js eval compare <baseline run> <new run>           # exits 1 when an expected defect is newly missed
-node src/cli/arw.js eval compare <run A> <run B> --allow-tool-diff   # compare across tool changes, with a warning
+node src/cli/arw.js eval add --repo your-org/shop --pr 123
+node src/cli/arw.js eval cases
 ```
 
-A compare normally refuses paired statistics when the two runs used different `tool_sha256` values: rerun both
-on the same code first. `--allow-tool-diff` returns the case rows and the paired statistics with a
-`tool_changed` warning, for measuring a prompt or check change across versions.
+**Live evaluation.** Replace `CASE_ID` with one validated case ID. Omitting
+`--case` selects the corpus. Use separate run IDs for the two configurations
+and hold all other inputs fixed.
+
+```bash
+node src/cli/arw.js eval run --case CASE_ID --config single-agent --label baseline
+node src/cli/arw.js eval run --case CASE_ID --config multi-agent --label candidate
+```
+
+**Offline comparison.** Find both directory IDs with `eval list`. Use the
+run IDs, which can differ from the labels. Inspect the stored scorecard
+and [trace any newly missed label](eval-diagnostics.md#trace-a-miss).
+
+```bash
+node src/cli/arw.js eval show BASELINE_ID
+node src/cli/arw.js eval compare BASELINE_ID CANDIDATE_ID
+```
+
+`compare` scores stored artifacts against the current case definitions in
+memory. It pairs case IDs and repeat numbers. Read the exclusions before
+the totals. Incomplete, unmatched and incompatible rows can disappear from
+the paired comparison. An exit code of 1 flags a newly missed expected
+label in an included pair. Exit 0 alone cannot establish improvement.
+
+When `tool_sha256` differs, the default comparison withholds paired
+statistics. For an intentional comparison across tool revisions, append
+`--allow-tool-diff` and retain the `tool_changed` warning. Treat these
+statistics as descriptive. The [comparison code](../src/lib/eval.js)
+averages repeats within cases and [resamples paired cases](../src/lib/eval-stats.js)
+for the 95% bootstrap intervals on candidate minus baseline. Report distinct
+case and repository counts, excluded repeats, uncertainty, calls and elapsed
+time. Repeating one case does not provide independent PRs.
+
+### Correct a label deliberately
+
+Preserve the original labels and scorecards first. `eval label` changes a
+case after adjudication. `eval rescore` rewrites the saved scorecard. These
+commands need no model. For example, after verifying a false positive
+in a particular repeat, replace the IDs and repeat number below.
+
+```bash
+node src/cli/arw.js eval label --run RUN_ID --case CASE_ID --finding FINDING_ID --repeat 1 --as fp
+node src/cli/arw.js eval rescore RUN_ID
+```
 
 ## Compare review modes
 
-**Is the multi-agent harness worth its calls?** Run the same cases under named configurations and compare:
-`arw eval run --config single-agent` (one reviewer over the whole diff: no planner, seams, red team or
-synthesis — the baseline) and `--config multi-agent`. Same model, same inputs,
-same labels; `arw eval compare` shows recall, precision and calls side by side. Until such runs exist on PRs
-with known defects, any claim that one configuration is better is an opinion.
+| `eval run --config` | Question |
+| --- | --- |
+| `raw-prompt` | What does a direct model prompt return? |
+| `single-agent` | What can one reviewer find in the whole diff without planning, seams, red team or synthesis? |
+| `free-review` | What do independent whole-PR reads find without planned units or review-item grading? |
+| `multi-agent` | Which checks add value under the selected pipeline settings? Inspect the actual plan and receipts. |
 
-`--config free-review` (`ARW_REVIEW_MODE=free-review`, `arw review --free-review`) runs only the whole-PR free
-reviews, one per lens of `ARW_HUNT_LENSES`, plus the plain review: no planner and no planned units, so review
-items are not graded. It measures what the planned units add over several independent reads.
-`arw eval yield <run>...` splits stored runs by stage (plan, plain, free, business, technical, seam, red team,
-synthesis): calls, input tokens, shell commands per job, findings, true findings, and the labels only that stage
-found, which is what dropping it would lose on those cases. No model call. The scorecard also counts the shell
-commands workers ran per call (`reads`), to show whether a prompt change made them read deeper.
-`config/baselines/matrix-stages.json` is a matrix of these against the current pipeline, all on one model:
+For free review, `ARW_REVIEW_MODE=free-review` or `arw review --free-review`
+uses the lenses in `ARW_HUNT_LENSES` plus a plain review. The
+[stage matrix](../config/baselines/matrix-stages.json) instead compares
+one raw prompt with three multi-agent configurations varying full-flow
+analysis and hotspot voting. Check the actual cell definitions first.
+
+**Live matrix example.** A time budget is checked between units of work.
+An active case can exceed it. Only run a matrix within an agreed budget.
 
 ```bash
 node src/cli/arw.js eval matrix --file config/baselines/matrix-stages.json --label stages --budget-hours 6
-node src/cli/arw.js eval yield <run of each cell>
 ```
 
-When codex reports the account's usage limit ("try again at 7:09 AM"), a job stops at once instead of
-retrying. An eval waits for the reset when it comes within `ARW_EVAL_QUOTA_WAIT_HOURS` (default 6) and runs the
-cut case again, reusing its valid packets; a later reset (a date) stops the eval and the matrix, with the cases
-not run named in the scorecard. A cut case is never scored as a miss.
+**Offline analysis.** Use `node src/cli/arw.js eval yield RUN_A RUN_B`
+with the saved run IDs. It groups calls, input tokens, shell commands,
+findings and unique label hits by stage, including planning, plain, free,
+business, technical, seam, red team and synthesis. A label found only by
+one stage identifies a candidate for investigation. Dropping a stage can
+change downstream work. The `reads` count measures commands per call and
+cannot establish comprehension.
 
-A finding matches a label when it cites code in that file, within ±3 lines of `lines` (if given), and its
-title/ASIS/TOBE contains one of the `keywords` (if given). **Recall** = expected defects found in cases that
-produced a score; a `NO_RESULT` case is a gap and is excluded from the denominator, never counted as a miss.
-**Precision** = true / (true + known false) among the findings a reader would see (not withdrawn by the red
-team, not folded as duplicates); with no `not_expected` labels it is **N/A**, not 100%. Everything else is
-listed as unlabelled for you to label. The scorecard also records repeat count and per-case spread, a defect
-the red team wrongly withdrew, the cost of every case, the tool hash, the ARW commit and the model. Comparisons
-re-score both runs on the current labels. The dashboard's **Evaluations** page runs cases as a job, labels findings
-with one click and compares runs. `ARW_EXECUTOR_MODULE` replaces codex with a module (tests use
-`test/fixtures/fake-review-executor.js`).
+### Handle quota interruptions
 
-Follow [the offline audit guide](eval-diagnostics.md) before attributing a score
-change to a particular stage.
+An evaluation can wait for a reported reset within
+`ARW_EVAL_QUOTA_WAIT_HOURS` (default 6) and retry the interrupted case
+using valid packets. An unknown or distant reset can stop the run and
+matrix. Inspect `stopped` and `quota_waits` in the scorecard and report
+unrun cases separately. `eval resume RUN_ID` can spend additional quota
+on unfinished work. Check the original inputs and remaining budget first.
 
-[Documentation index](README.md)
+### Interpret label matches
+
+- A standard label checks code location with up to three lines of slack.
+  Keyword matching searches the title, current behavior, proposed change
+  and impact, requiring one keyword by default or the label's `min_keywords`.
+  Human-linked anchors and approximate labels have separate matching paths.
+  Inspect match confidence before treating a hit as a verified defect.
+- **Recall** divides expected labels found by scored expected labels.
+  `NO_RESULT`, drift and unverified inputs can leave gaps outside this
+  denominator. Retain their execution costs and count the missing cases.
+- **Labelled precision** divides true findings by true plus known false
+  findings among visible results. Withdrawn and folded duplicates are
+  excluded. Without negative labels or graded findings, leave this metric
+  unknown. Report unlabelled findings, clean alarms and withdrawals separately.
+
+The dashboard's **Evaluations** page can run cases, label findings and
+compare runs. `ARW_EXECUTOR_MODULE` replaces the executor with trusted host
+code. Tests using [a scripted executor](../test/fixtures/fake-review-executor.js)
+exercise the harness without measuring a live model.
+
+[Offline diagnostics](eval-diagnostics.md) · [Quality audit](review-quality.md) · [Documentation index](README.md)
