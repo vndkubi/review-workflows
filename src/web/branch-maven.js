@@ -155,7 +155,7 @@ function summarize({dir,head,merge,changed,removed,deadline}) {
 }
 
 // Bound the optional CPU and Git work independently of the folder preview.
-async function preview(dir,pin,rows,deadline,withReferences=false) {
+async function preview(dir,pin,rows,deadline,withReferences=false,java=false) {
   const gap = {gap:'Maven grouping unavailable. Check the optional route parsers and repository size.'};
   if (rows.length>50000) return gap;
   const changed = [], removed = [];
@@ -166,6 +166,12 @@ async function preview(dir,pin,rows,deadline,withReferences=false) {
     totals.references = targets.length ? await bounded({dir,...pin,targets},deadline,
       {gap:'Could not verify references within the read limits or from the declared module tree.'}) :
       {gap:'No changed, directly declared modules at the branch tip to look up.'};
+    if (java && totals.references.rows) {
+      const refs=totals.references.rows.filter(r=>r.unchanged);
+      totals.java=refs.length ? await bounded({dir,...pin,changed,refs},deadline,
+        {gap:'Java lookup unavailable. Check JDK 11+ and the preview limits. Maven results are still available.'}) :
+        {gap:'No unchanged referencing directories to check for Java imports.'};
+    }
   }
   return totals;
 }
@@ -185,5 +191,9 @@ async function bounded(input,deadline,gap) {
   } catch { return gap; }
 }
 
-if (require.main===module && parentPort) parentPort.postMessage(workerData.targets?lookup(workerData):summarize(workerData));
+if (require.main===module && parentPort) {
+  const {dir,head,changed,refs,deadline}=workerData;
+  parentPort.postMessage(refs ? require('./branch-java').scan(pinnedGit(dir,deadline),head,changed,refs,deadline) :
+    workerData.targets ? lookup(workerData) : summarize(workerData));
+}
 module.exports = {classify,preview,sameDirectory};

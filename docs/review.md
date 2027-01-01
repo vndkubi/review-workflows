@@ -44,6 +44,22 @@ of the dependency at the branch tip. Compare the named module's changes with
 the caller before deciding what to test. An unchanged directory has the same
 Git tree at the fork and tip. Changes outside it can still affect its build.
 
+With both Maven options selected, choose **Locate Java imports in unchanged
+directories** (JDK 11+), then **Check branch size**. Open **Java sites to
+inspect** and search by type or path. Compare the declaration in a changed
+file with the import and indicated line in the unchanged file. A name before
+a dot can be a field. Check the actual diff and dependency version before
+inferring any behavior change.
+
+This optional lookup parses regular Git files under module `src/main/java`
+at the tip. It pairs explicit imports with public top-level types in changed
+files and shows one matching type position or qualifier per import. It skips
+wildcards, static imports and ambiguous or unsupported syntax. It does no
+build or symbol resolution. No matches cannot rule out impact. The extra
+worker allows five seconds, a 32 MiB tree listing, 3,000 files, 512 KiB per
+file, a 16 MiB Git batch and 1,000 results. If unavailable, use the Maven
+references. These limits do not change review coverage.
+
 Lookup follows literal, unconditional module paths from the root POM. It
 matches unique group and artifact names among those modules. It checks direct
 JAR dependencies with default, compile or runtime scope and no classifier.
