@@ -8,6 +8,54 @@ const { tmpDir, sh, write } = require('./helpers');
 const git = require('../src/lib/git');
 const indexCache = require('../src/lib/index-cache');
 
+// A warm Appsmith index classified an empty .ts file as Java. The same blob
+// under a new Python path also kept its old module and lost a resolved caller.
+for (const backend of ['pack', 'sqlite']) {
+  test('impact cache binds language, module and flags to each path in ' + backend, t => {
+    const { indexAll, callSites } = require('../src/lib/impact');
+    const root = tmpDir('arw-identity-');
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const env = { ARW_RUNS_DIR: path.join(root, 'runs'), ARW_BRAIN_BACKEND: backend, ARW_INDEX_CACHE: 'on' };
+    const cwd = path.join(root, 'a');
+    fs.mkdirSync(cwd);
+    sh(cwd, ['init', '-b', 'main']);
+    const text = 'def total(value):\n    return value + 1\n';
+    write(cwd, 'domain/amount.py', text);
+    write(cwd, 'ui.js', 'export function read() { return 0; }\n');
+    write(cwd, 'client.py', 'from api.price import total\n\ndef charge():\n    return total(2)\n');
+    sh(cwd, ['add', '--', 'domain/amount.py', 'ui.js', 'client.py']);
+    sh(cwd, ['commit', '-qm', 'base']);
+    const load = (dir = cwd, rev = 'HEAD') => indexAll(dir, env, { rev }).indexes;
+    const first = load();
+    assert.equal(first._brainStats.cache_hits, 0);
+    fs.mkdirSync(path.join(cwd, 'api'));
+    sh(cwd, ['mv', 'domain/amount.py', 'api/price.py']);
+    sh(cwd, ['mv', 'ui.js', 'ui.ts']);
+    sh(cwd, ['commit', '-qm', 'moves']);
+    const moved = load();
+    const price = moved.find(x => x.path === 'api/price.py');
+    assert.equal(price.module, 'api.price');
+    assert.equal(price.flags.domain, false);
+    assert.equal(price.flags.controller, true);
+    assert.equal(moved.find(x => x.path === 'ui.ts').lang, 'typescript');
+    assert.equal(moved._brainStats.cache_hits, 1);
+    const target = { ...price.methods[0], path: price.path, index: price };
+    assert.deepEqual(callSites(target, moved).map(x => [x.file, x.line, x.confidence]), [['client.py', 4, 'resolved']]);
+    const warm = load();
+    assert.equal(warm._brainStats.cache_hits, 3);
+    assert.match(warm.find(x => x.path === price.path).text, /def total/);
+
+    // A linked worktree shares the repository. A separate clone does not.
+    const linked = path.join(root, 'linked');
+    sh(cwd, ['worktree', 'add', '--detach', linked, 'HEAD']);
+    assert.equal(load(linked)._brainStats.cache_hits, 3);
+    const clone = path.join(root, 'clone');
+    sh(root, ['clone', '--no-hardlinks', cwd, clone]);
+    assert.equal(load(clone)._brainStats.cache_hits, 0);
+    assert.equal(load(clone)._brainStats.cache_hits, 3);
+  });
+}
+
 test('git.readBlobs, treeEntries and dirtyFiles read repo state in batched calls', () => {
   const repo = tmpDir('arw-git-batch-');
   sh(repo, ['init', '-b', 'main']);

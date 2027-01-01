@@ -11,7 +11,7 @@
 // Dynamic dispatch, reflection, DI wiring and other repositories stay unknown.
 const fs = require('node:fs');
 const path = require('node:path');
-const { envInt } = require('./util');
+const { envInt, sha256 } = require('./util');
 const git = require('./git');
 const indexCache = require('./index-cache');
 const polyglot = require('./polyglot-index');
@@ -819,7 +819,10 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
   const dirty = rev ? new Set() : git.dirtyFiles(cwd);
   const useCache = indexCache.enabled(env);
   const repoBrain = useCache ? require('./repo-brain') : null;
-  const repoId = useCache ? (git.git(cwd, ['rev-parse', '--git-common-dir'], { allowFail: true }) || path.resolve(cwd)).trim() : null;
+  // Git commonly returns ".git". Resolve it in the checkout so linked
+  // worktrees share a namespace without merging unrelated repositories.
+  const common = useCache && git.git(cwd, ['rev-parse', '--git-common-dir'], { allowFail: true })?.trimEnd();
+  const repoId = useCache && fs.realpathSync.native(path.resolve(cwd, common || '.'));
   const session = useCache ? repoBrain.openBrainSession(repoId, { env }) : null;
 
   const kept = [];
@@ -846,7 +849,10 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
           skip(rel, 'too_large');
           return;
         }
-        cleanEntries.push({ rel, entry });
+        // Identical bytes can have different languages, modules and path flags.
+        // Keep the original blob SHA for lazy source reads.
+        const key = useCache ? sha256(entry.sha + '\0' + rel) : null;
+        cleanEntries.push({ rel, entry, key });
       } else if (rev) {
         skip(rel, 'unreadable');
       } else {
@@ -855,11 +861,11 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
     });
 
     const cachedMap = useCache && cleanEntries.length
-      ? session.getBlobs([...new Set(cleanEntries.map((x) => x.entry.sha))])
+      ? session.getBlobs(cleanEntries.map(x => x.key))
       : new Map();
 
-    for (const { rel, entry } of cleanEntries) {
-      const hit = cachedMap.get(entry.sha);
+    for (const { rel, entry, key } of cleanEntries) {
+      const hit = cachedMap.get(key);
       if (hit && hit.record) {
         cacheHits += 1;
         const idx = repoBrain.hydrateIndex(hit.record, rel, { cwd, rev: targetRev, rel, sha: entry.sha }, null);
@@ -867,10 +873,10 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
           if (hit.tokensText) Object.defineProperty(idx, '_tokensText', { value: hit.tokensText, enumerable: false, configurable: true });
           kept.push({ rel, index: idx });
         } else {
-          needBlob.push({ rel, sha: entry.sha });
+          needBlob.push({ rel, sha: entry.sha, key });
         }
       } else {
-        needBlob.push({ rel, sha: entry.sha });
+        needBlob.push({ rel, sha: entry.sha, key });
       }
     }
 
@@ -880,7 +886,7 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
       const batch = needBlob.slice(i, i + CHUNK);
       const blobs = git.readBlobs(cwd, targetRev, batch.map((x) => x.rel));
       const toPut = [];
-      for (const { rel, sha } of batch) {
+      for (const { rel, sha, key } of batch) {
         const text = blobs.get(rel);
         if (text == null) {
           skip(rel, 'unreadable');
@@ -901,7 +907,7 @@ function indexAll(cwd, env = process.env, { files = null, read = null, rev = nul
           const returnTypes = repoBrain.extractReturnTypesForFile(idx);
           const tokensText = repoBrain.extractTokens(rawText).join(' ');
           const rec = repoBrain.compactRecord(idx, { flags, returnTypes });
-          toPut.push({ sha, record: rec, tokensText });
+          toPut.push({ sha: key, record: rec, tokensText });
           idx.flags = flags;
           idx.return_types = returnTypes;
           Object.defineProperty(idx, '_tokensText', { value: tokensText, enumerable: false, configurable: true });

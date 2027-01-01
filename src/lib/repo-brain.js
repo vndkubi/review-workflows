@@ -1,7 +1,8 @@
 'use strict';
 // Incremental Persistent Repo Brain (A7-Brain):
 // Content-addressed symbol, flag, return-type, and posting-list store keyed by
-// (indexerDigest, git blob_sha) WITHOUT persisting full source text (`idx.text`).
+// repository, indexer digest and a path-specific blob key. The legacy
+// blob_sha column holds this cache key. Full source text stays outside the cache.
 // Backends:
 //   - sqlite: Node 22+ built-in `node:sqlite` (WAL + batched transactions)
 //   - pack:   zero-dependency gzipped compact JSON pack fallback (Node 20+)

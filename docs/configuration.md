@@ -113,7 +113,7 @@ Every refs entry is resolved to a sha; impact analysis reads the first one.
 
 ## Indexing and context selection
 
-- `ARW_INDEX_CACHE=on|off` (default `on`): persistent `(tool_digest, blob_sha)` symbol index cache under `runs/cache/index/`.
+- `ARW_INDEX_CACHE=on|off` (default `on`) controls persistent indexing. The impact analysis cache under `runs/cache/brain/` uses the resolved Git common directory, indexer version, repository-relative path and blob ID. Linked worktrees can share unchanged entries. A move or rename needs a fresh index because module names, language and file roles can change.
 - `ARW_COCHANGE_COMMITS` (default `300`, `0` = off): git-log window for evolutionary coupling partners and fix-churn hotspot scoring.
 - `ARW_AST_ENGINE=auto|structural|ast-grep|ctags` (default `auto`): Tier 0 built-in polyglot parser (Java, Python, TS/JS, Go, Kotlin, Swift, Rust) with optional Tier 1 host CLI refinement (`ARW_AST_GREP_BIN`, `ARW_CTAGS_BIN`); Engine Tier Tags (`T0`/`T1`/`T3`/`X`) appear on the report.
 - `ARW_MAX_CALLEE_CARDS` (default `12`, `0` = off): compact zero-build Callee Contract Cards from repo/upstream indexes, Java `~/.m2` `-sources.jar`/`javap`, `.d.ts`/`.pyi`, and wire schemas (`.proto`/`.graphql`/OpenAPI).
