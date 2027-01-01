@@ -2185,6 +2185,31 @@ test('impact distinguishes source reuse from Java analysis and model tokens', as
   assert.doesNotMatch(view(null),/Source index/);
 });
 
+test('impact explains skipped source files without claiming caller coverage', async () => {
+  const app = makeContext();
+  await new Promise(resolve=>setImmediate(resolve));
+  const {impactView} = require('../src/web/data');
+  const coverage = {status:'PARTIAL',gaps:[{reason:'INDEX_SCOPE_LIMIT',skipped:7},{reason:'DEPTH_LIMIT'}]};
+  const skipped = {count:7,cap:2,too_large:4,unreadable:1,
+    by_dir:Array.from({length:7},(_,i)=>({dir:'<group'+i+'>',n:1,private:'ignored'}))};
+  const model = (s,scanned=10) => impactView({scanned,coverage,index:{total:17,indexed:10,skipped:s}},[],[]);
+  const view = m => app.h('div',{},app.impactView({impact:m})).textContent;
+  const m = model(skipped);
+  const text = view(m);
+  for (const part of ['7 files skipped','10 of 17','Too large: 4','File limit: 2','Unreadable: 1',
+    '<group4>','2 more','INDEX_SCOPE_LIMIT','DEPTH_LIMIT','Check for callers']) assert.ok(text.includes(part),part);
+  assert.doesNotMatch(JSON.stringify(m),/group5|ignored/);
+  for (const bad of [null,{cap:-1,too_large:7},{cap:'2'},{count:9},{by_dir:[]},
+    {by_dir:[{dir:'x',n:7.1}]},{by_dir:[{dir:'x',n:7},{dir:'x',n:0}]}]) {
+    const t = view(model(bad && {...skipped,...bad}));
+    assert.match(t,/INDEX_SCOPE_LIMIT/);
+    assert.doesNotMatch(t,/Too large:|files skipped/);
+  }
+  assert.doesNotMatch(view(model(skipped,9)),/files skipped/);
+  assert.doesNotMatch(view(impactView({scanned:1,index:{total:1,indexed:1,
+    skipped:{count:0,cap:0,too_large:0,unreadable:0,by_dir:[]}}},[],[])),/files skipped/);
+});
+
 test('impact shows differing caller verdicts and each unit note without choosing an answer', async () => {
   const app = makeContext();
   await new Promise(resolve=>setImmediate(resolve));

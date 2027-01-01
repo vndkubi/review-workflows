@@ -3405,6 +3405,19 @@ function sourceAnalysisPanel(data) {
       ' · Excludes model calls and later checks.'));
 }
 
+function indexNotice(m) {
+  const s = m.omissions;
+  if (!s) return null;
+  return h('section', {class:'notice'},
+    h('strong', {}, s.count, s.count === 1 ? ' file skipped' : ' files skipped',
+      ' · ', m.scanned, ' of ', s.total, ' source files indexed in this repository'),
+    h('p', {}, 'Too large: ', s.too_large, ' · File limit: ', s.cap, ' · Unreadable: ', s.unreadable),
+    h('p', {}, 'Check for callers in these areas before relying on this list. Counts are grouped by path, not individual filenames.'),
+    h('ul', {}, s.groups.map(g => h('li', {}, h('code', {},
+      g.dir.match(/.{1,20}/gsu).map((part, i) => i ? [h('wbr', {}), part] : part)), ' (', g.n, ')'))),
+    s.more ? h('span', {}, s.more, ' more groups omitted') : null);
+}
+
 function impactView(d) {
   const m = d.impact;
   const panel = sourceAnalysisPanel(d.sourceAnalysis);
@@ -3457,6 +3470,7 @@ function impactView(d) {
   const order = ['broken', 'cannot_determine', 'not_answered', 'compatible', 'not_affected'];
   const out = [
     h('p', { class: 'muted small mt12' }, `Call sites of the declarations this PR changes, from a ${m.engine} index of ${m.scanned} files (comments and strings ignored). Direct callers that resolve to the changed declaration are required checks: a reviewer answers each by reading the caller.`),
+    indexNotice(m),
     panel,
     d.behavior?h('details',{class:'panel'},h('summary',{},'Behavioral impact · ',d.behavior.mode||'unavailable',' · experimental'),
       h('p',{},'Caller and service links are static candidates. First 100 per group.'),

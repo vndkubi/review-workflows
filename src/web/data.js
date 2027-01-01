@@ -455,6 +455,29 @@ function sourceAnalysis(data) {
   return { java, index, prepMs };
 }
 
+// Keep the saved index breakdown separate from caller checks and related repos.
+function indexOmissions(impact) {
+  const index = impact.index;
+  const s = index?.skipped;
+  if (!s || !s.count || ![index.total, index.indexed, s.count, s.cap, s.too_large, s.unreadable]
+    .every(n => Number.isSafeInteger(n) && n >= 0) ||
+    index.indexed !== impact.scanned || index.total !== index.indexed + s.count ||
+    s.count !== s.cap + s.too_large + s.unreadable || !Array.isArray(s.by_dir) ||
+    impact.coverage?.gaps?.some(g => g.reason === 'INDEX_SCOPE_LIMIT' && g.skipped !== s.count)) return null;
+  const seen = new Set();
+  let sum = 0;
+  for (const row of s.by_dir) {
+    if (typeof row?.dir !== 'string' || !row.dir.trim() || row.dir.length > 4096 || seen.has(row.dir) ||
+      !Number.isSafeInteger(row.n) || row.n < 1) return null;
+    seen.add(row.dir);
+    sum += row.n;
+  }
+  if (sum !== s.count) return null;
+  return { total: index.total, count: s.count, cap: s.cap, too_large: s.too_large,
+    unreadable: s.unreadable, groups: s.by_dir.slice(0, 5).map(({dir, n}) => ({dir, n})),
+    more: Math.max(0, seen.size - 5) };
+}
+
 // The impact view: each changed declaration with its direct call sites, the
 // caller checks the reviewers answered (with evidence), and the deeper
 // levels that show how far a change reaches. Name-only and other-repository
@@ -463,6 +486,8 @@ function impactView(impact, cells, packets) {
   if (!impact) return null;
   const base = { coverage: impact.coverage, engine: impact.engine || 'structural', scanned: impact.scanned || 0, truncated: Boolean(impact.truncated), related: impact.related || [], ast_error: impact.ast_error || null, ast_notes: impact.ast_notes || [] };
   if (impact.error) return { ...base, error: impact.error, declarations: [], deeper: [], tally: {} };
+  const omissions = indexOmissions(impact);
+  if (omissions) base.omissions = omissions;
   const tally = {};
   for (const c of cells || []) tally[c.verdict] = (tally[c.verdict] || 0) + 1;
   // The same caller can be assigned to several units. Keep each answer

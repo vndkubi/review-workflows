@@ -2,6 +2,15 @@
 
 For a manually chosen PR, [start a single review](review.md#review-a-github-pr) and leave Watch off. For ongoing operations, choose [notifications](#watch-repositories-and-send-notifications), [submitted feedback](#learn-from-submitted-reviews) or [cost analysis](#tokens-per-completed-review).
 
+## Check the caller index before interpreting an empty list
+
+Open **Code & Impact → Impact**. When the saved index records skipped files,
+check the file limit, size and read failures. Inspect callers in the affected
+areas at the reviewed revision. The first five path groups refer to the main
+repository. The snapshot counts files by group and does not identify each file.
+Older or inconsistent snapshots may lack a breakdown. An absent warning does
+not establish full caller coverage. Check depth and binding gaps separately.
+
 ## Read API requirements and source declarations together
 
 Each comparison below works independently. If you ran both for the same configured
