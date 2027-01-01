@@ -104,6 +104,19 @@ unresolved calls and overlapping or nested methods may lack ranges. Exact
 line matches remain available. Running discovery again creates a separate
 report. Reports with different digests still conflict in automatic comparisons.
 
+To inspect a client and API change together, select the first review, then
+use **Include the other repository (optional)** and **Compare added lines**.
+Each review must match its own repository and the corresponding commit in
+the open discovery report. The dashboard checks both saved reviews again
+before showing the results. Expand **Reviewed revisions** to check the bases.
+
+Look first at writes with cited lines in both diffs. The next group pairs a
+client line with an addition elsewhere in a cited Java method. Open a write
+to compare the evidence, then check the outgoing request and the response
+the client receives. A match on only one side or no match can reflect missing
+evidence. This view cannot establish that two changes belong to one ticket
+or that the two revisions work together.
+
 ### Read a flow brief and check response handling
 
 Expand a write and choose **Read or copy the flow brief** to prepare a

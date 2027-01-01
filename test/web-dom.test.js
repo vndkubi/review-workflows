@@ -4070,6 +4070,109 @@ test('reviewed diff rechecks the saved job, escapes excerpts and drops late or s
   assert.doesNotMatch(panel.textContent,/orders\.ts:11|loading/i);
 });
 
+test('paired diff matches the same write in one report, even when names and paths collide',()=>{
+  const {flowPairMatches}=makeContext(),{report,diff}=reviewedOrder(),[a]=report.flows;
+  const api={...diff,id:'shop__api__3',repo:report.args[2],head:report.args[3],
+    files:[{path:'Orders.java',added:[[7,7],[16,16]]}]};
+  a.steps[3]={file:'Orders.java',line:5,quote:'save();',javaRange:{start:4,end:9}};
+  report.flows.push({...a,steps:[null,null,a.steps[2],{...a.steps[3],line:16},null],
+    branches:null,form:null});
+  const pair=(x,y,pins=[x,y])=>flowPairMatches(report,x,y,pins);
+  const {rows,client,server}=pair(diff,api);
+  assert.equal(client.unavailable,1);
+  assert.equal(server.unavailable,0);
+  assert.deepEqual(Array.from(rows,r=>[r.index,r.client.length,r.api.length,r.method.length]),
+    [[0,2,0,1],[1,0,1,0]]);
+  assert.throws(()=>pair(api,diff));
+  assert.throws(()=>pair(diff,{...api,id:diff.id}));
+  for (const k of ['id','repo','base','head','context','validation']) {
+    assert.throws(()=>pair(diff,api,[{...diff,[k]:'different'},api]));
+    assert.throws(()=>pair(diff,api,[diff,{...api,[k]:'different'}]));
+  }
+});
+
+test('pairing is optional, checks both snapshots and clears results on error or selection change',async()=>{
+  const ctx=makeContext(),{report,diff}=reviewedOrder(),job={args:report.args,id:'both'};
+  const api={...diff,id:'shop__api__3',repo:report.args[2],head:report.args[3]};
+  const runs=[diff,api].map((r,i)=>({id:r.id,repo:r.repo,pr:i+2,complete:true,status:'EXECUTED_PASS'}));
+  vm.runInContext('state.runs.prs='+JSON.stringify(runs),ctx);
+  const panel=ctx.reviewedDiffPanel(job,report);
+  const nodes=n=>[n,...(n.children||[]).flatMap(nodes)];
+  const pick=label=>nodes(panel).find(n=>n.attributes?.['aria-label']===label);
+  const change=(label,value)=>{const field=pick(label);field.value=value;field.listeners.change();};
+  const check=()=>nodes(panel).find(n=>n.tagName==='button').listeners.click();
+  const calls=[];
+  let fail=true;
+  ctx.api=async(method,url)=>{
+    calls.push([method,url]);
+    if (url.includes('/jobs/')) return report;
+    if (fail && url.includes('pair-pin')) throw Error();
+    return url.includes(api.id)?api:diff;
+  };
+  change('Reviewed diff',api.id);
+  change('Other reviewed diff',diff.id);
+  assert.equal(calls.length,0);
+  await check();
+  assert.match(panel.textContent,/unavailable/i);
+  assert.doesNotMatch(panel.textContent,/orders\.ts:/);
+  fail=false;
+  calls.length=0;
+  await check();
+  assert.equal(calls.length,5);
+  assert.ok(calls.every(([method])=>method==='GET'));
+  assert.match(panel.textContent,/orders\.ts:11/);
+  assert.ok(panel.textContent.includes('<input>'));
+  assert.ok(!nodes(panel).some(n=>n.tagName==='input'));
+  let finish;
+  ctx.api=async(method,url)=>url.includes(api.id)?api:new Promise(resolve=>{finish=resolve;});
+  const pending=check();
+  change('Other reviewed diff','');
+  finish(diff);
+  await pending;
+  assert.doesNotMatch(panel.textContent,/orders\.ts:11|Checking/);
+  change('Other reviewed diff',diff.id);
+  change('Reviewed diff',diff.id);
+  assert.equal(pick('Other reviewed diff').value,'');
+});
+
+for (const pending of [false,true]) test('leaving a job clears '+(pending?'pending':'completed')+' comparisons immediately',async()=>{
+  const ctx=makeContext(),{report,diff}=reviewedOrder(),nav=new AbortController();
+  const api={...diff,id:'shop__api__3',repo:report.args[2],head:report.args[3]};
+  const runs=[diff,api].map((r,i)=>({id:r.id,repo:r.repo,pr:i+2,complete:true,status:'EXECUTED_PASS'}));
+  vm.runInContext('state.runs.prs='+JSON.stringify(runs),ctx);
+  const panel=ctx.reviewedDiffPanel({args:report.args,id:'both'},report,nav.signal);
+  const nodes=n=>[n,...(n.children||[]).flatMap(nodes)];
+  for (const [label,value] of [['Reviewed diff',diff.id],['Other reviewed diff',api.id]]) {
+    const field=nodes(panel).find(n=>n.attributes?.['aria-label']===label);
+    field.value=value;
+    field.listeners.change();
+  }
+  const button=nodes(panel).find(n=>n.tagName==='button');
+  let finish, calls=0;
+  ctx.api=async(method,url)=>{
+    calls++;
+    if (url.includes('/jobs/')) return report;
+    return url.includes(api.id)?api:diff;
+  };
+  await button.listeners.click();
+  assert.match(panel.textContent,/orders\.ts:11/);
+  let loading;
+  if (pending) {
+    ctx.api=async(method,url)=>url.includes(api.id)?api:new Promise(resolve=>{finish=resolve;});
+    loading=button.listeners.click();
+    assert.match(panel.textContent,/Checking both/);
+  }
+  nav.abort();
+  assert.doesNotMatch(panel.textContent,/orders\.ts:11|Checking both/);
+  if (pending) finish(diff);
+  await loading;
+  assert.equal(button.disabled,true);
+  ctx.api=async()=>{calls++;throw Error();};
+  await button.listeners.click();
+  assert.equal(calls,5);
+  assert.doesNotMatch(panel.textContent,/orders\.ts:11|Checking both/);
+});
+
 test('form field lookup keeps separate writes, their own limits and gaps, and resets both filters',()=>{
   const {discoveryResult}=makeContext(), report=orderDiscovery(), [first]=report.flows;
   const rule=(field,label='Required')=>({field,label,refs:[first.steps[0]]});

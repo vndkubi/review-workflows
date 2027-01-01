@@ -5788,36 +5788,111 @@ function flowLineMatches(report,diff) {
   return {matches,methods,missingRanges,unavailable,total:files.size,side};
 }
 
+// Same row of the same report, never a join on a route or a method name.
+function flowPairMatches(report,client,server,pins) {
+  if (client.id===server.id || client.repo.toLowerCase()===server.repo.toLowerCase() ||
+      !Array.isArray(pins) || pins.length!==2) throw Error();
+  const rows=report.flows.map((_,index)=>({index,client:[],api:[],method:[]}));
+  const sides=[client,server].map((diff,i)=>{
+    if (['id','repo','base','head','context','validation'].some(k=>pins[i][k]!==diff[k])) throw Error();
+    const side=flowLineMatches(report,diff);
+    if (side.side!==i*2) throw Error();
+    for (const {index,refs} of side.matches) rows[index][i?'api':'client']=refs;
+    for (const {index,refs} of side.methods) rows[index].method=refs;
+    return side;
+  });
+  return {client:sides[0],server:sides[1],rows};
+}
+
+function showFlowPair(report,diffs,pins,status,output) {
+  const {client,server,rows}=flowPairMatches(report,...diffs,pins);
+  const shared=[],nearby=[],single=[];
+  for (const row of rows) {
+    if (row.client.length && row.api.length) shared.push(row);
+    else if (row.client.length && row.method.length) nearby.push(row);
+    else if (row.client.length || row.api.length || row.method.length) single.push(row);
+  }
+  const source=(side,i)=>h('div',{},
+    h('strong',{},(i?'API':'Client')+' · '+diffs[i].repo),
+    h('p',{class:side.unavailable?'notice':'small'},side.unavailable+' of '+side.total+' files without a line index'),
+    h('code',{},diffs[i].base+' → '+diffs[i].head));
+  const quotes=(refs,side)=>!refs.length ? null : h('div',{},
+    h('b',{},(side==='api'?'API':'Client')+' · cited lines'),
+    refs.map(ref=>h('div',{'data-side':side,'data-file':ref.file,'data-line':ref.line},
+      ref.file+':'+ref.line,h('pre',{class:'code'},ref.quote))));
+  function card({index,client,api,method}) {
+    const row=report.flows[index];
+    const label=[client.length && 'Client line',api.length && 'API line',method.length && 'Java method'].filter(Boolean).join(' + ');
+    return h('details',{class:'flow-pair panel','data-index':index,'data-method':row.method},
+      h('summary',{},h('strong',{},row.summary || row.method),h('span',{class:'chip'},label),
+        h('code',{},row.verb.toUpperCase()+' '+(row.route || 'Unknown path'))),
+      quotes(client,'client'),quotes(api,'api'),
+      method.map(ref=>h('div',{'data-file':ref.file,'data-start':ref.start,'data-end':ref.end},
+        h('b',{},'API · '+flowStepNames[ref.step]),
+        h('p',{},ref.file+' · added '+ref.start+(ref.start===ref.end?'':'–'+ref.end)+
+          ' in the method containing the call at line '+ref.line),
+        h('pre',{class:'code'},ref.quote))),
+      flowBrief(report,row));
+  }
+  function group(title,list) {
+    return list.length ? h('section',{},h('h4',{},title+' ('+list.length+')'),list.map(card)) : null;
+  }
+  const none=rows.length-shared.length-nearby.length-single.length;
+  put(status,(shared.length+nearby.length)+' of '+rows.length+' writes with matches on both sides. '+
+    single.length+' on one side. '+none+' with no match.');
+  put(output,h('p',{},'Check the request and response for these writes. A shared location in a flow does not prove '+
+    'the changes belong together or work together. A Java method match may be a comment. Check deletions and unindexed files separately.'),
+    h('details',{},h('summary',{},'Reviewed revisions'),source(client,0),source(server,1)),
+    client.unavailable || server.unavailable ? h('p',{class:'notice'},'Files without a line index. Client '+
+      client.unavailable+' of '+client.total+' · API '+server.unavailable+' of '+server.total+'.') : null,
+    server.missingRanges ? h('p',{class:'small muted'},'Java method ranges unavailable for '+server.missingRanges+' steps.') : null,
+    group('Cited lines in both diffs',shared),group('Client line and surrounding Java method',nearby),
+    group('Match on one side',single));
+}
+
 function reviewedDiffPanel(job,report,signal) {
   const available=state.runs.prs.filter(r=>r.complete && r.status==='EXECUTED_PASS' && !r.id.includes('~') &&
     (r.repo===report.args[0] || r.repo===report.args[2]));
   if (!available.length) return null;
   const status=h('p',{role:'status'}), output=h('div',{});
+  const option=r=>h('option',{value:r.id},r.repo+' #'+r.pr+' · '+(r.title || r.id));
   const pick=h('select',{'aria-label':'Reviewed diff'},
-    h('option',{value:''},'Choose a completed review…'),
-    available.map(r=>h('option',{value:r.id},r.repo+' #'+r.pr+' · '+(r.title || r.id))));
+    h('option',{value:''},'Choose a completed review…'),available.map(option));
+  const pair=h('div',{}), other=h('select',{'aria-label':'Other reviewed diff'});
   let version=0;
   function clear() {
     version++;
     put(status);
     put(output);
-    compare.disabled=!pick.value;
+    compare.disabled=!!signal?.aborted || !pick.value;
   }
   const compare=h('button',{class:'btn',type:'button',disabled:true,onclick:async()=>{
     clear();
+    if (signal?.aborted) return;
     const review=available.find(r=>r.id===pick.value);
     if (!review) return;
+    const second=other.value, selection=[review];
+    if (second) selection.push(available.find(r=>r.id===second && r.repo!==review.repo));
     const token=version;
-    const stale=()=>signal?.aborted || token!==version || pick.value!==review.id;
+    const stale=()=>signal?.aborted || token!==version || pick.value!==review.id || other.value!==second;
     compare.disabled=true;
-    put(status,'Checking the review and saved report…');
+    put(status,second?'Checking both reviews and the saved report…':'Checking the review and saved report…');
     try {
-      const diff=await api('GET','/api/prs/'+encodeURIComponent(review.id)+'?view=flow-lines',undefined,signal);
+      if (!selection.every(Boolean)) throw Error();
+      if (second && review.repo===report.args[2]) selection.reverse();
+      const read=view=>Promise.all(selection.map(r=>api('GET','/api/prs/'+encodeURIComponent(r.id)+'?view='+view,undefined,signal)));
+      const diffs=await read('flow-lines');
       if (stale()) return;
-      if (diff.id!==review.id || diff.repo!==review.repo) throw Error();
+      if (diffs.some((d,i)=>d.id!==selection[i].id || d.repo!==selection[i].repo)) throw Error();
+      // Both line snapshots passed the full guards. Recheck their identities
+      // after the slower read, then confirm the discovery report is unchanged.
+      const pins=second ? await read('pair-pin') : null;
+      if (stale()) return;
       const current=await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
       if (stale()) return;
       if (JSON.stringify(current)!==JSON.stringify(report) || JSON.stringify(job.args)!==JSON.stringify(report.args)) throw Error();
+      if (second) return showFlowPair(report,diffs,pins,status,output);
+      const [diff]=diffs;
       const {matches,methods,missingRanges,unavailable,total,side}=flowLineMatches(report,diff);
       const count=report.flows.length;
       const cards=matches.map(({index,refs})=>{
@@ -5865,11 +5940,21 @@ function reviewedDiffPanel(job,report,signal) {
       if (!stale()) put(status,'Comparison unavailable. Check the repository and exact head, then reload the report or choose another review.');
     } finally { if (!stale()) compare.disabled=false; }
   }},'Compare added lines');
-  pick.addEventListener('change',clear);
+  // Navigation can wait for the sidebar while this panel is still visible.
+  signal?.addEventListener('abort',clear,{once:true});
+  other.addEventListener('change',clear);
+  pick.addEventListener('change',()=>{
+    clear();
+    const first=available.find(r=>r.id===pick.value);
+    const options=first ? available.filter(r=>r.repo!==first.repo) : [];
+    put(other,h('option',{value:''},'Compare one review only'),options.map(option));
+    other.value='';
+    put(pair,options.length ? h('label',{},'Include the other repository (optional)',other) : null);
+  });
   const panel=h('details',{ontoggle:()=>{ if (!panel.open) clear(); }},
     h('summary',{},'Check a reviewed diff'),
     h('p',{},'Find writes that cite added lines in a saved PR or committed range. For the API, also check the surrounding Java methods when available. Choose the same repository and head as a pinned revision. This checks all writes regardless of filters.'),
-    pick,compare,status,output);
+    pick,pair,compare,status,output);
   return panel;
 }
 
