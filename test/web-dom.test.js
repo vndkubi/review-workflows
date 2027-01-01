@@ -4524,6 +4524,74 @@ test('unmatched writes, duplicate fields, legacy reports and incomplete evidence
   }
 });
 
+function clientSample() {
+  const args=['client-operations','app/web','1'.repeat(40),'app/mobile','2'.repeat(40),'app/api','3'.repeat(40),
+    'web.ts','mobile.dart','server.ts','api.json','/orders','@orders/sdk','package:orders/api.dart','','',''];
+  const row={id:'save',verb:'post',route:'/orders',unique:true,api:4,web:[10],mobile:[7],server:24};
+  return {args,operations:[row]};
+}
+
+test('client comparison ignores line moves and keeps route changes separate from ID or count changes',()=>{
+  const app=makeContext(), before=clientSample(), after=clientSample();
+  after.args[4]='4'.repeat(40);
+  const row=after.operations[0];
+  Object.assign(row,{web:[200],api:800,mobile:[5],server:82});
+  assert.equal(app.clientChanges(before,after).length,0);
+  for (const patch of [{id:'submit'},{unique:false},{web:[]},{mobile:[5,9]},{server:null}]) {
+    assert.equal(app.clientChanges(before,{...after,operations:[{...row,...patch}]}).length,1);
+  }
+  for (const patch of [{verb:'put'},{route:'/orders/{id}'}]) {
+    const diff=app.clientChanges(before,{...after,operations:[{...row,...patch}]});
+    assert.equal(diff.length,2);
+    assert.ok(diff.some(x=>!x.before)&&diff.some(x=>!x.after));
+  }
+  assert.throws(()=>app.clientChanges(before,{...after,operations:[row,row]}));
+});
+
+test('client comparison locks all roles and options, allowing only revision edits',()=>{
+  const app=makeContext(), {args}=clientSample();
+  for (let i=0;i<args.length;i++) {
+    const next=args.slice();
+    next[i]='f'.repeat(40);
+    assert.equal(app.sameClientScope(args,next),[2,4,6].includes(i));
+  }
+  assert.equal(app.sameClientScope(args,args.slice(0,-1)),false);
+  assert.equal(app.sameClientScope(args,[...args,'extra']),false);
+  const next=args.slice();
+  next[2]='HEAD';
+  assert.equal(app.sameClientScope(args,next),false);
+});
+
+test('client comparison drops delayed evidence and warns about missing reports without starting jobs',async()=>{
+  const app=makeContext();
+  await new Promise(resolve=>setImmediate(resolve));
+  const state=vm.runInContext('state',app), report=clientSample();
+  const job={id:'now',kind:'discovery',status:'succeeded',args:report.args};
+  const alt=clientSample();
+  alt.args[2]='5'.repeat(40);
+  const old={...job,id:'old',args:alt.args};
+  state.jobs=[job,old,{...old,id:'lost'},{...old,status:'failed',id:'broken'}];
+  let resume;
+  app.api=async(method,path)=>{
+    assert.equal(method,'GET');
+    if(path==='/api/jobs/old/flows')return new Promise(resolve=>{resume=resolve;});
+    if(path==='/api/jobs/now/flows')return report;
+    throw Error('Missing');
+  };
+  const panel=app.clientComparison(report,job);
+  const find=el=>el.tagName==='select'?el:el.children?.map(find).find(Boolean);
+  const select=find(panel);
+  assert.equal(select.children.length,3);
+  select.value='old';
+  const pending=select.listeners.change();
+  select.value='lost';
+  await select.listeners.change();
+  resume(alt);
+  await pending;
+  assert.match(panel.textContent,/Comparison unavailable/);
+  assert.doesNotMatch(panel.textContent,/No reference count/);
+});
+
 test('a delayed baseline cannot replace the new choice or hide a failed read',async()=>{
   const app=makeContext();
   await new Promise(resolve=>setImmediate(resolve));

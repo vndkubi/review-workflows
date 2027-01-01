@@ -15,6 +15,14 @@ The report lists POST, PUT, PATCH and DELETE operations, including queries using
 
 Use regular UTF-8 files up to 512 KiB each (4 MiB for the JSON file), at most 200 operations in the path group and 100 matching sites per client per operation. Parsing stops after 20 seconds. If the job fails, check paths, optional packages, duplicate JSON keys and unsupported path references.
 
+### Compare client references before a release
+
+Open a completed client report and expand **Check other revisions with these files**. Replace only the web, mobile or server revisions you want to test. For example, keep both client commits fixed while checking the next server branch. **Run and compare** queues local discovery and uses the starting report as the baseline. If a file moved, start a new discovery with the correct paths.
+
+To compare without running another job, choose a **Saved baseline** in the current report. Only completed reports with the same repositories, paths, path group and imports are eligible. Check **Compare pinned revisions** for the exact commit on each side.
+
+Rows match by HTTP method and exact path. Expand a difference to inspect the operation IDs and source lines. A change from four mobile references to one can mean three callers moved, or several calls were combined. Check the code before changing test scope. Line shifts alone are ignored. Equal counts cannot establish API compatibility or identical behavior.
+
 ## Watch repositories and send notifications
 
 Automatic intake is opt-in. It can start billable model work on new commits.

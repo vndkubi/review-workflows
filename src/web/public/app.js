@@ -5489,7 +5489,116 @@ function clientOperationForm(side) {
     put(form,h('div',{class:'pair-cells'},web.box,mobile.box),server.box,start,status));
 }
 
-function clientOperationResult({args,operations}) {
+// Job arguments are pinned by discovery.js. Keep all file and module choices fixed.
+function sameClientScope(a,b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length===17 && b.length===17 &&
+    a[0]==='client-operations' && a.every((value,i)=>[2,4,6].includes(i)
+      ? [value,b[i]].every(x=>typeof x==='string' && /^[a-f0-9]{40}$/.test(x))
+      : typeof value==='string' && value===b[i]);
+}
+
+function clientChanges(base,current) {
+  if (!sameClientScope(base.args,current.args)) throw Error();
+  function index(rows) {
+    const map=new Map();
+    for (const r of rows) {
+      const key=r.verb.toUpperCase()+' '+r.route;
+      if (map.has(key)) throw Error();
+      map.set(key,r);
+    }
+    return map;
+  }
+  const left=index(base.operations), right=index(current.operations);
+  const changes=[];
+  for (const key of new Set([...left.keys(),...right.keys()])) {
+    const before=left.get(key), after=right.get(key);
+    const labels=[];
+    if (!before) labels.push('Only in current');
+    else if (!after) labels.push('Only in baseline');
+    else {
+      if (before.id!==after.id) labels.push('Operation ID changed');
+      if (before.unique!==after.unique) labels.push('ID availability changed');
+      for (const [name,n,m] of [['Web',before.web.length,after.web.length],
+        ['Mobile',before.mobile.length,after.mobile.length],['Server',Number(!!before.server),Number(!!after.server)]]) {
+        if (n!==m) labels.push(name+' '+n+' → '+m);
+      }
+    }
+    if (labels.length) changes.push({key,labels,before,after});
+  }
+  return changes;
+}
+
+function clientComparison(report,job,signal,baseline) {
+  const {args}=report;
+  const roles=[['Web',2],['Mobile',4],['Server',6]];
+  const refs=roles.map(([,i])=>h('input',{type:'text',required:true,maxlength:180,value:args[i]}));
+  const status=h('p',{role:'status'});
+  const start=h('button',{type:'submit',class:'btn primary'},'Run and compare');
+  const form=h('form',{onsubmit:async e=>{
+    e.preventDefault();
+    if (start.disabled) return;
+    const fields=['web','mobile','server','api','prefix','sdk','dart','helper','enums','enumModule'];
+    const body={mode:'client-operations',files:Object.fromEntries(fields.map((k,i)=>[k,args[i+7]]))};
+    roles.forEach(([role,i],j)=>{body[role.toLowerCase()]={repo:args[i-1],ref:refs[j].value.trim()};});
+    if (roles.every(([role,i])=>body[role.toLowerCase()].ref===args[i])) {
+      status.textContent='Change at least one revision or choose a saved baseline.';
+      return;
+    }
+    start.disabled=true;
+    status.textContent='Resolving revisions…';
+    try {
+      const next=await api('POST','/api/discovery',body);
+      await refreshJobs();
+      if (!signal?.aborted && form.isConnected) location.hash='#/job/'+next.id+'?baseline='+encodeURIComponent(job.id);
+    } catch (err) { status.textContent=err.message; }
+    finally { start.disabled=false; }
+  }},h('p',{},'Change only the revisions you want to check. Other sources stay pinned. This starts a local discovery job using the same files and imports.'),
+    roles.map(([role,i],j)=>h('label',{},role+' revision · '+args[i-1],refs[j])),start,status);
+  const matches=state.jobs.filter(j=>j.id!==job.id && j.kind==='discovery' && j.status==='succeeded' &&
+    sameClientScope(args,j.args));
+  const pick=h('select',{},h('option',{value:''},'Choose a saved report'),matches.map(j=>
+    h('option',{value:j.id},fmtTime(j.finished_at)+' · '+roles.map(([role,i])=>role+' '+j.args[i].slice(0,8)).join(' · '))));
+  const output=h('div',{'aria-live':'polite'});
+  let version=0;
+  const unavailable=()=>put(output,h('p',{class:'notice'},'Comparison unavailable. Check both reports and their file selections. The current report is below.'));
+  async function compare() {
+    const request=++version;
+    if (!pick.value) return put(output);
+    const other=matches.find(j=>j.id===pick.value);
+    if (!other) return unavailable();
+    put(output,h('p',{},'Checking both reports…'));
+    try {
+      const [base,current]=await Promise.all([other,job].map(j=>
+        api('GET','/api/jobs/'+encodeURIComponent(j.id)+'/flows',undefined,signal)));
+      if (signal?.aborted || version!==request) return;
+      if (JSON.stringify(base.args)!==JSON.stringify(other.args) || JSON.stringify(current)!==JSON.stringify(report)) throw Error();
+      const changes=clientChanges(base,current);
+      const show=(label,r)=>h('div',{},h('b',{},label),!r?h('p',{},'Outside this report'):
+        [h('p',{},r.id||'Unknown operation ID',r.unique?'':' · ID unavailable or ambiguous'),
+          h('ul',{},[[args[10],[r.api]],[args[7],r.web],[args[8],r.mobile],[args[9],r.server?[r.server]:[]]].map(
+            ([file,lines])=>h('li',{},file+' · '+(lines.length?'lines '+lines.join(', '):'no supported reference'))))]);
+      put(output,h('h3',{},changes.length?changes.length+' operations with different references or IDs':
+        'No reference count, operation ID or route differences found.'),
+        h('p',{},'Baseline → current. Only the selected files are compared. Line moves are ignored. Missing references do not prove a feature was removed. Check behavior separately.'),
+        h('details',{},h('summary',{},'Compare pinned revisions'),roles.map(([role,i])=>h('p',{},
+          role+' · '+args[i-1]+' · '+base.args[i]+(base.args[i]===args[i]?' (same)': ' → '+args[i]))),
+          h('a',{href:'#/job/'+other.id},'Open baseline report')),
+        changes.map(x=>h('details',{class:'panel'},h('summary',{},h('b',{},x.key),' · '+x.labels.join(', ')),
+          h('div',{class:'pair-cells'},show('Baseline',x.before),show('Current',x.after)))));
+    } catch { if (!signal?.aborted && version===request) unavailable(); }
+  }
+  pick.addEventListener('change',compare);
+  if (baseline) {
+    if (matches.some(j=>j.id===baseline)) { pick.value=baseline; compare(); }
+    else unavailable();
+  }
+  return h('section',{class:'panel'},h('h3',{},'Compare client references'),
+    h('details',{},h('summary',{},'Check other revisions with these files'),form),
+    matches.length?h('label',{},'Saved baseline',pick):null,output);
+}
+
+function clientOperationResult(report,job,signal,baseline) {
+  const {args,operations}=report;
   const [,w,ws,m,ms,s,ss,web,mobile,server,apiFile,prefix,sdk,dart,helper,enums,enumModule]=args;
   function gaps(r) {
     return [!r.web.length && 'web',!r.mobile.length && 'mobile',!r.server && 'server'].filter(Boolean);
@@ -5526,6 +5635,7 @@ function clientOperationResult({args,operations}) {
       h('p',{},'Web · '+w+' · '+ws+' · '+sdk+(helper?' · '+helper:'')),
       h('p',{},'Mobile · '+m+' · '+ms+' · '+dart),
       h('p',{},'Server · '+s+' · '+ss+(enumModule?' · '+enumModule:''))),
+    clientComparison(report,job,signal,baseline),
     operations.length?h('label',{},'Find an operation',search):null,count,results,
     h('a',{href:'#/discovery'},'Back to business discovery'));
 }
@@ -6537,18 +6647,20 @@ function javaScopeResult({args,scope}) {
     h('h3',{},'Source roots and API candidates'),query,count,list,more);
 }
 
-async function loadDiscovery(job,progress,signal) {
+async function loadDiscovery(job,progress,signal,baseline) {
   if (job.kind !== 'discovery' || job.status !== 'succeeded') return;
   try {
     const result = await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
-    if (!signal?.aborted) put(progress,result.operations ? clientOperationResult(result) :
+    if (!signal?.aborted) put(progress,result.operations ? clientOperationResult(result,job,signal,baseline) :
       result.scope ? javaScopeResult(result) : discoveryResult(result,job,signal));
   } catch (err) {
     if (!signal?.aborted) put(progress,h('p',{class:'notice'},err.message));
   }
 }
 
-function renderJob(id) {
+function renderJob(route) {
+  const [id,query]=route.split('?');
+  const baseline=new URLSearchParams(query).get('baseline');
   const signal = state.navigationRead?.signal;
   const job = state.jobs.find((j) => j.id === id);
   if (!job) return put($main, h('div', { class: 'notice bad' }, 'Unknown job.'));
@@ -6593,7 +6705,7 @@ function renderJob(id) {
     };
     state.timers.push(pollVisible(refresh, 2000, true));
   }
-  if (job.kind === 'discovery' && job.status === 'succeeded') loadDiscovery(job,progress,signal);
+  if (job.kind === 'discovery' && job.status === 'succeeded') loadDiscovery(job,progress,signal,baseline);
   followJob(id, {
     pre: log,
     onStatus: (j) => drawHead(j, false),
@@ -6602,7 +6714,7 @@ function renderJob(id) {
       if (signal?.aborted) return;
       const last = state.jobs.find((j) => j.id === id) || job;
       drawHead(last, true);
-      if (job.status !== 'succeeded') await loadDiscovery(last,progress,signal);
+      if (job.status !== 'succeeded') await loadDiscovery(last,progress,signal,baseline);
       if (last.status === 'interrupted') put(progress);
       await refreshBenchmark();
       for (const stop of state.timers) stop();
