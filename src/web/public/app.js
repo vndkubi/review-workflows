@@ -3593,13 +3593,19 @@ function jobCostView(d, selectView) {
   if (costs === undefined || !d.validation.jobs?.length) return null;
   if (!costs) return h('p', {class:'small muted'},
     'Job costs unavailable. Check usage, receipts and saved review files before comparing jobs.');
-  const jobs = d.validation.jobs.map((job, i) => ({job, ...costs.rows[i]}));
+  const jobs = d.validation.jobs.map((job, i) => {
+    const row = costs.rows[i];
+    const {input,cached} = row;
+    const known = row.calls && Number.isSafeInteger(input) && Number.isSafeInteger(cached) &&
+      cached >= 0 && cached <= input && input <= row.tokens;
+    return {job, ...row, uncached:known ? input-cached : null};
+  });
   const passed = jobs.filter(r => r.job.status === 'EXECUTED_PASS');
   const open = jobs.filter(r => r.job.status !== 'EXECUTED_PASS');
   const sum = (list, key) => fmtNum(list.reduce((n, r) => n + r[key], 0));
   function split({job, calls, tokens, prior, followup}) {
     if (!calls) return null;
-    if (followup == null) return h('div', {class:'small'}, 'Call order unknown. Only the total is available.');
+    if (followup == null) return h('div', {class:'small'}, 'Call order unknown. Cannot separate follow-up calls.');
     const first = tokens - followup;
     const unmatched = job.status === 'EXECUTED_PASS' && prior == null;
     if (calls === 1 && !unmatched) return null;
@@ -3614,10 +3620,22 @@ function jobCostView(d, selectView) {
     if (!list.length) return null;
     const rows = h('ol', {class:'job-cost-list'});
     const controls = h('div', {class:'row'});
+    const recorded = list.filter(r=>r.calls);
+    const complete = recorded.every(r=>r.uncached != null);
+    const order = h('select', {'aria-label':title+' order', onchange:()=>{
+      shown = 0;
+      rows.replaceChildren();
+      more();
+    }}, h('option',{value:'total'},'Total tokens'), h('option',{value:'uncached'},'Uncached input'));
+    const sortControl = !complete ?
+      h('p',{class:'small'},'Uncached input order unavailable. Some calls have unknown cache counts.') :
+      recorded.length>1 ? h('label',{class:'row'},'Highest first ',order) : null;
+    let sorted;
     let shown = 0;
     function more() {
-      if (!shown) list.sort((a,b) => b.tokens - a.tokens);
-      for (const entry of list.slice(shown, shown + 10)) {
+      if (!shown) sorted = list.slice().sort(complete && order.value==='uncached' ?
+        (a,b)=>(b.uncached ?? -1)-(a.uncached ?? -1) : (a,b)=>b.tokens-a.tokens);
+      for (const entry of sorted.slice(shown, shown + 10)) {
         const {job, calls, tokens} = entry;
         const badge = statusBadge(job.status);
         if (job.status === 'EXECUTED_PASS') badge.textContent = 'Job passed';
@@ -3628,6 +3646,8 @@ function jobCostView(d, selectView) {
             badge, h('span', {class:'spacer'}),
             calls ? fmtNum(tokens) + ' tokens · ' + fmtNum(calls) + (calls === 1 ? ' call' : ' calls')
               : 'No recorded call'),
+          calls ? h('div',{class:'small'},entry.uncached == null ? 'Uncached input unknown' :
+            [h('strong',{},fmtNum(entry.uncached),' uncached input'),' · ',cacheLabel(entry.input,entry.cached)]) : null,
           split(entry),
           job.errors?.[0] ? h('div', {class:'small err'}, job.errors[0]) : null));
         shown++;
@@ -3645,7 +3665,7 @@ function jobCostView(d, selectView) {
       h('summary', {}, title, ' (', fmtNum(list.length), ') · ', h('strong', {}, sum(list,'tokens'), ' tokens'),
         list.some(r=>r.followup == null) ? ' · Follow-up costs unknown' :
           list.some(r=>r.calls > 1) ? ' · '+sum(list,'followup')+' on follow-up calls (included)' : null),
-      rows, controls);
+      sortControl, rows, controls);
     return details;
   }
   return h('section', {class:'job-costs panel'},
@@ -3659,7 +3679,8 @@ function jobCostView(d, selectView) {
       'Older review. Receipts can match files, but the original validation has no file hashes.') : null,
     group(open,'Unfinished jobs'), group(passed,'Passed jobs'),
     h('p', {class:'small'}, 'Also in the total · ',fmtNum(costs.planning),' planning · ',fmtNum(costs.other),' other review tokens'),
-    h('p', {class:'small muted'}, 'Most expensive jobs first. Follow-up calls include every attempt after the first in each job. ',
+    h('p', {class:'small muted'}, 'Uncached input is input minus cached tokens across all recorded calls per job. ',
+      'Follow-up calls include every attempt after the first in each job. ',
       'A pass applies to that job alone. Savings on a re-run are unknown.'));
 }
 

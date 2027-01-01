@@ -6,6 +6,8 @@ const { sumUsage, packetRel, STATUS } = require('../lib/driver');
 const { missingInput } = require('../lib/context-budget');
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
+const knownCache = row => count(row.usage?.cached_input_tokens) &&
+  row.usage.cached_input_tokens <= row.usage.input_tokens && !row.missing_usage?.includes('cached_input_tokens');
 const fields = ['calls', 'repair_calls', 'input_tokens', 'output_tokens', 'cached_input_tokens'];
 
 // The plan is outside the revision folder and can change after validation.
@@ -30,8 +32,7 @@ function stage(dir, expected) {
         const output = row.output_sha256 || row.candidate_sha256;
         if (typeof row.at === 'string' && row.at && typeof output === 'string' && /^[a-f0-9]{64}$/.test(output)) proof.push([row.at, output]);
         if (row.missingInput || missingInput(row) || !count(u?.output_tokens) || row.missing_usage?.includes('output_tokens')) missing++;
-        if (!count(u?.cached_input_tokens) || u.cached_input_tokens > u.input_tokens ||
-            row.missing_usage?.includes('cached_input_tokens')) cacheKnown = false;
+        if (!knownCache(row)) cacheKnown = false;
         if (row.mode === 'repair') repairs += (u?.input_tokens || 0) + (u?.output_tokens || 0);
       }
     }
@@ -103,7 +104,14 @@ function jobCosts(jobs, usage, groups, packets) {
         r.salvage_outcome?.output_sha256 === hash);
       if (ordered && matches.length === 1 && matches[0] === attempts.at(-1)) prior = tokens - amount(matches[0]);
     }
-    rows.push({calls:attempts.length, tokens, prior, followup});
+    const row = {calls:attempts.length, tokens, prior, followup};
+    // A restart can obscure call order without changing the recorded amounts.
+    if (attempts.length) {
+      row.input = attempts.reduce((n,r)=>n+r.usage.input_tokens,0);
+      row.cached = attempts.every(knownCache) ?
+        attempts.reduce((n,r)=>n+r.usage.cached_input_tokens,0) : null;
+    }
+    rows.push(row);
   }
   if (Object.keys(groups).some(k => k.startsWith('packets/') && !known.has(k))) return null;
   return {planning:usage.plan.input_tokens + usage.plan.output_tokens, other, rows};

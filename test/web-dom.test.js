@@ -3107,6 +3107,50 @@ test('job outcomes expose costly unfinished work, role, cause and missing calls 
   assert.ok(!elements(open).some(e=>e.tagName==='unknown'));
 });
 
+test('job cache sorting stays within outcome groups and restores the first page', () => {
+  const app=makeContext();
+  const jobs=Array.from({length:14},(_,i)=>({unit_id:'J'+i,role:'technical',
+    status:i<12?'EXECUTED_PASS':'INCONCLUSIVE'}));
+  const rows=jobs.map((_,i)=>({calls:1,tokens:100-i,input:80,cached:i<10?70:0,prior:0,followup:0}));
+  rows[12].cached=null;
+  rows[13].input=0;
+  const d={validation:{jobs},jobCosts:{planning:0,other:0,rows}};
+  const panel=app.jobCostView(d,()=>{});
+  const [open,passed]=elements(panel).filter(e=>e.tagName==='details');
+  for (const g of [open,passed]) {g.open=true;g.listeners.toggle();}
+  assert.match(open.textContent,/unknown/i);
+  assert.match(open.textContent,/No input tokens/);
+  assert.equal(elements(open).some(e=>e.tagName==='select'),false);
+  const order=elements(passed).find(e=>e.tagName==='select');
+  const items=()=>elements(passed).filter(e=>e.tagName==='li').map(e=>e.textContent);
+  assert.match(items()[0],/^J0 .*10 uncached.*87[.,]50% cached/);
+  elements(passed).find(e=>e.tagName==='button').listeners.click();
+  assert.equal(items().length,12);
+  order.value='uncached';order.listeners.change();
+  assert.equal(items().length,10);
+  assert.match(items()[0],/^J10 .*80 uncached/);
+  assert.match(items()[1],/^J11 /);
+  order.value='total';order.listeners.change();
+  assert.match(items()[0],/^J0 /);
+  assert.equal(rows[0].tokens,100);
+});
+
+test('uncached order finds the last of 10001 jobs without rendering the whole list', () => {
+  const app=makeContext();
+  const jobs=Array.from({length:10001},(_,i)=>({unit_id:'J'+i,role:'technical',status:'INCONCLUSIVE'}));
+  const rows=jobs.map((_,i)=>({calls:1,tokens:10010-i,input:5,cached:i===10000?0:5,followup:0}));
+  rows[0]={calls:0,tokens:0};
+  const view=app.jobCostView({validation:{jobs},jobCosts:{planning:0,other:0,rows}},()=>{});
+  const group=elements(view).find(e=>e.tagName==='details');
+  group.open=true;group.listeners.toggle();
+  const order=elements(view).find(e=>e.tagName==='select');
+  order.value='uncached';order.listeners.change();
+  const items=elements(group).filter(e=>e.tagName==='li');
+  assert.equal(items.length,10);
+  assert.match(items[0].textContent,/^J10000 .*5 uncached/);
+  assert.match(items[1].textContent,/^J1 .*0 uncached/);
+});
+
 test('passing every job leaves review gaps visible and uncertain attribution stays explicit', () => {
   const app=makeContext();
   const jobs=[{unit_id:'U1',role:'technical',status:'EXECUTED_PASS'}];

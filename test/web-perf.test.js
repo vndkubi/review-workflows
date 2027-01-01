@@ -867,8 +867,8 @@ test('job costs join the saved job and unique final output without copying recei
   assert.equal(costSnapshot.totalTokens,91);
   assert.equal(costSnapshot.jobCosts,undefined);
   assert.deepEqual(jobCosts, {planning:20, other:7, rows:[
-    {calls:2,tokens:32,prior:10,followup:22},
-    {calls:1,tokens:32,prior:null,followup:0},
+    {calls:2,tokens:32,prior:10,followup:22,input:28,cached:4},
+    {calls:1,tokens:32,prior:null,followup:0,input:30,cached:2},
     {calls:0,tokens:0,prior:null,followup:0},
   ]});
   const rows = receipts[name];
@@ -877,6 +877,24 @@ test('job costs join the saved job and unique final output without copying recei
   assert.equal(read().jobCosts.rows[0].prior,10);
   delete receipts[name];
   assert.deepEqual(read().jobCosts.rows[0],{calls:0,tokens:0,prior:null,followup:0});
+});
+
+test('job input uses all attempts and never substitutes zero for absent cache', () => {
+  const {read,receipts,name}=jobCostExample(391);
+  const [first,last]=receipts[name];
+  last.attempt=1;
+  last.usage.cached_input_tokens=20;
+  const row=()=>read().jobCosts.rows[0];
+  assert.deepEqual(row(),{calls:2,tokens:32,prior:null,followup:null,input:28,cached:22});
+  first.missing_usage=['cached_input_tokens'];
+  assert.equal(row().cached,null);
+  delete first.missing_usage;
+  first.usage.cached_input_tokens=9;
+  assert.equal(row().cached,null);
+  delete first.usage.cached_input_tokens;
+  assert.equal(row().cached,null);
+  first.usage.cached_input_tokens=0;
+  assert.equal(row().cached,20);
 });
 
 test('job costs keep ambiguous attempts unknown even when totals and labels match', () => {
@@ -935,26 +953,26 @@ test('follow-up costs start after the first call, even when the matching result 
     r.at='2026-10-01T10:00:0'+i+'Z';
   });
   const charges=()=>read().jobCosts.rows;
-  assert.deepEqual(charges()[0],{calls:3,tokens:38,prior:16,followup:28});
-  assert.deepEqual(charges()[1],{calls:2,tokens:64,prior:null,followup:32});
+  assert.deepEqual(charges()[0],{calls:3,tokens:38,prior:16,followup:28,input:33,cached:8});
+  assert.deepEqual(charges()[1],{calls:2,tokens:64,prior:null,followup:32,input:60,cached:4});
   for (const change of [{at:chain[0].at},{at:'unknown'},{attempt:3},{execution_generation:'next'}]) {
     const saved=chain[1];
     chain[1]={...saved,...change};
-    assert.deepEqual(charges()[0],{calls:3,tokens:38,prior:null,followup:null});
+    assert.deepEqual(charges()[0],{calls:3,tokens:38,prior:null,followup:null,input:33,cached:8});
     chain[1]=saved;
   }
   chain[0].output_sha256=chain[2].output_sha256;
-  assert.deepEqual(charges()[0],{calls:3,tokens:38,prior:null,followup:28});
+  assert.deepEqual(charges()[0],{calls:3,tokens:38,prior:null,followup:28,input:33,cached:8});
 });
 
 test('a lone retained receipt from a later attempt has no first-call baseline', () => {
   const {read,receipts,name} = jobCostExample(305);
   receipts[name].shift();
   const row = () => read().jobCosts.rows[0];
-  assert.deepEqual(row(),{calls:1,tokens:22,prior:null,followup:null});
+  assert.deepEqual(row(),{calls:1,tokens:22,prior:null,followup:null,input:20,cached:2});
   receipts[name][0].attempt=1;
   receipts[name][0].at=null;
-  assert.deepEqual(row(),{calls:1,tokens:22,prior:null,followup:null});
+  assert.deepEqual(row(),{calls:1,tokens:22,prior:null,followup:null,input:20,cached:2});
 });
 
 test('Cost keeps the review cache and repair amount when the planning file is missing or stale', () => {

@@ -146,10 +146,18 @@ stages below it cover only part of that work.
 Open **Diagnostics → Cost → Cost by job outcome**. If every job passed
 and the review is still incomplete, choose **Check coverage gaps**.
 A returned result can leave a caller or a required check unresolved.
-If jobs did not pass, expand **Unfinished jobs** to find the most
-expensive one and its first recorded error, then use **See calls** to
+If jobs did not pass, expand **Unfinished jobs** to find the largest
+job by token count and its first recorded error, then use **See calls** to
 inspect individual attempts. A job with no recorded call may be waiting
 on another job or using an earlier result.
+
+In either group, **Highest first** defaults to total tokens. Choose
+**Uncached input** to find which job read the most input outside the cache.
+For each job the dashboard sums all recorded attempts, subtracts cached
+input from input and divides cached input by input for the cache rate.
+Jobs without a call come last in this order. Each group needs at least two
+recorded jobs and complete cache counts to switch order. A missing count
+leaves that job's cache unknown. Token counts alone cannot tell you the bill.
 
 The two job groups, planning and other review work such as synthesis
 share one total. Follow-up tokens are already included. For a job
