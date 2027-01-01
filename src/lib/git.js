@@ -127,11 +127,32 @@ function diffPatch(cwd, base, head) {
 }
 
 const blobCache = new Map();
+const PINNED = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const recentPinned = new Map();
+const MAX_RECENT_PATHS = 2000;
+
+// A revision miss always reads Git first. Only share storage when the
+// decoded text matches exactly. The path alone can never satisfy a read.
+function rememberBlob(cwd, rev, file, text) {
+  if (typeof text === 'string' && PINNED.test(rev)) {
+    const pathKey = `${cwd}\0${file}`;
+    const prior = recentPinned.get(pathKey);
+    if (prior === text) text = prior;
+    else {
+      if (prior === undefined && recentPinned.size >= MAX_RECENT_PATHS) {
+        recentPinned.delete(recentPinned.keys().next().value);
+      }
+      recentPinned.set(pathKey, text);
+    }
+  }
+  blobCache.set(`${cwd}\0${rev}\0${file}`, text);
+}
+
 // Content of <rev>:<path>, or null when the path does not exist at rev.
 function showFile(cwd, rev, file) {
   const key = `${cwd}\0${rev}\0${file}`;
   if (!blobCache.has(key)) {
-    blobCache.set(key, git(cwd, ['show', `${rev}:${file}`], { allowFail: true }));
+    rememberBlob(cwd, rev, file, git(cwd, ['show', `${rev}:${file}`], { allowFail: true }));
   }
   return blobCache.get(key);
 }
@@ -220,14 +241,14 @@ function dirtyFiles(cwd) {
 // Cache successful immutable reads only. A failed prefetch must never
 // turn a transient error into negative evidence.
 function warmBlobs(cwd,rev,paths) {
-  if(!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(rev)) return 0;
+  if(!PINNED.test(rev)) return 0;
   const key=p=>cwd+'\0'+rev+'\0'+p;
   const wanted=[...new Set(paths)].filter(p=>typeof p==='string' && p &&
     !/[\r\n\0]/.test(p) && !blobCache.has(key(p))).slice(0,2000);
   let count=0;
   try {
     for(const [p,text] of readBlobs(cwd,rev,wanted,32*1024*1024,{ bounded: true })) {
-      blobCache.set(key(p),text);
+      rememberBlob(cwd,rev,p,text);
       count++;
     }
   } catch { /* showFile remains the authoritative fallback */ }

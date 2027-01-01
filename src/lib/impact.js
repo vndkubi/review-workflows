@@ -108,24 +108,20 @@ function stripPython(text) {
   return chunks.join('');
 }
 
-// index -> 1-based line, by binary search over line starts (cached per text).
-const lineStarts = new Map();
-function lineAt(text, index) {
-  let starts = lineStarts.get(text);
-  if (!starts) {
-    starts = [0];
-    for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) === 10) starts.push(i + 1);
-    if (lineStarts.size > 256) lineStarts.clear();
-    lineStarts.set(text, starts);
+// Group 1 captures the delimiter before the identifier. Matches arrive
+// in order, so count each newline at most once without retaining the text.
+function* matchedLines(text, re) {
+  let line = 1;
+  let newline;
+  for (const match of text.matchAll(re)) {
+    const at = match.index + match[1].length;
+    if (newline === undefined) newline = text.indexOf('\n');
+    while (newline !== -1 && newline < at) {
+      line += 1;
+      newline = text.indexOf('\n', newline + 1);
+    }
+    yield { at, line };
   }
-  let lo = 0;
-  let hi = starts.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (starts[mid] <= index) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo + 1;
 }
 
 // Index of the brace that closes the one at `open`, in stripped text.
@@ -144,6 +140,23 @@ function closeBrace(text, open) {
 // ---------- Java ----------
 function indexJava(rel, raw) {
   const text = stripJava(raw);
+  // Java declarations query offsets out of order. Keep the lazy table
+  // only for the duration of this file's parse.
+  let starts;
+  function lineAt(index) {
+    if (!starts) {
+      starts = [0];
+      for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+    }
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= index) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  }
   const pkg = (/\bpackage\s+([\w.]+)\s*;/.exec(text) || [])[1] || '';
   const imports = [...text.matchAll(/\bimport\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;/g)].map((m) => m[1]);
   const types = [];
@@ -153,8 +166,8 @@ function indexJava(rel, raw) {
     // Supertypes from "extends A implements B, C" (generic arguments dropped).
     const header = m[3].replace(/<[^<>]*(?:<[^<>]*>[^<>]*)*>/g, '');
     const supers = [...header.matchAll(/\b(?:extends|implements)\s+([\w$.\s,]+)/g)].flatMap((x) => x[1].split(',').map((s) => s.trim().split('.').pop()).filter((s) => /^[A-Z]/.test(s)));
-    const end = lineAt(text, closeBrace(text, open));
-    types.push({ name: m[2], kind: m[1], start: lineAt(text, m.index), end, open, supers, header: m[3] });
+    const end = lineAt(closeBrace(text, open));
+    types.push({ name: m[2], kind: m[1], start: lineAt(m.index), end, open, supers, header: m[3] });
   }
   // Declared types of fields, parameters and locals: name -> Set(simple type).
   // Scope-insensitive on purpose: a name's types in one file rarely collide.
@@ -190,7 +203,7 @@ function indexJava(rel, raw) {
     const before = text.slice(Math.max(0, m.index - 200), m.index);
     const prevWord = (/([\w$]+)\s*$/.exec(before) || [])[1];
     const prevChar = (/(\S)\s*$/.exec(before) || [])[1] || '';
-    const line = lineAt(text, m.index);
+    const line = lineAt(m.index);
     const type = typeAt(line);
     const isCtor = type && type.name === name && (/[{};]/.test(prevChar) || /^(public|protected|private)$/.test(prevWord || ''));
     const hasType = (/[\w$>\]]/.test(prevChar)) && !/^(new|return|else|throw|case|yield|await)$/.test(prevWord || '') && prevChar !== '.';
@@ -208,7 +221,7 @@ function indexJava(rel, raw) {
         else if (ch === ',' && level === 0) params += 1;
       }
     }
-    methods.push({ name, owner: type ? type.name : null, start: line, end: lineAt(text, closeBrace(text, bodyOpen)), params, varargs: inner.includes('...') });
+    methods.push({ name, owner: type ? type.name : null, start: line, end: lineAt(closeBrace(text, bodyOpen)), params, varargs: inner.includes('...') });
   }
   const inMethod = (line) => methods.some((m) => m.start <= line && line <= m.end);
   // Record components generate 0-arg accessor methods and fields.
@@ -243,7 +256,7 @@ function indexJava(rel, raw) {
           const em = /(?:^|[\s}])([A-Za-z_$][\w$]*)\s*(?:\(|{|$)/.exec(seg.replace(/@\w+(?:\([^)]*\))?/g, ''));
           if (em && !JAVA_NOT_METHODS.has(em[1])) {
             const pos = t.open + 1 + curStart + seg.indexOf(em[1]);
-            const line = lineAt(text, pos);
+            const line = lineAt(pos);
             fields.push({ name: em[1], owner: t.name, kind: 'enum_const', start: line, end: line });
           }
           curStart = i + 1;
@@ -255,7 +268,7 @@ function indexJava(rel, raw) {
   for (const m of text.matchAll(/(?:^|\n)[ \t]*(?:(?:public|protected|private|static|final|volatile|transient)\s+)+(?:[\w$]+(?:\s*<[^;(){}=]*?>)?(?:\s*\[\s*\])*)\s+([A-Za-z_$][\w$]*)\s*(?:=|;)/g)) {
     const name = m[1];
     if (JAVA_NOT_METHODS.has(name)) continue;
-    const line = lineAt(text, m.index + m[0].indexOf(name));
+    const line = lineAt(m.index + m[0].indexOf(name));
     if (inMethod(line)) continue;
     const owner = typeAt(line);
     if (!owner) continue;
@@ -383,12 +396,34 @@ function receiverTypes(idx, prev) {
   return idx.vars && idx.vars.get(r) ? idx.vars.get(r) : null;
 }
 
+// Look ahead only at short lists that callSites will scan in full. Preserve
+// per-target filtering, gap accounting and lazy retries on a batch miss.
+const CALLER_WINDOW = 16;
+const UNFILTERED_CALLERS = 150;
+function prefetchCallers(frontier, start, indexes, inverted) {
+  const pending = new Set();
+  let lists = 0;
+  for (let i = start; i < Math.min(start + CALLER_WINDOW, frontier.length); i += 1) {
+    const target = frontier[i];
+    if (target.kind === 'field' || target.kind === 'enum_const') continue;
+    const raw = inverted.lookup(target.name);
+    if (raw === indexes || raw.length > UNFILTERED_CALLERS) continue;
+    const add = raw.filter(idx => idx?._blobRef?.rev && !idx._hydrated && !pending.has(idx)
+      && !/[\r\n\0]/.test(idx._blobRef.rel) && polyglot.sameLangFamily(idx.lang, target.index.lang));
+    // Never split a list to fill a batch. 32 x 400 KiB fits in 16 MiB.
+    if (!add.length || pending.size + add.length > 32) continue;
+    for (const idx of add) pending.add(idx);
+    lists += 1;
+  }
+  if (lists > 1) require('./repo-brain').hydrateTexts([...pending], { prefetch: true });
+}
+
 // Bounded candidate filtering before hydrating blobs on mega-repos:
 // keeps 100% of same-package/importing/typed/AST files and caps name-only overflow.
 function filterAndHydrateCandidates(rawCandidates, target, indexes, ast = null, gaps = null) {
   const family = rawCandidates.filter((idx) => idx && polyglot.sameLangFamily(idx.lang, target.index.lang));
   let chosen = family;
-  if (family.length > 150) {
+  if (family.length > UNFILTERED_CALLERS) {
     const tOwner = target.owner || '';
     const tPkg = target.index && target.index.pkg ? target.index.pkg : '';
     const likely = [];
@@ -432,9 +467,7 @@ function referenceSites(target, indexes, hierarchy = hierarchyOf(indexes), graph
     ? exhaustiveCandidates(indexes, target.index.lang)
     : filterAndHydrateCandidates(rawCandidates, target, indexes, null, graphCtx?.gaps);
   for (const idx of candidates) {
-    for (const m of idx.text.matchAll(re)) {
-      const at = m.index + m[1].length;
-      const line = lineAt(idx.text, at);
+    for (const { at, line } of matchedLines(idx.text, re)) {
       if (idx.path === target.path && line >= target.start && line <= target.end) continue;
       if ((idx.fields || []).some((f) => f.name === target.name && f.start === line)) continue;
       const prev = idx.text.slice(Math.max(0, at - 200), at);
@@ -484,9 +517,7 @@ function callSites(target, indexes, hierarchy = hierarchyOf(indexes), ast = null
     ? exhaustiveCandidates(indexes, target.index.lang)
     : filterAndHydrateCandidates(rawCandidates, target, indexes, ast, graphCtx?.gaps);
   for (const idx of candidates) {
-    for (const m of idx.text.matchAll(re)) {
-      const at = m.index + m[1].length;
-      const line = lineAt(idx.text, at);
+    for (const { at, line } of matchedLines(idx.text, re)) {
       if (idx.methods.some((d) => d.name === target.name && d.start === line)) continue; // a declaration, not a call
       const prev = idx.text.slice(Math.max(0, at - 200), at);
       if (/\b(def|function|func|fun|fn)\s+$/.test(prev)) continue;
@@ -586,9 +617,7 @@ function signatureMismatches(indexes, changed, baseIndexes, graphCtx = null) {
     const candidates = rawCands.length > 150 ? [...rawCands.filter((i) => !TEST_PATH.test(i.path)), ...rawCands.filter((i) => TEST_PATH.test(i.path))].slice(0, 150) : rawCands;
     if (candidates.length && candidates !== indexes) require('./repo-brain').hydrateTexts(candidates);
     for (const idx of candidates) {
-      for (const hit of idx.text.matchAll(re)) {
-        const at = hit.index + hit[1].length;
-        const line = lineAt(idx.text, at);
+      for (const { at, line } of matchedLines(idx.text, re)) {
         if (idx.methods.some((d) => d.name === m.name && d.start === line)) continue;
         const prev = idx.text.slice(Math.max(0, at - 200), at);
         if (/[\w$>\]]\s+$/.test(prev) && !/\b(return|new|else|throw|case|yield|await|assert)\s+$/.test(prev)) continue;
@@ -1120,7 +1149,9 @@ function analyzeImpact({ cwd, base, parsed, depth = 3, related = [], onIndexes =
     // Rank production callers strictly ahead of tests, favor entrypoint-annotated
     // files, and prevent single-target boilerplate noise from crowding out real flows.
     const level_sites = [];
-    for (const target of frontier) {
+    for (let i = 0; i < frontier.length; i += 1) {
+      if (i % CALLER_WINDOW === 0 && i + 1 < frontier.length) prefetchCallers(frontier, i, indexes, graphCtx.inverted);
+      const target = frontier[i];
       for (const s of callSites(target, indexes, hierarchy, ast, graphCtx)) {
         if (!(COMMON_NAMES.has(target.name) && s.confidence === 'name-only')) level_sites.push({ target, s });
       }

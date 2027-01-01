@@ -302,7 +302,7 @@ function hydrateIndex(raw, relPath, blobRef, initialText = null) {
 }
 
 // Batch-hydrate `idx.text` for a candidate subset (only reading unhydrated blobs via ONE git cat-file call).
-function hydrateTexts(candidates, { cwd = null, rev = 'HEAD' } = {}) {
+function hydrateTexts(candidates, { cwd = null, rev = 'HEAD', prefetch = false } = {}) {
   const bySource = new Map();
   for (const idx of candidates || []) {
     if (!idx || !idx._blobRef) continue;
@@ -320,7 +320,9 @@ function hydrateTexts(candidates, { cwd = null, rev = 'HEAD' } = {}) {
     const rels = [...new Set(list.map((x) => x._blobRef.rel))];
     let blobs = new Map();
     try {
-      blobs = git.readBlobs(srcCwd, srcRev, rels) || new Map();
+      blobs = (prefetch
+        ? git.readBlobs(srcCwd, srcRev, rels, 16 * 1024 * 1024, { bounded: true })
+        : git.readBlobs(srcCwd, srcRev, rels)) || new Map();
     } catch {
       blobs = new Map();
     }

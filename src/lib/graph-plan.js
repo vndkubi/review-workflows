@@ -15,11 +15,16 @@ function graphPlannerMode(env = process.env) {
 }
 
 function commonDirDepth(a, b) {
-  const pa = String(a || '').split('/').slice(0, -1);
-  const pb = String(b || '').split('/').slice(0, -1);
-  let i = 0;
-  while (i < pa.length && i < pb.length && pa[i] === pb[i]) i += 1;
-  return i;
+  // Each slash in the shared prefix ends one complete directory. A
+  // matching filename or a partial component never adds to the score.
+  const left = String(a || '');
+  const right = String(b || '');
+  const end = Math.min(left.length, right.length);
+  let depth = 0;
+  for (let i = 0; i < end && left[i] === right[i]; i += 1) {
+    if (left[i] === '/') depth += 1;
+  }
+  return depth;
 }
 
 // Parse local relative imports (TS/JS ESM/CJS, Python relative imports, Go same-package files)
