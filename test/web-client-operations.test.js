@@ -59,6 +59,45 @@ const sources={
   api:'{"openapi":"3.0.3","paths":{"/rooms":{"post":{\n"operationId":"book","tags":["Booking"]}}}}'
 };
 
+test('folder search takes its role and pins from a saved unambiguous operation',()=>{
+  const parent={args:job(single('web'),fake).args,operations:[{id:'book',unique:true}]};
+  const b={mode:'client-search',role:'web',root:'src/lib',id:'book'};
+  const {args}=job(b,fake,parent);
+  assert.deepEqual(args,['client-search','web','src/lib','book',...parent.args]);
+  for(const patch of [{role:'mobile'},{id:'other'},{root:'.'},{root:'a/../b'},{root:'lib/*'},{root:''}])
+    assert.throws(()=>job({...b,...patch},fake,parent));
+  assert.throws(()=>job(b,fake,{...parent,operations:[{id:'book',unique:false}]}));
+  assert.throws(()=>validate(args.slice(0,-1)));
+});
+
+test('folder candidates stay within Git pins and require an SDK call, including an imported wrapper',async t=>{
+  const cwd=tmpDir('arw-calls-');
+  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  sh(cwd,['init','-q','-b','main']);
+  write(cwd,'src/call.ts',sources.web);
+  write(cwd,'src/move.ts',"import {book} from '@stay/client';\nimport {asMutation} from '#lib';\nasMutation(book);");
+  write(cwd,'src/other.ts',"import {book} from 'wrong';book()");
+  write(cwd,'src/app.dart',sources.mobile);
+  write(cwd,'outside.ts',sources.web);
+  write(cwd,files.api,sources.api);
+  sh(cwd,['add','--','src','outside.ts',files.api]);
+  sh(cwd,['commit','-qm','first']);
+  const sha=sh(cwd,['rev-parse','HEAD']);
+  const pin=(repo,ref)=>({repo,cwd,sha:sh(cwd,['rev-parse',ref])});
+  const parent={args:job(input,pin).args,operations:[{id:'book',unique:true}]};
+  const search=(role,root)=>job({mode:'client-search',role,root,id:'book'},pin,parent).args;
+  write(cwd,'src/call.ts','');
+  const args=search('web','src');
+  if (!installed) return assert.rejects(inspect(args,pin),/Install parsers/);
+  const seen=[];
+  const {search:r}=await inspect(args,(repo,ref)=>{seen.push([repo,ref]);return pin(repo,ref);});
+  assert.deepEqual(seen,[['test/web',sha],['test/server',sha]]);
+  assert.equal(r.files,3);
+  assert.deepEqual(r.sites,[{file:'src/call.ts',line:2,helper:''},{file:'src/move.ts',line:3,helper:'#lib'}]);
+  assert.deepEqual((await inspect(search('mobile','src'),pin)).search.sites,[{file:'src/app.dart',line:4,helper:''}]);
+  await assert.rejects(inspect(search('web','missing'),pin));
+});
+
 test('three independent revisions survive branch changes and reject non-regular and oversized blobs',async t=>{
   const dirs={};
   const pin=(repo,ref)=>({repo,cwd:dirs[repo],sha:sh(dirs[repo],['rev-parse',ref])});

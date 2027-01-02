@@ -5998,6 +5998,68 @@ function clientRequestPicker(report,job,signal,show) {
   return h('div',{},h('label',{},'Show saved request changes',pick),status,info);
 }
 
+function callSearchForm(job,args,id) {
+  const clients=['web','mobile'].filter((_,i)=>args[1+2*i]);
+  const client=h('select',{},clients.map(value=>h('option',{value},value==='web'?'Web':'Mobile')));
+  const folder=h('input',{type:'text',required:true,maxlength:240,placeholder:'src/lib'});
+  const start=h('button',{class:'btn',type:'submit'},'Search folder');
+  const status=h('p',{role:'status'});
+  const form=h('form',{onsubmit:async e=>{
+    e.preventDefault();
+    if (start.disabled) return;
+    start.disabled=true;
+    try {
+      const next=await api('POST','/api/discovery',{mode:'client-search',from:job.id,id,role:client.value,root:folder.value.trim()});
+      await refreshJobs();
+      if (form.isConnected) location.hash='#/job/'+next.id;
+    } catch (err) { status.textContent=err.message; }
+    finally { start.disabled=false; }
+  }},h('label',{},'Client to search',client),h('label',{},'Folder from repository root',folder),
+    h('p',{class:'muted'},'Search the pinned client for '+id+' in .ts or .dart files. Up to 512 files, 8 MiB total, 512 KiB each and 100 sites.'),
+    start,status);
+  return h('details',{},h('summary',{},'Find other call sites'),form);
+}
+
+function callSearchResult({args,search}) {
+  const [,role,folder,id]=args, a=args.slice(4), web=role==='web',i=web?1:3;
+  const sdk=web?a[12]:a[13];
+  const groups=new Map();
+  for (const site of search.sites) {
+    if (!groups.has(site.file)) groups.set(site.file,{helper:site.helper,lines:[]});
+    groups.get(site.file).lines.push(site.line);
+  }
+  const status=h('p',{role:'status'});
+  let busy=false;
+  async function check(file,helper) {
+    if (busy) return;
+    busy=true;
+    status.textContent='Starting a new report…';
+    const files={server:a[9],api:a[10],prefix:a[11],enums:a[15],enumModule:a[16],
+      ...(web?{web:file,sdk,helper}:{mobile:file,dart:sdk})};
+    try {
+      const next=await api('POST','/api/discovery',{mode:'client-operations',client:role,
+        [role]:{repo:a[i],ref:a[i+1]},server:{repo:a[5],ref:a[6]},files});
+      await refreshJobs();
+      if (status.isConnected) location.hash='#/job/'+next.id;
+    } catch (err) { status.textContent=err.message; }
+    finally { busy=false; }
+  }
+  return h('section',{class:'flow-discovery'},h('h2',{},'Possible calls to '+id),
+    h('p',{},search.sites.length+(search.sites.length===1?' possible call':' possible calls')+
+      ' in '+groups.size+(groups.size===1?' file':' files')+'.'),
+    h('p',{},search.mentions+' of '+search.files+' files contained the name under '+folder+'.'),
+    h('p',{},(web?'Web':'Mobile')+' · '+a[i]+' · '+a[i+1]+' · '+sdk),
+    h('p',{},'Server · '+a[5]+' · '+a[6]+' · '+a[10]+' · '+a[11]),
+    h('p',{},'Only literal names and supported import and call patterns are checked. Aliases, other wrappers or unsupported syntax can hide calls.'),
+    groups.size?h('p',{},'Check each import before starting a separate report for this client and server. A match does not prove execution.'):
+      h('p',{class:'notice'},'No supported call found here. Check other folders and wrappers before ruling out impact.'),
+    status,[...groups].map(([file,{helper,lines}])=>h('section',{class:'panel'},
+      h('h3',{},file),h('p',{},(lines.length===1?'Line · ':'Lines · ')+lines.join(', ')),
+      helper?h('p',{},'Detected asMutation import · '+helper+' · verify its behavior'):null,
+      h('button',{type:'button',class:'btn',onclick:()=>check(file,helper)},'Check this file with the server'))),
+    h('a',{href:'#/discovery'},'Back to business discovery'));
+}
+
 function clientOperationResult(report,job,signal,baseline) {
   const {args,operations}=report;
   const [,w,ws,m,ms,s,ss,web,mobile,server,apiFile,prefix,sdk,dart,helper,enums,enumModule]=args;
@@ -6027,7 +6089,8 @@ function clientOperationResult(report,job,signal,baseline) {
           site('Server decorator and method',server,r.server?[r.decorator,r.server]:[]),
           r.enumLine?site('RouteKey',enums,[r.enumLine]):null),
         h('p',{},missing.length?'Check missing links manually before excluding a client from testing.':
-          'Retest '+(both?'both clients':'the selected client')+' against the selected server. Verify requests and responses at these sites.'));
+          'Retest '+(both?'both clients':'the selected client')+' against the selected server. Verify requests and responses at these sites.'),
+        r.unique && r.id?callSearchForm(job,args,r.id):null);
     }));
   }
   search.addEventListener('input',draw);
@@ -7062,6 +7125,7 @@ async function loadDiscovery(job,progress,signal,baseline) {
   try {
     const result = await api('GET','/api/jobs/'+encodeURIComponent(job.id)+'/flows',undefined,signal);
     if (!signal?.aborted) put(progress,result.dtos || result.requests ? fieldEvidence(result,job,signal) :
+      result.search ? callSearchResult(result) :
       result.operations ? clientOperationResult(result,job,signal,baseline) :
       result.scope ? javaScopeResult(result) : discoveryResult(result,job,signal));
   } catch (err) {

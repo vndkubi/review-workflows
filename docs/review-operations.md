@@ -90,6 +90,14 @@ The report lists POST, PUT, PATCH and DELETE operations, including queries using
 
 Use regular UTF-8 files up to 512 KiB each (4 MiB for the JSON file), at most 200 operations in the path group and 100 matching sites per client per operation. Parsing stops after 20 seconds. If the job fails, check paths, optional packages, duplicate JSON keys and unsupported path references.
 
+### Find other call sites
+
+Open an operation with a unique ID in a saved client report. Expand **Find other call sites**, select a client and enter a folder such as `web/src/lib`. **Search folder** checks that client's pinned Git revision and SDK against the same server OpenAPI operation. ARW reads Git objects without running project code.
+
+The job checks regular UTF-8 files ending in `.ts` or `.dart` below the folder. Keep paths within 240 characters using ASCII letters, digits, dots, underscores, slashes and hyphens. Narrow the folder if paths are unsupported or the search exceeds 512 files, 512 KiB per file, 8 MiB total, 100 sites or 20 seconds of parsing. A failed search supplies no partial results.
+
+Check each suggested file and any inferred `asMutation` import. Select **Check this file with the server** to create a separate report with just that client. Missing suggestions do not rule out aliases, wrappers, other languages or calls outside the folder. If the original file no longer exists, start from a report that pinned the desired revision and a supported file in the same API group.
+
 ### Compare client references before a release
 
 A client marked **not checked** was outside the selected scope. ARW did not read a source file for that role. A missing reference on a selected client means the parser could not establish a link in that file. Compare reports with the same client selection. To add another client, start a new discovery.

@@ -446,11 +446,13 @@ function createServer({ port, token = crypto.randomBytes(24).toString('hex'), qu
     ['GET', /^\/api\/tickets\/([^/]+)\/file$/, (m, q) => insights.ticketFile(m[1], q.get('path'))],
     ['POST', /^\/api\/discovery$/, (m,q,body) => {
       let job;
-      try { job = require('./discovery').job(body); }
+      try { job = require('./discovery').job(body,body?.mode==='client-search'?queue.get(body.from):undefined); }
       catch { throw data.httpError(400,body?.mode === 'dto-fields' ?
         'Choose a configured repository, two different local commits and a source folder. Unavailable in restricted mode.' :
         body?.mode === 'request-fields' ?
         'Choose a configured repository, two different local commits and a JSON path. Unavailable in restricted mode.' :
+        body?.mode === 'client-search' ?
+        'Check the saved job, client, operation and Git folder. Unavailable in restricted mode.' :
         body?.mode === 'client-operations' ?
         'Check local repositories, revisions, paths and module names. Discovery is unavailable in restricted mode.' :
         body?.mode === 'java-scope' ?

@@ -218,7 +218,7 @@ function contract(s, prefix) {
   return rows.map((row) => ({ ...row, unique: counts.get(row.id) === 1 }));
 }
 
-async function dartCalls(files, options) {
+async function withDart(run) {
   const { Parser, Language } = require('./node_modules/web-tree-sitter/web-tree-sitter.cjs');
   await Parser.init();
   const language = await Language.load(
@@ -227,10 +227,48 @@ async function dartCalls(files, options) {
   const parser = new Parser();
   try {
     parser.setLanguage(language);
-    return mobile(parser, files.mobile, options.dart);
+    return run(parser);
   } finally {
     parser.delete();
   }
+}
+function dartCalls(files, options) {
+  return withDart(parser=>mobile(parser, files.mobile, options.dart));
+}
+
+// Suggestions only. The reviewer must check the helper module and select a file.
+async function search({sources, api, o}) {
+  const op = only(contract(api, o.prefix).filter(r => r.unique && r.id === o.id));
+  if (!op) throw Error();
+  const scan = parser => {
+    const sites = [];
+    let mentions = 0;
+    for (const [file, text] of sources) {
+      if (!text.includes(o.id)) continue;
+      mentions++;
+      let calls, helper = '';
+      if (parser) {
+        calls = mobile(parser, text, o.dart).filter(c => op.tags.includes(c.tag));
+      } else {
+        const modules = parse(text).statements.filter(n => {
+          if (!ts.isImportDeclaration(n) || n.importClause?.isTypeOnly) return false;
+          const b = n.importClause?.namedBindings;
+          return b && ts.isNamedImports(b) &&
+            b.elements.some(e => !e.isTypeOnly && !e.propertyName && e.name.text === 'asMutation');
+        });
+        const name = only(modules)?.moduleSpecifier.text;
+        if (name && name.length <= 240 && /^[\w@#./-]+$/.test(name)) helper = name;
+        calls = web(text, o.sdk, helper);
+      }
+      for (const {id,line} of calls) {
+        if (id !== o.id) continue;
+        if (sites.length >= 100) throw Error();
+        sites.push({file,line,helper});
+      }
+    }
+    return {files:sources.size,mentions,sites};
+  };
+  return o.role === 'mobile' ? withDart(scan) : scan(null);
 }
 async function analyze(files, options) {
   const ops = contract(files.api, options.prefix);
@@ -258,4 +296,4 @@ async function analyze(files, options) {
     };
   });
 }
-module.exports = { analyze };
+module.exports = { analyze, search };

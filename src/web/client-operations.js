@@ -18,7 +18,14 @@ function options(values,client) {
   return client ? {...o,client} : o;
 }
 
-function job(body,pin) {
+function job(body,pin,parent) {
+  if (body.mode==='client-search') {
+    if (parent?.args?.[0]!=='client-operations' ||
+        parent.operations.filter(x=>x.unique && x.id===body.id).length!==1) throw Error();
+    const args=[body.mode,body.role,body.root,body.id,...parent.args];
+    validate(args);
+    return {kind:'discovery',title:'Find calls · '+body.id,args};
+  }
   if (['request-fields','dto-fields'].includes(body.mode)) {
     const base=pin(body.repo,body.base),head=pin(body.repo,body.head);
     const args=[body.mode,base.repo,base.sha,head.sha,body.file];
@@ -44,6 +51,15 @@ function job(body,pin) {
 }
 
 function validate(args) {
+  if (args[0]==='client-search') {
+    const [,role,folder,id]=args;
+    if (args[4]!=='client-operations' || !['web','mobile'].includes(role) ||
+        typeof folder!=='string' || folder.length>240 || !/^\w/.test(folder) || !file(folder,'') ||
+        typeof id!=='string' || !/^[A-Za-z_]\w{0,150}$/.test(id)) throw Error();
+    const o=validate(args.slice(4));
+    if (!o[role]) throw Error();
+    return {...o,role,folder,id};
+  }
   if (args[0]==='dto-fields') {
     if (args.length!==5 || args[2]===args[3] || ![2,3].every(i=>/^[a-f0-9]{40}$/.test(args[i])) ||
         typeof args[4]!=='string' || args[4].length>240 || !/^[\w][\w./-]*$/.test(args[4]) || !file(args[4],'')) throw Error();
@@ -83,6 +99,18 @@ function source({cwd,sha},file,limit) {
 
 async function inspect(args,pin) {
   const o=validate(args);
+  if (o.folder) {
+    const i=o.role==='web'?5:7;
+    const client=pin(args[i],args[i+1]),server=pin(args[9],args[10]);
+    let sources,api;
+    try {
+      sources=require('./dto-source').sources(client,o.folder,o.role);
+      api=source(server,o.api,4194304);
+    } catch {
+      throw Error('Cannot read supported sources. Check the pinned API and folder, regular UTF-8 files, paths and limits. Try a smaller folder.');
+    }
+    return analyze(args,{sources,api,o});
+  }
   if (o.root) {
     const files={};
     for (const [key,i] of [['baseline',2],['current',3]]) {
@@ -119,8 +147,10 @@ function analyze(args,workerData) {
     worker.once('exit',()=>{clearTimeout(timer);reject(Error());});
     worker.once('message',({rows,missing})=>{
       clearTimeout(timer);
-      if (rows) resolve(workerData.root?{args,dtos:rows}:workerData.requests?{args,requests:rows}:{args,operations:rows});
+      if (rows && workerData.sources) resolve({args,search:rows});
+      else if (rows) resolve(workerData.root?{args,dtos:rows}:workerData.requests?{args,requests:rows}:{args,operations:rows});
       else reject(Error(missing?'Install parsers with npm ci --ignore-scripts --prefix tools/route-parsers.':
+        workerData.sources?'Cannot read supported calls. Check the operation ID, syntax and 100-site limit.':
         workerData.root?'Cannot read supported NestJS source. Check TypeScript syntax and scope limits.':
         workerData.requests?'Cannot read supported OpenAPI 3.0 or 3.1 JSON. Check duplicate keys, path references and size limits.':
         'Cannot read supported source. Check TypeScript and OpenAPI 3 JSON for errors, duplicate keys or unsupported paths.'));
@@ -131,6 +161,10 @@ function analyze(args,workerData) {
 if (!isMainThread && require.main===module) {
   (async()=>{
     try {
+      if (workerData.sources) {
+        const {search}=require('../../tools/route-parsers/client-operations');
+        return parentPort.postMessage({rows:await search(workerData)});
+      }
       if (workerData.root) {
         const {compare}=require('../../tools/route-parsers/dto-fields');
         return parentPort.postMessage({rows:compare(workerData.files.baseline,workerData.files.current,workerData.root)});

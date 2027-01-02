@@ -41,7 +41,8 @@ function resolve([client,clientRef,server,serverRef]) {
   return [a,b];
 }
 
-function job(body) {
+function job(body,parent) {
+  if (body.mode==='client-search') return require('./client-operations').job(body,pin,readReport(parent).report);
   if (['client-operations','request-fields','dto-fields'].includes(body.mode)) return require('./client-operations').job(body,pin);
   if (body.mode === 'java-scope') {
     const {repo,sha} = pin(body.server,body.serverRef);
@@ -241,7 +242,19 @@ function readReport(job,finishing = false) {
   if (!finishing && digest !== job.flowDigest) throw Error();
   const report = JSON.parse(bytes);
   if (JSON.stringify(report.args) !== JSON.stringify(job.args)) throw Error();
-  if (['request-fields','dto-fields'].includes(job.args[0])) {
+  if (job.args[0]==='client-search') {
+    const {folder,role}=require('./client-operations').validate(job.args);
+    const {files,mentions,sites}=report.search;
+    if (!Number.isSafeInteger(files) || files<1 || files>512 || !Number.isSafeInteger(mentions) ||
+        mentions<0 || mentions>files || !Array.isArray(sites) || sites.length>100 ||
+        new Set(sites.map(s=>s.file)).size>mentions) throw Error();
+    for (const {file,line,helper} of sites) {
+      if (typeof file!=='string' || !file.startsWith(folder+'/') || !file.endsWith(role==='web'?'.ts':'.dart') ||
+          file.length>240 || !/^[\w./-]+$/.test(file) || file.split('/').some(s=>!s || /^\.+$/.test(s)) ||
+          !Number.isSafeInteger(line) || line<1 || typeof helper!=='string' || helper.length>240 ||
+          !/^[\w@#./-]*$/.test(helper) || (role==='mobile' && helper)) throw Error();
+    }
+  } else if (['request-fields','dto-fields'].includes(job.args[0])) {
     require('./client-operations').validate(job.args);
     const r=job.args[0]==='dto-fields'?report.dtos:report.requests;
     if (!Number.isSafeInteger(r?.compared) || !Array.isArray(r.gaps) || !Array.isArray(r.changes) ||
@@ -263,12 +276,13 @@ function readReport(job,finishing = false) {
 async function main() {
   try {
     const args = process.argv.slice(2);
-    const result = ['client-operations','request-fields','dto-fields'].includes(args[0]) ? await require('./client-operations').inspect(args,pin)
+    const result = ['client-operations','client-search','request-fields','dto-fields'].includes(args[0]) ? await require('./client-operations').inspect(args,pin)
       : args[0] === 'java-scope'
       ? {args,scope:await require('./source-scope').inspectScope(pin(args[1],args[2]),args[3] === 'maven')}
       : discover(args);
     if (process.env.ARW_DISCOVERY_JOB) {
       fs.writeFileSync(location(process.env.ARW_DISCOVERY_JOB),JSON.stringify(result),{flag:'wx'});
+      if (result.search) return console.log(result.search.sites.length+' possible calls. Check the files and imports.');
       if (result.dtos) return console.log(result.dtos.compared+' NestJS handlers compared. Check gaps in the report.');
       if (result.requests) return console.log(result.requests.compared+' request schemas compared. Check gaps in the report.');
       if (result.operations) return console.log(result.operations.length+' operations in scope. Check client links and gaps.');
